@@ -102,6 +102,10 @@ def install_owner_reader(monkeypatch):
         "keeper_manifest.providers._commander_handlers._sharing_apply._pam_shared_folder_owner_uids",
         lambda params, api: dict(getattr(params, "_test_server_owner_uids", {})),
     )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_cli_helpers._pam_shared_folder_owner_uids",
+        lambda params, api=None: dict(getattr(params, "_test_server_owner_uids", {})),
+    )
 
     def deny_transport(*args, **kwargs):
         pytest.fail("sharing test attempted live transport")

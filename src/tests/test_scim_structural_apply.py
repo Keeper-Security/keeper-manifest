@@ -78,7 +78,11 @@ def _install_fake_enterprise_commands(
         setattr(
             params,
             "enterprise",
-            {"nodes": [], "enterprise_name": "TestOrg"},
+            {
+                "nodes": [],
+                "scims": [{"scim_id": 777, "node_id": 99, "status": "ACTIVE"}],
+                "enterprise_name": "TestOrg",
+            },
         )
 
     api_mod.query_enterprise = _fake_query_enterprise
@@ -444,6 +448,7 @@ def test_scim_apply_mixed_structural_and_record_push_calls_both_surfaces(
             uid_ref="push1",
             resource_type="scim_push",
             title="push",
+            keeper_uid="777",
             before={},
             after={"node_id": "99", "source": "record", "push_type": "all"},
             manifest_name="m",
@@ -452,7 +457,7 @@ def test_scim_apply_mixed_structural_and_record_push_calls_both_surfaces(
     provider.apply_scim_plan(plan, dry_run=False)
     assert len(node_calls) == 1
     assert len(push_calls) == 1
-    assert push_calls[0]["target"] == "99"
+    assert push_calls[0]["target"] == "777"
 
 
 def test_scim_apply_node_maps_node_root_parent_sentinel(monkeypatch: pytest.MonkeyPatch) -> None:

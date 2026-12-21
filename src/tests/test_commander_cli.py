@@ -3132,6 +3132,18 @@ def test_apply_deletes_managed_record(monkeypatch: pytest.MonkeyPatch) -> None:
         order=["prod-db", "old-db"],
     )
 
+    _orig_get_params = provider._get_keeper_params
+
+    def _get_params_with_del_record() -> Any:
+        p = _orig_get_params()
+        p.record_cache = {**getattr(p, "record_cache", {}), "DEL_UID": {"record_uid": "DEL_UID"}}
+        p.record_owner_cache = {
+            **getattr(p, "record_owner_cache", {}),
+            "DEL_UID": types.SimpleNamespace(owner=True),
+        }
+        return p
+
+    monkeypatch.setattr(provider, "_get_keeper_params", _get_params_with_del_record)
     outcomes = provider.apply_plan(plan)
 
     rm_index = calls.index(["rm", "--force", "DEL_UID"])
@@ -3239,7 +3251,8 @@ def test_run_cmd_wraps_in_process_pam_import_exception(monkeypatch: pytest.Monke
     )
 
     provider = CommanderCliProvider(folder_uid="folder-uid")
-    provider._keeper_params = object()  # bypass real login
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+    provider._keeper_params = types.SimpleNamespace(folder_cache={})  # bypass real login
 
     with pytest.raises(CapabilityError) as exc_info:
         provider._run_cmd(["pam", "project", "import", "--file", "/tmp/manifest.json"])
@@ -3258,7 +3271,7 @@ def test_run_cmd_refreshes_session_once_on_keeper_api_expiry(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
 
-    params = [object(), object()]
+    params = [types.SimpleNamespace(folder_cache={}), types.SimpleNamespace(folder_cache={})]
     login_states: list[tuple[object | None, bool]] = []
     seen_params: list[object] = []
 
@@ -3274,6 +3287,7 @@ def test_run_cmd_refreshes_session_once_on_keeper_api_expiry(
             seen_params.append(params)
             assert kwargs["project_name"] == "customer-prod"
             assert kwargs["file_name"] == "/tmp/manifest.json"
+            assert kwargs["dry_run"] is True
             if len(seen_params) == 1:
                 raise KeeperApiError("session_token_expired", "Session token expired")
             print("import ok")
@@ -3296,6 +3310,7 @@ def test_run_cmd_refreshes_session_once_on_keeper_api_expiry(
             "/tmp/manifest.json",
             "--name",
             "customer-prod",
+            "--dry-run",
         ]
     )
 
@@ -3313,7 +3328,7 @@ def test_run_cmd_retries_session_expiry_once_then_preserves_failure_context(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
 
-    params = [object(), object()]
+    params = [types.SimpleNamespace(folder_cache={}), types.SimpleNamespace(folder_cache={})]
     login_states: list[tuple[object | None, bool]] = []
     seen_params: list[object] = []
 
@@ -3351,6 +3366,7 @@ def test_run_cmd_retries_session_expiry_once_then_preserves_failure_context(
                 "/tmp/manifest.json",
                 "--name",
                 "customer-prod",
+                "--dry-run",
             ]
         )
 
@@ -3370,8 +3386,9 @@ def test_run_cmd_does_not_retry_non_session_exception(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
 
-    params = [object()]
+    params = [types.SimpleNamespace(folder_cache={})]
     seen_params: list[object] = []
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
 
     def fake_get_params(self: CommanderCliProvider) -> object:
         self._keeper_params = params[0]
@@ -3982,8 +3999,7 @@ def test_apply_existing_gateway_does_not_extend_unmatched_config(
     assert config_new[config_new.index("--shared-folder") + 1] == "resources-folder"
     assert config_new[config_new.index("--title") + 1] == "Demo Local Network PAM"
     assert any(
-        call[:5] == ["pam", "project", "extend", "--config", "Demo Local Network PAM"]
-        for call in calls
+        call[:5] == ["pam", "project", "extend", "--config", "demo-cfg-uid"] for call in calls
     )
     assert not any(
         call[:5] == ["pam", "project", "extend", "--config", "Non Demo Existing Config"]

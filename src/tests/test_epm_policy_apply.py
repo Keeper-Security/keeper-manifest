@@ -124,28 +124,84 @@ def test_epm_policy_add_called_on_create(monkeypatch: pytest.MonkeyPatch) -> Non
     ]
 
 
+def _install_owned_pedm_plugin(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    policy_uid: str,
+    uid_ref: str,
+    manifest_name: str = "epm-apply-test",
+    removed_out: list[list[str]] | None = None,
+) -> None:
+    entity = types.SimpleNamespace(
+        policy_uid=policy_uid,
+        admin_data={
+            "keeper_manifest_marker": {
+                "manager": "keeper-manifest",
+                "manifest": manifest_name,
+                "uid_ref": uid_ref,
+            }
+        },
+        data={},
+    )
+
+    class _FakePlugin:
+        policies = types.SimpleNamespace(
+            get_entity=lambda uid: entity if uid == policy_uid else None,
+            get_all_entities=lambda: [entity],
+        )
+
+        def sync_down(self) -> None:
+            return None
+
+        def modify_policies(self, *, remove_policies: list[str] | None = None, **_kw: Any) -> Any:
+            if remove_policies and removed_out is not None:
+                removed_out.append(list(remove_policies))
+            return types.SimpleNamespace(
+                add=[],
+                update=[],
+                remove=[
+                    types.SimpleNamespace(entity_uid=u, success=True, message="")
+                    for u in (remove_policies or [])
+                ],
+            )
+
+    pedm_pkg = types.ModuleType("keepercommander.pedm")
+    admin_plugin_mod = types.ModuleType("keepercommander.pedm.admin_plugin")
+    admin_plugin_mod.get_pedm_plugin = lambda _p: _FakePlugin()  # type: ignore[attr-defined]
+    pedm_pkg.admin_plugin = admin_plugin_mod  # type: ignore[attr-defined]
+    if "keepercommander" in sys.modules:
+        setattr(sys.modules["keepercommander"], "pedm", pedm_pkg)
+    monkeypatch.setitem(sys.modules, "keepercommander.pedm", pedm_pkg)
+    monkeypatch.setitem(sys.modules, "keepercommander.pedm.admin_plugin", admin_plugin_mod)
+
+
 def test_epm_policy_delete_called_on_delete(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider, params = _provider(monkeypatch)
-    calls: list[tuple[object, dict[str, Any]]] = []
-
-    class FakePedmPolicyDeleteCommand:
-        def execute(self, params_arg: object, **kwargs: Any) -> None:
-            calls.append((params_arg, kwargs))
-
-    _install_pedm_module(monkeypatch, delete_command=FakePedmPolicyDeleteCommand)
+    provider, _params = _provider(monkeypatch)
+    pol_uid = "POLICY123_AAAAAAAAAAAA"
+    removed: list[list[str]] = []
+    _install_pedm_module(monkeypatch)
+    _install_owned_pedm_plugin(
+        monkeypatch, policy_uid=pol_uid, uid_ref="old-tools", removed_out=removed
+    )
     change = Change(
         kind=ChangeKind.DELETE,
         uid_ref="old-tools",
         resource_type="epm_policy_rule",
         title="Old Tools",
-        keeper_uid="POLICY123",
+        keeper_uid=pol_uid,
         before={"name": "Old Tools"},
     )
+    plan = Plan(
+        manifest_name="epm-apply-test",
+        changes=[change],
+        order=["old-tools"],
+        allow_delete=True,
+    )
 
-    outcomes = provider.apply_epm_policy_plan(_plan(change))
+    outcomes = provider.apply_epm_policy_plan(plan)
 
     assert [outcome.action for outcome in outcomes] == ["delete"]
-    assert calls == [(params, {"policy": ["POLICY123"], "force": True})]
+    assert removed == [[pol_uid]]
 
 
 def test_epm_dry_run_skips(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -195,6 +251,7 @@ def test_epm_policy_update_dry_run_does_not_call_commander(monkeypatch: pytest.M
 
 def test_epm_policy_edit_called_on_update(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, params = _provider(monkeypatch)
+    pol_uid = "POLICY123_AAAAAAAAAAAA"
     calls: list[tuple[object, dict[str, Any]]] = []
 
     class FakePedmPolicyEditCommand:
@@ -202,12 +259,13 @@ def test_epm_policy_edit_called_on_update(monkeypatch: pytest.MonkeyPatch) -> No
             calls.append((params_arg, kwargs))
 
     _install_pedm_module(monkeypatch, edit_command=FakePedmPolicyEditCommand)
+    _install_owned_pedm_plugin(monkeypatch, policy_uid=pol_uid, uid_ref="allow-tools")
     change = Change(
         kind=ChangeKind.UPDATE,
         uid_ref="allow-tools",
         resource_type="epm_policy_rule",
         title="Allow Tools",
-        keeper_uid="POLICY123",
+        keeper_uid=pol_uid,
         after={
             "name": "Allow Tools",
             "policy_type": "elevation",
@@ -223,7 +281,7 @@ def test_epm_policy_edit_called_on_update(monkeypatch: pytest.MonkeyPatch) -> No
         (
             params,
             {
-                "policy": "POLICY123",
+                "policy": pol_uid,
                 "policy_name": "Allow Tools",
                 "policy_type": "elevation",
                 "control": ["allow"],
@@ -252,7 +310,8 @@ def test_discover_epm_policies_returns_compute_epm_shape(
                 '[{"policy_uid": "POLICY123", "policy_name": "Allow Tools", '
                 '"policy_type": "elevation", "status": "enforce", '
                 '"controls": "allow", "users": "", "machines": "", '
-                '"applications": ""}]'
+                '"applications": "", "marker": {"manager": "keeper-manifest", '
+                '"manifest": "epm-test", "uid_ref": "allow-tools"}}]'
             )
 
     _install_pedm_module(monkeypatch, list_command=FakePedmPolicyListCommand)
@@ -261,6 +320,7 @@ def test_discover_epm_policies_returns_compute_epm_shape(
         EpmManifestV1.model_validate(
             {
                 "schema": "keeper-epm.v1",
+                "name": "epm-test",
                 "policies": [
                     {
                         "uid_ref": "allow-tools",
@@ -283,6 +343,11 @@ def test_discover_epm_policies_returns_compute_epm_shape(
                 "target_users": [],
                 "target_groups": [],
                 "application_patterns": [],
+                "marker": {
+                    "manager": "keeper-manifest",
+                    "manifest": "epm-test",
+                    "uid_ref": "allow-tools",
+                },
             }
         ]
     }
@@ -721,13 +786,14 @@ def test_c1d_02_epm_policy_omitted_audit_default_preserved_across_create_update_
     assert add_calls[0]["control"] == ["audit"]
 
     # 2. UPDATE when live control is ['allow'] vs omitted default_effect='audit'.
+    pol_live_uid = "POLICY_LIVE_1_AAAAAAAA"
     update_changes = compute_epm_policy_diff(
         model,
-        {"p.one": {"keeper_uid": "POLICY_LIVE_1", "name": "DefaultPolicy", "control": ["allow"]}},
+        {"p.one": {"keeper_uid": pol_live_uid, "name": "DefaultPolicy", "control": ["allow"]}},
     )
     assert len(update_changes) == 1
     assert update_changes[0].kind is ChangeKind.UPDATE
-    assert update_changes[0].keeper_uid == "POLICY_LIVE_1"
+    assert update_changes[0].keeper_uid == pol_live_uid
     assert update_changes[0].after is not None
     assert update_changes[0].after.get("default_effect") == "audit"
 
@@ -739,16 +805,18 @@ def test_c1d_02_epm_policy_omitted_audit_default_preserved_across_create_update_
             edit_calls.append(kwargs)
 
     _install_pedm_module(monkeypatch, edit_command=FakeEdit)
+    _install_owned_pedm_plugin(monkeypatch, policy_uid=pol_live_uid, uid_ref="p.one")
     provider.apply_epm_policy_plan(_plan(*update_changes), dry_run=False)
-    assert edit_calls[0]["policy"] == "POLICY_LIVE_1"
+    assert edit_calls[0]["policy"] == pol_live_uid
     assert edit_calls[0]["control"] == ["audit"]
 
     # 3. NOOP when live PedmPolicyListCommand returns controls='audit' via full CLI _build_plan.
     class FakeListAudit:
         def execute(self, _params_arg: object, **_kwargs: Any) -> str:
             return (
-                '[{"policy_uid": "POLICY_LIVE_1", "policy_name": "DefaultPolicy", '
-                '"policy_type": "elevation", "status": "enforce", "controls": "audit"}]'
+                f'[{{"policy_uid": "{pol_live_uid}", "policy_name": "DefaultPolicy", '
+                '"policy_type": "elevation", "status": "enforce", "controls": "audit", '
+                '"marker": {"manager": "keeper-manifest", "manifest": "synthetic", "uid_ref": "p.one"}}]'
             )
 
     _install_pedm_module(monkeypatch, list_command=FakeListAudit)
@@ -767,8 +835,9 @@ policies:
     class FakeListAllow:
         def execute(self, _params_arg: object, **_kwargs: Any) -> str:
             return (
-                '[{"policy_uid": "POLICY_LIVE_1", "policy_name": "DefaultPolicy", '
-                '"policy_type": "elevation", "status": "enforce", "controls": "allow"}]'
+                f'[{{"policy_uid": "{pol_live_uid}", "policy_name": "DefaultPolicy", '
+                '"policy_type": "elevation", "status": "enforce", "controls": "allow", '
+                '"marker": {"manager": "keeper-manifest", "manifest": "synthetic", "uid_ref": "p.one"}}]'
             )
 
     _install_pedm_module(monkeypatch, list_command=FakeListAllow)

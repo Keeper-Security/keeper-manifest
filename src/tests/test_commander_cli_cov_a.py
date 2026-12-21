@@ -680,7 +680,7 @@ def test_apply_reference_existing_dry_run_uses_extend_payload(
 
     def fake_run(args: list[str]) -> str:
         calls.append(args)
-        assert args[:6] == ["pam", "project", "extend", "--config", "Config", "--file"]
+        assert args[:6] == ["pam", "project", "extend", "--config", "CFG_UID", "--file"]
         written_payloads.append(json.loads(Path(args[6]).read_text()))
         return ""
 

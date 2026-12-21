@@ -110,19 +110,28 @@ def test_apply_connection_profile_live_calls_pam_connection_edit(
 ) -> None:
     _install_fake_tunnel_module(monkeypatch)
     _FakeConnectionEditCommand.reset()
+    rec_uid = "REC_UID_2_AAAAAAAAAAAA"
+    cfg_uid = "CFG_UID_AAAAAAAAAAAAAA"
     provider = _Provider()
+    provider._params = types.SimpleNamespace(
+        record_cache={rec_uid: {}, cfg_uid: {}},
+        record_owner_cache={
+            rec_uid: types.SimpleNamespace(owner=True),
+            cfg_uid: types.SimpleNamespace(owner=True),
+        },
+    )
     plan = build_plan(
         "conn-profile",
         [
             Change(
                 kind=ChangeKind.CREATE,
                 uid_ref="cp.rdp",
-                keeper_uid="REC_UID_2",
+                keeper_uid=rec_uid,
                 resource_type="pam_connection_profile",
                 title="rdp",
                 before={},
                 after={
-                    "configuration_uid": "CFG_UID",
+                    "configuration_uid": cfg_uid,
                     "protocol": "rdp",
                     "override_port": 3390,
                 },
@@ -134,12 +143,12 @@ def test_apply_connection_profile_live_calls_pam_connection_edit(
     outcomes = provider.apply_connection_profile_m_plan(plan, dry_run=False)
 
     assert outcomes[0].action == "create"
-    assert outcomes[0].keeper_uid == "REC_UID_2"
+    assert outcomes[0].keeper_uid == rec_uid
     assert len(_FakeConnectionEditCommand.calls) == 1
     kw = _FakeConnectionEditCommand.calls[0]["kwargs"]
     assert kw == {
-        "record": "REC_UID_2",
-        "config": "CFG_UID",
+        "record": rec_uid,
+        "config": cfg_uid,
         "protocol": "rdp",
         "connections_override_port": 3390,
     }

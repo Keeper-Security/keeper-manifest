@@ -211,30 +211,49 @@ def test_vault_and_keeper_drive_nsf_convert_folder(monkeypatch: pytest.MonkeyPat
         recorded_cmds.append(list(args))
         return "folder-converted"
 
+    classic_uid_1 = "ClassicFolderUid000001"
+    classic_uid_2 = "ClassicFolderUid000002"
+    classic_uid_3 = "ClassicFolderUid000003"
+    nsf_dest_1 = "NsfDestFolderUid000001"
+    classic_uid_kd = "ClassicFolderUidKd0001"
+    nsf_dest_kd = "NsfDestFolderUidKd0001"
+
+    owned_params = types.SimpleNamespace(
+        root_folder=types.SimpleNamespace(type="/", uid="", subfolders=[classic_uid_1]),
+        folder_cache={
+            classic_uid_1: types.SimpleNamespace(
+                uid=classic_uid_1,
+                type="user_folder",
+                parent_uid="",
+                subfolders=[],
+            )
+        },
+        shared_folder_cache={},
+    )
     monkeypatch.setattr(provider, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: owned_params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
     monkeypatch.setattr(commander_version, "supports_nsf_convert_folder", lambda: True)
 
     assert (
-        provider._convert_folder_to_nsf("CLASSIC_UID_1", folder_uid="NSF_DEST_1")
-        == "folder-converted"
+        provider._convert_folder_to_nsf(classic_uid_1, folder_uid=nsf_dest_1) == "folder-converted"
     )
     assert recorded_cmds[-1] == [
         "nsf-convert-folder",
         "--force",
-        "--folder",
-        "NSF_DEST_1",
-        "CLASSIC_UID_1",
+        f"--folder={nsf_dest_1}",
+        classic_uid_1,
     ]
 
-    assert provider._nsf_convert_folder("CLASSIC_UID_2", dry_run=True) == "folder-converted"
-    assert recorded_cmds[-1] == ["nsf-convert-folder", "--dry-run", "CLASSIC_UID_2"]
+    assert provider._nsf_convert_folder(classic_uid_2, dry_run=True) == "folder-converted"
+    assert recorded_cmds[-1] == ["nsf-convert-folder", "--dry-run", classic_uid_2]
 
-    assert provider._nsf_convert_folder("CLASSIC_UID_3", retry=True) == "folder-converted"
-    assert recorded_cmds[-1] == ["nsf-convert-folder", "--retry", "CLASSIC_UID_3"]
+    assert provider._nsf_convert_folder(classic_uid_3, retry=True) == "folder-converted"
+    assert recorded_cmds[-1] == ["nsf-convert-folder", "--retry", classic_uid_3]
 
     # Reject --retry + --force combination
     with pytest.raises(CapabilityError, match="--retry cannot be combined with --force"):
-        provider._convert_folder_to_nsf("CLASSIC_UID_1", force=True, retry=True)
+        provider._convert_folder_to_nsf(classic_uid_1, force=True, retry=True)
 
     # Reject empty source
     with pytest.raises(CapabilityError, match="Classic folder UID"):
@@ -252,25 +271,25 @@ def test_vault_and_keeper_drive_nsf_convert_folder(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(nsf_mod, "NestedShareFolderConvertCommand", FakeFolderConvertCommand)
     kd_handler = KeeperDriveHandler(get_keeper_params=lambda: "PARAMS_OBJ")
-    res = kd_handler.nsf_convert_folder("CLASSIC_UID_KD", folder_uid="NSF_DEST_KD", dry_run=True)
-    assert res == {"converted_source": "CLASSIC_UID_KD"}
+    res = kd_handler.nsf_convert_folder(classic_uid_kd, folder_uid=nsf_dest_kd, dry_run=True)
+    assert res == {"converted_source": classic_uid_kd}
     assert in_proc_calls == [
         {
             "params": "PARAMS_OBJ",
-            "source": "CLASSIC_UID_KD",
+            "source": classic_uid_kd,
             "force": False,
             "dry_run": True,
             "retry": False,
-            "folder_uid": "NSF_DEST_KD",
+            "folder_uid": nsf_dest_kd,
         }
     ]
 
     with pytest.raises(CapabilityError, match="--retry cannot be combined with --force"):
-        kd_handler.convert_folder_to_nsf("CLASSIC_UID_KD", force=True, retry=True)
+        kd_handler.convert_folder_to_nsf(classic_uid_kd, force=True, retry=True)
 
     # Unsupported Commander raises CapabilityError
     monkeypatch.setattr(commander_version, "supports_nsf_convert_folder", lambda: False)
     with pytest.raises(CapabilityError, match="requires keepercommander 18.1.11"):
-        provider._convert_folder_to_nsf("CLASSIC_UID_1")
+        provider._convert_folder_to_nsf(classic_uid_1)
     with pytest.raises(CapabilityError, match="requires keepercommander 18.1.11"):
-        kd_handler.convert_folder_to_nsf("CLASSIC_UID_KD")
+        kd_handler.convert_folder_to_nsf(classic_uid_kd)

@@ -777,7 +777,10 @@ def test_p3a_ag03_effect_requires_postcondition(tmp_path, monkeypatch, absent):
         )
     ]
     effects, cache = [], {"PAM1": {"record_uid": "PAM1"}}
-    params = SimpleNamespace(record_cache=cache)
+    params = SimpleNamespace(
+        record_cache=cache,
+        record_owner_cache={"PAM1": SimpleNamespace(owner=True)},
+    )
     monkeypatch.setattr(
         pam_core, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
     )
@@ -790,7 +793,13 @@ def test_p3a_ag03_effect_requires_postcondition(tmp_path, monkeypatch, absent):
             cache.clear()
         return ""
 
-    h = _p3a_ag_pam(rows, effects, run_cmd=remove, get_keeper_params=lambda: params)
+    h = _p3a_ag_pam(
+        rows,
+        effects,
+        run_cmd=remove,
+        get_keeper_params=lambda: params,
+        get_provider_attr=lambda name: remove if name == "_run_cmd" else None,
+    )
     session = _p3a_r3_bind(h, tmp_path, "keeper-pam:resources")
     change = Change(
         ChangeKind.DELETE,
@@ -1599,6 +1608,7 @@ def test_apply_pam_import_or_extend_restores_pinned_folder_uid_for_identity_chec
     handler._all_gateways_reference_existing = lambda: False
     handler._rotation_apply_is_enabled = lambda: False
     handler._resolve_pam_config_by_keeper_uid = lambda _uid: {
+        "config_uid": "cfg",
         "config_name": "cfg",
         "existing_resources_folder_uid": "SCAFFOLD_RES_UID",
         "existing_users_folder_uid": "SCAFFOLD_USR_UID",

@@ -495,8 +495,9 @@ def _run_tail_family_case(family: str, state: str) -> list[Change]:
         mf_auto = AutomatorManifestV1.model_validate(
             yaml.safe_load(
                 "schema: keeper-automator.v1\nautomators:\n"
-                "  - uid_ref: auto_keep\n    name: Keep Automator\n    node_id: 100\n"
-                "    url: https://automator.example.com/scim\n    skills:\n      - team\n"
+                "  - uid_ref: auto_keep\n    automator_id: 1\n    name: Keep Automator\n"
+                "    node_id: 100\n    url: https://automator.example.com/scim\n"
+                "    skills:\n      - team\n"
             )
         )
         mk = _build_marker(state, "auto_orphan", mname, "automator")
@@ -507,7 +508,7 @@ def _run_tail_family_case(family: str, state: str) -> list[Change]:
             "url": "https://old-auto.example.com/scim",
             "enabled": True,
             "skills": ["device"],
-            "automator_id": "AUTO_2",
+            "automator_id": "2",
         }
         if mk is not None:
             orph_auto["marker"] = mk
@@ -520,7 +521,7 @@ def _run_tail_family_case(family: str, state: str) -> list[Change]:
                     "url": "https://automator.example.com/scim",
                     "enabled": True,
                     "skills": ["team"],
-                    "automator_id": "AUTO_1",
+                    "automator_id": "1",
                 },
                 orph_auto,
             ]

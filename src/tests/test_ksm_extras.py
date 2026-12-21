@@ -21,6 +21,8 @@ from keeper_manifest.providers.commander_cli import CommanderCliProvider
 from tests._fakes.commander import FakeKeeperParams, FakeKsmCommand
 
 APP = "AAAAAAAAAAAAAAAAAAAAAA"
+CLIENT_ID = "DDDDDDDDDDDDDDDDDDDDDA"
+REC_UID = "CCCCCCCCCCCCCCCCCCCCCA"  # pragma: allowlist secret
 
 
 def _owned_params(title: str = "API Service") -> FakeKeeperParams:
@@ -33,6 +35,8 @@ class _ExtrasKsmCommand(FakeKsmCommand):
     remove_client_calls: list[dict[str, Any]] = []
     remove_all_client_calls: list[dict[str, Any]] = []
     remove_share_calls: list[dict[str, Any]] = []
+    clients_state: list[tuple[str, str]] = [(CLIENT_ID, "bootstrap")]
+    shares_state: dict[str, bool] = {REC_UID: False}
 
     @classmethod
     def reset(cls) -> None:
@@ -40,6 +44,30 @@ class _ExtrasKsmCommand(FakeKsmCommand):
         cls.remove_client_calls = []
         cls.remove_all_client_calls = []
         cls.remove_share_calls = []
+        cls.clients_state = [(CLIENT_ID, "bootstrap")]
+        cls.shares_state = {REC_UID: False}
+
+    @staticmethod
+    def resolve_secret_uids(_params: FakeKeeperParams, secret_uids: list[str]) -> list[str]:
+        return list(secret_uids)
+
+    @classmethod
+    def get_app_info(cls, _params: FakeKeeperParams, app_uids: list[str] | str) -> list[Any]:
+        uids = [app_uids] if isinstance(app_uids, str) else list(app_uids)
+        return [
+            types.SimpleNamespace(
+                appRecordUid=uid,
+                shares=[
+                    types.SimpleNamespace(secretUid=suid, editable=edit)
+                    for suid, edit in cls.shares_state.items()
+                ],
+                clients=[
+                    types.SimpleNamespace(clientId=cid, id=cname)
+                    for cid, cname in cls.clients_state
+                ],
+            )
+            for uid in uids
+        ]
 
     @classmethod
     def remove_client(
@@ -56,6 +84,9 @@ class _ExtrasKsmCommand(FakeKsmCommand):
                 "force": force,
             }
         )
+        cls.clients_state = [
+            (cid, cname) for cid, cname in cls.clients_state if cid not in client_names_and_hashes
+        ]
 
     @classmethod
     def remove_all_clients(
@@ -79,6 +110,8 @@ class _ExtrasKsmCommand(FakeKsmCommand):
                 "secret_uids": list(secret_uids),
             }
         )
+        for suid in secret_uids:
+            cls.shares_state.pop(suid, None)
 
 
 def _install_fake_ksm_module(
@@ -298,10 +331,10 @@ def test_apply_ksm_client_delete_calls_remove_client(monkeypatch) -> None:
         uid_ref="client.bootstrap",
         resource_type="ksm_client",
         title="bootstrap",
-        keeper_uid="AAAAAAAAAAAAAAAAAAAAAA|CLIENT_ID",
+        keeper_uid=f"AAAAAAAAAAAAAAAAAAAAAA|{CLIENT_ID}",
         before={
             "app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA",
-            "client_id": "CLIENT_ID",
+            "client_id": CLIENT_ID,
         },
     )
 
@@ -311,7 +344,7 @@ def test_apply_ksm_client_delete_calls_remove_client(monkeypatch) -> None:
     assert _ExtrasKsmCommand.remove_client_calls == [
         {
             "app_name_or_uid": "AAAAAAAAAAAAAAAAAAAAAA",
-            "client_names_and_hashes": ["CLIENT_ID"],
+            "client_names_and_hashes": [CLIENT_ID],
             "force": True,
         }
     ]
@@ -328,11 +361,10 @@ def test_apply_ksm_client_delete_all_uses_remove_all_clients(monkeypatch) -> Non
         before={"app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA", "client_id": "all"},
     )
 
-    _apply(provider, change)
+    with pytest.raises(CapabilityError):
+        _apply(provider, change)
 
-    assert _ExtrasKsmCommand.remove_all_client_calls == [
-        {"app_name_or_uid": "AAAAAAAAAAAAAAAAAAAAAA", "force": True}
-    ]
+    assert _ExtrasKsmCommand.remove_all_client_calls == []
     assert _ExtrasKsmCommand.remove_client_calls == []
 
 
@@ -361,10 +393,10 @@ def test_apply_ksm_record_share_delete_calls_remove_share(monkeypatch) -> None:
         uid_ref="share:keeper-ksm:apps:app.api:keeper-vault:records:rec.db",
         resource_type="ksm_record_share",
         title="app -> rec",
-        keeper_uid="AAAAAAAAAAAAAAAAAAAAAA|REC_UID",
+        keeper_uid=f"AAAAAAAAAAAAAAAAAAAAAA|{REC_UID}",
         before={
             "app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA",
-            "record_uid_ref": "keeper-vault:records:REC_UID",
+            "record_uid_ref": f"keeper-vault:records:{REC_UID}",
         },
     )
 
@@ -372,7 +404,7 @@ def test_apply_ksm_record_share_delete_calls_remove_share(monkeypatch) -> None:
 
     assert outcomes[0].action == "delete"
     assert _ExtrasKsmCommand.remove_share_calls == [
-        {"app_name_or_uid": "AAAAAAAAAAAAAAAAAAAAAA", "secret_uids": ["REC_UID"]}
+        {"app_name_or_uid": "AAAAAAAAAAAAAAAAAAAAAA", "secret_uids": [REC_UID]}
     ]
 
 
@@ -683,7 +715,7 @@ def test_ksm_apply_record_share_resolves_noop_app_uid(monkeypatch) -> None:
 
     provider = _provider(_owned_params())
     # Stub the sharing resolver so uid_refs get resolved to fake Keeper UIDs.
-    _UID_MAP = {"vault.demo.ci-token": "REAL_RECORD_UID_AAA"}
+    _UID_MAP = {"vault.demo.ci-token": REC_UID}
     provider._sharing_resolve_record_ref = lambda ref: _UID_MAP.get(ref, ref)
 
     # Manifest: add record shares to an app that already exists in the vault
@@ -726,7 +758,7 @@ def test_ksm_apply_record_share_resolves_noop_app_uid(monkeypatch) -> None:
     assert share_add_calls[0]["app_uid"] == "AAAAAAAAAAAAAAAAAAAAAA", (
         f"app_uid must be live Keeper UID, not uid_ref leaf; got: {share_add_calls[0]['app_uid']}"
     )
-    assert share_add_calls[0]["record_uids"] == ["REAL_RECORD_UID_AAA"], (
+    assert share_add_calls[0]["record_uids"] == [REC_UID], (
         f"record uid must be resolved from uid_ref via marker; "
         f"got: {share_add_calls[0]['record_uids']}"
     )

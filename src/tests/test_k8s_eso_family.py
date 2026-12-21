@@ -11,7 +11,12 @@ def _k8s_eso_manifest() -> K8sEsoManifestV1:
         {
             "schema": "keeper-k8s-eso.v1",
             "eso_stores": [
-                {"name": "keeper-store", "ks_uid": "KSM_CONFIG_UID", "namespace": "prod"}
+                {
+                    "name": "keeper-store",
+                    "ks_uid": "KSM_CONFIG_UID",
+                    "namespace": "prod",
+                    "allowed_namespaces": ["prod"],
+                }
             ],
             "external_secrets": [
                 {

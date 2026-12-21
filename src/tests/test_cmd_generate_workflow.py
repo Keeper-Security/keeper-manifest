@@ -112,12 +112,18 @@ def test_generated_credentialed_workflows_pin_scope_and_use_scoped_ksm(platform:
     assert "KSM_CONFIG" in result.output
     assert "KEEPER_PASSWORD" not in result.output
     assert "pull_request" not in result.output
-    assert "pip install --require-hashes -r keeper-manifest-requirements.lock" in result.output
+    assert (
+        "pip install --isolated --only-binary=:all: --require-hashes -r keeper-manifest-requirements.lock"
+        in result.output
+    )
     assert "pip install keeper-manifest" not in result.output
     if platform == "github":
         assert "actions/checkout@v" not in result.output
         assert "actions/setup-python@v" not in result.output
         assert "github.ref_protected" in result.output
+    elif platform == "circleci":
+        assert "CIRCLE_PULL_REQUEST" in result.output
+        assert "context:" in result.output
 
 
 def test_checked_in_ci_example_uses_scoped_credentials_and_hash_lock() -> None:

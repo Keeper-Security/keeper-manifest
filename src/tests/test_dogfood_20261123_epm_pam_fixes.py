@@ -777,6 +777,11 @@ def test_py_epm_01_target_groups_resolves_batch_preexisting_literal_and_wildcard
                         "status": "enforce",
                         "controls": "ALLOW",
                         "collections": [uid_new_wl, uid_pre_wl, uid_literal, "*"],
+                        "marker": {
+                            "manager": "keeper-manifest",
+                            "manifest": "wl-policy-batch",
+                            "uid_ref": "pol.wl",
+                        },
                     }
                 ]
             )

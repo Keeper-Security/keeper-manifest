@@ -228,16 +228,25 @@ def test_resource_attachments_missing_file_fails(
             }
         ]
     }
+    from types import SimpleNamespace
+
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
+    provider._keeper_params = SimpleNamespace(
+        record_cache={rec_uid: {"record_uid": rec_uid}},
+        record_owner_cache={rec_uid: SimpleNamespace(owner=True)},
+    )
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
     monkeypatch.setattr(
         provider,
         "discover",
         lambda: [
             LiveRecord(
-                keeper_uid="REC_UID",
+                keeper_uid=rec_uid,
                 title="Host",
                 resource_type="pamMachine",
                 marker={"uid_ref": "r1"},
                 payload={},
+                owned=True,
             )
         ],
     )
@@ -250,8 +259,16 @@ def test_resource_attachments_uploads_existing_file(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from types import SimpleNamespace
+
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     monkeypatch.chdir(tmp_path)
     provider = _provider()
+    provider._keeper_params = SimpleNamespace(
+        record_cache={rec_uid: {"record_uid": rec_uid}},
+        record_owner_cache={rec_uid: SimpleNamespace(owner=True)},
+    )
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
     attachment = tmp_path / "a.txt"
     attachment.write_text("content", encoding="utf-8")
     provider._manifest_source = {
@@ -270,11 +287,12 @@ def test_resource_attachments_uploads_existing_file(
         "discover",
         lambda: [
             LiveRecord(
-                keeper_uid="REC_UID",
+                keeper_uid=rec_uid,
                 title="Host",
                 resource_type="pamMachine",
                 marker={"uid_ref": "r1"},
                 payload={},
+                owned=True,
             )
         ],
     )
@@ -282,6 +300,6 @@ def test_resource_attachments_uploads_existing_file(
 
     outcomes = provider._apply_resource_attachments([])
 
-    assert calls == [["upload-attachment", "REC_UID", "--file", str(attachment)]]
+    assert calls == [["upload-attachment", rec_uid, "--file", str(attachment)]]
     assert outcomes[0].action == "attachment"
     assert outcomes[0].details["file"] == "a.txt"

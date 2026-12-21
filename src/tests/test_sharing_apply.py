@@ -779,12 +779,17 @@ def test_p3a_r3_unmanaged_acl_synthesis_and_duplicate_control(tmp_path):
 
 @pytest.mark.parametrize("action", [ChangeKind.CREATE, ChangeKind.UPDATE])
 @pytest.mark.parametrize("matching", [True, False])
-def test_p3a_ag03_effect_requires_postcondition(tmp_path, action, matching):
+def test_p3a_ag03_effect_requires_postcondition(tmp_path, monkeypatch, action, matching):
     import json
 
+    from keepercommander.params import RecordOwner
+
     from keeper_manifest.core.interfaces import LiveRecord
+    from tests.sharing_native_fixtures import install_owner_reader
     from tests.test_checkpoint import _p3a_r3_attempt, _p3a_r3_bind, _p3a_r3_marker, _p3a_r3_phases
 
+    install_owner_reader(monkeypatch)
+    rec_uid = "REC1_AAAAAAAAAAAAAAAAA"
     after = {
         "record_uid_ref": "keeper-vault:records:login",
         "user_email": "alice@example.test",
@@ -795,17 +800,17 @@ def test_p3a_ag03_effect_requires_postcondition(tmp_path, action, matching):
     if action == ChangeKind.UPDATE:
         rows.append(
             LiveRecord(
-                "REC1:alice@example.test",
+                f"{rec_uid}:alice@example.test",
                 "Share",
                 "sharing_record_share",
                 "FOLDER",
-                {**after, "keeper_uid": "REC1:alice@example.test"},
+                {**after, "keeper_uid": f"{rec_uid}:alice@example.test"},
                 _p3a_r3_marker("share", "sharing_record_share"),
             )
         )
     # Exact pinned RecordGetUidCommand JSON exposes permissions at top level.
     remote = {
-        "record_uid": "REC1",
+        "record_uid": rec_uid,
         "user_permissions": [
             {"username": "alice@example.test", "editable": matching, "shareable": False}
         ],
@@ -813,17 +818,20 @@ def test_p3a_ag03_effect_requires_postcondition(tmp_path, action, matching):
     h = _p3a_r3_sharing(
         rows,
         effects,
-        resolve_record_ref_route=lambda *a: "REC1",
+        resolve_record_ref_route=lambda *a: rec_uid,
         run_cmd=lambda args: json.dumps(remote),
         share_record_to_user_route=lambda **kw: effects.append("native-share"),
     )
+    h_params = h._state_owner._get_keeper_params()
+    h_params.record_cache[rec_uid] = {"record_uid": rec_uid}
+    h_params.record_owner_cache[rec_uid] = RecordOwner(True, b"self")
     session = _p3a_r3_bind(h, tmp_path, "keeper-vault-sharing:record_shares")
     change = Change(
         action,
         "share",
         "sharing_record_share",
         "Share",
-        keeper_uid="REC1:alice@example.test" if action == ChangeKind.UPDATE else None,
+        keeper_uid=f"{rec_uid}:alice@example.test" if action == ChangeKind.UPDATE else None,
         before=after if action == ChangeKind.UPDATE else {},
         after=after,
     )
@@ -1116,8 +1124,10 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
                 {"default_" + key: value for key, value in values.items()}
             )
 
-        def add_side(self, uid, payload, marker):
-            self.store[uid] = {
+        def add_side(self, uid, payload, marker, *, owned=True):
+            from keepercommander.params import RecordOwner
+
+            entry = {
                 "record_uid": uid,
                 "type": "login",
                 "title": "Synthetic sharing sidecar",
@@ -1131,11 +1141,19 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
                     {"type": "text", "label": MARKER_FIELD_LABEL, "value": [json.dumps(marker)]},
                 ],
             }
+            self.store[uid] = entry
+            self.params.record_cache[uid] = entry
+            self.params.record_owner_cache[uid] = RecordOwner(bool(owned), b"self")
 
         def add(self, after):
+            from keepercommander.params import RecordOwner
+
             self.serial += 1
             uid = "NEW" + str(self.serial)
-            self.store[uid] = {"record_uid": uid, **copy.deepcopy(after)}
+            entry = {"record_uid": uid, **copy.deepcopy(after)}
+            self.store[uid] = entry
+            self.params.record_cache[uid] = entry
+            self.params.record_owner_cache[uid] = RecordOwner(True, b"self")
             self.effects.append("sidecar_add")
             return uid
 
@@ -1327,7 +1345,10 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
                     }
                 )
             if args[0] == "rm":
-                self.store.pop(args[-1])
+                uid = args[-1]
+                self.store.pop(uid)
+                self.params.record_cache.pop(uid, None)
+                self.params.record_owner_cache.pop(uid, None)
                 self.effects.append("sidecar_remove")
                 return ""
             if args[0] in ("mkdir", "rmdir", "share-folder"):
@@ -2182,8 +2203,15 @@ def _p3a_sec_04_stage_foreign_first(case, *, shared: bool):
     owned_side = copy.deepcopy(case.store["SIDE0"])
     case.generated = []
     case.store.clear()
-    case.add_side("SIDE_FOREIGN", foreign_payload, foreign_marker)
-    case.store["SIDE_OWNED"] = {**owned_side, "record_uid": "SIDE_OWNED"}
+    case.params.record_cache.clear()
+    case.params.record_owner_cache.clear()
+    case.add_side("SIDE_FOREIGN", foreign_payload, foreign_marker, owned=False)
+    from keepercommander.params import RecordOwner
+
+    owned_entry = {**owned_side, "record_uid": "SIDE_OWNED"}
+    case.store["SIDE_OWNED"] = owned_entry
+    case.params.record_cache["SIDE_OWNED"] = owned_entry
+    case.params.record_owner_cache["SIDE_OWNED"] = RecordOwner(True, b"self")
     case.provider._sharing_sidecars_cache = None
 
     orig_resolve = case.resolve
@@ -2854,6 +2882,8 @@ def _r3_cli_sharing_vault(monkeypatch):
                 "user_permissions": [],
             }
             self.params.subfolder_record_cache.setdefault(folder_uid, set()).add(uid)
+            if isinstance(getattr(self.params, "record_cache", None), dict):
+                self.params.record_cache[uid] = bucket[uid]
             from keepercommander.params import RecordOwner
 
             owners = getattr(self.params, "record_owner_cache", None)
@@ -2917,13 +2947,18 @@ def _r3_cli_sharing_vault(monkeypatch):
             provider._resolve_folder_uid_by_path = self.resolve_folder_by_path
 
             def add_login(after):
+                from keepercommander.params import RecordOwner
+
                 f_uid = provider._folder_uid
                 if not f_uid:
                     raise CapabilityError(reason="missing _folder_uid for sidecar write")
                 self.serial += 1
                 rec_uid = f"SIDE_{self.serial}"
                 bucket = self.records_by_folder.setdefault(f_uid, {})
-                bucket[rec_uid] = {"record_uid": rec_uid, **copy.deepcopy(after)}
+                entry = {"record_uid": rec_uid, **copy.deepcopy(after)}
+                bucket[rec_uid] = entry
+                self.params.record_cache[rec_uid] = entry
+                self.params.record_owner_cache[rec_uid] = RecordOwner(True, b"self")
                 self.params.subfolder_record_cache.setdefault(f_uid, set()).add(rec_uid)
                 return rec_uid
 
@@ -3071,6 +3106,8 @@ def _r3_cli_sharing_vault(monkeypatch):
                         if uid in bucket:
                             bucket.pop(uid)
                             self.params.subfolder_record_cache.get(f_uid, set()).discard(uid)
+                    self.params.record_cache.pop(uid, None)
+                    self.params.record_owner_cache.pop(uid, None)
                     return ""
                 if args[0] == "rmdir":
                     uid = args[-1]
@@ -4698,7 +4735,7 @@ def test_r4_bug_r4_01_symbolic_keeper_uid_collision_cli_apply_and_delete_reconci
     vault, _payload_label, _marker_label = _r3_cli_sharing_vault(monkeypatch)
     vault.ensure_user_folder("F1", "MetadataF1")
     rec_uid = vault.ensure_vault_record(
-        "REC_SHARED_01", "rec1", "SharedCredential", folder_uid="F1"
+        "REC_SHARED_01_AAAAAAAA", "rec1", "SharedCredential", folder_uid="F1"
     )
 
     # 1. `manifest="foreign"` runs real CREATE in `F1`, writing symbolic `keeper_uid`s:
@@ -5417,6 +5454,7 @@ def test_r5_bug_r5_01_fresh_reconcile_record_share_uid_ref_fallback_and_missing_
     assert ["get", "None", "--format", "json"] not in vault.calls
     assert ["get", rec_uid, "--format", "json"] in vault.calls
     seed_prov._run_cmd(["rm", "--force", sidecar_a_uid])
+    seed_prov._sharing_sidecars_cache = None
 
     # Case B: Owned `sharing_record_share` sidecar lacks `record_uid` AND lacks `record_uid_ref`
     # (or has blank `""` `record_uid_ref`). Fresh provider must return `desired_state_matches is False`
@@ -5519,3 +5557,4 @@ def test_r5_bug_r5_01_fresh_reconcile_record_share_uid_ref_fallback_and_missing_
         assert ["get", "None", "--format", "json"] not in vault.calls, label
         assert not any(c[:2] == ["get", ""] for c in vault.calls), label
         seed_prov._run_cmd(["rm", "--force", sidecar_b_uid])
+        seed_prov._sharing_sidecars_cache = None

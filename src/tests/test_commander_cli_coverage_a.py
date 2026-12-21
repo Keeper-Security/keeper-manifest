@@ -300,6 +300,8 @@ def test_saas_set_kwargs_raises_when_config_missing() -> None:
 
 
 def test_saas_set_kwargs_resolves_rotation_ref_and_strips_keepersPrefixes() -> None:
+    user_uid = "USER_UID_1_AAAAAAAAAAA"
+    rot_uid = "ROT_UID_1_AAAAAAAAAAAA"
     change = Change(
         kind=ChangeKind.ADD,
         uid_ref="saas-bind-3",
@@ -307,30 +309,30 @@ def test_saas_set_kwargs_resolves_rotation_ref_and_strips_keepersPrefixes() -> N
         title="bind",
         keeper_uid=None,
         after={
-            "user_uid": "keeper-vault:records:user123",
-            "rotation_uid_ref": "keeper-saas-rotation:rotations:rot-9",
+            "user_uid": f"keeper-vault:records:{user_uid}",
+            "rotation_uid_ref": f"keeper-saas-rotation:rotations:{rot_uid}",
         },
     )
     assert _saas_set_kwargs(change) == {
-        "user_uid": "user123",
-        "config_record_uid": "rot-9",
+        "user_uid": user_uid,
+        "config_record_uid": rot_uid,
     }
 
 
 def test_saas_remove_kwargs_falls_back_to_title_and_keeps_optional_resource() -> None:
+    res_uid = "RES_UID_9_AAAAAAAAAAAA"
     change = Change(
         kind=ChangeKind.DELETE,
         uid_ref=None,
         resource_type="keeper_saas_binding_row",
         title="legacy-title",
         before={
-            "resource_uid": "keeper-vault:records:rid9",
+            "resource_uid": f"keeper-vault:records:{res_uid}",
         },
         keeper_uid=None,
     )
-    kwargs = _saas_remove_kwargs(change)
-    assert kwargs["user_uid"] == "legacy-title"
-    assert kwargs["resource_uid"] == "rid9"
+    with pytest.raises(CapabilityError, match="canonical 22-character"):
+        _saas_remove_kwargs(change)
 
 
 def test_discover_managed_companies_import_error_raises_capability(monkeypatch) -> None:

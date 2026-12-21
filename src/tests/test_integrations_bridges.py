@@ -108,6 +108,9 @@ def test_slack_post_and_poll_paths(monkeypatch: pytest.MonkeyPatch) -> None:
         def __init__(self, payload: dict[str, Any]) -> None:
             self._payload = payload
 
+        def raise_for_status(self) -> None:
+            return None
+
         def json(self) -> dict[str, Any]:
             return self._payload
 
@@ -140,6 +143,9 @@ def test_slack_failure_reject_and_timeout_paths(monkeypatch: pytest.MonkeyPatch)
     class Response:
         def __init__(self, payload: dict[str, Any]) -> None:
             self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
 
         def json(self) -> dict[str, Any]:
             return self._payload

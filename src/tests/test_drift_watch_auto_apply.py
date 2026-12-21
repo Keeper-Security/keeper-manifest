@@ -38,10 +38,10 @@ def _manifest_file(tmp_path: Path) -> Path:
 def test_auto_apply_flag_wired_into_watch_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """--auto-apply is accepted by the CLI and the daemon runs (degrades gracefully when
-    the installed keeper-manifest-drift-watch does not yet expose auto_apply on WatchConfig)."""
+    """--auto-apply fails closed at CLI because watch_loop does not implement it yet."""
     pytest.importorskip("keeper_manifest_drift_watch")
     monkeypatch.setenv("KEEPER_MANIFEST_PREVIEW", "drift-watch")
+    monkeypatch.setattr(cmd_drift_watch, "_git_working_tree_is_clean", lambda cwd=None: True)
     seen: list[object] = []
 
     def fake_watch_loop(cfg: object) -> None:
@@ -60,10 +60,9 @@ def test_auto_apply_flag_wired_into_watch_config(
         ["drift-watch", "--auto-apply", str(mf)],
         catch_exceptions=False,
     )
-    assert result.exit_code == 0, f"expected 0, got {result.exit_code}: {result.output}"
-    assert len(seen) == 1
-    # auto_apply is True when the daemon distribution supports it, False/None otherwise
-    assert getattr(seen[0], "auto_apply", True) in (True, False, None)
+    assert result.exit_code != 0
+    assert "not implemented" in ((result.stdout or "") + (result.stderr or ""))
+    assert seen == []
 
 
 # ---------------------------------------------------------------------------
@@ -99,7 +98,7 @@ def test_auto_apply_suppressed_when_tree_is_dirty(
 def test_dry_run_suppresses_dirty_tree_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """--dry-run bypasses the --require-clean-git guard (dry-run never applies)."""
+    """--dry-run bypasses the --require-clean-git dirty-tree guard (still fails closed on unimplemented --auto-apply)."""
     pytest.importorskip("keeper_manifest_drift_watch")
     monkeypatch.setenv("KEEPER_MANIFEST_PREVIEW", "drift-watch")
     monkeypatch.setattr(
@@ -130,10 +129,11 @@ def test_dry_run_suppresses_dirty_tree_check(
         ],
         catch_exceptions=False,
     )
-    assert result.exit_code == 0, (
-        f"--dry-run should bypass dirty-tree check; got exit {result.exit_code}: {result.output}"
-    )
-    assert len(seen) == 1
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert _DIRTY_TREE_ERROR not in combined
+    assert result.exit_code != 0
+    assert "not implemented" in combined
+    assert seen == []
 
 
 # ---------------------------------------------------------------------------

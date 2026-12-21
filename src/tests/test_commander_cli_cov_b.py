@@ -18,11 +18,24 @@ from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers import commander_cli as commander_cli_mod
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
+_CANONICAL_TEST_FOLDER_UID = "FOLDER_UID_AAAAAAAAAAA"
+
 
 class _Params:
     def __init__(self, record_cache: dict[str, dict[str, Any]] | None = None) -> None:
         self.record_cache = record_cache if record_cache is not None else {}
         self.sync_calls = 0
+        self.root_folder = types.SimpleNamespace(
+            type="/", uid="", subfolders=[_CANONICAL_TEST_FOLDER_UID]
+        )
+        self.folder_cache = {
+            _CANONICAL_TEST_FOLDER_UID: types.SimpleNamespace(
+                uid=_CANONICAL_TEST_FOLDER_UID,
+                type="user_folder",
+                parent_uid="",
+                subfolders=[],
+            )
+        }
 
 
 def _allow_provider(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -164,6 +177,10 @@ def test_pam_delete_reraises_capability_error(monkeypatch: pytest.MonkeyPatch) -
     """Covers commander_cli.py lines 776-777: PAM delete re-raises CapabilityError."""
     _disable_apply_version_gate(monkeypatch)
     provider = _provider(monkeypatch, manifest_source={"version": "1", "name": "demo"})
+    owned_params = _Params(record_cache={"UID1": {"record_uid": "UID1"}})
+    owned_params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}  # type: ignore[attr-defined]
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: owned_params)
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
 
     def fail_rm(self: CommanderCliProvider, args: list[str]) -> str:
         assert args == ["rm", "--force", "UID1"]
@@ -788,11 +805,16 @@ def test_vault_add_login_record_import_error(monkeypatch: pytest.MonkeyPatch) ->
         provider._vault_add_login_record({"title": "Login"})
 
 
+def _vault_add_provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+    return _provider(monkeypatch, folder_uid=_CANONICAL_TEST_FOLDER_UID)
+
+
 def test_vault_add_login_record_success_strips_string_uid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Covers commander_cli.py lines 1118-1153 and 1163: record-add string UID success."""
-    provider = _provider(monkeypatch)
+    provider = _vault_add_provider(monkeypatch)
     params = _Params()
     seen: list[dict[str, Any]] = []
 
@@ -824,7 +846,7 @@ def test_vault_add_login_record_success_strips_string_uid(
         "notes": "remember",
     }
     assert seen[0]["force"] is False
-    assert seen[0]["folder"] == "folder-uid"
+    assert seen[0]["folder"] == _CANONICAL_TEST_FOLDER_UID
     assert seen[0]["attach"] == []
 
 
@@ -832,7 +854,7 @@ def test_vault_add_login_record_decodes_bytes_uid_and_omits_blank_notes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Covers commander_cli.py lines 1124-1127 and 1154-1155: bytes UID success."""
-    provider = _provider(monkeypatch)
+    provider = _vault_add_provider(monkeypatch)
     params = _Params()
     seen: list[dict[str, Any]] = []
 
@@ -855,7 +877,7 @@ def test_vault_add_login_record_coerces_non_string_uid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Covers commander_cli.py lines 1156-1157: non-string record-add UID coercion."""
-    provider = _provider(monkeypatch)
+    provider = _vault_add_provider(monkeypatch)
     _install_record_add(monkeypatch, execute=lambda params, kwargs: 12345)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: _Params())
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
@@ -867,7 +889,7 @@ def test_vault_add_login_record_reraises_capability_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Covers commander_cli.py lines 1141-1144: record-add CapabilityError is re-raised."""
-    provider = _provider(monkeypatch)
+    provider = _vault_add_provider(monkeypatch)
     _install_record_add(monkeypatch, execute=lambda params, kwargs: "UID")
 
     def fail_refresh(func: Callable[[], object]) -> object:
@@ -884,7 +906,7 @@ def test_vault_add_login_record_wraps_unexpected_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Covers commander_cli.py lines 1145-1149: record-add unexpected exception wrapper."""
-    provider = _provider(monkeypatch)
+    provider = _vault_add_provider(monkeypatch)
     _install_record_add(monkeypatch, execute=lambda params, kwargs: "UID")
     monkeypatch.setattr(
         provider,
@@ -904,7 +926,7 @@ def test_vault_add_login_record_rejects_empty_uid(
     returned_uid: object,
 ) -> None:
     """Covers commander_cli.py lines 1158-1162: empty record-add UID is rejected."""
-    provider = _provider(monkeypatch)
+    provider = _vault_add_provider(monkeypatch)
     _install_record_add(monkeypatch, execute=lambda params, kwargs: returned_uid)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: _Params())
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
@@ -918,7 +940,7 @@ def test_vault_add_login_record_rejects_empty_uid(
 def test_vault_add_login_record_passes_labels_to_record_add(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider = _provider(monkeypatch)
+    provider = _vault_add_provider(monkeypatch)
     seen: dict[str, Any] = {}
 
     def execute(params: object, kwargs: dict[str, Any]) -> object:
@@ -941,7 +963,7 @@ def test_vault_add_login_record_generate_true_requests_commander_password(
     ``keepercommander.commands.recordv3.RecordAddCommand`` ignores ``$GEN`` inside
     JSON ``data`` and would otherwise store the literal string ``$GEN`` as the password.
     """
-    provider = _provider(monkeypatch)
+    provider = _vault_add_provider(monkeypatch)
     params = _Params()
     seen: list[dict[str, Any]] = []
 
@@ -967,7 +989,7 @@ def test_vault_add_login_record_field_level_generate_sets_kwarg_and_strips_metad
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Field-level ``generate: true`` triggers Commander ``generate=True`` without leaking metadata."""
-    provider = _provider(monkeypatch)
+    provider = _vault_add_provider(monkeypatch)
     params = _Params()
     seen: list[dict[str, Any]] = []
 
@@ -997,7 +1019,7 @@ def test_vault_add_login_record_generate_keeps_explicit_password(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An explicit password (e.g. a resolved ref) must not be overridden by ``generate=True``."""
-    provider = _provider(monkeypatch)
+    provider = _vault_add_provider(monkeypatch)
     params = _Params()
     seen: list[dict[str, Any]] = []
 

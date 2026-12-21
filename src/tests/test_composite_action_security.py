@@ -327,7 +327,7 @@ def test_drift_materializes_only_after_valid_scope_and_cleans_up(tmp_path: Path)
     assert not config.exists()
 
 
-@pytest.mark.parametrize("name", ["plan", "drift"])
+@pytest.mark.parametrize("name", ["plan-comment", "drift"])
 @pytest.mark.parametrize("existing", [False, True])
 def test_github_posts_only_safe_generic_count_report(
     tmp_path: Path, name: str, existing: bool
@@ -339,7 +339,7 @@ def test_github_posts_only_safe_generic_count_report(
         else "<!-- keeper-manifest-plan -->"
     )
     report.write_text(f"{marker}\n| 1 | 0 | 0 | 0 |\n")
-    number_key = "id" if name == "plan" else "number"
+    number_key = "id" if name == "plan-comment" else "number"
     response = json.dumps(
         [
             {
@@ -362,7 +362,7 @@ def test_github_posts_only_safe_generic_count_report(
         "  shift\n"
         'done\necho \'{"number":73,"secret":"SECRET_MARKER"}\'\n',  # pragma: allowlist secret
     )
-    title = "Post PR comment" if name == "plan" else "Open or update drift issue"
+    title = "Post PR comment" if name == "plan-comment" else "Open or update drift issue"
     result = run_script(
         tmp_path,
         step(name, title)["run"],
@@ -396,13 +396,13 @@ def test_installer_failure_never_prints_diagnostics(tmp_path: Path, name: str) -
     assert "SECRET_MARKER" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("name", ["plan", "drift"])
+@pytest.mark.parametrize("name", ["plan-comment", "drift"])
 @pytest.mark.parametrize("response", ["", "null", "{}", "[42]", "SECRET_MARKER"])
 def test_malformed_github_list_never_posts_or_leaks(
     tmp_path: Path, name: str, response: str
 ) -> None:
     stub(tmp_path, "gh", 'printf "%s" "$GH_LIST"; echo SECRET_MARKER >&2\n')
-    title = "Post PR comment" if name == "plan" else "Open or update drift issue"
+    title = "Post PR comment" if name == "plan-comment" else "Open or update drift issue"
     result = run_script(
         tmp_path,
         step(name, title)["run"],

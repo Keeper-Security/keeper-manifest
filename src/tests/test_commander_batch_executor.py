@@ -130,11 +130,25 @@ def test_b2_01_batch_and_vault_failures_scrub_unlabelled_known_secrets_preservin
         def execute(self, _params: object, **_kwargs: object) -> None:
             raise RuntimeError(f"record {safe_uid} rejected value {vault_pw}")
 
+    from types import SimpleNamespace
+
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_handlers.vault.record_add_command_class",
         lambda: FailingRecordAdd,
     )
-    monkeypatch.setattr(provider, "_get_keeper_params", object)
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+    monkeypatch.setattr(
+        provider,
+        "_get_keeper_params",
+        lambda: SimpleNamespace(
+            root_folder=SimpleNamespace(type="/", uid="", subfolders=[safe_uid]),
+            folder_cache={
+                safe_uid: SimpleNamespace(
+                    uid=safe_uid, type="user_folder", parent_uid="", subfolders=[]
+                )
+            },
+        ),
+    )
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
     provider._folder_uid = safe_uid
 

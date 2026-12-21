@@ -32,7 +32,11 @@ class _Provider(_WorkflowEpmMixin):
 def test_apply_workflow_gate_plan_dispatches_workflow_create_kwargs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    params = object()
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
+    params = types.SimpleNamespace(
+        record_cache={rec_uid: {"record_uid": rec_uid}},
+        record_owner_cache={rec_uid: types.SimpleNamespace(owner=True)},
+    )
     seen: list[tuple[object, dict[str, Any]]] = []
 
     class _FakeWorkflowCreateCommand:
@@ -42,11 +46,11 @@ def test_apply_workflow_gate_plan_dispatches_workflow_create_kwargs(
     class _FakeWorkflowReadCommand:
         def execute(self, params_arg: object, **kwargs: Any) -> None:
             assert params_arg is params
-            assert kwargs == {"record": "REC_UID", "format": "json"}
+            assert kwargs == {"record": rec_uid, "format": "json"}
             print(
                 json.dumps(
                     {
-                        "record_uid": "REC_UID",
+                        "record_uid": rec_uid,
                         "parameters": {
                             "approvals_needed": 2,
                             "require_reason": True,
@@ -82,7 +86,7 @@ def test_apply_workflow_gate_plan_dispatches_workflow_create_kwargs(
                 after={
                     "name": "prod-access",
                     "trigger": {
-                        "pam_config_uid_ref": "REC_UID",
+                        "pam_config_uid_ref": rec_uid,
                         "require_justification": True,
                         "max_session_minutes": 60,
                     },
@@ -105,12 +109,12 @@ def test_apply_workflow_gate_plan_dispatches_workflow_create_kwargs(
     outcomes = provider.apply_workflow_gate_plan(plan)
 
     assert outcomes[0].action == "create"
-    assert outcomes[0].keeper_uid == "REC_UID"
+    assert outcomes[0].keeper_uid == rec_uid
     assert seen == [
         (
             params,
             {
-                "record": "REC_UID",
+                "record": rec_uid,
                 "approvals_needed": 2,
                 "approver": ["lead@example.com", "sec@example.com"],
                 "require_reason": True,
@@ -662,10 +666,12 @@ def _install_pinned_workflow_router_harness(
         raise AssertionError(f"Unexpected router endpoint: {endpoint}")
 
     monkeypatch.setattr(config_commands, "_post_request_to_router", _fake_router)
+    owned_uids = set(store) | {"REC_UID_AAAAAAAAAAAAAA", "REC_NEW_AAAAAAAAAAAAAA"}
     params = types.SimpleNamespace(
         enforcements={"booleans": [{"key": "allow_configure_workflow_settings", "value": True}]},
         _workflow_enforcement_refreshed_at=time.monotonic(),
-        record_cache={"REC_UID_AAAAAAAAAAAAAAAA": {"record_uid": "REC_UID_AAAAAAAAAAAAAAAA"}},
+        record_cache={u: {"record_uid": u} for u in owned_uids},
+        record_owner_cache={u: types.SimpleNamespace(owner=True) for u in owned_uids},
     )
     provider = _Provider(params)
     return provider, store, router_calls
@@ -674,7 +680,7 @@ def _install_pinned_workflow_router_harness(
 def test_c1d_r2_01_subset_approver_removal_updates_real_pinned_membership_and_rediffs_noop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rec_uid = "REC_UID_AAAAAAAAAAAAAAAA"
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     provider, store, router_calls = _install_pinned_workflow_router_harness(
         monkeypatch,
         {
@@ -745,11 +751,11 @@ def test_c1d_r2_01_subset_approver_removal_updates_real_pinned_membership_and_re
 def test_c1d_r2_01_add_replace_clear_auto_and_same_membership_param_update(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rec_add = "REC_ADD_AAAAAAAAAAAAAAAA"
-    rec_rep = "REC_REP_AAAAAAAAAAAAAAAA"
-    rec_clr = "REC_CLR_AAAAAAAAAAAAAAAA"
-    rec_aut = "REC_AUT_AAAAAAAAAAAAAAAA"
-    rec_prm = "REC_PRM_AAAAAAAAAAAAAAAA"
+    rec_add = "REC_ADD_AAAAAAAAAAAAAA"
+    rec_rep = "REC_REP_AAAAAAAAAAAAAA"
+    rec_clr = "REC_CLR_AAAAAAAAAAAAAA"
+    rec_aut = "REC_AUT_AAAAAAAAAAAAAA"
+    rec_prm = "REC_PRM_AAAAAAAAAAAAAA"
     provider, store, router_calls = _install_pinned_workflow_router_harness(
         monkeypatch,
         {
@@ -938,8 +944,8 @@ def test_c1d_r2_01_unverified_or_unsupported_membership_never_noops_and_prefligh
 ) -> None:
     from keeper_manifest.core.errors import CapabilityError
 
-    rec_ok = "REC_OK__AAAAAAAAAAAAAAAA"
-    rec_bad = "REC_BAD_AAAAAAAAAAAAAAAA"
+    rec_ok = "REC_OK__AAAAAAAAAAAAAA"
+    rec_bad = "REC_BAD_AAAAAAAAAAAAAA"
     provider, store, router_calls = _install_pinned_workflow_router_harness(
         monkeypatch,
         {
@@ -1138,7 +1144,7 @@ def test_c1d_r2_01_membership_only_raw_update_skips_empty_parameter_update_and_c
 
     from keeper_manifest.core.errors import CapabilityError
 
-    rec_uid = "REC_MEM_AAAAAAAAAAAAAAAA"
+    rec_uid = "REC_MEM_AAAAAAAAAAAAAA"
     provider, store, router_calls = _install_pinned_workflow_router_harness(
         monkeypatch,
         {
@@ -1198,7 +1204,7 @@ def test_c1d_r2_01_membership_only_raw_update_skips_empty_parameter_update_and_c
         return orig_router(params_arg, endpoint, rq_proto=rq_proto, rs_type=rs_type)
 
     monkeypatch.setattr(config_commands, "_post_request_to_router", _failing_add_router)
-    rec_new = "REC_NEW_AAAAAAAAAAAAAAAA"
+    rec_new = "REC_NEW_AAAAAAAAAAAAAA"
     create_plan = build_plan(
         "workflow-gate",
         [
@@ -1332,7 +1338,7 @@ def test_c1d_r4_01_returned_router_errors_and_partial_effects_fail_closed_and_st
         monkeypatch_arg.setattr(config_commands, "_post_request_to_router", _router)
         return provider, store, router_calls
 
-    rec_uid = "REC_R401_AAAAAAAAAAAAAAA"
+    rec_uid = "REC_R401_AAAAAAAAAAAAA"
 
     # 1) add_error: returned HTTP-200 error dict on add_workflow_approvers raises CapabilityError
     #    and stops BEFORE update_workflow_config.
@@ -1505,8 +1511,8 @@ def test_c1d_r4_02_raw_membership_updates_with_unknown_malformed_or_excess_prior
 ) -> None:
     from keeper_manifest.core.errors import CapabilityError
 
-    rec_ok = "REC_R402_OK_AAAAAAAAAAAA"
-    rec_bad = "REC_R402_BAD_AAAAAAAAAAA"
+    rec_ok = "REC_R402_OK_AAAAAAAAAA"
+    rec_bad = "REC_R402_BAD_AAAAAAAAA"
     provider, store, router_calls = _install_pinned_workflow_router_harness(
         monkeypatch,
         {

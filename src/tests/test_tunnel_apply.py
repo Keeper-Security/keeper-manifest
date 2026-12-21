@@ -45,9 +45,38 @@ def _plan(*changes: Change) -> Plan:
     )
 
 
+REC_UID = "TunnelRecUidCanonical1"
+REC_1 = "TunnelRecUidCanonicalA"
+REC_2 = "TunnelRecUidCanonicalB"
+CFG_UID = "TunnelCfgUidCanonical1"
+
+
+def _owned_tunnel_params() -> Any:
+    return types.SimpleNamespace(
+        record_cache={
+            REC_UID: {"record_uid": REC_UID},
+            REC_1: {"record_uid": REC_1},
+            REC_2: {"record_uid": REC_2},
+            CFG_UID: {"record_uid": CFG_UID},
+        },
+        record_owner_cache={
+            REC_UID: types.SimpleNamespace(owner=True),
+            REC_1: types.SimpleNamespace(owner=True),
+            REC_2: types.SimpleNamespace(owner=True),
+            CFG_UID: types.SimpleNamespace(owner=True),
+        },
+    )
+
+
 def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
     provider = CommanderCliProvider(folder_uid=None, manifest_source={"schema": "keeper-tunnel.v1"})
-    monkeypatch.setattr(provider, "_get_keeper_params", lambda: "PARAMS")
+    params = _owned_tunnel_params()
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
+        lambda: types.SimpleNamespace(sync_down=lambda _p: None),
+    )
     return provider
 
 
@@ -63,12 +92,25 @@ def _install_fake_tunnel_module(
         def execute(self, params: Any, **kwargs: Any) -> None:
             calls.append(("connection", params, kwargs))
 
+    class FakePAMTunnelListCommand:
+        def execute(self, params: Any, **kwargs: Any) -> str:
+            tunnels = []
+            for _kind, _p, kw in calls:
+                rec = kw.get("record")
+                if not rec:
+                    continue
+                if kw.get("disable_tunneling") is True or kw.get("connections") == "off":
+                    continue
+                tunnels.append({"record_uid": rec, "enabled": True})
+            return json.dumps({"tunnels": tunnels})
+
     monkeypatch.setitem(
         sys.modules,
         "keepercommander.commands.tunnel_and_connections",
         types.SimpleNamespace(
             PAMTunnelEditCommand=FakePAMTunnelEditCommand,
             PAMConnectionEditCommand=FakePAMConnectionEditCommand,
+            PAMTunnelListCommand=FakePAMTunnelListCommand,
         ),
     )
 
@@ -80,7 +122,7 @@ def test_mock_apply_tunnel_returns_outcomes() -> None:
         uid_ref="tunnel.db",
         resource_type="tunnel_config",
         title="DB tunnel",
-        after={"record_uid": "REC_UID", "enable_tunneling": True},
+        after={"record_uid": REC_UID, "enable_tunneling": True},
     )
 
     outcomes = provider.apply_tunnel_m_plan(_plan(change), dry_run=False)
@@ -102,7 +144,7 @@ def test_discover_tunnel_configs_parses_list_json(monkeypatch: pytest.MonkeyPatc
                 {
                     "tunnels": [
                         {
-                            "record_uid": "REC_UID",
+                            "record_uid": REC_UID,
                             "name": "SSH Admin Tunnel",
                             "protocol": "ssh",
                             "enabled": True,
@@ -117,6 +159,7 @@ def test_discover_tunnel_configs_parses_list_json(monkeypatch: pytest.MonkeyPatc
         types.SimpleNamespace(PAMTunnelListCommand=FakePAMTunnelListCommand),
     )
     provider = _provider(monkeypatch)
+    params = provider._get_keeper_params()
 
     live = provider.discover_tunnel_configs(
         TunnelManifestV1.model_validate(
@@ -133,10 +176,10 @@ def test_discover_tunnel_configs_parses_list_json(monkeypatch: pytest.MonkeyPatc
         )
     )
 
-    assert calls == [("PARAMS", {"format": "json"})]
+    assert calls == [(params, {"format": "json"})]
     assert live == {
-        "REC_UID": {
-            "record_uid": "REC_UID",
+        REC_UID: {
+            "record_uid": REC_UID,
             "name": "SSH Admin Tunnel",
             "protocol": "ssh",
             "enabled": True,
@@ -149,7 +192,7 @@ def test_tunnel_handler_discover_parses_list_json(monkeypatch: pytest.MonkeyPatc
         def execute(self, params: Any, **kwargs: Any) -> str:
             assert params == "PARAMS"
             assert kwargs == {"format": "json"}
-            return json.dumps({"tunnels": [{"record_uid": "REC_UID", "name": "SSH Admin"}]})
+            return json.dumps({"tunnels": [{"record_uid": REC_UID, "name": "SSH Admin"}]})
 
     monkeypatch.setitem(
         sys.modules,
@@ -159,7 +202,7 @@ def test_tunnel_handler_discover_parses_list_json(monkeypatch: pytest.MonkeyPatc
     handler = TunnelHandler(get_keeper_params=lambda: "PARAMS")
 
     assert handler.discover_tunnel_configs(object()) == {
-        "REC_UID": {"record_uid": "REC_UID", "name": "SSH Admin"}
+        REC_UID: {"record_uid": REC_UID, "name": "SSH Admin"}
     }
 
 
@@ -228,16 +271,17 @@ def test_commander_apply_calls_tunnel_edit_command(
     calls: list[tuple[str, Any, dict[str, Any]]] = []
     _install_fake_tunnel_module(monkeypatch, calls)
     provider = _provider(monkeypatch)
+    params = provider._get_keeper_params()
     change = Change(
         kind=ChangeKind.UPDATE,
         uid_ref="tunnel.db",
         resource_type="tunnel_config",
         title="DB tunnel",
-        before={"record_uid": "REC_UID", "enable_tunneling": False},
+        before={"record_uid": REC_UID, "enable_tunneling": False},
         after={
-            "record_uid": "REC_UID",
+            "record_uid": REC_UID,
             "enable_tunneling": True,
-            "configuration": "CFG_UID",
+            "configuration": CFG_UID,
             "tunneling_override_port": 15432,
         },
     )
@@ -245,15 +289,15 @@ def test_commander_apply_calls_tunnel_edit_command(
     outcomes = provider.apply_tunnel_m_plan(_plan(change), dry_run=False)
 
     assert outcomes[0].action == "update"
-    assert outcomes[0].keeper_uid == "REC_UID"
+    assert outcomes[0].keeper_uid == REC_UID
     assert calls == [
         (
             "tunnel",
-            "PARAMS",
+            params,
             {
-                "record": "REC_UID",
+                "record": REC_UID,
                 "enable_tunneling": True,
-                "config": "CFG_UID",
+                "config": CFG_UID,
                 "tunneling_override_port": 15432,
                 "silent": True,
             },
@@ -267,13 +311,14 @@ def test_commander_apply_calls_connection_edit_command(
     calls: list[tuple[str, Any, dict[str, Any]]] = []
     _install_fake_tunnel_module(monkeypatch, calls)
     provider = _provider(monkeypatch)
+    params = provider._get_keeper_params()
     change = Change(
         kind=ChangeKind.UPDATE,
         uid_ref="connection.db",
         resource_type="connection_config",
         title="DB connection",
         after={
-            "record_uid": "REC_UID",
+            "record_uid": REC_UID,
             "protocol": "postgresql",
             "connections_override_port": 15432,
         },
@@ -285,9 +330,9 @@ def test_commander_apply_calls_connection_edit_command(
     assert calls == [
         (
             "connection",
-            "PARAMS",
+            params,
             {
-                "record": "REC_UID",
+                "record": REC_UID,
                 "protocol": "postgresql",
                 "connections_override_port": 15432,
                 "silent": True,
@@ -325,9 +370,9 @@ def test_dry_run_does_not_call_commander(monkeypatch: pytest.MonkeyPatch) -> Non
         resource_type="tunnel_config",
         title="DB tunnel",
         after={
-            "record_uid": "REC_UID",
+            "record_uid": REC_UID,
             "enable_tunneling": False,
-            "configuration": "CFG_UID",
+            "configuration": CFG_UID,
         },
     )
 
@@ -335,7 +380,7 @@ def test_dry_run_does_not_call_commander(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert calls == []
     assert outcomes[0].action == "create"
-    assert outcomes[0].keeper_uid == "REC_UID"
+    assert outcomes[0].keeper_uid == REC_UID
     assert outcomes[0].details["dry_run"] is True
 
 
@@ -348,7 +393,7 @@ def test_tunnel_delete_requires_allow_delete(monkeypatch: pytest.MonkeyPatch) ->
         uid_ref="tunnel.db",
         resource_type="tunnel_config",
         title="DB tunnel",
-        before={"record_uid": "REC_UID", "enable_tunneling": True},
+        before={"record_uid": REC_UID, "enable_tunneling": True},
     )
     plan = _plan(change)
 
@@ -369,14 +414,14 @@ def test_tunnel_and_connection_delete_force_disable_when_allowed(
             uid_ref="tunnel.db",
             resource_type="tunnel_config",
             title="DB tunnel",
-            before={"record_uid": "REC_1", "enable_tunneling": True},
+            before={"record_uid": REC_1, "enable_tunneling": True},
         ),
         Change(
             kind=ChangeKind.DELETE,
             uid_ref="conn.db",
             resource_type="connection_config",
             title="DB conn",
-            before={"record_uid": "REC_2", "connections": "on"},
+            before={"record_uid": REC_2, "connections": "on"},
         ),
     ]
     plan = _plan(*changes)

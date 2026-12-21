@@ -99,10 +99,6 @@ def test_create_shared_folder_defaults_to_all_default_permissions(
         [
             "mkdir",
             "-sf",
-            "--manage-records",
-            "--manage-users",
-            "--can-edit",
-            "--can-share",
             "/Customers/Acme Shared",
         ],
     ]
@@ -184,13 +180,27 @@ def test_delete_folder_uses_forced_rmdir(monkeypatch: pytest.MonkeyPatch) -> Non
     assert calls == [["rmdir", "-f", "FOLDER_UID"]]
 
 
+def _bind_owned_record_target(
+    provider: CommanderCliProvider, monkeypatch: pytest.MonkeyPatch, record_uid: str
+) -> None:
+    from types import SimpleNamespace
+
+    provider._keeper_params = SimpleNamespace(
+        record_cache={record_uid: {"record_uid": record_uid}},
+        record_owner_cache={record_uid: SimpleNamespace(owner=True)},
+    )
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+
+
 def test_share_record_to_user_grants_permissions_and_expiration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     provider, calls = _provider(monkeypatch)
+    _bind_owned_record_target(provider, monkeypatch, rec_uid)
 
     provider._share_record_to_user(
-        record_uid="REC_UID",
+        record_uid=rec_uid,
         user_email="user@example.com",
         can_edit=True,
         can_share=True,
@@ -213,7 +223,7 @@ def test_share_record_to_user_grants_permissions_and_expiration(
             "-R",
             "--expire-at",
             "2026-05-01 12:00:00",
-            "REC_UID",
+            rec_uid,
         ]
     ]
 
@@ -221,26 +231,30 @@ def test_share_record_to_user_grants_permissions_and_expiration(
 def test_share_record_to_user_omits_false_permission_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     provider, calls = _provider(monkeypatch)
+    _bind_owned_record_target(provider, monkeypatch, rec_uid)
 
     provider._share_record_to_user(
-        record_uid="REC_UID",
+        record_uid=rec_uid,
         user_email="user@example.com",
         can_edit=False,
         can_share=False,
     )
 
-    assert calls == [["share-record", "-a", "grant", "-e", "user@example.com", "-f", "REC_UID"]]
+    assert calls == [["share-record", "-a", "grant", "-e", "user@example.com", "-f", rec_uid]]
 
 
 def test_revoke_record_share_from_user_uses_revoke_action(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     provider, calls = _provider(monkeypatch)
+    _bind_owned_record_target(provider, monkeypatch, rec_uid)
 
-    provider._revoke_record_share_from_user(record_uid="REC_UID", user_email="user@example.com")
+    provider._revoke_record_share_from_user(record_uid=rec_uid, user_email="user@example.com")
 
-    assert calls == [["share-record", "-a", "revoke", "-e", "user@example.com", "REC_UID"]]
+    assert calls == [["share-record", "-a", "revoke", "-e", "user@example.com", rec_uid]]
 
 
 def test_share_folder_to_user_grantee_sets_manage_flags(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -312,8 +326,7 @@ def test_share_folder_to_team_grantee_uses_email_parser_slot(
         "on",
         "SF_UID",
     ]
-    # Re-applied once when either flag is False to work around Commander register.py:850-851.
-    assert calls == [expected_cmd, expected_cmd]
+    assert calls == [expected_cmd]
 
 
 def test_share_folder_to_default_grantee_uses_star_account(

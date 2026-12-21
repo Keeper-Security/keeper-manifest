@@ -19,6 +19,7 @@ from keeper_manifest.providers._commander_handlers import ksm
 APP = "AAAAAAAAAAAAAAAAAAAAAA"
 OTHER = "BBBBBBBBBBBBBBBBBBBBBQ"
 SECRET = "CCCCCCCCCCCCCCCCCCCCCA"  # pragma: allowlist secret
+CLIENT = "DDDDDDDDDDDDDDDDDDDDDA"
 
 
 def _app(uid: str = APP, title: str = "App") -> dict[str, Any]:
@@ -39,19 +40,54 @@ def native(monkeypatch):
     )
     calls = []
 
+    shares_state: dict[str, bool] = {SECRET: False}
+    clients_state: list[tuple[str, str]] = [(CLIENT, "bootstrap")]
+
     def mutate(*args, **kwargs):
         calls.append((args, kwargs))
         return []
 
+    def update_app_share(p, secret_uids, app_uid, is_editable):
+        calls.append(((p, secret_uids, app_uid, is_editable), {}))
+        for suid in secret_uids:
+            shares_state[suid] = bool(is_editable)
+        return []
+
+    def remove_share(p, app_uid, secret_uids):
+        calls.append(((p, app_uid, secret_uids), {}))
+        for suid in secret_uids:
+            shares_state.pop(suid, None)
+        return []
+
+    def remove_client(p, app_uid, client_ids, force=False):
+        calls.append(((p, app_uid, client_ids), {"force": force}))
+        clients_state[:] = [(cid, cname) for cid, cname in clients_state if cid not in client_ids]
+        return []
+
+    def get_app_info(p, app_uids):
+        uids = [app_uids] if isinstance(app_uids, str) else list(app_uids)
+        return [
+            SimpleNamespace(
+                appRecordUid=uid,
+                shares=[
+                    SimpleNamespace(secretUid=suid, editable=edit)
+                    for suid, edit in shares_state.items()
+                ],
+                clients=[SimpleNamespace(clientId=cid, id=cname) for cid, cname in clients_state],
+            )
+            for uid in uids
+        ]
+
     cmd = SimpleNamespace(
         get_app_record=KSMCommand.get_app_record,
+        get_app_info=get_app_info,
         remove_v5_app=mutate,
         update_app=mutate,
         add_client=mutate,
-        remove_client=mutate,
+        remove_client=remove_client,
         remove_all_clients=mutate,
-        update_app_share=mutate,
-        remove_share=mutate,
+        update_app_share=update_app_share,
+        remove_share=remove_share,
         add_app_share=mutate,
         share_secret=mutate,
         update_secrets_user_permissions=mutate,
@@ -81,7 +117,7 @@ def _change(kind, resource="ksm_app", uid=APP):
         uid_ref="app.managed",
         title="App",
         keeper_uid=uid,
-        before={"name": "App", "app_uid_ref": APP, "client_id": "client-id"},
+        before={"name": "App", "app_uid_ref": APP, "client_id": CLIENT},
         after={"name": "Renamed", "app_uid_ref": APP, "record_uid_ref": SECRET},
     )
 
@@ -116,7 +152,7 @@ def _operation(handler, verb, app_uid=APP):
             client_type=0,
         )
     if verb == "client_remove":
-        return handler.ksm_client_remove(app_uid, ["client-id"], force=True)
+        return handler.ksm_client_remove(app_uid, [CLIENT], force=True)
     if verb == "share_add":
         return handler.ksm_app_share_add(app_uid, [SECRET], False)
     if verb == "share_update":

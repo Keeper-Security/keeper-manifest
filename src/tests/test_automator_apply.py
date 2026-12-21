@@ -55,6 +55,22 @@ def _manifest(automators: list[dict[str, Any]] | None = None) -> AutomatorManife
     )
 
 
+def _pinned_manifest(automator_id: int = 99) -> AutomatorManifestV1:
+    return _manifest(
+        [
+            {
+                "uid_ref": "auto.device",
+                "automator_id": automator_id,
+                "name": "Device Automator",
+                "node_id": 100,
+                "url": "https://example.com/api",
+                "enabled": True,
+                "skills": ["device"],
+            }
+        ]
+    )
+
+
 def _live_row(**kwargs: Any) -> dict[str, Any]:
     base = {
         "automator_id": "99",
@@ -150,14 +166,14 @@ def test_automator_diff_create_when_no_live() -> None:
 
 
 def test_automator_diff_noop_when_live_matches() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     changes = compute_automator_diff(m, live=[_live_row()])
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.NOOP
 
 
 def test_automator_diff_update_when_url_drifts() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     live = [_live_row(url="https://old.example.com/api")]
     changes = compute_automator_diff(m, live=live)
     assert len(changes) == 1
@@ -165,7 +181,7 @@ def test_automator_diff_update_when_url_drifts() -> None:
 
 
 def test_automator_diff_update_when_enabled_drifts() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     live = [_live_row(enabled=False)]
     changes = compute_automator_diff(m, live=live)
     assert len(changes) == 1
@@ -173,7 +189,7 @@ def test_automator_diff_update_when_enabled_drifts() -> None:
 
 
 def test_automator_diff_update_when_skills_drift() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     live = [_live_row(skills=["team"])]
     changes = compute_automator_diff(m, live=live)
     assert len(changes) == 1
@@ -209,14 +225,14 @@ def test_automator_diff_delete_orphan_with_allow_delete() -> None:
 
 
 def test_automator_diff_accepts_list_live_input() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     live = [_live_row()]
     changes = compute_automator_diff(m, live=live)
     assert changes[0].kind is ChangeKind.NOOP
 
 
 def test_automator_diff_accepts_dict_live_input() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     live = {"automators": [_live_row()]}
     changes = compute_automator_diff(m, live=live)
     assert changes[0].kind is ChangeKind.NOOP
@@ -296,7 +312,7 @@ def test_mock_apply_automator_dry_run() -> None:
 
 
 def test_mock_apply_automator_noop() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     changes = compute_automator_diff(m, live=[_live_row()])
     plan = _plan(changes)
     # A fully-NOOP plan is clean; no apply outcomes are produced

@@ -150,6 +150,12 @@ def test_fix3_ag02_valid_raw_env_controls_remain_zero_access(
         args.append("--reveal")
     result = CliRunner().invoke(main, args, catch_exceptions=False)
 
+    if automatic and reveal:
+        assert result.exit_code != 0
+        assert "--reveal requires an explicit" in result.output
+        assert reached == []
+        return
+
     assert result.exit_code == 0, result.output
     assert (f"SAFE_VAR=<mock:{UID}>" if reveal else "SAFE_VAR=********") in result.output
     assert reached == []
