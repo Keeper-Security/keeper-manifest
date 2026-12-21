@@ -229,15 +229,21 @@ fn normalize_valid_keeper_server(raw: &str) -> Option<String> {
     })
 }
 
-fn resolve_raw_ksm_config_input(explicit_path: Option<&Path>) -> Result<(String, String), KmError> {
+const MAX_KSM_CONFIG_BYTES: usize = 1024 * 1024;
+const MAX_CA_FILE_BYTES: usize = 2 * 1024 * 1024;
+
+fn resolve_raw_ksm_config_input(
+    explicit_path: Option<&Path>,
+) -> Result<(String, Zeroizing<String>, bool), KmError> {
     if let Some(p) = explicit_path {
-        let text = std::fs::read_to_string(p).map_err(|e| {
-            KmError::capability(
-                format!("could not read --ksm-config '{}': {e}", p.display()),
-                Some("pass a readable KSM config JSON file path via --ksm-config".to_string()),
-            )
-        })?;
-        return Ok((format!("file:{}", p.display()), text));
+        let text = km_schema::read_file_nofollow_bounded(p, MAX_KSM_CONFIG_BYTES, "KSM config")
+            .map_err(|e| {
+                KmError::capability(
+                    format!("could not read --ksm-config '{}': {e}", p.display()),
+                    Some("pass a readable KSM config JSON file path via --ksm-config".to_string()),
+                )
+            })?;
+        return Ok((format!("file:{}", p.display()), Zeroizing::new(text), false));
     }
 
     for env_name in ["KEEPER_MANIFEST_KSM_CONFIG", "KSM_CONFIG"] {
@@ -247,22 +253,39 @@ fn resolve_raw_ksm_config_input(explicit_path: Option<&Path>) -> Result<(String,
                 continue;
             }
             if trimmed.starts_with('{') {
-                return Ok((format!("env:{env_name}(inline-json)"), trimmed.to_string()));
+                return Ok((
+                    format!("env:{env_name}(inline-json)"),
+                    Zeroizing::new(trimmed.to_string()),
+                    false,
+                ));
             }
             let as_path = Path::new(trimmed);
             if as_path.is_file() {
-                let text = std::fs::read_to_string(as_path).map_err(|e| {
+                let text = km_schema::read_file_nofollow_bounded(
+                    as_path,
+                    MAX_KSM_CONFIG_BYTES,
+                    "KSM config",
+                )
+                .map_err(|e| {
                     KmError::capability(
                         format!("could not read {env_name} file '{}': {e}", as_path.display()),
                         None,
                     )
                 })?;
-                return Ok((format!("env:{env_name}({})", as_path.display()), text));
+                return Ok((
+                    format!("env:{env_name}({})", as_path.display()),
+                    Zeroizing::new(text),
+                    false,
+                ));
             }
             if let Ok(decoded) = decode_b64_any(trimmed, env_name) {
                 if let Ok(s) = String::from_utf8(decoded) {
                     if s.trim_start().starts_with('{') {
-                        return Ok((format!("env:{env_name}(base64)"), s));
+                        return Ok((
+                            format!("env:{env_name}(base64)"),
+                            Zeroizing::new(s),
+                            false,
+                        ));
                     }
                 }
             }
@@ -289,8 +312,10 @@ fn resolve_raw_ksm_config_input(explicit_path: Option<&Path>) -> Result<(String,
         ];
         for cand in candidates {
             if cand.is_file() {
-                if let Ok(text) = std::fs::read_to_string(&cand) {
-                    return Ok((format!("file:{}", cand.display()), text));
+                if let Ok(text) =
+                    km_schema::read_file_nofollow_bounded(&cand, MAX_KSM_CONFIG_BYTES, "KSM config")
+                {
+                    return Ok((format!("file:{}", cand.display()), Zeroizing::new(text), true));
                 }
             }
         }
@@ -306,7 +331,7 @@ fn resolve_raw_ksm_config_input(explicit_path: Option<&Path>) -> Result<(String,
 }
 
 fn load_ksm_config(explicit_path: Option<&Path>) -> Result<ParsedKsmConfig, KmError> {
-    let (source_label, raw_text) = resolve_raw_ksm_config_input(explicit_path)?;
+    let (source_label, raw_text, is_auto_discovered) = resolve_raw_ksm_config_input(explicit_path)?;
     let v: Value = serde_json::from_str(&raw_text).map_err(|e| {
         KmError::capability(
             format!("KSM config ({source_label}) is not valid JSON: {e}"),
@@ -393,10 +418,16 @@ fn load_ksm_config(explicit_path: Option<&Path>) -> Result<ParsedKsmConfig, KmEr
         .filter(|s| !s.is_empty())
         .and_then(|s| keeper_api::server_keys::parse_ec_public_key(s).ok());
 
-    let skip_tls_verify = std::env::var("KEEPER_INSECURE_SKIP_TLS_VERIFY")
+    let env_skip_tls_verify = std::env::var("KEEPER_INSECURE_SKIP_TLS_VERIFY")
         .ok()
-        .is_some_and(|val| matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        || v.get("verifySsl").and_then(Value::as_bool) == Some(false);
+        .is_some_and(|val| matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let cfg_skip_tls_verify = v.get("verifySsl").and_then(Value::as_bool) == Some(false);
+    let skip_tls_verify = env_skip_tls_verify || (!is_auto_discovered && cfg_skip_tls_verify);
+    if is_auto_discovered && cfg_skip_tls_verify && !env_skip_tls_verify {
+        eprintln!(
+            "warning: ignoring verifySsl=false in auto-discovered KSM config '{source_label}'; set KEEPER_INSECURE_SKIP_TLS_VERIFY=1 only if intentionally insecure"
+        );
+    }
 
     let tls_config = if skip_tls_verify {
         eprintln!(
@@ -408,7 +439,12 @@ fn load_ksm_config(explicit_path: Option<&Path>) -> Result<ParsedKsmConfig, KmEr
         if trimmed.is_empty() {
             TlsConfig::default()
         } else {
-            let pem = std::fs::read_to_string(trimmed).map_err(|e| {
+            let pem = km_schema::read_file_nofollow_bounded(
+                Path::new(trimmed),
+                MAX_CA_FILE_BYTES,
+                "KEEPER_CA_FILE",
+            )
+            .map_err(|e| {
                 KmError::capability(
                     format!("could not read KEEPER_CA_FILE '{trimmed}': {e}"),
                     None,

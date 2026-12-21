@@ -253,7 +253,7 @@ async fn read_marked_vault_rows(
         .map_err(sdk_to_km_error)?;
     let mut rows = Vec::new();
     for rec in &records {
-        if !record_in_scope(rec, folder_uid) {
+        if !rec.owner || !record_in_scope(rec, folder_uid) {
             continue;
         }
         let marker = rec.custom_fields.iter().find_map(|cf| {
@@ -354,14 +354,35 @@ async fn write_marked_vault_row(
 }
 
 async fn delete_marked_vault_row(keeper: &Keeper, kuid: &str) -> Result<(), KmError> {
-    if !kuid.trim().is_empty() {
-        keeper
-            .vault()
-            .records()
-            .delete(kuid)
-            .await
-            .map_err(sdk_to_km_error)?;
+    let trimmed = kuid.trim();
+    if trimmed.is_empty() {
+        return Err(KmError::Ownership {
+            reason: "refusing vault record delete with empty keeper_uid".to_string(),
+            uid_ref: None,
+            next_action: None,
+        });
     }
+    let rec = keeper
+        .vault()
+        .records()
+        .get(trimmed)
+        .await
+        .map_err(sdk_to_km_error)?;
+    if !rec.owner {
+        return Err(KmError::Ownership {
+            reason: format!(
+                "refusing vault record delete on '{trimmed}': current session is not the native record owner"
+            ),
+            uid_ref: None,
+            next_action: None,
+        });
+    }
+    keeper
+        .vault()
+        .records()
+        .delete(trimmed)
+        .await
+        .map_err(sdk_to_km_error)?;
     Ok(())
 }
 
@@ -378,10 +399,8 @@ struct EnterpriseSidecarIndex {
 }
 
 impl EnterpriseSidecarIndex {
-    async fn load(keeper: &Keeper, title: &str) -> Self {
-        let Ok((records, _, _)) = keeper.vault().sync().await else {
-            return Self::default();
-        };
+    async fn load(keeper: &Keeper, title: &str) -> Result<Self, KmError> {
+        let (records, _, _) = keeper.vault().sync().await.map_err(sdk_to_km_error)?;
         for rec in &records {
             if rec.title != title {
                 continue;
@@ -397,12 +416,12 @@ impl EnterpriseSidecarIndex {
                         .collect()
                 })
                 .unwrap_or_default();
-            return Self {
+            return Ok(Self {
                 record_uid: Some(rec.uid.clone()),
                 entries,
-            };
+            });
         }
-        Self::default()
+        Ok(Self::default())
     }
 
     fn put(&mut self, key: String, uid_ref: &str, manifest_name: &str, resource_type: &str) {
@@ -501,7 +520,7 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         .map(|n| n.node_id)
         .unwrap_or(0);
     let sidecar_title = enterprise_sidecar_title(root_node_id, doc, manifest_name);
-    let sidecar = EnterpriseSidecarIndex::load(keeper, &sidecar_title).await;
+    let sidecar = EnterpriseSidecarIndex::load(keeper, &sidecar_title).await?;
 
     // Build doc uid_ref lookup tables and per-block declared-property maps for clean reconciliation
     let doc_name_map = |block: &str, field: &str| -> HashMap<String, String> {
@@ -1099,7 +1118,7 @@ async fn apply_enterprise(
             })
             .unwrap_or(0);
         let st = enterprise_sidecar_title(root_node_id, doc, &eff_manifest_name);
-        let sc = EnterpriseSidecarIndex::load(keeper, &st).await;
+        let sc = EnterpriseSidecarIndex::load(keeper, &st).await?;
         (st, sc)
     };
     let mut sidecar_dirty = false;
@@ -2741,7 +2760,20 @@ async fn apply_enterprise_api_keys(
                 let role_count = roles.len();
                 if !dry_run {
                     if !is_create {
-                        let prev = change.keeper_uid.as_deref().unwrap_or(&name);
+                        let prev = change
+                            .keeper_uid
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                KmError::capability(
+                                    format!(
+                                        "enterprise_api_key update '{}' missing keeper_uid",
+                                        change.title
+                                    ),
+                                    None,
+                                )
+                            })?;
                         keeper.enterprise().api_keys().revoke(prev).await.map_err(sdk_to_km_error)?;
                     }
                     if roles.len() == 1 && matches!(roles[0].integration_type_id, 1 | 2) {
@@ -2776,15 +2808,22 @@ async fn apply_enterprise_api_keys(
                 outcomes.push(outcome);
             }
             ChangeKind::Delete => {
-                let kuid = change
-                    .keeper_uid
-                    .clone()
-                    .unwrap_or_else(|| change.title.clone());
-                if !dry_run && !kuid.is_empty() {
+                let kuid = change.keeper_uid.clone().unwrap_or_default();
+                if !dry_run {
+                    let target = kuid.trim();
+                    if target.is_empty() {
+                        return Err(KmError::capability(
+                            format!(
+                                "enterprise_api_key delete '{}' missing keeper_uid",
+                                change.title
+                            ),
+                            None,
+                        ));
+                    }
                     keeper
                         .enterprise()
                         .api_keys()
-                        .revoke(&kuid)
+                        .revoke(target)
                         .await
                         .map_err(sdk_to_km_error)?;
                 }
@@ -3272,14 +3311,30 @@ async fn apply_device_approval(
                     .or_else(|| doc_by_email.get(&email.to_lowercase()));
                 let want_deny = is_device_deny_entry(&change.after)
                     || doc_entry.is_some_and(is_device_deny_entry);
-                let wanted_dev_id = change
+                let raw_dev_val = change
                     .after
                     .get("device_id")
-                    .or_else(|| doc_entry.and_then(|d| d.get("device_id")))
-                    .and_then(|v| {
-                        v.as_i64()
-                            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-                    });
+                    .or_else(|| doc_entry.and_then(|d| d.get("device_id")));
+                let wanted_dev_id = match raw_dev_val {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        let parsed = v
+                            .as_i64()
+                            .or_else(|| v.as_str().map(str::trim).filter(|s| !s.is_empty()).and_then(|s| s.parse::<i64>().ok()));
+                        match parsed {
+                            Some(id) => Some(id),
+                            None => {
+                                return Err(KmError::capability(
+                                    format!(
+                                        "device-approval entry '{}' has invalid device_id; refusing match-all approval",
+                                        change.title
+                                    ),
+                                    None,
+                                ));
+                            }
+                        }
+                    }
+                };
 
                 let mut kuid = email.clone();
                 if !dry_run {
@@ -3293,6 +3348,15 @@ async fn apply_device_approval(
                         })
                         .cloned()
                         .collect();
+                    if wanted_dev_id.is_none() && matched.len() > 1 {
+                        return Err(KmError::capability(
+                            format!(
+                                "device-approval for '{email}' matched {} pending devices without explicit device_id; refusing bulk action",
+                                matched.len()
+                            ),
+                            None,
+                        ));
+                    }
                     if !matched.is_empty() {
                         let results = if want_deny {
                             keeper
@@ -3784,29 +3848,22 @@ async fn apply_scim(
     }
 
     if !dry_run {
-        if let Err(err) = keeper.enterprise().sync_data().await {
-        // Tolerate sync error
-        eprintln!("warning: failed to sync enterprise data: {}", redact_str(&err.to_string()));
-    }
-        if let Ok(nodes) = keeper.enterprise().nodes().list().await {
-            for n in nodes {
-                live_node_by_name.insert(n.display_name.to_lowercase(), n.node_id);
-            }
+        keeper.enterprise().sync_data().await.map_err(sdk_to_km_error)?;
+        let nodes = keeper.enterprise().nodes().list().await.map_err(sdk_to_km_error)?;
+        for n in nodes {
+            live_node_by_name.insert(n.display_name.to_lowercase(), n.node_id);
         }
-        if let Ok(roles) = keeper.enterprise().roles_api().list().await {
-            for r in roles {
-                live_role_by_name.insert(r.display_name.to_lowercase(), r.role_id);
-            }
+        let roles = keeper.enterprise().roles_api().list().await.map_err(sdk_to_km_error)?;
+        for r in roles {
+            live_role_by_name.insert(r.display_name.to_lowercase(), r.role_id);
         }
-        if let Ok(teams) = keeper.enterprise().teams_api().list().await {
-            for t in teams {
-                live_team_by_name.insert(t.name.to_lowercase(), t.team_uid);
-            }
+        let teams = keeper.enterprise().teams_api().list().await.map_err(sdk_to_km_error)?;
+        for t in teams {
+            live_team_by_name.insert(t.name.to_lowercase(), t.team_uid);
         }
-        if let Ok(users) = keeper.enterprise().users_api().list().await {
-            for u in users {
-                live_user_by_email.insert(u.username.to_lowercase(), u.enterprise_user_id);
-            }
+        let users = keeper.enterprise().users_api().list().await.map_err(sdk_to_km_error)?;
+        for u in users {
+            live_user_by_email.insert(u.username.to_lowercase(), u.enterprise_user_id);
         }
     }
 
@@ -3889,18 +3946,16 @@ async fn apply_scim(
                         } else if !is_create {
                             let target_kuid = change
                                 .keeper_uid
-                                .clone()
-                                .or_else(|| {
-                                    non_empty_str(&change.before, "name")
-                                        .and_then(|bn| live_node_by_name.get(&bn.to_lowercase()))
-                                        .map(i64::to_string)
-                                })
-                                .or_else(|| {
-                                    live_node_by_name
-                                        .get(&name.to_lowercase())
-                                        .map(i64::to_string)
-                                })
-                                .unwrap_or_else(|| name.clone());
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| {
+                                    KmError::capability(
+                                        format!("scim_node update '{}' missing keeper_uid", change.title),
+                                        None,
+                                    )
+                                })?
+                                .to_string();
                             if change.after.contains_key("name")
                                 && change.before.get("name") != change.after.get("name")
                             {
@@ -3954,18 +4009,16 @@ async fn apply_scim(
                         } else if !is_create {
                             let target_kuid = change
                                 .keeper_uid
-                                .clone()
-                                .or_else(|| {
-                                    non_empty_str(&change.before, "name")
-                                        .and_then(|bn| live_role_by_name.get(&bn.to_lowercase()))
-                                        .map(i64::to_string)
-                                })
-                                .or_else(|| {
-                                    live_role_by_name
-                                        .get(&name.to_lowercase())
-                                        .map(i64::to_string)
-                                })
-                                .unwrap_or_else(|| name.clone());
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| {
+                                    KmError::capability(
+                                        format!("scim_role update '{}' missing keeper_uid", change.title),
+                                        None,
+                                    )
+                                })?
+                                .to_string();
                             if change.after.contains_key("name")
                                 && change.before.get("name") != change.after.get("name")
                             {
@@ -4044,14 +4097,16 @@ async fn apply_scim(
                             }
                             let target_kuid = change
                                 .keeper_uid
-                                .clone()
-                                .or_else(|| {
-                                    non_empty_str(&change.before, "name")
-                                        .and_then(|bn| live_team_by_name.get(&bn.to_lowercase()))
-                                        .cloned()
-                                })
-                                .or_else(|| live_team_by_name.get(&name.to_lowercase()).cloned())
-                                .unwrap_or_else(|| name.clone());
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| {
+                                    KmError::capability(
+                                        format!("scim_team update '{}' missing keeper_uid", change.title),
+                                        None,
+                                    )
+                                })?
+                                .to_string();
                             keeper
                                 .enterprise()
                                 .teams_api()
@@ -4158,13 +4213,16 @@ async fn apply_scim(
                         } else if !is_create {
                             let target_kuid = change
                                 .keeper_uid
-                                .clone()
-                                .or_else(|| {
-                                    live_user_by_email
-                                        .get(&email.to_lowercase())
-                                        .map(i64::to_string)
-                                })
-                                .unwrap_or_else(|| email.clone());
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| {
+                                    KmError::capability(
+                                        format!("scim_user update '{}' missing keeper_uid", change.title),
+                                        None,
+                                    )
+                                })?
+                                .to_string();
                             keeper
                                 .enterprise()
                                 .users_api()
@@ -4319,52 +4377,102 @@ async fn apply_scim(
                 if !dry_run {
                     match change.resource_type.as_str() {
                         "scim_push" => {
-                            if let Ok(scim_id) = kuid.parse::<i64>() {
-                                keeper
-                                    .enterprise()
-                                    .scim()
-                                    .delete(scim_id)
-                                    .await
-                                    .map_err(sdk_to_km_error)?;
-                            }
+                            let scim_id = kuid.trim().parse::<i64>().map_err(|_| {
+                                KmError::capability(
+                                    format!(
+                                        "scim_push delete '{}' requires valid numeric keeper_uid",
+                                        change.title
+                                    ),
+                                    None,
+                                )
+                            })?;
+                            keeper
+                                .enterprise()
+                                .scim()
+                                .delete(scim_id)
+                                .await
+                                .map_err(sdk_to_km_error)?;
                         }
-                        "scim_node" if !kuid.is_empty() => {
+                        "scim_node" => {
+                            let target = kuid.trim();
+                            if target.is_empty() {
+                                return Err(KmError::capability(
+                                    format!("scim_node delete '{}' missing keeper_uid", change.title),
+                                    None,
+                                ));
+                            }
                             keeper
                                 .enterprise()
                                 .nodes()
-                                .delete(&kuid, false)
+                                .delete(target, false)
                                 .await
                                 .map_err(sdk_to_km_error)?;
                         }
-                        "scim_role" if !kuid.is_empty() => {
+                        "scim_role" => {
+                            let target = kuid.trim();
+                            if target.is_empty() {
+                                return Err(KmError::capability(
+                                    format!("scim_role delete '{}' missing keeper_uid", change.title),
+                                    None,
+                                ));
+                            }
                             keeper
                                 .enterprise()
                                 .roles_api()
-                                .delete(&kuid)
+                                .delete(target)
                                 .await
                                 .map_err(sdk_to_km_error)?;
                         }
-                        "scim_team" if !kuid.is_empty() => {
+                        "scim_team" => {
+                            let target = kuid.trim();
+                            if target.is_empty() {
+                                return Err(KmError::capability(
+                                    format!("scim_team delete '{}' missing keeper_uid", change.title),
+                                    None,
+                                ));
+                            }
+                            let live_teams = keeper
+                                .enterprise()
+                                .teams_api()
+                                .list()
+                                .await
+                                .map_err(sdk_to_km_error)?;
+                            if !live_teams.iter().any(|t| t.team_uid == target) {
+                                return Err(KmError::Ownership {
+                                    reason: format!(
+                                        "scim_team '{target}' no longer exists by exact team_uid; refusing name fallback delete"
+                                    ),
+                                    uid_ref: change.uid_ref.clone(),
+                                    next_action: Some("re-run plan to refresh enterprise state".to_string()),
+                                });
+                            }
                             keeper
                                 .enterprise()
                                 .teams_api()
-                                .delete(&kuid)
+                                .delete(target)
                                 .await
                                 .map_err(sdk_to_km_error)?;
                         }
                         "scim_user" => {
-                            let email =
-                                non_empty_str(&change.before, "email").unwrap_or(&change.title);
-                            if !email.is_empty() {
-                                keeper
-                                    .enterprise()
-                                    .users_api()
-                                    .delete(email)
-                                    .await
-                                    .map_err(sdk_to_km_error)?;
-                            }
+                            let email = non_empty_str(&change.before, "email").ok_or_else(|| {
+                                KmError::capability(
+                                    format!("scim_user delete '{}' missing before.email", change.title),
+                                    None,
+                                )
+                            })?;
+                            keeper
+                                .enterprise()
+                                .users_api()
+                                .delete(email)
+                                .await
+                                .map_err(sdk_to_km_error)?;
                         }
-                        _ => {}
+                        other => {
+                            return Err(KmError::capability(
+                                format!("unsupported SCIM delete resource_type '{other}'"),
+                                None,
+                            ));
+                        }
                     }
                 }
                 outcomes.push(make_outcome(&change, kuid, "delete", dry_run));
@@ -5088,7 +5196,12 @@ async fn grant_bootstrap_admin_role(
                     .find(|r| r.display_name.to_ascii_lowercase().contains("admin"))
                     .cloned()
             })
-            .unwrap_or_else(|| roles[0].clone())
+            .ok_or_else(|| {
+                KmError::capability(
+                    "target Managed Company has no administrator role; refusing fallback to non-admin role",
+                    Some("specify an explicit role_name or role ID in admin_bootstraps".to_string()),
+                )
+            })?
     };
 
     let role_id_str = chosen_role.role_id.to_string();
@@ -5125,7 +5238,7 @@ async fn read_bootstrap_stash_index(
         return (by_email, by_ref);
     };
     for rec in &records {
-        if !record_in_scope(rec, folder_uid) {
+        if !rec.owner || !record_in_scope(rec, folder_uid) {
             continue;
         }
         let marker = rec.custom_fields.iter().find_map(|cf| {
@@ -6288,16 +6401,23 @@ async fn apply_siem(
             }
             ChangeKind::Delete => {
                 let kuid = change.keeper_uid.clone().unwrap_or_default();
-                if !dry_run && !kuid.is_empty() {
+                if !dry_run {
                     if change.resource_type == "siem_alert" {
-                        if let Ok(id) = kuid.parse::<i64>() {
-                            keeper
-                                .enterprise()
-                                .audit_alerts()
-                                .delete(id)
-                                .await
-                                .map_err(sdk_to_km_error)?;
-                        }
+                        let id = kuid.trim().parse::<i64>().map_err(|_| {
+                            KmError::capability(
+                                format!(
+                                    "siem_alert delete '{}' requires valid numeric keeper_uid",
+                                    change.title
+                                ),
+                                None,
+                            )
+                        })?;
+                        keeper
+                            .enterprise()
+                            .audit_alerts()
+                            .delete(id)
+                            .await
+                            .map_err(sdk_to_km_error)?;
                     } else {
                         delete_marked_vault_row(keeper, &kuid).await?;
                     }
@@ -6323,8 +6443,7 @@ async fn discover_integrations_events(
         .map_err(sdk_to_km_error)?;
     let route_sidecars =
         read_marked_vault_rows(keeper, folder_uid, manifest_name, EVENTS_ROUTE_SIDECAR_RTYPE)
-            .await
-            .unwrap_or_default();
+            .await?;
     let (audit_alerts_out, event_routes_out) =
         reconstruct_integrations_events_alerts(&alerts, doc, &route_sidecars);
 
@@ -7429,7 +7548,7 @@ async fn apply_nhi_agent(
 
                 if let Some(cand) = ksm_cand {
                     if !dry_run {
-                        let (_agent_name, client_label) = nhi_agent_name_and_client_label(
+                        let (_agent_name, _client_label) = nhi_agent_name_and_client_label(
                             &change.before,
                             Some(&change.after),
                             &change.title,
@@ -7443,37 +7562,36 @@ async fn apply_nhi_agent(
                             });
 
                         if let Err(err) = keeper.vault().sync().await {
-        // Tolerate sync error to allow offline discovery from local cache.
-        eprintln!("warning: failed to sync vault before reading marked rows: {}", redact_str(&err.to_string()));
-    }
-                        let mut removed_by_short = false;
-                        if let Some(sid) = short_from_before {
-                            match keeper
-                                .vault()
-                                .applications()
-                                .clients()
-                                .remove(&cand.target, sid)
-                                .await
-                            {
-                                Ok(()) => removed_by_short = true,
-                                Err(err) if is_nhi_ksm_not_found(&err) => {}
-                                Err(err) if cand.explicit_ksm => return Err(sdk_to_km_error(err)),
-                                Err(_) => {}
-                            }
+                            // Tolerate sync error to allow offline discovery from local cache.
+                            eprintln!("warning: failed to sync vault before reading marked rows: {}", redact_str(&err.to_string()));
                         }
-                        if !removed_by_short {
-                            match keeper
-                                .vault()
-                                .applications()
-                                .clients()
-                                .remove(&cand.target, &client_label)
-                                .await
-                            {
-                                Ok(()) => {}
-                                Err(err) if is_nhi_ksm_not_found(&err) => {}
-                                Err(err) if cand.explicit_ksm => return Err(sdk_to_km_error(err)),
-                                Err(_) => {}
-                            }
+                        let client_id = short_from_before.ok_or_else(|| {
+                            KmError::capability(
+                                format!(
+                                    "nhi_agent delete '{}' missing exact ksm_client_id_short / app_uid:client_id; refusing name-based client removal",
+                                    change.title
+                                ),
+                                None,
+                            )
+                        })?;
+                        if client_id.eq_ignore_ascii_case("all") || client_id == "*" {
+                            return Err(KmError::capability(
+                                format!(
+                                    "refusing nhi_agent client delete with wildcard/reserved selector '{client_id}'"
+                                ),
+                                None,
+                            ));
+                        }
+                        match keeper
+                            .vault()
+                            .applications()
+                            .clients()
+                            .remove(&cand.target, client_id)
+                            .await
+                        {
+                            Ok(()) => {}
+                            Err(err) if is_nhi_ksm_not_found(&err) => {}
+                            Err(err) => return Err(sdk_to_km_error(err)),
                         }
 
                         if has_folder

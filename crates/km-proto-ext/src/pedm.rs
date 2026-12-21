@@ -1043,7 +1043,7 @@ impl PolicyData {
 }
 
 /// Decrypted view of a synced [`PolicyNode`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DecodedPolicyNode {
     pub policy_uid: String,
     pub policy_key: [u8; 32],
@@ -1052,6 +1052,20 @@ pub struct DecodedPolicyNode {
     pub disabled: bool,
     pub created: i64,
     pub modified: i64,
+}
+
+impl std::fmt::Debug for DecodedPolicyNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecodedPolicyNode")
+            .field("policy_uid", &self.policy_uid)
+            .field("policy_key", &"<redacted>")
+            .field("data", &self.data)
+            .field("admin_data", &self.admin_data)
+            .field("disabled", &self.disabled)
+            .field("created", &self.created)
+            .field("modified", &self.modified)
+            .finish()
+    }
 }
 
 /// Derive the 32-byte PEDM `agent_key` matching `PedmPlugin.agent_key` in Keeper Commander:
@@ -1081,7 +1095,7 @@ pub fn derive_pedm_agent_key_with_iterations(
         salt[i] = tree_key[i] ^ tree_key[16 + i];
     }
 
-    let password = encode_base64url(ec_private_key);
+    let mut password = encode_base64url(ec_private_key);
     let mut agent_key = [0u8; 32];
     ring::pbkdf2::derive(
         ring::pbkdf2::PBKDF2_HMAC_SHA256,
@@ -1090,6 +1104,9 @@ pub fn derive_pedm_agent_key_with_iterations(
         password.as_bytes(),
         &mut agent_key,
     );
+    let zeros = "\0".repeat(password.len());
+    password.replace_range(.., &zeros);
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     Ok(agent_key)
 }
 
@@ -1300,7 +1317,7 @@ pub fn build_set_policy_collections_request(
 }
 
 /// Decrypted PEDM deployment node from [`GetPedmDataResponse::deployments`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DecodedDeploymentNode {
     pub deployment_uid: String,
     pub name: String,
@@ -1310,6 +1327,21 @@ pub struct DecodedDeploymentNode {
     pub ec_public_key: Vec<u8>,
     pub created: i64,
     pub modified: i64,
+}
+
+impl std::fmt::Debug for DecodedDeploymentNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecodedDeploymentNode")
+            .field("deployment_uid", &self.deployment_uid)
+            .field("name", &self.name)
+            .field("disabled", &self.disabled)
+            .field("deployment_key", &"<redacted>")
+            .field("ec_private_key", &"<redacted>")
+            .field("ec_public_key_len", &self.ec_public_key.len())
+            .field("created", &self.created)
+            .field("modified", &self.modified)
+            .finish()
+    }
 }
 
 /// Decrypt a [`DeploymentNode`] using the enterprise `tree_key` (with optional fallback to `agent_key`).

@@ -942,6 +942,7 @@ fn apply_shared_record_mutation(
                         folder_uid: None,
                         payload,
                         marker: Some(marker),
+                        owned: None,
                     },
                 );
             }
@@ -989,6 +990,7 @@ fn apply_shared_record_mutation(
                         folder_uid: existing.folder_uid,
                         payload,
                         marker: Some(marker),
+                        owned: None,
                     },
                 );
             }
@@ -1976,12 +1978,12 @@ mod tests {
             "eso-spec",
             &json!({
                 "schema": "keeper-k8s-eso.v1",
-                "eso_stores": [{"name": "keeper-store", "ks_uid": "sec-1", "namespace": "eso"}],
+                "eso_stores": [{"name": "keeper-store", "ks_uid": "sec-1", "namespace": "eso", "allowed_namespaces": ["eso"]}],
                 "external_secrets": [{"name": "app-sec", "store_ref": "keeper-store", "data": [{"remote_key": "DB_PASS", "keeper_uid_ref": "UID1"}]}]
             }),
             &json!({
                 "schema": "keeper-k8s-eso.v1",
-                "eso_stores": [{"name": "keeper-store", "ks_uid": "sec-2", "namespace": "eso"}],
+                "eso_stores": [{"name": "keeper-store", "ks_uid": "sec-2", "namespace": "eso", "allowed_namespaces": ["eso"]}],
                 "external_secrets": [{"name": "app-sec", "store_ref": "keeper-store", "data": [{"remote_key": "DB_PASS", "keeper_uid_ref": "UID1"}]}]
             }),
             &json!({"schema": "keeper-k8s-eso.v1", "eso_stores": [], "external_secrets": []}),

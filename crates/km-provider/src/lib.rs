@@ -100,12 +100,12 @@ pub async fn login_from_commander_config_with_options(
 
     if let Some(fresh) = rotated {
         if let Some(cc_std) = fresh.clone_code.as_deref() {
-            let cc_bytes = BASE64.decode(cc_std).map_err(|e| {
+            let cc_bytes = zeroize::Zeroizing::new(BASE64.decode(cc_std).map_err(|e| {
                 Error::new(
                     ErrorKind::Config,
                     format!("Rotated clone_code base64 decode failed: {e}"),
                 )
-            })?;
+            })?);
             persist_commander_clone_code_atomic(&target, parsed_json, &cc_bytes)?;
         }
     }
@@ -141,7 +141,7 @@ fn parse_commander_config_value(
         .get("server")
         .and_then(|s| s.as_str())
         .unwrap_or("keepersecurity.com");
-    let server = normalize_commander_server(raw_server);
+    let server = normalize_commander_server(raw_server)?;
     let device_token = reencode_commander_b64(&require_non_empty_str(&v, "device_token")?, "device_token")?;
     let private_key = reencode_commander_b64(&require_non_empty_str(&v, "private_key")?, "private_key")?;
     let clone_code = reencode_commander_b64(&require_non_empty_str(&v, "clone_code")?, "clone_code")?;
@@ -187,13 +187,35 @@ fn require_non_empty_str(v: &serde_json::Value, key: &str) -> Result<String, Err
         })
 }
 
-fn normalize_commander_server(raw: &str) -> String {
+fn normalize_commander_server(raw: &str) -> Result<String, Error> {
     let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Error::new(
+            ErrorKind::Config,
+            "Commander config 'server' must not be empty",
+        ));
+    }
+    if trimmed.to_ascii_lowercase().starts_with("http://") {
+        return Err(Error::new(
+            ErrorKind::Config,
+            "Commander config 'server' must use https:// (plaintext http:// is forbidden)",
+        ));
+    }
     let without_scheme = trimmed
         .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| trimmed.strip_prefix("HTTPS://"))
         .unwrap_or(trimmed);
-    without_scheme.trim_end_matches('/').to_string()
+    let host_part = without_scheme.trim_end_matches('/');
+    if host_part.is_empty()
+        || host_part.contains(['@', '/', '\\', '?', '#'])
+        || host_part.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(Error::new(
+            ErrorKind::Config,
+            "Commander config 'server' contains invalid host or userinfo characters",
+        ));
+    }
+    Ok(host_part.to_string())
 }
 
 fn reencode_commander_b64(input: &str, field: &str) -> Result<String, Error> {
@@ -242,12 +264,12 @@ fn persist_commander_clone_code_atomic(
         ));
     }
 
-    let serialized = serde_json::to_string_pretty(&doc).map_err(|e| {
+    let serialized = zeroize::Zeroizing::new(serde_json::to_string_pretty(&doc).map_err(|e| {
         Error::new(
             ErrorKind::Config,
             format!("Failed to serialize rotated Commander config: {e}"),
         )
-    })?;
+    })?);
 
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     let file_name = target
@@ -413,18 +435,17 @@ pub async fn login_headless_with_credentials(
     device_seed_commander_path: Option<&Path>,
     options: &KeeperOptions,
 ) -> Result<Keeper, Error> {
-    let mut server = creds
-        .server
-        .as_deref()
-        .map(normalize_commander_server)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            std::env::var("KEEPER_SERVER")
-                .ok()
-                .map(|s| normalize_commander_server(&s))
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| "keepersecurity.com".to_string());
+    let mut server = if let Some(raw_srv) = creds.server.as_deref().filter(|s| !s.trim().is_empty()) {
+        normalize_commander_server(raw_srv)?
+    } else if let Ok(raw_srv) = std::env::var("KEEPER_SERVER") {
+        if raw_srv.trim().is_empty() {
+            "keepersecurity.com".to_string()
+        } else {
+            normalize_commander_server(&raw_srv)?
+        }
+    } else {
+        "keepersecurity.com".to_string()
+    };
 
     let mut device_token = None;
     let mut device_private_key = None;
@@ -460,10 +481,8 @@ pub async fn login_headless_with_credentials(
                 }
                 if creds.server.is_none() && std::env::var("KEEPER_SERVER").is_err() {
                     if let Some(srv) = v.get("server").and_then(|s| s.as_str()) {
-                        let norm = normalize_commander_server(srv);
-                        if !norm.is_empty() {
-                            server = norm;
-                        }
+                        let norm = normalize_commander_server(srv)?;
+                        server = norm;
                     }
                 }
             }
@@ -519,10 +538,10 @@ pub async fn login_headless_from_env_with_options(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(Zeroizing::new);
-    let server = std::env::var("KEEPER_SERVER")
-        .ok()
-        .map(|s| normalize_commander_server(&s))
-        .filter(|s| !s.is_empty());
+    let server = match std::env::var("KEEPER_SERVER") {
+        Ok(s) if !s.trim().is_empty() => Some(normalize_commander_server(&s)?),
+        _ => None,
+    };
 
     login_headless_with_credentials(
         HeadlessCredentials {
@@ -536,4 +555,25 @@ pub async fn login_headless_from_env_with_options(
         options,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_commander_server;
+
+    #[test]
+    fn normalize_commander_server_rejects_http_and_userinfo() {
+        assert_eq!(
+            normalize_commander_server("https://keepersecurity.com/").unwrap(),
+            "keepersecurity.com"
+        );
+        assert_eq!(
+            normalize_commander_server("keepersecurity.eu").unwrap(),
+            "keepersecurity.eu"
+        );
+        assert!(normalize_commander_server("http://keepersecurity.com").is_err());
+        assert!(normalize_commander_server("https://user:pass@keepersecurity.com").is_err()); // pragma: allowlist secret
+        assert!(normalize_commander_server("keepersecurity.com/extra").is_err());
+        assert!(normalize_commander_server("   ").is_err());
+    }
 }

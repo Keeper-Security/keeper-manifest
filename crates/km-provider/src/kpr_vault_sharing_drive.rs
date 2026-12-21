@@ -240,7 +240,7 @@ struct SidecarState {
 impl SidecarState {
     fn from_records(records: &[Record], folder_uid: Option<&str>, title: &str) -> Self {
         for rec in records {
-            if !record_in_scope(rec, folder_uid) || rec.title != title {
+            if !rec.owner || !record_in_scope(rec, folder_uid) || rec.title != title {
                 continue;
             }
             let entries = rec
@@ -2123,10 +2123,26 @@ async fn apply_vault_sharing(
                 }
             }
             ChangeKind::Delete => {
+                if !dry_run && !plan.allow_delete {
+                    return Err(KmError::Ownership {
+                        reason: format!(
+                            "refusing sharing delete on '{}' because plan.allow_delete is false",
+                            change.title
+                        ),
+                        uid_ref: change.uid_ref.clone(),
+                        next_action: Some("re-run with --allow-delete to authorize deletions".to_string()),
+                    });
+                }
                 let kuid = change.keeper_uid.clone().unwrap_or_default();
                 if !dry_run {
                     match change.resource_type.as_str() {
                         "sharing_folder" => {
+                            if kuid.trim().is_empty() {
+                                return Err(KmError::capability(
+                                    format!("sharing_folder '{uid_ref}' delete missing keeper_uid"),
+                                    None,
+                                ));
+                            }
                             keeper
                                 .vault()
                                 .folders()
@@ -2143,6 +2159,12 @@ async fn apply_vault_sharing(
                             .await?;
                         }
                         "sharing_shared_folder" => {
+                            if kuid.trim().is_empty() {
+                                return Err(KmError::capability(
+                                    format!("sharing_shared_folder '{uid_ref}' delete missing keeper_uid"),
+                                    None,
+                                ));
+                            }
                             keeper
                                 .vault()
                                 .shared_folders()
@@ -2159,45 +2181,63 @@ async fn apply_vault_sharing(
                             .await?;
                         }
                         "sharing_record_share" => {
-                            if let Some((ruid, email)) = kuid.split_once('|') {
-                                keeper
-                                    .vault()
-                                    .records()
-                                    .unshare(ruid, email)
-                                    .await
-                                    .map_err(sdk_to_km_error)?;
-                                delete_py_sharing_marker_records(
-                                    keeper,
-                                    &mut ownership,
-                                    &format!("rec_share:{ruid}:{email}"),
-                                    "sharing_record_share",
-                                    &uid_ref,
-                                )
-                                .await?;
-                            }
+                            let Some((ruid, email)) = kuid
+                                .split_once('|')
+                                .filter(|(r, e)| !r.trim().is_empty() && !e.trim().is_empty())
+                            else {
+                                return Err(KmError::capability(
+                                    format!(
+                                        "sharing_record_share '{uid_ref}' delete requires 'record_uid|email' keeper_uid"
+                                    ),
+                                    None,
+                                ));
+                            };
+                            keeper
+                                .vault()
+                                .records()
+                                .unshare(ruid, email)
+                                .await
+                                .map_err(sdk_to_km_error)?;
+                            delete_py_sharing_marker_records(
+                                keeper,
+                                &mut ownership,
+                                &format!("rec_share:{ruid}:{email}"),
+                                "sharing_record_share",
+                                &uid_ref,
+                            )
+                            .await?;
                         }
                         "sharing_share_folder" => {
                             let parts: Vec<&str> = kuid.splitn(3, '|').collect();
-                            if parts.len() == 3 {
-                                let (sf_uid, sub_kind, target) = (parts[0], parts[1], parts[2]);
-                                let marker_key = match sub_kind {
-                                    "user" => {
-                                        keeper
-                                            .vault()
-                                            .shared_folders()
-                                            .remove_user(sf_uid, target)
-                                            .await
-                                            .map_err(sdk_to_km_error)?;
-                                        Some(format!("sf_user:{sf_uid}:{target}"))
-                                    }
-                                    "team" => {
+                            if parts.len() != 3
+                                || parts.iter().any(|p| p.trim().is_empty())
+                            {
+                                return Err(KmError::capability(
+                                    format!(
+                                        "sharing_share_folder '{uid_ref}' delete requires 'sf_uid|kind|target' keeper_uid"
+                                    ),
+                                    None,
+                                ));
+                            }
+                            let (sf_uid, sub_kind, target) = (parts[0], parts[1], parts[2]);
+                            let marker_key = match sub_kind {
+                                "user" => {
+                                    keeper
+                                        .vault()
+                                        .shared_folders()
+                                        .remove_user(sf_uid, target)
+                                        .await
+                                        .map_err(sdk_to_km_error)?;
+                                    format!("sf_user:{sf_uid}:{target}")
+                                }
+                                "team" => {
                                         keeper
                                             .vault()
                                             .shared_folders()
                                             .remove_team(sf_uid, target)
                                             .await
                                             .map_err(sdk_to_km_error)?;
-                                        Some(format!("sf_team:{sf_uid}:{target}"))
+                                        format!("sf_team:{sf_uid}:{target}")
                                     }
                                     "record" => {
                                         keeper
@@ -2206,21 +2246,25 @@ async fn apply_vault_sharing(
                                             .remove_record(sf_uid, target)
                                             .await
                                             .map_err(sdk_to_km_error)?;
-                                        Some(format!("sf_rec:{sf_uid}:{target}"))
+                                        format!("sf_rec:{sf_uid}:{target}")
                                     }
-                                    _ => None,
+                                    other => {
+                                        return Err(KmError::capability(
+                                            format!(
+                                                "unsupported sharing_share_folder delete target kind '{other}'"
+                                            ),
+                                            None,
+                                        ));
+                                    }
                                 };
-                                if let Some(mk) = marker_key {
-                                    delete_py_sharing_marker_records(
-                                        keeper,
-                                        &mut ownership,
-                                        &mk,
-                                        "sharing_share_folder",
-                                        &uid_ref,
-                                    )
-                                    .await?;
-                                }
-                            }
+                            delete_py_sharing_marker_records(
+                                keeper,
+                                &mut ownership,
+                                &marker_key,
+                                "sharing_share_folder",
+                                &uid_ref,
+                            )
+                            .await?;
                         }
                         _ => {}
                     }
@@ -2904,6 +2948,16 @@ async fn apply_keeper_drive(
                 }
             }
             ChangeKind::Delete => {
+                if !dry_run && !plan.allow_delete {
+                    return Err(KmError::Ownership {
+                        reason: format!(
+                            "refusing sharing delete on '{}' because plan.allow_delete is false",
+                            change.title
+                        ),
+                        uid_ref: change.uid_ref.clone(),
+                        next_action: Some("re-run with --allow-delete to authorize deletions".to_string()),
+                    });
+                }
                 let kuid = change.keeper_uid.clone().unwrap_or_default();
                 if !dry_run && !kuid.is_empty() {
                     match change.resource_type.as_str() {
@@ -3386,6 +3440,16 @@ async fn apply_marked_vault_collection(
                 outcomes.push(make_outcome(&change, kuid, action, dry_run));
             }
             ChangeKind::Delete => {
+                if !dry_run && !plan.allow_delete {
+                    return Err(KmError::Ownership {
+                        reason: format!(
+                            "refusing sharing delete on '{}' because plan.allow_delete is false",
+                            change.title
+                        ),
+                        uid_ref: change.uid_ref.clone(),
+                        next_action: Some("re-run with --allow-delete to authorize deletions".to_string()),
+                    });
+                }
                 let kuid = change.keeper_uid.clone().unwrap_or_default();
                 if !dry_run && !kuid.is_empty() {
                     keeper
@@ -3688,6 +3752,16 @@ async fn apply_mcp_secrets_binding(
                 outcomes.push(make_outcome(&change, kuid, action, dry_run));
             }
             ChangeKind::Delete => {
+                if !dry_run && !plan.allow_delete {
+                    return Err(KmError::Ownership {
+                        reason: format!(
+                            "refusing sharing delete on '{}' because plan.allow_delete is false",
+                            change.title
+                        ),
+                        uid_ref: change.uid_ref.clone(),
+                        next_action: Some("re-run with --allow-delete to authorize deletions".to_string()),
+                    });
+                }
                 let kuid = change.keeper_uid.clone().unwrap_or_default();
                 if !dry_run && !kuid.is_empty() {
                     if let Ok(rec) = keeper.vault().records().get(&kuid).await {

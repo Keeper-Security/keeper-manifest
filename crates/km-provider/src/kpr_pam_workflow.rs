@@ -220,6 +220,7 @@ pub(crate) fn is_transient_rate_limit_message(msg: &str) -> bool {
         || lower.contains("not authorized")
         || lower.contains("invalid credentials")
         || lower.contains("session expired")
+        || lower.contains("forbidden")
         || lower.contains("bad_inputs")
         || lower.contains("validation")
         || lower.contains("not found")
@@ -237,8 +238,6 @@ pub(crate) fn is_transient_rate_limit_message(msg: &str) -> bool {
         || lower.contains("502")
         || lower.contains("503")
         || lower.contains("504")
-        || lower.contains("403")
-        || lower.contains("forbidden")
 }
 
 async fn retry_on_rate_limit<T, F, Fut>(mut op: F) -> Result<T, KmError>
@@ -1221,6 +1220,7 @@ async fn discover_pam_environment(
             folder_uid: folder_uid.map(str::to_string),
             payload,
             marker: marker_opt,
+            owned: None,
         });
     }
 
@@ -1280,6 +1280,7 @@ async fn discover_pam_environment(
                 folder_uid: rec.folder_uid.clone(),
                 payload,
                 marker,
+                owned: Some(rec.owner),
             });
         } else if matches!(
             rt_raw,
@@ -1346,6 +1347,7 @@ async fn discover_pam_environment(
                 folder_uid: rec.folder_uid.clone(),
                 payload,
                 marker,
+                owned: Some(rec.owner),
             });
         }
     }
@@ -1738,6 +1740,37 @@ pub(crate) fn resolve_admin_credential_uid(
         ],
         uid_map,
     )
+}
+
+async fn verify_record_owner_for_delete(
+    keeper: &Keeper,
+    uid: &str,
+    resource_type: &str,
+) -> Result<(), KmError> {
+    let trimmed = uid.trim();
+    if trimmed.is_empty() {
+        return Err(KmError::Ownership {
+            reason: format!("refusing {resource_type} delete with empty record UID"),
+            uid_ref: None,
+            next_action: None,
+        });
+    }
+    let rec = keeper
+        .vault()
+        .records()
+        .get(trimmed)
+        .await
+        .map_err(sdk_err)?;
+    if !rec.owner {
+        return Err(KmError::Ownership {
+            reason: format!(
+                "refusing {resource_type} delete on '{trimmed}': current session is not the native record owner"
+            ),
+            uid_ref: None,
+            next_action: Some("only the record owner may delete this PAM record".to_string()),
+        });
+    }
+    Ok(())
 }
 
 async fn unlink_pam_before_delete(
@@ -2223,25 +2256,23 @@ async fn reconcile_pam_links_and_settings_ex(
             // On update, remove any stale ACL edges from users that are no longer assigned
             // as either admin or launch credential on this resource.
             if before.is_some() {
-                if let Ok(dumped) = retry_on_rate_limit(|| async {
+                let dumped = retry_on_rate_limit(|| async {
                     keeper.pam().graph().dump(c_uid).await.map_err(sdk_err)
                 })
-                .await
-                {
-                    for live_user in collect_live_acl_users_for_resource(&dumped, uid) {
-                        let still_admin = admin_uid.as_deref() == Some(live_user.as_str());
-                        let still_launch = launch_uid.as_deref() == Some(live_user.as_str());
-                        if !still_admin && !still_launch {
-                            let _ = retry_on_rate_limit(|| async {
-                                keeper
-                                    .pam()
-                                    .graph()
-                                    .unlink_user_from_resource(&live_user, uid, res_enum, c_uid)
-                                    .await
-                                    .map_err(sdk_err)
-                            })
-                            .await;
-                        }
+                .await?;
+                for live_user in collect_live_acl_users_for_resource(&dumped, uid) {
+                    let still_admin = admin_uid.as_deref() == Some(live_user.as_str());
+                    let still_launch = launch_uid.as_deref() == Some(live_user.as_str());
+                    if !still_admin && !still_launch {
+                        retry_on_rate_limit(|| async {
+                            keeper
+                                .pam()
+                                .graph()
+                                .unlink_user_from_resource(&live_user, uid, res_enum, c_uid)
+                                .await
+                                .map_err(sdk_err)
+                        })
+                        .await?;
                     }
                 }
             }
@@ -3268,23 +3299,29 @@ async fn write_graph_edges_batched(
     if edges.is_empty() {
         return Ok(true);
     }
-    let Ok(session) = keeper.session_data() else {
-        return Ok(false);
-    };
-    let Ok(session_token) = session.session_token_bytes() else {
-        return Ok(false);
-    };
+    let session = keeper.session_data().map_err(sdk_err)?;
+    let session_token = zeroize::Zeroizing::new(session.session_token_bytes().map_err(sdk_err)?);
     let tls = if session.tls.insecure_skip_tls_verify {
         TlsConfig::insecure_skip_verify()
     } else if let Some(ref pem) = session.tls.ca_cert {
-        TlsConfig::with_ca_pem(pem).unwrap_or_default()
+        TlsConfig::with_ca_pem(pem).map_err(|e| {
+            KmError::capability(format!("invalid TLS CA PEM for GraphSync: {e}"), None)
+        })?
     } else {
         TlsConfig::default()
     };
     let server_public_key = session
         .server_public_key
         .as_deref()
-        .and_then(|b64| BASE64_STD.decode(b64).ok());
+        .map(|b64| {
+            BASE64_STD.decode(b64).map_err(|e| {
+                KmError::capability(
+                    format!("invalid server_public_key base64 for GraphSync: {e}"),
+                    None,
+                )
+            })
+        })
+        .transpose()?;
     let deployment = RouterDeployment {
         base_url: session.router_url.clone(),
         server_public_key,
@@ -4050,6 +4087,7 @@ async fn apply_pam_environment(
                         None,
                     )
                 })?;
+                verify_record_owner_for_delete(keeper, kuid, "pam_configuration").await?;
                 keeper
                     .pam()
                     .resources()
@@ -4063,6 +4101,7 @@ async fn apply_pam_environment(
                 let kuid = ch.keeper_uid.as_deref().ok_or_else(|| {
                     KmError::capability(format!("PAM delete '{uref}' missing keeper_uid"), None)
                 })?;
+                verify_record_owner_for_delete(keeper, kuid, rt).await?;
                 unlink_pam_before_delete(keeper, kuid, rt, &ch.before, &uid_map).await;
                 match rt {
                     "pamMachine" => keeper
@@ -8919,6 +8958,8 @@ mod tests {
         assert!(is_transient_rate_limit_message("HTTP 401 rate limit exceeded"));
         assert!(is_transient_rate_limit_message("HTTP 503 Service Temporarily Unavailable"));
         assert!(!is_transient_rate_limit_message("HTTP 403 Forbidden: access_denied"));
+        assert!(!is_transient_rate_limit_message("HTTP 403 Forbidden"));
+        assert!(!is_transient_rate_limit_message("HTTP 403"));
         assert!(!is_transient_rate_limit_message("403 permission denied on shared folder"));
         assert!(!is_transient_rate_limit_message("401 Unauthorized: session expired"));
         assert!(!is_transient_rate_limit_message("invalid credentials"));

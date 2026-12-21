@@ -2003,7 +2003,7 @@ fn build_pedm_policy_data(policy_id: &str, after: &Map<String, Value>) -> Policy
             };
             controls.push(mapped.to_string());
         } else {
-            controls.push("ALLOW".to_string());
+            controls.push("AUDIT".to_string());
         }
     }
 
@@ -2660,7 +2660,14 @@ async fn apply_epm_family(
                     .get("action")
                     .or_else(|| change.after.get("status"))
                     .and_then(Value::as_str)
-                    .unwrap_or("approve");
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        KmError::capability(
+                            "EPM approval action requires explicit 'action' or 'status' (refusing default approve)",
+                            None,
+                        )
+                    })?;
                 let norm = normalize_pedm_approval_action(raw_action)?;
                 let req = match norm {
                     "approve" => {
@@ -3504,7 +3511,7 @@ async fn apply_integrations_identity(
                 if change.kind == ChangeKind::Update {
                     keeper.enterprise().api_keys().revoke(name).await.map_err(sdk_err)?;
                 }
-                let _ = keeper
+                let generated_token = keeper
                     .enterprise()
                     .api_keys()
                     .generate(
@@ -3515,6 +3522,7 @@ async fn apply_integrations_identity(
                     )
                     .await
                     .map_err(sdk_err)?;
+                let _redacted_token = Zeroizing::new(generated_token);
                 outcomes.push(make_outcome(change, name, change.kind.as_str(), false, None));
             }
             (ChangeKind::Delete, "identity_api_key") => {
@@ -3722,6 +3730,9 @@ async fn discover_scoped_artifact_records(
 
     let mut out = Vec::new();
     for rec in records {
+        if !rec.owner {
+            continue;
+        }
         let Some(marker) = extract_record_manifest_marker(&rec) else {
             continue;
         };
@@ -3730,12 +3741,7 @@ async fn discover_scoped_artifact_records(
         }
         if let Some(mf) = manifest_filter.filter(|s| !s.is_empty()) {
             if !km_core::marker_owned_by_manifest(&marker, mf) {
-                let mf_base = mf.trim_end_matches(".v1");
-                let mm_base = marker.get("manifest").and_then(Value::as_str).unwrap_or("").trim_end_matches(".v1");
-                // Allow fuzzy match on .v1
-                if mm_base != mf_base || !km_core::is_supported_marker_manager_name(marker.get("manager").and_then(Value::as_str).unwrap_or("")) {
-                    continue;
-                }
+                continue;
             }
         } else if !km_core::is_supported_marker_manager_name(marker.get("manager").and_then(Value::as_str).unwrap_or("")) {
             continue;
@@ -3829,6 +3835,21 @@ async fn apply_single_artifact_change(
                     None,
                 )
             })?;
+            let existing = keeper
+                .vault()
+                .records()
+                .get(keeper_uid)
+                .await
+                .map_err(sdk_err)?;
+            if !existing.owner {
+                return Err(KmError::Ownership {
+                    reason: format!(
+                        "refusing artifact update on '{keeper_uid}': current session is not the native record owner"
+                    ),
+                    uid_ref: change.uid_ref.clone(),
+                    next_action: None,
+                });
+            }
             let (clean_after, secret_opt) = strip_secret_fields_for_notes(&change.after);
             let notes_json = serde_json::to_string(&Value::Object(clean_after))
                 .map_err(|e| KmError::capability(format!("serialize artifact notes: {e}"), None))?;
@@ -3863,6 +3884,21 @@ async fn apply_single_artifact_change(
                     None,
                 )
             })?;
+            let existing = keeper
+                .vault()
+                .records()
+                .get(keeper_uid)
+                .await
+                .map_err(sdk_err)?;
+            if !existing.owner {
+                return Err(KmError::Ownership {
+                    reason: format!(
+                        "refusing artifact delete on '{keeper_uid}': current session is not the native record owner"
+                    ),
+                    uid_ref: change.uid_ref.clone(),
+                    next_action: None,
+                });
+            }
             keeper
                 .vault()
                 .records()
@@ -5702,12 +5738,12 @@ async fn resolve_idp_gateway_context(
             ));
         }
         ctrl_bytes
-    } else if let Some(first_online) = online.first() {
-        first_online.controller_uid.clone()
     } else {
         return Err(KmError::capability(
-            format!("no online PAM Gateway controller available for configuration '{config_uid}'"),
-            Some("bind an online Keeper PAM Gateway to the PAM configuration".to_string()),
+            format!(
+                "configuration '{config_uid}' has no bound PAM Gateway controller; refusing arbitrary online gateway fallback"
+            ),
+            Some("bind an explicit Keeper PAM Gateway to the PAM configuration".to_string()),
         ));
     };
 
@@ -6534,10 +6570,27 @@ async fn apply_privileged_access_native(
                     });
                 }
                 if let Some(ref ruid) = managed_rec_uid {
-                    if let Err(err) = keeper.vault().records().delete(ruid).await {
-                        // Tolerate delete failure on unlinked privileged access record.
-                        eprintln!("warning: artifact delete failed: {}", km_core::redact_str(&err.to_string()));
+                    let existing = keeper
+                        .vault()
+                        .records()
+                        .get(ruid)
+                        .await
+                        .map_err(sdk_err)?;
+                    if !existing.owner {
+                        return Err(KmError::Ownership {
+                            reason: format!(
+                                "refusing privileged_user sidecar delete on '{ruid}': current session is not the native record owner"
+                            ),
+                            uid_ref: change.uid_ref.clone(),
+                            next_action: None,
+                        });
                     }
+                    keeper
+                        .vault()
+                        .records()
+                        .delete(ruid)
+                        .await
+                        .map_err(sdk_err)?;
                 }
                 outcomes.push(make_outcome(
                     change,
@@ -7028,13 +7081,24 @@ pub(crate) fn extract_ces_webhook_config(doc: &Value) -> Option<(String, Option<
     url_opt.map(|u| (u, token_opt))
 }
 
+fn is_loopback_url_host(parsed: &url::Url) -> bool {
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+        Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+        Some(url::Host::Domain(d)) => {
+            d.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+        }
+        None => false,
+    }
+}
+
 pub(crate) fn validate_ces_https_webhook_url(raw: &str) -> Result<String, KmError> {
     let parsed = validate_webhook_url(raw)?;
     let allow_local = std::env::var("KEEPER_MANIFEST_ALLOW_LOCAL_WEBHOOK")
         .ok()
         .as_deref()
         == Some("1");
-    if parsed.scheme() != "https" && !allow_local {
+    if parsed.scheme() != "https" && !(allow_local && is_loopback_url_host(&parsed)) {
         return Err(KmError::manifest(format!(
             "continuous-evidence-stream.v1 webhook URL must use https:// (got '{}://')",
             parsed.scheme()
@@ -7111,7 +7175,7 @@ async fn sync_ces_audit_alert_webhook(
     };
 
     let catalog_names: HashSet<String> = catalog.iter().map(|t| t.name.clone()).collect();
-    let explicit_events: Vec<String> = ["event_types", "audit_events", "alert_events"]
+    let explicit_raw_events: Vec<String> = ["event_types", "audit_events", "alert_events"]
         .into_iter()
         .find_map(|k| doc.get(k).and_then(Value::as_array))
         .map(|arr| {
@@ -7119,11 +7183,20 @@ async fn sync_ces_audit_alert_webhook(
                 .filter_map(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .filter(|s| catalog_names.is_empty() || catalog_names.contains(*s))
                 .map(str::to_string)
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let explicit_events: Vec<String> = explicit_raw_events
+        .iter()
+        .filter(|s| catalog_names.is_empty() || catalog_names.contains(s.as_str()))
+        .cloned()
+        .collect();
+    if !explicit_raw_events.is_empty() && explicit_events.is_empty() {
+        return Err(KmError::manifest(
+            "continuous-evidence-stream.v1 declared event_types/audit_events contain no recognized Keeper audit event types; refusing silent fallback",
+        ));
+    }
 
     let event_names = if !explicit_events.is_empty() {
         explicit_events
@@ -7399,9 +7472,12 @@ async fn apply_compliance_family(
             }));
             let serialized = serde_json::to_vec_pretty(&bundle)
                 .map_err(|e| KmError::capability(format!("encode evidence JSON: {e}"), None))?;
-            tokio::fs::write(&file_path, serialized)
-                .await
-                .map_err(|e| KmError::capability(format!("write evidence JSON: {e}"), None))?;
+            {
+                use std::io::Write;
+                let mut f = km_schema::open_file_nofollow_write_0600(&file_path, "evidence JSON")?;
+                f.write_all(&serialized)
+                    .map_err(|e| KmError::capability(format!("write evidence JSON: {e}"), None))?;
+            }
 
             let mut row = change.after.clone();
             row.insert("uid_ref".to_string(), Value::String(uid_ref.to_string()));
@@ -7442,11 +7518,15 @@ async fn apply_compliance_family(
         "frameworks": frameworks,
         "attestation_records": attestations,
     });
+    let idx_path = resolve_safe_workdir_subpath(&out_dir, EVIDENCE_INDEX_FILE)?;
     let idx_bytes = serde_json::to_vec_pretty(&updated_idx)
         .map_err(|e| KmError::capability(format!("encode evidence index: {e}"), None))?;
-    tokio::fs::write(out_dir.join(EVIDENCE_INDEX_FILE), idx_bytes)
-        .await
-        .map_err(|e| KmError::capability(format!("write evidence index: {e}"), None))?;
+    {
+        use std::io::Write;
+        let mut f = km_schema::open_file_nofollow_write_0600(&idx_path, "evidence index")?;
+        f.write_all(&idx_bytes)
+            .map_err(|e| KmError::capability(format!("write evidence index: {e}"), None))?;
+    }
 
     if family == "continuous-evidence-stream.v1" {
         let any_delete = changes.iter().any(|c| c.kind == ChangeKind::Delete);
@@ -8258,25 +8338,33 @@ async fn apply_ai_token_native(
                     .unwrap_or(&change.title);
 
                 if change.kind == ChangeKind::Update {
-                    if let Some((old_app, old_cid)) =
-                        change.keeper_uid.as_deref().and_then(|s| s.split_once(':'))
-                    {
-                        keeper
-                            .vault()
-                            .applications()
-                            .clients()
-                            .remove(old_app, old_cid)
-                            .await
-                            .map_err(sdk_err)?;
-                    } else {
-                        keeper
-                            .vault()
-                            .applications()
-                            .clients()
-                            .remove(&app_ref, client_name)
-                            .await
-                            .map_err(sdk_err)?;
+                    let (old_app, old_cid) = change
+                        .keeper_uid
+                        .as_deref()
+                        .and_then(|s| s.split_once(':'))
+                        .filter(|(a, c)| !a.trim().is_empty() && !c.trim().is_empty())
+                        .ok_or_else(|| {
+                            KmError::capability(
+                                "live 'ai-token.v1' update requires exact 'app_uid:client_id' keeper_uid; refusing name-based client removal",
+                                None,
+                            )
+                        })?;
+                    let old_cid_trimmed = old_cid.trim();
+                    if old_cid_trimmed.eq_ignore_ascii_case("all") || old_cid_trimmed == "*" {
+                        return Err(KmError::capability(
+                            format!(
+                                "refusing ai-token client removal with wildcard/reserved selector '{old_cid_trimmed}'"
+                            ),
+                            None,
+                        ));
                     }
+                    keeper
+                        .vault()
+                        .applications()
+                        .clients()
+                        .remove(old_app.trim(), old_cid_trimmed)
+                        .await
+                        .map_err(sdk_err)?;
                 }
 
                 let add_params = build_ksm_add_client_params(&app_ref, client_name, &change.after);
@@ -8287,17 +8375,26 @@ async fn apply_ai_token_native(
                     .add(add_params)
                     .await
                     .map_err(sdk_err)?;
+                drop(added.token);
 
-                let app_detail = keeper.vault().applications().get(&app_ref).await.ok();
-                let resolved_app_uid = app_detail
-                    .as_ref()
-                    .map(|d| d.uid.clone())
-                    .unwrap_or_else(|| app_ref.clone());
+                let app_detail = keeper
+                    .vault()
+                    .applications()
+                    .get(&app_ref)
+                    .await
+                    .map_err(sdk_err)?;
+                let resolved_app_uid = app_detail.uid.clone();
                 let short_id = app_detail
-                    .as_ref()
-                    .and_then(|d| d.clients.iter().rfind(|c| c.id == added.name))
+                    .clients
+                    .iter()
+                    .rfind(|c| c.id == added.name)
                     .map(|c| c.client_id_short.clone())
-                    .unwrap_or_else(|| added.name.clone());
+                    .ok_or_else(|| {
+                        KmError::capability(
+                            "ai-token.v1 created client missing from application readback",
+                            None,
+                        )
+                    })?;
                 let handle_uid = format!("{resolved_app_uid}:{short_id}");
 
                 if let Some(fuid) = folder_uid {
@@ -8341,25 +8438,26 @@ async fn apply_ai_token_native(
                 ));
             }
             ChangeKind::Delete => {
-                let (app_ref, client_target) = if let Some((a, cid)) =
-                    change.keeper_uid.as_deref().and_then(|s| s.split_once(':'))
-                {
-                    (a.to_string(), cid.to_string())
-                } else {
-                    let a = extract_ai_token_app_ref(&change.before).ok_or_else(|| {
+                let (app_ref, client_target) = change
+                    .keeper_uid
+                    .as_deref()
+                    .and_then(|s| s.split_once(':'))
+                    .filter(|(a, c)| !a.trim().is_empty() && !c.trim().is_empty())
+                    .map(|(a, c)| (a.trim().to_string(), c.trim().to_string()))
+                    .ok_or_else(|| {
                         KmError::capability(
-                            "live 'ai-token.v1' delete missing ksm_app_uid or keeper_uid",
+                            "live 'ai-token.v1' delete requires exact 'app_uid:client_id' keeper_uid; refusing name-based client removal",
                             None,
                         )
                     })?;
-                    let cname = change
-                        .before
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&change.title)
-                        .to_string();
-                    (a, cname)
-                };
+                if client_target.eq_ignore_ascii_case("all") || client_target == "*" {
+                    return Err(KmError::capability(
+                        format!(
+                            "refusing ai-token client delete with wildcard/reserved selector '{client_target}'"
+                        ),
+                        None,
+                    ));
+                }
                 keeper
                     .vault()
                     .applications()
@@ -8412,7 +8510,39 @@ fn resolve_ai_service_env(family: &str) -> Result<(url::Url, Zeroizing<String>),
             })?,
     );
     let validated = validate_webhook_url(&raw_url)?;
+    let allow_local = std::env::var("KEEPER_MANIFEST_ALLOW_LOCAL_WEBHOOK")
+        .ok()
+        .as_deref()
+        == Some("1");
+    if validated.scheme() != "https" && !(allow_local && is_loopback_url_host(&validated)) {
+        return Err(KmError::manifest(format!(
+            "KEEPER_AI_SERVICE_URL must use https:// to protect bearer token (got '{}://')",
+            validated.scheme()
+        )));
+    }
     Ok((validated, token))
+}
+
+fn build_safe_ai_item_url(base_url: &url::Url, subpath: &str, item_id: &str) -> Result<url::Url, KmError> {
+    let trimmed = item_id.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', '?', '#', '\0'])
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(KmError::manifest(format!(
+            "invalid AI resource item_id '{}' for URL path segment",
+            redact_str(item_id)
+        )));
+    }
+    let mut url = base_url
+        .join(subpath.trim_start_matches('/'))
+        .map_err(|e| KmError::capability(format!("invalid AI endpoint URL: {e}"), None))?;
+    url.path_segments_mut()
+        .map_err(|_| KmError::capability("AI service base URL cannot be a base", None))?
+        .push(trimmed);
+    Ok(url)
 }
 
 fn ai_collection_spec(family: &str) -> (&'static str, &'static str) {
@@ -8425,6 +8555,7 @@ fn ai_collection_spec(family: &str) -> (&'static str, &'static str) {
 fn build_ai_http_client() -> Result<reqwest::Client, KmError> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| KmError::capability(format!("build AI HTTP client failed: {e}"), None))
 }
@@ -8536,7 +8667,12 @@ async fn apply_ai_rest(
                         None,
                     ));
                 }
-                let resp_json: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                let resp_json: Value = resp.json().await.map_err(|e| {
+                    KmError::capability(
+                        format!("AI service POST returned invalid JSON body: {}", redact_str(&e.to_string())),
+                        None,
+                    )
+                })?;
                 let created_id = resp_json
                     .get("id")
                     .or_else(|| resp_json.get("uid"))
@@ -8547,9 +8683,18 @@ async fn apply_ai_rest(
                 outcomes.push(make_outcome(change, created_id, "create", false, None));
             }
             ChangeKind::Update => {
-                let item_url = base_url
-                    .join(&format!("{}/{item_id}", subpath.trim_start_matches('/')))
-                    .map_err(|e| KmError::capability(format!("invalid AI item URL: {e}"), None))?;
+                let target_id = change
+                    .keeper_uid
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        KmError::capability(
+                            format!("AI service update '{}' missing keeper_uid", change.title),
+                            None,
+                        )
+                    })?;
+                let item_url = build_safe_ai_item_url(&base_url, subpath, target_id)?;
                 let resp = client
                     .put(item_url)
                     .bearer_auth(token.as_str())
@@ -8568,12 +8713,21 @@ async fn apply_ai_rest(
                         None,
                     ));
                 }
-                outcomes.push(make_outcome(change, item_id, "update", false, None));
+                outcomes.push(make_outcome(change, target_id, "update", false, None));
             }
             ChangeKind::Delete => {
-                let item_url = base_url
-                    .join(&format!("{}/{item_id}", subpath.trim_start_matches('/')))
-                    .map_err(|e| KmError::capability(format!("invalid AI item URL: {e}"), None))?;
+                let target_id = change
+                    .keeper_uid
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        KmError::capability(
+                            format!("AI service delete '{}' missing keeper_uid", change.title),
+                            None,
+                        )
+                    })?;
+                let item_url = build_safe_ai_item_url(&base_url, subpath, target_id)?;
                 let resp = client
                     .delete(item_url)
                     .bearer_auth(token.as_str())
@@ -8591,7 +8745,7 @@ async fn apply_ai_rest(
                         None,
                     ));
                 }
-                outcomes.push(make_outcome(change, item_id, "delete", false, None));
+                outcomes.push(make_outcome(change, target_id, "delete", false, None));
             }
         }
     }
@@ -8605,7 +8759,11 @@ async fn apply_ai_rest(
 
 fn validate_cli_identifier<'a>(raw: &'a str, label: &str) -> Result<&'a str, KmError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.starts_with('-') {
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains(['/', '\\', '\0'])
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err(KmError::manifest(format!(
             "invalid {label} identifier '{raw}'"
         )));
@@ -8788,6 +8946,19 @@ async fn apply_k8s_eso(plan: &Plan, dry_run: bool) -> Result<Vec<ApplyOutcome>, 
                 None,
             )),
             ChangeKind::Create | ChangeKind::Update => {
+                let target_kind = change
+                    .after
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&change.resource_type);
+                if !matches!(target_kind, "ClusterSecretStore" | "SecretStore" | "ExternalSecret") {
+                    return Err(KmError::capability(
+                        format!(
+                            "refusing kubectl apply for unsupported Kubernetes kind '{target_kind}'"
+                        ),
+                        None,
+                    ));
+                }
                 let manifest_bytes = serde_json::to_vec(&Value::Object(change.after.clone()))
                     .map_err(|e| KmError::capability(format!("encode K8s CRD JSON: {e}"), None))?;
                 let mut child = Command::new("kubectl")
@@ -8820,11 +8991,27 @@ async fn apply_k8s_eso(plan: &Plan, dry_run: bool) -> Result<Vec<ApplyOutcome>, 
                 outcomes.push(make_outcome(change, kuid, change.kind.as_str(), false, None));
             }
             ChangeKind::Delete => {
+                if !plan.allow_delete {
+                    return Err(KmError::Ownership {
+                        reason: format!(
+                            "refusing k8s ESO delete on '{}' because plan.allow_delete is false",
+                            change.title
+                        ),
+                        uid_ref: change.uid_ref.clone(),
+                        next_action: Some("re-run with --allow-delete to authorize deletions".to_string()),
+                    });
+                }
                 let kind = change
                     .before
                     .get("kind")
                     .and_then(Value::as_str)
                     .unwrap_or(&change.resource_type);
+                if !matches!(kind, "ClusterSecretStore" | "SecretStore" | "ExternalSecret") {
+                    return Err(KmError::capability(
+                        format!("refusing kubectl delete for unsupported Kubernetes kind '{kind}'"),
+                        None,
+                    ));
+                }
                 let meta = change.before.get("metadata").and_then(Value::as_object);
                 let name = meta
                     .and_then(|m| m.get("name"))
@@ -8862,7 +9049,14 @@ async fn apply_k8s_eso(plan: &Plan, dry_run: bool) -> Result<Vec<ApplyOutcome>, 
 const GENERATED_TERRAFORM_TF: &str = "keeper_pam_generated.tf";
 
 fn escape_hcl_string(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+    value
+        .chars()
+        .filter(|c| !c.is_control() || *c == ' ')
+        .collect::<String>()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace("${", "$${")
+        .replace("%{", "%%{")
 }
 
 /// Render deterministic HCL matching Python `TerraformProvider.render_terraform_hcl`
@@ -8915,7 +9109,12 @@ async fn discover_terraform(doc: &Value, workdir: &Path) -> Result<Value, KmErro
         }));
     }
 
-    let existing_hcl = tokio::fs::read_to_string(&tf_path).await.unwrap_or_default();
+    let existing_hcl = tokio::fs::read_to_string(&tf_path).await.map_err(|e| {
+        KmError::capability(
+            format!("read {GENERATED_TERRAFORM_TF} failed: {e}"),
+            None,
+        )
+    })?;
     if existing_hcl != desired_hcl {
         // TF-09: Generated HCL on disk is stale compared to desired manifest mappings.
         return Ok(json!({
@@ -9141,7 +9340,7 @@ mod tests {
 
         let eso_doc = json!({
             "schema": "keeper-k8s-eso.v1",
-            "eso_stores": [{ "name": "ksm-store", "ks_uid": "ksm-secret", "namespace": "external-secrets" }],
+            "eso_stores": [{ "name": "ksm-store", "ks_uid": "ksm-secret", "namespace": "external-secrets", "allowed_namespaces": ["prod"] }],
             "external_secrets": [{
                 "name": "app-db",
                 "store_ref": "ksm-store",
@@ -9791,5 +9990,41 @@ mod tests {
             let pdata = build_pedm_policy_data("POL_ELEV", p_val.as_object().unwrap());
             assert_eq!(pdata.actions.on_success.controls, vec![want.to_string()]);
         }
+    }
+
+    #[test]
+    fn security_sweep_hcl_ai_url_ces_loopback_and_cli_identifiers() {
+        // HCL template injection escaping
+        let escaped = escape_hcl_string("ok_${file(\"/etc/passwd\")}_%{if true}x%{endif}\n\"\\");
+        assert!(escaped.contains("$${file("), "got: {escaped}");
+        assert!(escaped.contains("%%{if true}"), "got: {escaped}");
+        assert!(!escaped.contains('\n'), "control char must be stripped: {escaped}");
+        assert!(escaped.contains("\\\"\\\\"), "got: {escaped}");
+
+        // AI REST item_id URL path segment safety
+        let base = url::Url::parse("https://ai.example.com").unwrap();
+        assert!(build_safe_ai_item_url(&base, "/v1/policies", "../admin").is_err());
+        assert!(build_safe_ai_item_url(&base, "/v1/policies", "a/b").is_err());
+        assert!(build_safe_ai_item_url(&base, "/v1/policies", "a?x=1").is_err());
+        assert!(build_safe_ai_item_url(&base, "/v1/policies", "a#frag").is_err());
+        assert!(build_safe_ai_item_url(&base, "/v1/policies", "..").is_err());
+        assert!(build_safe_ai_item_url(&base, "/v1/policies", " ").is_err());
+        let ok_url = build_safe_ai_item_url(&base, "/v1/policies", "pol_123").unwrap();
+        assert_eq!(ok_url.as_str(), "https://ai.example.com/v1/policies/pol_123");
+
+        // CES webhook: even with KEEPER_MANIFEST_ALLOW_LOCAL_WEBHOOK=1, remote http:// is blocked.
+        std::env::set_var("KEEPER_MANIFEST_ALLOW_LOCAL_WEBHOOK", "1");
+        assert!(validate_ces_https_webhook_url("http://siem.example.com/hook").is_err());
+        assert!(validate_ces_https_webhook_url("http://127.0.0.1:9999/hook").is_ok());
+        std::env::remove_var("KEEPER_MANIFEST_ALLOW_LOCAL_WEBHOOK");
+        assert!(validate_ces_https_webhook_url("http://127.0.0.1:9999/hook").is_err());
+
+        // CLI identifier hardening
+        assert!(validate_cli_identifier("-n", "ns").is_err());
+        assert!(validate_cli_identifier("a/b", "ns").is_err());
+        assert!(validate_cli_identifier("a\\b", "ns").is_err());
+        assert!(validate_cli_identifier("a b", "ns").is_err());
+        assert!(validate_cli_identifier("a\nb", "ns").is_err());
+        assert_eq!(validate_cli_identifier("prod-ns-1", "ns").unwrap(), "prod-ns-1");
     }
 }

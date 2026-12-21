@@ -1022,7 +1022,10 @@ pub fn keeper_ecies_p256_encrypt(
     let mut aes_key = [0u8; 32];
     aes_key.copy_from_slice(&hasher.finalize());
 
-    let encrypted_payload = keeper_aes256_gcm_encrypt(plaintext, &aes_key)?;
+    let encrypted_payload = keeper_aes256_gcm_encrypt(plaintext, &aes_key);
+    aes_key.fill(0);
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    let encrypted_payload = encrypted_payload?;
     let ephemeral_sec1 = ephemeral_public.to_encoded_point(false);
 
     let mut wire = Vec::with_capacity(P256_UNCOMPRESSED_PUBKEY_LEN + encrypted_payload.len());
@@ -1058,7 +1061,10 @@ pub fn keeper_ecies_p256_decrypt(
     let mut aes_key = [0u8; 32];
     aes_key.copy_from_slice(&hasher.finalize());
 
-    keeper_aes256_gcm_decrypt(&ciphertext[P256_UNCOMPRESSED_PUBKEY_LEN..], &aes_key)
+    let out = keeper_aes256_gcm_decrypt(&ciphertext[P256_UNCOMPRESSED_PUBKEY_LEN..], &aes_key);
+    aes_key.fill(0);
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    out
 }
 
 /// Build the Step-1 `AdminSetupAutomatorRequest` (`AutomatorState::NeedsCryptoStep1`)
@@ -1096,16 +1102,22 @@ pub fn build_automator_step2_setup_request(
 
     let reencrypted_ecc_key = match encrypted_ec_private_key {
         Some(enc_ecc) if !enc_ecc.is_empty() => {
-            let plain_ecc = keeper_aes256_gcm_decrypt(enc_ecc, tree_key)?;
-            keeper_ecies_p256_encrypt(&plain_ecc, automator_public_key_der_or_raw)?
+            let mut plain_ecc = keeper_aes256_gcm_decrypt(enc_ecc, tree_key)?;
+            let enc = keeper_ecies_p256_encrypt(&plain_ecc, automator_public_key_der_or_raw);
+            plain_ecc.fill(0);
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            enc?
         }
         _ => Vec::new(),
     };
 
     let reencrypted_rsa_key = match encrypted_rsa_private_key {
         Some(enc_rsa) if !enc_rsa.is_empty() => {
-            let plain_rsa = keeper_aes256_gcm_decrypt(enc_rsa, tree_key)?;
-            keeper_ecies_p256_encrypt(&plain_rsa, automator_public_key_der_or_raw)?
+            let mut plain_rsa = keeper_aes256_gcm_decrypt(enc_rsa, tree_key)?;
+            let enc = keeper_ecies_p256_encrypt(&plain_rsa, automator_public_key_der_or_raw);
+            plain_rsa.fill(0);
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            enc?
         }
         _ => Vec::new(),
     };

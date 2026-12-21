@@ -72,7 +72,7 @@ pub struct OtsShareEntry {
 ///
 /// `secret_url` is skipped during `serde` serialization so `serde_json::to_value`
 /// never leaks the `#<client_key>` fragment unless explicitly accessed under `--reveal`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OtsCreatedEntry {
     pub record_uid: String,
     pub name: Option<String>,
@@ -82,6 +82,20 @@ pub struct OtsCreatedEntry {
     #[serde(skip)]
     pub secret_url: Zeroizing<String>,
     pub masked_url: String,
+}
+
+impl std::fmt::Debug for OtsCreatedEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtsCreatedEntry")
+            .field("record_uid", &self.record_uid)
+            .field("name", &self.name)
+            .field("expire_on_ms", &self.expire_on_ms)
+            .field("editable", &self.editable)
+            .field("self_destruct", &self.self_destruct)
+            .field("secret_url", &"<redacted>")
+            .field("masked_url", &self.masked_url)
+            .finish()
+    }
 }
 
 impl OtsCreatedEntry {
@@ -561,15 +575,18 @@ impl KprProvider {
     pub async fn with_target_mc(&self, target_mc: &Value) -> Result<Self, KmError> {
         let mc_id = match target_mc {
             Value::Null => return Ok(self.clone()),
-            Value::Number(n) => n.as_i64().map(|v| v as i32).ok_or_else(|| {
-                KmError::capability(
-                    format!(
-                        "target_mc value {} must be a valid integer managed-company enterprise ID",
-                        redact_str(&target_mc.to_string())
-                    ),
-                    Some("pass an integer MC enterprise ID or MC name in target_mc".to_string()),
-                )
-            })?,
+            Value::Number(n) => n
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| {
+                    KmError::capability(
+                        format!(
+                            "target_mc value {} must be a valid 32-bit integer managed-company enterprise ID",
+                            redact_str(&target_mc.to_string())
+                        ),
+                        Some("pass an integer MC enterprise ID or MC name in target_mc".to_string()),
+                    )
+                })?,
             Value::String(s) => {
                 let trimmed = s.trim();
                 if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("msp") {
@@ -1516,10 +1533,36 @@ impl KprProvider {
                     });
                 }
                 ChangeKind::Delete => {
+                    if !dry_run && !plan.allow_delete {
+                        return Err(KmError::Ownership {
+                            reason: format!(
+                                "refusing vault delete on '{}' because plan.allow_delete is false",
+                                change.title
+                            ),
+                            uid_ref: change.uid_ref.clone(),
+                            next_action: Some("re-run with --allow-delete to authorize deletions".to_string()),
+                        });
+                    }
                     let keeper_uid = change.keeper_uid.clone().ok_or_else(|| {
                         KmError::capability("vault delete row missing keeper_uid", None)
                     })?;
                     if !dry_run {
+                        let existing = self
+                            .keeper
+                            .vault()
+                            .records()
+                            .get(&keeper_uid)
+                            .await
+                            .map_err(sdk_to_km_error)?;
+                        if !existing.owner {
+                            return Err(KmError::Ownership {
+                                reason: format!(
+                                    "refusing vault delete on '{keeper_uid}': current session is not the native record owner"
+                                ),
+                                uid_ref: change.uid_ref.clone(),
+                                next_action: None,
+                            });
+                        }
                         self.keeper
                             .vault()
                             .records()
@@ -2508,7 +2551,17 @@ impl KprProvider {
                     let app_uid = change
                         .keeper_uid
                         .as_deref()
-                        .unwrap_or(&change.title)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            KmError::capability(
+                                format!(
+                                    "KSM app update '{}' missing keeper_uid; refusing title-based fallback",
+                                    change.title
+                                ),
+                                None,
+                            )
+                        })?
                         .to_string();
                     let new_name = change
                         .after
@@ -2553,10 +2606,30 @@ impl KprProvider {
                     });
                 }
                 (ChangeKind::Delete, "ksm_app") => {
+                    if !dry_run && !plan.allow_delete {
+                        return Err(KmError::Ownership {
+                            reason: format!(
+                                "refusing ksm_app delete on '{}' because plan.allow_delete is false",
+                                change.title
+                            ),
+                            uid_ref: change.uid_ref.clone(),
+                            next_action: Some("re-run with --allow-delete to authorize deletions".to_string()),
+                        });
+                    }
                     let app_uid = change
                         .keeper_uid
                         .as_deref()
-                        .unwrap_or(&change.title)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            KmError::capability(
+                                format!(
+                                    "KSM app delete '{}' missing keeper_uid; refusing title-based fallback",
+                                    change.title
+                                ),
+                                None,
+                            )
+                        })?
                         .to_string();
                     if !dry_run {
                         self.keeper
@@ -2640,6 +2713,37 @@ impl KprProvider {
                             .update_share(&app_uid, &secret_uid, editable)
                             .await
                             .map_err(sdk_to_km_error)?;
+                        let detail = self
+                            .keeper
+                            .vault()
+                            .applications()
+                            .get(&app_uid)
+                            .await
+                            .map_err(sdk_to_km_error)?;
+                        let verified_share = detail
+                            .shares
+                            .iter()
+                            .find(|s| s.secret_uid.trim() == secret_uid);
+                        match verified_share {
+                            Some(s) if s.editable == editable => {}
+                            Some(s) => {
+                                return Err(KmError::capability(
+                                    format!(
+                                        "KSM share permission verification failed for app '{app_uid}' secret '{secret_uid}': requested editable={editable}, observed editable={}",
+                                        s.editable
+                                    ),
+                                    Some("verify ownership/edit rights on the KSM application and shared secret".to_string()),
+                                ));
+                            }
+                            None => {
+                                return Err(KmError::capability(
+                                    format!(
+                                        "KSM share permission verification failed for app '{app_uid}' secret '{secret_uid}': share missing on readback"
+                                    ),
+                                    None,
+                                ));
+                            }
+                        }
                         if let Some(cp) = checkpoint.as_deref_mut() {
                             cp.record_applied(&ck_key);
                         }
@@ -2657,6 +2761,16 @@ impl KprProvider {
                     });
                 }
                 (ChangeKind::Delete, "ksm_record_share") => {
+                    if !dry_run && !plan.allow_delete {
+                        return Err(KmError::Ownership {
+                            reason: format!(
+                                "refusing ksm_record_share delete on '{}' because plan.allow_delete is false",
+                                change.title
+                            ),
+                            uid_ref: change.uid_ref.clone(),
+                            next_action: Some("re-run with --allow-delete to authorize deletions".to_string()),
+                        });
+                    }
                     let (raw_app, raw_sec) = extract_share_refs(&change);
                     let app_uid = app_uid_by_ref.get(&raw_app).cloned().unwrap_or(raw_app);
                     let secret_uid = vault_uid_by_ref.get(&raw_sec).cloned().unwrap_or(raw_sec);
@@ -2771,6 +2885,16 @@ impl KprProvider {
                     });
                 }
                 (ChangeKind::Delete, "ksm_client") => {
+                    if !dry_run && !plan.allow_delete {
+                        return Err(KmError::Ownership {
+                            reason: format!(
+                                "refusing ksm_client delete on '{}' because plan.allow_delete is false",
+                                change.title
+                            ),
+                            uid_ref: change.uid_ref.clone(),
+                            next_action: Some("re-run with --allow-delete to authorize deletions".to_string()),
+                        });
+                    }
                     let (app_uid, cli_id) = extract_client_delete_ids(&change, &app_uid_by_ref)?;
                     if !dry_run {
                         self.keeper
@@ -5143,14 +5267,25 @@ async fn reconcile_ksm_app_admins(
         }
     };
 
-    let desired_emails: BTreeSet<String> = desired
-        .iter()
-        .filter_map(|r| resolve_email(r))
-        .collect();
-    let previous_emails: BTreeSet<String> = previous
-        .iter()
-        .filter_map(|r| resolve_email(r))
-        .collect();
+    let mut desired_emails = BTreeSet::new();
+    for r in &desired {
+        let email = resolve_email(r).ok_or_else(|| {
+            KmError::capability(
+                format!(
+                    "KSM app '{app_uid}' admin reference '{}' could not be resolved to an enterprise email",
+                    redact_str(r)
+                ),
+                None,
+            )
+        })?;
+        desired_emails.insert(email);
+    }
+    let mut previous_emails = BTreeSet::new();
+    for r in &previous {
+        if let Some(email) = resolve_email(r) {
+            previous_emails.insert(email);
+        }
+    }
 
     for email in &desired_emails {
         keeper.vault().applications().grant(app_uid, email).await.map_err(sdk_to_km_error)?;
@@ -5252,6 +5387,7 @@ fn sdk_record_to_live_record(rec: &Record, preferred_folder_uid: Option<&str>) -
         folder_uid,
         payload,
         marker,
+        owned: Some(rec.owner),
     }
 }
 
@@ -5327,14 +5463,40 @@ fn extract_share_refs(change: &Change) -> (String, String) {
     (app, sec)
 }
 
+fn validate_ksm_client_id_for_delete(cli_id: &str) -> Result<String, KmError> {
+    let trimmed = cli_id.trim();
+    if trimmed.is_empty() {
+        return Err(KmError::capability(
+            "KSM client delete requires a non-empty client ID",
+            None,
+        ));
+    }
+    if trimmed.eq_ignore_ascii_case("all") || trimmed == "*" {
+        return Err(KmError::capability(
+            format!(
+                "refusing KSM client delete with wildcard/reserved selector '{trimmed}'; specify an exact client ID"
+            ),
+            None,
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(KmError::capability(
+            "KSM client delete ID must not contain whitespace or control characters",
+            None,
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 fn extract_client_delete_ids(
     change: &Change,
     app_uid_by_ref: &HashMap<String, String>,
 ) -> Result<(String, String), KmError> {
     if let Some(kuid) = change.keeper_uid.as_deref() {
         if let Some((a, c)) = kuid.split_once('|') {
-            if !a.is_empty() && !c.is_empty() {
-                return Ok((a.to_string(), c.to_string()));
+            if !a.trim().is_empty() && !c.trim().is_empty() {
+                let safe_c = validate_ksm_client_id_for_delete(c)?;
+                return Ok((a.trim().to_string(), safe_c));
             }
         }
     }
@@ -5349,21 +5511,19 @@ fn extract_client_delete_ids(
         .get(app_leaf)
         .cloned()
         .unwrap_or_else(|| app_leaf.to_string());
-    let cli_id = change
+    let raw_cli_id = change
         .before
         .get("short_id")
         .or_else(|| change.before.get("client_id"))
-        .or_else(|| change.before.get("name"))
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if app_uid.is_empty() || cli_id.is_empty() {
+        .unwrap_or("");
+    if app_uid.is_empty() {
         return Err(KmError::capability(
-            "KSM client delete requires resolvable app UID and client ID/name",
+            "KSM client delete requires resolvable app UID and exact client ID",
             None,
         ));
     }
+    let cli_id = validate_ksm_client_id_for_delete(raw_cli_id)?;
     Ok((app_uid, cli_id))
 }
 
@@ -5677,5 +5837,53 @@ mod tests {
                 "escaping symlink must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn ksm_client_delete_rejects_wildcard_and_name_fallback() {
+        assert!(validate_ksm_client_id_for_delete("").is_err());
+        assert!(validate_ksm_client_id_for_delete("all").is_err());
+        assert!(validate_ksm_client_id_for_delete("ALL").is_err());
+        assert!(validate_ksm_client_id_for_delete("*").is_err());
+        assert!(validate_ksm_client_id_for_delete("bad id").is_err());
+        assert_eq!(
+            validate_ksm_client_id_for_delete("AbCd1234").unwrap(),
+            "AbCd1234"
+        );
+
+        let app_map = HashMap::from([("my-app".to_string(), "APP_UID_1".to_string())]);
+        let mut name_only = Change::new(ChangeKind::Delete, Some("c.1".into()), "ksm_client", "all");
+        name_only.before.insert("app_uid_ref".into(), Value::String("keeper-ksm:apps:my-app".into()));
+        name_only.before.insert("name".into(), Value::String("all".into()));
+        assert!(extract_client_delete_ids(&name_only, &app_map).is_err());
+
+        let mut wildcard_kuid = Change::new(ChangeKind::Delete, Some("c.2".into()), "ksm_client", "cli");
+        wildcard_kuid.keeper_uid = Some("APP_UID_1|all".to_string());
+        assert!(extract_client_delete_ids(&wildcard_kuid, &app_map).is_err());
+        wildcard_kuid.keeper_uid = Some("APP_UID_1|*".to_string());
+        assert!(extract_client_delete_ids(&wildcard_kuid, &app_map).is_err());
+
+        let mut exact = Change::new(ChangeKind::Delete, Some("c.3".into()), "ksm_client", "cli");
+        exact.keeper_uid = Some("APP_UID_1|SHORT123".to_string());
+        assert_eq!(
+            extract_client_delete_ids(&exact, &app_map).unwrap(),
+            ("APP_UID_1".to_string(), "SHORT123".to_string())
+        );
+    }
+
+    #[test]
+    fn ots_created_entry_debug_redacts_secret_url() {
+        let entry = OtsCreatedEntry::new(
+            "REC1".to_string(),
+            Some("share".to_string()),
+            0,
+            false,
+            true,
+            "https://keepersecurity.com/vault/share#SUPERSECRETKEY1234567890".to_string(),
+            "https://keepersecurity.com/vault/share#<redacted>".to_string(),
+        );
+        let dbg = format!("{entry:?}");
+        assert!(!dbg.contains("SUPERSECRETKEY1234567890"), "Debug leaked OTS key: {dbg}");
+        assert!(dbg.contains("<redacted>"));
     }
 }
