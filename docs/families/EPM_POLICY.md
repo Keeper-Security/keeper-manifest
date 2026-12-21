@@ -70,7 +70,7 @@ keeper-manifest --provider mock apply examples/epm/acme-epm-policies.yaml --dry-
 
 ## Design notes
 
-Each policy entry validates strictly against `epm-policy.v1.schema.json` (`additionalProperties: false`), supporting `policy_type` (`elevation`, `file_access`, `command`, `least_privilege`), `status`, `control`, `enable` (`"on"` / `"off"`), and optional `application_patterns`, `target_users`, `target_groups`, and `collections` (plus optional top-level `target_mc` for MSP Managed Company targeting). Unknown keys fail JSON Schema validation - keep manifests aligned with the packaged schema.
+Each policy entry validates strictly against `epm-policy.v1.schema.json` (`additionalProperties: false`), supporting `policy_type` (`elevation`, `file_access`, `command`, `least_privilege`, `agentic_privilege_elevation`, `agentic_ai`, `agentic_access`, `keeper_update`), `status`, `control` (`allow`, `deny`, `audit`, `notify`, `mfa`, `justify`, `approval`, `operator_approval`, `record`), `enable` (`"on"` / `"off"`), and optional `application_patterns`, `target_users`, `target_groups`, and `collections` (plus optional top-level `target_mc` for MSP Managed Company targeting). Unknown keys fail JSON Schema validation - keep manifests aligned with the packaged schema.
 
 When extending rules, keep blast-radius small: prefer additive allow lists in manifests that still validate offline, and rely on Admin Console enforcement unless the target tenant is approved for the preview Commander path. Cross-reference [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) before naming this family in RFP responses - customers rightfully treat EPM as sensitive.
 

@@ -37,9 +37,6 @@ pub use kpr::{
 pub use mock::{MockProvider, plan_generic_mock_document};
 pub use mock_families::MockFamilyStore;
 
-/// Re-export `WebRtcTunnelPort` for Stage 1 runtime error-return verification.
-pub use keeper_tunnel::WebRtcTunnelPort;
-
 /// Verify that an authenticated [`Keeper`] session persisted any rotated
 /// single-use clone code cleanly.
 ///

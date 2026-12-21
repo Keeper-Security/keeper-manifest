@@ -13,7 +13,7 @@ use p256::{
     EncodedPoint, PublicKey, SecretKey,
 };
 use rand::RngCore;
-use rsa::{pkcs1::DecodeRsaPrivateKey, traits::PublicKeyParts, RsaPrivateKey};
+use rsa::{pkcs1::DecodeRsaPrivateKey, traits::PublicKeyParts, PrivateKey};
 use sha2::{Digest, Sha256};
 
 use crate::ProtoExtError;
@@ -995,8 +995,8 @@ pub fn derive_hkdf_sha256(
 
 /// Validate a DER-encoded RSA private key (PKCS#1 or PKCS#8) and return its modulus size in bytes.
 pub fn inspect_rsa_private_key_der(der: &[u8]) -> Result<usize, ProtoExtError> {
-    let key = RsaPrivateKey::from_pkcs1_der(der)
-        .or_else(|_| RsaPrivateKey::from_pkcs8_der(der))
+    let key = PrivateKey::from_pkcs1_der(der)
+        .or_else(|_| <PrivateKey as rsa::pkcs8::DecodePrivateKey>::from_pkcs8_der(der))
         .map_err(|e| ProtoExtError::InvalidKey(format!("invalid RSA private key DER: {e}")))?;
     Ok(key.size())
 }

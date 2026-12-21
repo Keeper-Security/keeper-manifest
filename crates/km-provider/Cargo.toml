@@ -16,7 +16,6 @@ keeper-sdk = { workspace = true }
 keeper-core = { workspace = true }
 keeper-api = { workspace = true }
 keeper-crypto = { workspace = true }
-keeper-tunnel = { workspace = true }
 aes-gcm = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }

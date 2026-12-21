@@ -3,33 +3,30 @@ name: acme-epm-policies
 version: "1"
 manager: keeper-manifest
 
-default_policies:
-  - allow_listed_applications
-  - audit_all_executions
-  - just_in_time_elevation
-
 policies:
-  - name: developers-epm
-    description: "Developer workstations - allow signed tools, elevate with justification"
-    applies_to_groups: ["developers", "senior-engineers"]
+  - uid_ref: epm.developers-audit
+    name: developers-epm-audit
+    description: "Developer workstations - monitor privilege elevation requests"
+    policy_type: elevation
+    status: monitor
     default_effect: audit
-    audit_log: true
-    rules:
-      - name: allow-python
-        effect: audit
-        platform: all
-        match_publisher: "Python Software Foundation"
-        notify: false
+    enable: "on"
 
-      - name: elevate-installer
-        effect: elevate
-        platform: windows
-        match_path: "C:\\Users\\*\\Downloads\\*.exe"
-        require_justification: true
-        notify: true
+  - uid_ref: epm.admin-elevation-approval
+    name: admin-elevation-approval
+    description: "Require justification and approval for workstation privilege elevation"
+    policy_type: elevation
+    status: enforce
+    control:
+      - justify
+      - approval
+    enable: "on"
 
-      - name: deny-remote-admin-tools
-        effect: deny
-        platform: windows
-        match_path: "C:\\*\\psexec.exe"
-        notify: true
+  - uid_ref: epm.least-privilege-deny
+    name: untrusted-elevation-deny
+    description: "Deny unapproved least-privilege overrides"
+    policy_type: least_privilege
+    status: enforce
+    default_effect: deny
+    enable: "on"
+

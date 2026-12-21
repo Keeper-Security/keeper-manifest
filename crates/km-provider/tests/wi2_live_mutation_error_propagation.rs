@@ -260,6 +260,7 @@ async fn wi2_class_a_mutations_propagate_errors_and_abort_follow_up_creates() {
                 visible_below: true,
                 new_user_inherit: false,
                 role_type: String::new(),
+                is_scim_managed: false,
             };
             MockReply::Message(
                 EnterpriseDataResponse {

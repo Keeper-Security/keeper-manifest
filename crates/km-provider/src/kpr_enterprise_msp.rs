@@ -7894,6 +7894,7 @@ mod tests {
             clients: vec![
                 ClientInfo {
                     id: "nhi-agent:deploy-bot".to_string(),
+                    client_id: "c1234567".to_string(),
                     client_id_short: "c1234567".to_string(),
                     created_on: 1_700_000_000_000,
                     first_access: 0,
@@ -7907,6 +7908,7 @@ mod tests {
                 },
                 ClientInfo {
                     id: "nhi-agent:unmanaged-bot".to_string(),
+                    client_id: "u7654321".to_string(),
                     client_id_short: "u7654321".to_string(),
                     created_on: 1_700_000_000_100,
                     first_access: 0,
