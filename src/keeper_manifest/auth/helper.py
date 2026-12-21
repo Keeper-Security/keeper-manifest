@@ -571,15 +571,57 @@ class KsmLoginHelper:
 
     def load_keeper_creds(self) -> dict[str, str]:
         """Load Commander login credentials from the configured KSM record."""
+        conflicting_env = [
+            var
+            for var in ("KEEPER_PASSWORD", "KEEPER_TOTP_SECRET")
+            if os.environ.get(var, "").strip()
+        ]
+        if conflicting_env:
+            raise CapabilityError(
+                reason=(
+                    f"KsmLoginHelper conflicts with explicit environment credential(s): "
+                    f"{', '.join(conflicting_env)}"
+                ),
+                next_action=(
+                    "unset KEEPER_PASSWORD / KEEPER_TOTP_SECRET when authenticating via "
+                    "KsmLoginHelper, or unset KEEPER_MANIFEST_LOGIN_HELPER"
+                ),
+            )
+        keeper_config = os.environ.get("KEEPER_CONFIG", "").strip()
+        commander_config = os.environ.get("KEEPER_COMMANDER_CONFIG", "").strip()
+        if (
+            keeper_config
+            and commander_config
+            and (
+                Path(keeper_config).expanduser().resolve()
+                != Path(commander_config).expanduser().resolve()
+            )
+        ):
+            raise CapabilityError(
+                reason="KEEPER_CONFIG conflicts with KEEPER_COMMANDER_CONFIG",
+                next_action="set only one Commander config path or make both match",
+            )
         creds = load_keeper_login_from_ksm(
             self.record_uid,
             config_path=self.config_path,
             login_field=os.environ.get(KSM_LOGIN_FIELD_ENV, _KSM_LOGIN_FIELD_DEFAULT),
             password_field=os.environ.get(KSM_PASSWORD_FIELD_ENV, _KSM_PASSWORD_FIELD_DEFAULT),
             totp_field=os.environ.get(KSM_TOTP_FIELD_ENV, _KSM_TOTP_FIELD_DEFAULT),
-            config_path_for_login=os.environ.get("KEEPER_CONFIG", ""),
+            config_path_for_login=commander_config or keeper_config,
             server=os.environ.get("KEEPER_SERVER") or None,
         )
+        requested_email = os.environ.get("KEEPER_EMAIL", "").strip()
+        if requested_email and requested_email.casefold() != creds.email.casefold():
+            raise CapabilityError(
+                reason=(
+                    f"KEEPER_EMAIL requests {requested_email!r}, but KSM login record "
+                    f"{self.record_uid!r} returned {creds.email!r}"
+                ),
+                next_action=(
+                    "unset KEEPER_EMAIL when using KsmLoginHelper or select the matching "
+                    "KSM login record"
+                ),
+            )
         return creds.as_helper_dict()
 
     def keeper_login(self, email: str, password: str, totp_secret: str, **kwargs: Any) -> Any:

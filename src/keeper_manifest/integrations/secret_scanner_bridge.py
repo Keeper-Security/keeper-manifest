@@ -194,6 +194,16 @@ def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str
         log.warning("trigger_rotation: refusing unscoped apply: %s", exc)
         return {"triggered": False, "uid_ref": uid_ref, "exit_code": None, "error": str(exc)}
 
+    if scoped_manifest.startswith("-"):
+        if temporary_manifest is not None:
+            temporary_manifest.unlink(missing_ok=True)
+        return {
+            "triggered": False,
+            "uid_ref": uid_ref,
+            "exit_code": None,
+            "error": f"invalid manifest_path: must not start with '-': {scoped_manifest!r}",
+        }
+
     cmd = [
         sys.executable,
         "-m",

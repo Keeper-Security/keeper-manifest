@@ -58,14 +58,36 @@ _SAFE_SUBPROCESS_ENV_EXACT = frozenset(
         "APPDATA",
         "LOCALAPPDATA",
         "PROGRAMDATA",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONUNBUFFERED",
+        "PYTHONIOENCODING",
+        "PYTHONUTF8",
+        "PYTHONHASHSEED",
         "KEEPER_MANIFEST_WORKSPACE_ROOT",
+    }
+)
+_LIVE_PROVIDER_ENV_EXACT = frozenset(
+    {
+        "KEEPER_EMAIL",
+        "KEEPER_PASSWORD",
+        "KEEPER_TOTP_SECRET",
+        "KEEPER_CREDENTIAL",
+        "KEEPER_CONFIG",
+        "KEEPER_CONFIG_FILE",
+        "KEEPER_SERVER",
+        "KSM_CONFIG",
+        "KSM_CONFIG_BASE64",
+        "KSM_CONFIG_PATH",
+        "KEEPER_MANIFEST_KSM_CONFIG",
+        "KEEPER_MANIFEST_KSM_CONFIG_BASE64",
+        "KEEPER_MANIFEST_KSM_CONFIG_JSON",
+        "KEEPER_MANIFEST_LOGIN_HELPER",
+        "KEEPER_MANIFEST_PREVIEW",
     }
 )
 _SAFE_SUBPROCESS_ENV_PREFIXES = (
     "LC_",
-    "PYTHON",
     "SSL_CERT_",
-    "KEEPER_MANIFEST_MCP_",
 )
 
 
@@ -77,10 +99,12 @@ def _sanitized_subprocess_env() -> dict[str, str]:
         upper = key.upper()
         if upper in _ALWAYS_STRIP_ENV_EXACT:
             continue
-        if not allow_live and not (
-            upper in _SAFE_SUBPROCESS_ENV_EXACT
-            or any(upper.startswith(prefix) for prefix in _SAFE_SUBPROCESS_ENV_PREFIXES)
-        ):
+        allowed = upper in _SAFE_SUBPROCESS_ENV_EXACT or any(
+            upper.startswith(prefix) for prefix in _SAFE_SUBPROCESS_ENV_PREFIXES
+        )
+        if not allowed and allow_live:
+            allowed = upper in _LIVE_PROVIDER_ENV_EXACT
+        if not allowed:
             continue
         sanitized[key] = value
     return sanitized

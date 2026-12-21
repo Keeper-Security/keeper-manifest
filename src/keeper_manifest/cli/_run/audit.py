@@ -175,19 +175,35 @@ def _write(record: dict[str, Any], *, sink: str | None) -> None:
         fh.write(line + "\n")
 
 
-def _require_http_url(url: str) -> None:
-    """Raise ValueError when *url* is not a safe outbound http/https URL."""
+def _scrub_url_for_error(url: str) -> str:
+    """Strip userinfo, query parameters, and fragment from a URL before erroring."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return "<invalid-url>"
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    if not parsed.scheme or not netloc:
+        return redact_command_output(None, url, extra_secrets=())
+    return urllib.parse.urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
+
+
+def _require_http_url(url: str) -> bool:
+    """Validate *url* for outbound audit POST (HTTPS public endpoints only)."""
     validate_outbound_url(
         url,
-        allow_http=True,
+        allow_http=False,
         allow_localhost=False,
         allow_private_targets=False,
         context="audit sink URL",
     )
+    return False
 
 
 def _http_post(url: str, body: str) -> None:
-    _require_http_url(url)
+    is_loopback = _require_http_url(url)
     data = body.encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -196,7 +212,9 @@ def _http_post(url: str, body: str) -> None:
         method="POST",
     )
     try:
-        with safe_urlopen(req, timeout=5) as resp:
+        with safe_urlopen(req, timeout=5, allow_localhost=is_loopback) as resp:
             _ = resp.read()
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"audit HTTP POST to {url} failed: {exc}") from exc
+        safe_url = _scrub_url_for_error(url)
+        safe_exc = redact_command_output(None, str(exc), extra_secrets=())
+        raise RuntimeError(f"audit HTTP POST to {safe_url} failed: {safe_exc}") from None

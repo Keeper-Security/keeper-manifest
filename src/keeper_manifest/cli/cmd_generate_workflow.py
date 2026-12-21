@@ -26,7 +26,7 @@ jobs:
       - name: Install keeper-manifest
         run: |
           test -f keeper-manifest-requirements.lock || { echo "Hash-locked requirements required"; exit 1; }
-          pip install --require-hashes -r keeper-manifest-requirements.lock
+          pip install --isolated --only-binary=:all: --require-hashes -r keeper-manifest-requirements.lock
       - name: Materialize scoped KSM config
         env:
           KSM_CONFIG: ${{ secrets.KSM_CONFIG }}
@@ -51,7 +51,8 @@ jobs:
 
 _GITLAB_WORKFLOW = """keeper-drift-check:
   stage: test
-  image: python:3.11
+  # Pinned by multi-arch digest; replace with a freshly scanned digest as needed.
+  image: python:3.11.11-slim-bookworm@sha256:081075da77b2b55c23c088251026fb69a7b2bf92471e491ff5fd75c192fd38e5
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"'
   variables:
@@ -59,7 +60,7 @@ _GITLAB_WORKFLOW = """keeper-drift-check:
   script:
     - |
       test -f keeper-manifest-requirements.lock || { echo "Hash-locked requirements required"; exit 1; }
-      pip install --require-hashes -r keeper-manifest-requirements.lock
+      pip install --isolated --only-binary=:all: --require-hashes -r keeper-manifest-requirements.lock
     - |
       test -n "$KEEPER_DECLARATIVE_FOLDER" || { echo "Pinned folder UID required"; exit 1; }
       test -n "$KSM_CONFIG" && test -n "$KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" || { echo "Scoped KSM credentials required"; exit 1; }
@@ -74,14 +75,24 @@ _CIRCLECI_WORKFLOW = """version: 2.1
 jobs:
   keeper-drift-check:
     docker:
-      - image: cimg/python:3.11
+      # Replace with your verified immutable multi-arch digest.
+      - image: cimg/python:3.11@sha256:REPLACE_WITH_PINNED_CIMG_PYTHON_DIGEST
     steps:
       - checkout
+      - run:
+          name: Verify protected branch
+          command: |
+            # Configure `main` as a protected branch in your VCS and restrict the
+            # `keeper-manifest-prod` CircleCI context to protected branches.
+            if [ "${CIRCLE_BRANCH:-}" != "main" ] || [ -n "${CIRCLE_PULL_REQUEST:-}" ]; then
+              echo "Drift check with scoped credentials is restricted to protected main builds"
+              exit 1
+            fi
       - run:
           name: Install keeper-manifest
           command: |
             test -f keeper-manifest-requirements.lock || { echo "Hash-locked requirements required"; exit 1; }
-            pip install --require-hashes -r keeper-manifest-requirements.lock
+            pip install --isolated --only-binary=:all: --require-hashes -r keeper-manifest-requirements.lock
       - run:
           name: Check for drift
           command: |
@@ -97,6 +108,8 @@ workflows:
   keeper-manifest:
     jobs:
       - keeper-drift-check:
+          context:
+            - keeper-manifest-prod
           filters:
             branches:
               only: main

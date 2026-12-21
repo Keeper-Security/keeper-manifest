@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -68,6 +69,13 @@ def install_cmd(hooks_dir: str | None, remove: bool) -> None:
     hooks_path = _resolve_hooks_dir(hooks_dir)
     hook_file = hooks_path / "pre-commit"
 
+    if hook_file.is_symlink():
+        click.echo(
+            f"Refusing to operate on symlinked pre-commit hook path: {hook_file}",
+            err=True,
+        )
+        sys.exit(EXIT_GENERIC)
+
     if remove:
         if not hook_file.exists():
             click.echo("No pre-commit hook found - nothing to remove.")
@@ -99,8 +107,16 @@ def install_cmd(hooks_dir: str | None, remove: bool) -> None:
         sys.exit(EXIT_GENERIC)
 
     shim = _HOOK_TEMPLATE.format(marker=_KEEPER_MANIFEST_MARKER)
-    hook_file.write_text(shim, encoding="utf-8")
-    hook_file.chmod(0o755)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(hook_file, flags, 0o700)
+    except OSError as exc:
+        click.echo(f"Could not create pre-commit hook safely at {hook_file}: {exc}", err=True)
+        sys.exit(EXIT_GENERIC)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o700)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(shim)
     click.echo(f"Keeper Manifest pre-commit hook installed: {hook_file}")
 
     # Update .gitignore to protect sealed seed manifest files
@@ -131,10 +147,14 @@ def _update_gitignore_for_sealed(repo_root: Path) -> None:
     """Add sealed-manifest patterns to .gitignore if not already present."""
     gitignore = repo_root / ".gitignore"
     try:
+        if gitignore.is_symlink():
+            return
         existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
         if _SEALED_GITIGNORE_MARKER in existing:
             return  # already present
-        with gitignore.open("a", encoding="utf-8") as f:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(gitignore, flags, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write("\n" + _SEALED_GITIGNORE_BLOCK)
         click.echo(f"Updated {gitignore} with sealed manifest ignore patterns.")
     except OSError:

@@ -61,7 +61,9 @@ def list_principals(
     """List principals and grant counts (limit clamped 1-500)."""
 
     def _run() -> dict[str, Any]:
-        validate_mcp_string(scope, field="scope", allow_none=True)
+        checked_scope = validate_mcp_string(scope, field="scope", allow_none=True)
+        if checked_scope is not None:
+            raise ValueError("scope filtering is not supported for list_principals")
         checked_kind = validate_mcp_string(kind, field="kind", allow_none=True)
         checked_limit = validate_mcp_int(limit, field="limit")
         checked_offset = validate_mcp_int(offset, field="offset")

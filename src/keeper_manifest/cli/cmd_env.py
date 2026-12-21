@@ -36,6 +36,43 @@ _REF_KEYS = (
 )
 _SUPPORTED_ENV_PROVIDERS: frozenset[str] = frozenset({"mock", "commander"})
 _ENV_RESOLVER: ContextVar[CredentialResolver | None] = ContextVar("env_resolver", default=None)
+_DANGEROUS_EXPORT_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "LD_CONFIG_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FRAMEWORK_PATH",
+        "BASH_ENV",
+        "ENV",
+        "PATH",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PYTHONUSERBASE",
+        "PROMPT_COMMAND",
+        "IFS",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "CDPATH",
+        "GLOBIGNORE",
+        "PERL5OPT",
+        "RUBYOPT",
+        "NODE_OPTIONS",
+        "CLASSPATH",
+    }
+)
+_DANGEROUS_EXPORT_ENV_PREFIXES: tuple[str, ...] = ("LD_", "DYLD_", "BASH_FUNC_")
+
+
+def _validate_export_var_name(name: str) -> None:
+    upper = name.upper()
+    if upper in _DANGEROUS_EXPORT_ENV_NAMES or any(
+        upper.startswith(prefix) for prefix in _DANGEROUS_EXPORT_ENV_PREFIXES
+    ):
+        raise click.UsageError(f"refusing to export dangerous environment variable name {name!r}")
 
 
 @dataclass(frozen=True)
@@ -89,10 +126,18 @@ def env_cmd(
 ) -> None:
     """Print KSM-backed environment mappings for a manifest."""
     manifest_path = _resolve_env_manifest_path(positional_manifest, manifest_option)
+    if reveal:
+        if manifest_path is None:
+            raise click.UsageError("--reveal requires an explicit [MANIFEST] or --manifest path")
+        if manifest_path.is_symlink():
+            raise click.UsageError(f"refusing --reveal on symlinked manifest path: {manifest_path}")
     try:
         provider = _validate_env_provider(str((ctx.obj or {}).get("provider") or "mock"))
         manifest = _load_manifest(manifest_path)
         mappings = collect_env_mappings(manifest)
+        if export_shell:
+            for mapping in mappings:
+                _validate_export_var_name(mapping.var_name)
         if reveal:
             click.echo("WARNING: --reveal prints sensitive values", err=True)
         if reveal and provider == "commander":
@@ -242,11 +287,17 @@ def _load_manifest(manifest_path: Path | None) -> dict[str, Any]:
 
 
 def _find_manifest_with_refs(root: Path) -> Path | None:
+    matches: list[Path] = []
     for path in sorted([*root.glob("*.yaml"), *root.glob("*.yml"), *root.glob("*.json")]):
         document = merge_manifest_documents((path,))
         if collect_env_mappings(document):
-            return path
-    return None
+            matches.append(path)
+    if len(matches) > 1:
+        names = ", ".join(p.name for p in matches)
+        raise click.UsageError(
+            f"multiple manifests contain credential references ({names}); specify --manifest explicitly"
+        )
+    return matches[0] if matches else None
 
 
 __all__ = [

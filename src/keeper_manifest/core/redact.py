@@ -36,11 +36,15 @@ class Redacted(Generic[T]):
 # Keep sorted for readability.
 _SECRET_TOKENS = (
     # Auth & passwords
+    "authorization",
+    "cookie",
     "password",
     "passphrase",
     "pass_phrase",
     "pincode",
     "pin_code",
+    "set-cookie",
+    "set_cookie",
     # Secrets & tokens
     "secret",
     "securityquestion",
@@ -223,6 +227,18 @@ _NON_SECRET_LITERALS: frozenset[str] = frozenset({"true", "false", "yes", "no", 
 REDACTED = "***redacted***"
 _INLINE_REDACTED = "***"
 _ARGV_REDACTED = "<redacted>"
+_PARTIAL_BASE32_MASK_RE = re.compile(r"^[A-Z2-7]{2}\*\*\*[A-Z2-7]{2}$")
+
+
+def _is_already_redacted(value: str) -> bool:
+    """Return True only when *value* is an exact redaction sentinel or partial mask."""
+    if value in {_INLINE_REDACTED, REDACTED, _ARGV_REDACTED}:
+        return True
+    if value.lower() in {REDACTED, _ARGV_REDACTED}:
+        return True
+    return bool(_PARTIAL_BASE32_MASK_RE.fullmatch(value))
+
+
 # Minimum value length to trigger redaction for the *generic* token/secret
 # key pattern (pattern 2 in _PATTERNS).  Set to 5 (> len("true")==4) and
 # paired with explicit boolean/null literal exemption so JSON booleans and
@@ -343,7 +359,7 @@ def _redact_specific_assignment(match: re.Match[str]) -> str:
     value = match.group(2)
     if key and not _is_secret(key):
         return match.group(0)
-    if _INLINE_REDACTED in value:
+    if _is_already_redacted(value):
         return match.group(0)
     if value.lower() in _NON_SECRET_LITERALS:
         return match.group(0)
@@ -358,7 +374,7 @@ def _redact_secret_assignment(match: re.Match[str]) -> str:
     # Skip already-redacted values to prevent cascade double-redaction when
     # an earlier specific pattern (e.g. otpauth secret → JB***XP) has already
     # applied a partial mask that a later generic pattern would collapse to ***.
-    if _INLINE_REDACTED in value:
+    if _is_already_redacted(value):
         return match.group(0)
     if value.lower() in _NON_SECRET_LITERALS:
         return match.group(0)
@@ -388,8 +404,11 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
         REDACTED,
     ),
     (
-        re.compile(r"https://hooks\.slack\.com/services/[^\s\"'<>]+", re.IGNORECASE),
-        f"https://hooks.slack.com/services/{_INLINE_REDACTED}",
+        re.compile(
+            r"https://(hooks\.(?:slack|slack-gov|govslack)\.com/services/)[^\s\"'<>]+",
+            re.IGNORECASE,
+        ),
+        lambda match: f"https://{match.group(1)}{_INLINE_REDACTED}",
     ),
     (
         re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]*:)([^/\s@?#]+)(@)"),
@@ -425,9 +444,9 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
             r"access[_-]?key(?:[_-]?id)?|access[_-]?token|api[_-]?key|"
             r"api[_-]?token|auth[_-]?key|auth[_-]?token|"
             r"aws[_-]?access[_-]?key(?:[_-]?id)?|"
-            r"aws[_-]?secret(?:[_-]?access)?[_-]?key|bearer|backup[_-]?code|"
+            r"aws[_-]?secret(?:[_-]?access)?[_-]?key|authorization|bearer|backup[_-]?code|"
             r"card[_-]?number|client[_-]?id|client[_-]?key|client[_-]?secret|"
-            r"clone[_-]?code|config[_-]?(?:base64|json)|credential|device[_-]?token|"
+            r"clone[_-]?code|config[_-]?(?:base64|json)|cookie|credential|device[_-]?token|"
             r"keeper[_-]?credential|ksm[_-]?config(?:[_-]?(?:base64|json))?|"
             r"mfa[_-]?(?:code|seed)|"
             r"cvc|cvv|encryption[_-]?key|"
@@ -437,11 +456,11 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
             r"pass[_-]?phrase|password|pem[_-]?key|pin(?:[_-]?code)?|"
             r"private(?:[_-]?pem)?[_-]?key|product[_-]?key|"
             r"recovery[_-]?(?:code|key|phrase)|refresh[_-]?token|"
-            r"routing[_-]?number|secret[_-]key|serial[_-]?number|"
-            r"service[_-]?account[_-]?key|session[_-]?token|signing[_-]?key|"
+            r"routing[_-]?number|secret(?:[_-]?key)?|serial[_-]?number|"
+            r"service[_-]?account[_-]?key|session[_-]?token|set[_-]?cookie|signing[_-]?key|"
             r"ssh[_-]?key|totp(?:[_-]?(?:code|seed|secret))?|"
             r"(?:slack[_-]?)?webhook(?:[_-]?url)?)"
-            r"[\"']?\s*(?:=>|[:=])\s*)([\"'])([^\r\n\"']+)(\2)"
+            r"(?:\\?[\"'])?\s*(?:=>|[:=])\s*)(\\[\"']|[\"'])((?:(?!\2)[^\r\n])+)(\2)"
         ),
         lambda match: (
             match.group(0)
@@ -450,7 +469,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
                     _extract_assignment_key(match.group(1))
                     and not _is_secret(_extract_assignment_key(match.group(1)))
                 )
-                or _INLINE_REDACTED in match.group(3)
+                or _is_already_redacted(match.group(3))
                 or match.group(3).lower() in _NON_SECRET_LITERALS
             )
             else f"{match.group(1)}{match.group(2)}{_INLINE_REDACTED}{match.group(4)}"
@@ -467,9 +486,9 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
             r"access[_-]?key(?:[_-]?id)?|access[_-]?token|api[_-]?key|"
             r"api[_-]?token|auth[_-]?key|auth[_-]?token|"
             r"aws[_-]?access[_-]?key(?:[_-]?id)?|"
-            r"aws[_-]?secret(?:[_-]?access)?[_-]?key|bearer|backup[_-]?code|"
+            r"aws[_-]?secret(?:[_-]?access)?[_-]?key|authorization|bearer|backup[_-]?code|"
             r"card[_-]?number|client[_-]?id|client[_-]?key|client[_-]?secret|"
-            r"clone[_-]?code|config[_-]?(?:base64|json)|credential|device[_-]?token|"
+            r"clone[_-]?code|config[_-]?(?:base64|json)|cookie|credential|device[_-]?token|"
             r"keeper[_-]?credential|ksm[_-]?config(?:[_-]?(?:base64|json))?|"
             r"mfa[_-]?(?:code|seed)|"
             r"cvc|cvv|encryption[_-]?key|"
@@ -480,10 +499,11 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
             r"private(?:[_-]?pem)?[_-]?key|product[_-]?key|"
             r"recovery[_-]?(?:code|key|phrase)|refresh[_-]?token|"
             r"routing[_-]?number|secret[_-]key|serial[_-]?number|"
-            r"service[_-]?account[_-]?key|session[_-]?token|signing[_-]?key|"
+            r"service[_-]?account[_-]?key|session[_-]?token|set[_-]?cookie|signing[_-]?key|"
             r"ssh[_-]?key|totp(?:[_-]?(?:code|seed|secret))?|"
             r"(?:slack[_-]?)?webhook(?:[_-]?url)?)"
-            r"[\"']?\s*(?:=>|[:=])\s*[\"']?)([^,\"'\s)}\];&]+)([\"']?)"
+            r"(?:\\?[\"'])?\s*(?:=>|[:=])\s*(?!\s*(?:Bearer|Token|Basic)\s)(?:\\?[\"'])?)"
+            r"((?:(?!\\[\"'])[^,\"'\s)}\];&])+)((?:\\?[\"'])?)"
         ),
         _redact_specific_assignment,
     ),
@@ -491,10 +511,11 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
         re.compile(
             r"(?i)\b([A-Za-z0-9_.\[\]-]*(?:access[_-]?token|api[_-]?key|api[_-]?token|"
             r"auth[_-]?token|bearer|"
-            r"client[_-]?id|client[_-]?key|clone[_-]?code|device[_-]?token|ksm[_-]?config|"
+            r"client[_-]?id|client[_-]?key|clone[_-]?code|cookie|device[_-]?token|ksm[_-]?config|"
             r"password|private[_-]?key|refresh[_-]?token|secret(?:[_-]?key)?|session[_-]?token|"
-            r"token|(?:slack[_-]?)?webhook(?:[_-]?url)?)"
-            r"[\"']?\s*(?:=>|[:=])\s*[\"']?)([^,\"'\s)}\];&]+)([\"']?)"
+            r"set[_-]?cookie|token|(?:slack[_-]?)?webhook(?:[_-]?url)?)"
+            r"(?:\\?[\"'])?\s*(?:=>|[:=])\s*(?:\\?[\"'])?)"
+            r"((?:(?!\\[\"'])[^,\"'\s)}\];&])+)((?:\\?[\"'])?)"
         ),
         _redact_secret_assignment,
     ),
