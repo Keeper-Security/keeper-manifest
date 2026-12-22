@@ -712,13 +712,6 @@ def apply_envelope_manifest(
             click.echo(f"\nContext: {entry.context.name}")
             click.echo(ctx.obj["renderer"].render_plan(entry.plan))
             overall_exit = max(overall_exit, runtime._exit_from_plan(entry.plan))
-            if options.dry_run:
-                if entry.bundle.k8s_eso is not None and provider_name != "mock":
-                    runtime.K8sEsoProvider().apply_plan(entry.plan, dry_run=True)
-                if entry.bundle.terraform is not None and provider_name != "mock":
-                    runtime.TerraformProvider(workdir=manifest_path.parent).apply_plan(
-                        entry.plan, dry_run=True
-                    )
         if options.dry_run:
             sys.exit(overall_exit)
 
@@ -835,21 +828,6 @@ def _run_delivery_dry_run(
     plan_obj: Any,
     manifest_path: Path,
 ) -> None:
-    if bundle.k8s_eso is not None:
-        if ctx.obj.get("provider") != "mock":
-            try:
-                runtime.K8sEsoProvider().apply_plan(plan_obj, dry_run=True)
-            except runtime.CapabilityError as exc:
-                runtime._echo_capability_error("provider error", exc)
-                sys.exit(runtime.EXIT_CAPABILITY)
-        sys.exit(runtime.EXIT_OK)
-    if bundle.terraform is not None:
-        if ctx.obj.get("provider") != "mock":
-            try:
-                runtime.TerraformProvider(workdir=manifest_path.parent).apply_plan(
-                    plan_obj, dry_run=True
-                )
-            except runtime.CapabilityError as exc:
-                runtime._echo_capability_error("provider error", exc)
-                sys.exit(runtime.EXIT_CAPABILITY)
+    del ctx, plan_obj, manifest_path
+    if bundle.k8s_eso is not None or bundle.terraform is not None:
         sys.exit(runtime.EXIT_OK)

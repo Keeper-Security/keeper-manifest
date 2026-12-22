@@ -33,6 +33,36 @@ class TerraformProvider(Provider):
         """Keeper Manifest plan routing uses :meth:`plan`; generic discovery is empty."""
         return []
 
+    @staticmethod
+    def offline_plan(
+        manifest: TerraformIntegrationManifestV1,
+        *,
+        workdir: str | Path | None = None,
+    ) -> Plan:
+        """Build a Terraform plan from generated HCL on disk without invoking ``terraform``."""
+        resolved_workdir = Path(workdir) if workdir is not None else Path.cwd()
+        desired_hcl = render_terraform_hcl(manifest)
+        target = resolved_workdir / GENERATED_TF
+        _reject_generated_symlink(target)
+        file_missing = not target.is_file()
+        hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
+        if file_missing:
+            plan = _create_plan(manifest)
+        elif hcl_changed:
+            plan = _mapping_plan(
+                manifest,
+                ChangeKind.UPDATE,
+                reason=f"generated HCL file {GENERATED_TF} differs from desired mappings",
+            )
+        else:
+            plan = _mapping_plan(
+                manifest,
+                ChangeKind.NOOP,
+                reason=f"generated HCL file {GENERATED_TF} matches desired mappings",
+            )
+        plan._terraform_manifest = manifest
+        return plan
+
     def plan(
         self,
         manifest: TerraformIntegrationManifestV1,
@@ -46,30 +76,15 @@ class TerraformProvider(Provider):
         ``resource_mappings`` always emit CREATE/UPDATE rather than being masked
         as a permanent NOOP in an initialized workspace.
         """
+        initialized = (self.workdir / ".terraform").exists()
+        if offline or not initialized:
+            return self.offline_plan(manifest, workdir=self.workdir)
+
         desired_hcl = render_terraform_hcl(manifest)
         target = self.workdir / GENERATED_TF
         _reject_generated_symlink(target)
-        initialized = (self.workdir / ".terraform").exists()
         file_missing = not target.is_file()
         hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
-
-        if offline or not initialized:
-            if file_missing:
-                plan = _create_plan(manifest)
-            elif hcl_changed:
-                plan = _mapping_plan(
-                    manifest,
-                    ChangeKind.UPDATE,
-                    reason=f"generated HCL file {GENERATED_TF} differs from desired mappings",
-                )
-            else:
-                plan = _mapping_plan(
-                    manifest,
-                    ChangeKind.NOOP,
-                    reason=f"generated HCL file {GENERATED_TF} matches desired mappings",
-                )
-            plan._terraform_manifest = manifest
-            return plan
 
         try:
             result = subprocess.run(
