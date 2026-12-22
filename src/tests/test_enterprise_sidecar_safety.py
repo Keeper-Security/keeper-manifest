@@ -84,6 +84,61 @@ def test_foreign_malformed_notes_do_not_hide_same_title_collision() -> None:
         ent._load_enterprise_ownership_index(params, "lab")
 
 
+@pytest.mark.parametrize(
+    "share_mode",
+    [
+        "flag",
+        "sf_records_dict",
+        "sf_records_str",
+        "sfr_cache_key",
+        "sfr_cache_set",
+        "subfolder_in_sf_cache",
+        "subfolder_type_shared",
+    ],
+)
+def test_shared_enterprise_sidecar_fails_closed_even_when_owned(sdk: Any, share_mode: str) -> None:
+    params = _params()
+    _sidecar(params, "owned", True)
+    if share_mode == "flag":
+        params.record_cache["owned"]["shared"] = True
+    elif share_mode == "sf_records_dict":
+        params.shared_folder_cache = {"SF1": {"records": [{"record_uid": "owned"}]}}
+    elif share_mode == "sf_records_str":
+        params.shared_folder_cache = {"SF1": {"records": ["owned"]}}
+    elif share_mode == "sfr_cache_key":
+        params.shared_folder_record_cache = {"owned": "SF1"}
+    elif share_mode == "sfr_cache_set":
+        params.shared_folder_record_cache = {"SF1": {"owned"}}
+    elif share_mode == "subfolder_in_sf_cache":
+        params.shared_folder_cache = {"SF1": {}}
+        params.subfolder_record_cache = {"SF1": {"owned"}}
+    elif share_mode == "subfolder_type_shared":
+        params.folder_cache = {
+            "SF1": SimpleNamespace(type="shared_folder", parent_uid=None),
+            "SUB": SimpleNamespace(type="shared_folder_folder", parent_uid="SF1"),
+        }
+        params.subfolder_record_cache = {"SUB": {"owned"}}
+
+    with pytest.raises(CapabilityError, match="shared"):
+        ent._load_enterprise_ownership_index(params, "lab")
+
+    def forbidden_load(*args: Any) -> None:
+        pytest.fail("shared sidecar body was loaded")
+
+    sdk.vault.KeeperRecord.load = forbidden_load
+    assert ent._save_enterprise_ownership_index(params, "lab", _managed()) is False
+    assert "update" not in sdk.calls and "add" not in sdk.calls
+
+
+def test_private_user_folder_enterprise_sidecar_still_loads() -> None:
+    params = _params()
+    _sidecar(params, "owned", True)
+    params.folder_cache = {"PRIV": SimpleNamespace(type="user_folder", parent_uid=None)}
+    params.subfolder_record_cache = {"PRIV": {"owned"}}
+    loaded = ent._load_enterprise_ownership_index(params, "lab")
+    assert "42" in loaded["nodes"]
+
+
 @pytest.mark.parametrize("live_uid,expected", [("42", ChangeKind.DELETE), ("99", ChangeKind.SKIP)])
 def test_only_owned_exact_uid_marker_can_authorize_delete(
     live_uid: str, expected: ChangeKind

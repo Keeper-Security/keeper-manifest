@@ -48,6 +48,78 @@ from keeper_manifest.providers.tree_share_discovery import build_acl_index_from_
 _SIDECAR_UID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
+def _sharing_sidecar_folder_is_shared(params: Any, folder_uid: str | None) -> bool:
+    if not folder_uid:
+        return False
+    shared_folders = getattr(params, "shared_folder_cache", None)
+    folder_cache = getattr(params, "folder_cache", None)
+    seen: set[str] = set()
+    cur: str | None = str(folder_uid)
+    while cur and cur not in seen:
+        seen.add(cur)
+        if isinstance(shared_folders, Mapping) and cur in shared_folders:
+            return True
+        if not isinstance(folder_cache, Mapping):
+            break
+        node = folder_cache.get(cur)
+        if node is None:
+            break
+        if getattr(node, "type", None) in {"shared_folder", "shared_folder_folder"}:
+            return True
+        parent = getattr(node, "parent_uid", None)
+        cur = str(parent) if isinstance(parent, str) and parent else None
+    return False
+
+
+def _sharing_sidecar_is_shared(
+    params: Any,
+    uid: str,
+    rec: Mapping[str, Any],
+    *,
+    folder_uid: str | None = None,
+) -> bool:
+    if rec.get("shared") is True:
+        return True
+    if _sharing_sidecar_folder_is_shared(params, folder_uid):
+        return True
+    shared_folders = getattr(params, "shared_folder_cache", None)
+    sub_cache = getattr(params, "subfolder_record_cache", None)
+    if isinstance(shared_folders, Mapping):
+        for sf_uid, sf in shared_folders.items():
+            if isinstance(sf, Mapping):
+                for entry in sf.get("records") or ():
+                    r_uid = (
+                        entry.get("record_uid") or entry.get("uid")
+                        if isinstance(entry, Mapping)
+                        else entry
+                    )
+                    if str(r_uid or "") == uid:
+                        return True
+            if isinstance(sub_cache, Mapping):
+                sub_records = sub_cache.get(sf_uid)
+                if isinstance(sub_records, (set, frozenset, list, tuple, Mapping)) and (
+                    uid in sub_records
+                ):
+                    return True
+    sfr_cache = getattr(params, "shared_folder_record_cache", None)
+    if isinstance(sfr_cache, Mapping):
+        if uid in sfr_cache:
+            return True
+        for val in sfr_cache.values():
+            if isinstance(val, (set, frozenset, list, tuple, Mapping)) and uid in val:
+                return True
+    if isinstance(sub_cache, Mapping):
+        for f_uid, rec_uids in sub_cache.items():
+            if (
+                f_uid
+                and isinstance(rec_uids, (set, frozenset, list, tuple, Mapping))
+                and uid in rec_uids
+                and _sharing_sidecar_folder_is_shared(params, str(f_uid))
+            ):
+                return True
+    return False
+
+
 class _SharingDiscoverMixin:
     """Discovery and sidecar management methods for SharingHandler."""
 
@@ -173,14 +245,24 @@ class _SharingDiscoverMixin:
         )
         return params
 
-    def _normalize_sharing_native_proof(self, rows: list[LiveRecord]) -> list[LiveRecord]:
-        params, owners = (
-            self._sharing_native_snapshot(
-                include_shared=any(row.resource_type == "sharing_shared_folder" for row in rows)
+    def _normalize_sharing_native_proof(
+        self,
+        rows: list[LiveRecord],
+        *,
+        _snapshot: tuple[Any, Mapping[str, str]] | None = None,
+    ) -> list[LiveRecord]:
+        if _snapshot is not None:
+            params, owners = _snapshot
+        else:
+            params, owners = (
+                self._sharing_native_snapshot(
+                    include_shared=any(row.resource_type == "sharing_shared_folder" for row in rows)
+                )
+                if any(
+                    row.resource_type in {"sharing_folder", "sharing_shared_folder"} for row in rows
+                )
+                else (None, {})
             )
-            if any(row.resource_type in {"sharing_folder", "sharing_shared_folder"} for row in rows)
-            else (None, {})
-        )
         normalized = []
         for row in rows:
             payload = {k: v for k, v in row.payload.items() if k != "_native_owner_verified"}
@@ -433,12 +515,43 @@ class _SharingDiscoverMixin:
         return acl_rows
 
     def _discover_sharing_sidecars(self) -> list[LiveRecord]:
+        sharing_records = [
+            record
+            for record in self._discover_marker_records()
+            if (record.marker or {}).get("resource_type") in _SHARING_RESOURCE_TYPES
+        ]
+        snapshot: tuple[Any, Mapping[str, str]] | None = None
+        params: Any = None
+        if sharing_records:
+            snapshot = self._sharing_native_snapshot(
+                include_shared=any(
+                    (record.marker or {}).get("resource_type") == "sharing_shared_folder"
+                    for record in sharing_records
+                )
+            )
+            params = snapshot[0]
         rows: list[LiveRecord] = []
-        for record in self._discover_marker_records():
+        for record in sharing_records:
             marker = record.marker or {}
             resource_type = marker.get("resource_type")
-            if resource_type not in _SHARING_RESOURCE_TYPES:
-                continue
+            if params is not None:
+                record_cache = getattr(params, "record_cache", None)
+                rec = (
+                    record_cache.get(record.keeper_uid)
+                    if isinstance(record_cache, Mapping)
+                    else None
+                )
+                if _sharing_sidecar_is_shared(
+                    params,
+                    record.keeper_uid,
+                    rec if isinstance(rec, Mapping) else {},
+                    folder_uid=record.folder_uid,
+                ):
+                    raise CapabilityError(
+                        reason="sharing sidecar record is shared; refusing to trust it",
+                        uid_ref=marker.get("uid_ref"),
+                        resource_type=str(resource_type),
+                    )
             raw_payload = record.payload.get(_SHARING_PAYLOAD_FIELD_LABEL)
             if isinstance(raw_payload, list):
                 raw_payload = raw_payload[0] if raw_payload else None
@@ -467,7 +580,7 @@ class _SharingDiscoverMixin:
                     owned=record.owned,
                 )
             )
-        return self._normalize_sharing_native_proof(rows)
+        return self._normalize_sharing_native_proof(rows, _snapshot=snapshot)
 
     def _has_active_apply_session(self) -> bool:
         if _pilot_session(self) is not None:
@@ -665,11 +778,20 @@ class _SharingDiscoverMixin:
         record_cache = getattr(params, "record_cache", None)
         owner_cache = getattr(params, "record_owner_cache", None)
         owner_entry = owner_cache.get(sidecar_uid) if isinstance(owner_cache, Mapping) else None
-        if (
-            not isinstance(record_cache, Mapping)
-            or sidecar_uid not in record_cache
-            or getattr(owner_entry, "owner", None) is not True
-        ):
+        if not isinstance(record_cache, Mapping) or sidecar_uid not in record_cache:
+            raise CapabilityError(
+                reason="sharing sidecar native ownership is unverified; refusing rm --force",
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+            )
+        rec = record_cache[sidecar_uid]
+        if isinstance(rec, Mapping) and _sharing_sidecar_is_shared(params, sidecar_uid, rec):
+            raise CapabilityError(
+                reason="sharing sidecar record is shared; refusing rm --force",
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+            )
+        if getattr(owner_entry, "owner", None) is not True:
             raise CapabilityError(
                 reason="sharing sidecar native ownership is unverified; refusing rm --force",
                 uid_ref=uid_ref,

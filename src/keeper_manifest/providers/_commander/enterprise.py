@@ -435,10 +435,74 @@ def _enterprise_sidecar_title(params: Any, manifest_name: str) -> str:
     return f"km_sidecar_index::enterprise::{eid}::{mname}"
 
 
+def _enterprise_sidecar_folder_is_shared(params: Any, folder_uid: str | None) -> bool:
+    if not folder_uid:
+        return False
+    shared_folders = getattr(params, "shared_folder_cache", None)
+    folder_cache = getattr(params, "folder_cache", None)
+    seen: set[str] = set()
+    cur: str | None = str(folder_uid)
+    while cur and cur not in seen:
+        seen.add(cur)
+        if isinstance(shared_folders, Mapping) and cur in shared_folders:
+            return True
+        if not isinstance(folder_cache, Mapping):
+            break
+        node = folder_cache.get(cur)
+        if node is None:
+            break
+        if getattr(node, "type", None) in {"shared_folder", "shared_folder_folder"}:
+            return True
+        parent = getattr(node, "parent_uid", None)
+        cur = str(parent) if isinstance(parent, str) and parent else None
+    return False
+
+
+def _enterprise_sidecar_is_shared(params: Any, uid: str, rec: Mapping[str, Any]) -> bool:
+    if rec.get("shared") is True:
+        return True
+    shared_folders = getattr(params, "shared_folder_cache", None)
+    sub_cache = getattr(params, "subfolder_record_cache", None)
+    if isinstance(shared_folders, Mapping):
+        for sf_uid, sf in shared_folders.items():
+            if isinstance(sf, Mapping):
+                for entry in sf.get("records") or ():
+                    r_uid = (
+                        entry.get("record_uid") or entry.get("uid")
+                        if isinstance(entry, Mapping)
+                        else entry
+                    )
+                    if str(r_uid or "") == uid:
+                        return True
+            if isinstance(sub_cache, Mapping):
+                sub_records = sub_cache.get(sf_uid)
+                if isinstance(sub_records, (set, frozenset, list, tuple, Mapping)) and (
+                    uid in sub_records
+                ):
+                    return True
+    sfr_cache = getattr(params, "shared_folder_record_cache", None)
+    if isinstance(sfr_cache, Mapping):
+        if uid in sfr_cache:
+            return True
+        for val in sfr_cache.values():
+            if isinstance(val, (set, frozenset, list, tuple, Mapping)) and uid in val:
+                return True
+    if isinstance(sub_cache, Mapping):
+        for f_uid, rec_uids in sub_cache.items():
+            if (
+                f_uid
+                and isinstance(rec_uids, (set, frozenset, list, tuple, Mapping))
+                and uid in rec_uids
+                and _enterprise_sidecar_folder_is_shared(params, str(f_uid))
+            ):
+                return True
+    return False
+
+
 def _enterprise_sidecar_record(
     params: Any, manifest_name: str
 ) -> tuple[str, Mapping[str, Any]] | None:
-    """Select one sidecar only when native sync metadata proves its ownership."""
+    """Select one unshared sidecar only when native sync metadata proves its ownership."""
     import json
 
     from keeper_manifest.core.errors import CapabilityError
@@ -447,7 +511,7 @@ def _enterprise_sidecar_record(
     if not isinstance(record_cache, Mapping):
         raise CapabilityError("Enterprise sidecar requires a native vault snapshot")
     title = _enterprise_sidecar_title(params, manifest_name)
-    matches: list[tuple[str, Mapping[str, Any]]] = []
+    matches: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]] = []
     for uid, rec in record_cache.items():
         if not isinstance(rec, Mapping):
             continue
@@ -457,15 +521,21 @@ def _enterprise_sidecar_record(
         except (ValueError, TypeError):
             continue
         if isinstance(data, Mapping) and data.get("title") == title:
-            matches.append((str(uid), data))
+            matches.append((str(uid), rec, data))
     if not matches:
         return None
     if len(matches) != 1:
         raise CapabilityError("Enterprise sidecar title is ambiguous; inspect vault and re-plan")
-    uid, data = matches[0]
+    uid, rec, data = matches[0]
+    if not uid:
+        raise CapabilityError("Enterprise sidecar native record ownership is unproven")
+    if _enterprise_sidecar_is_shared(params, uid, rec):
+        raise CapabilityError(
+            "Enterprise sidecar record is shared; refusing to trust or overwrite it"
+        )
     owners = getattr(params, "record_owner_cache", None)
     owner = owners.get(uid) if isinstance(owners, Mapping) else None
-    if not uid or getattr(owner, "owner", None) is not True:
+    if getattr(owner, "owner", None) is not True:
         raise CapabilityError("Enterprise sidecar native record ownership is unproven")
     return uid, data
 
