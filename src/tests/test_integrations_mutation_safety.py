@@ -68,10 +68,26 @@ def test_real_sdk_scim_id_is_not_foreign_node_alias(
     if collision:
         assert scim.find_scim(params, "42")["scim_id"] == 99
         with pytest.raises(CapabilityError):
-            _handler(params)._apply_identity_scim(change, dry_run=False)
+            _handler(params)._apply_identity_scim(
+                change, dry_run=False, allow_delete=(kind is ChangeKind.DELETE)
+            )
         assert calls == []
     else:
-        _handler(params)._apply_identity_scim(change, dry_run=False)
+        if kind is ChangeKind.DELETE:
+            monkeypatch.setattr(
+                scim.api,
+                "communicate",
+                lambda p, rq: (
+                    calls.append(rq),
+                    native_rows.__setitem__(
+                        slice(None),
+                        [row for row in native_rows if row.get("scim_id") != rq.get("scim_id")],
+                    ),
+                ),
+            )
+        _handler(params)._apply_identity_scim(
+            change, dry_run=False, allow_delete=(kind is ChangeKind.DELETE)
+        )
         assert len(calls) == 1 and calls[0]["scim_id"] == 42
 
 
@@ -196,7 +212,9 @@ def test_scim_retry_rechecks_native_identity(
         kind=kind, uid_ref="scim.one", resource_type="identity_scim", title="SCIM", keeper_uid="42"
     )
     with pytest.raises(CapabilityError):
-        _handler(params, refresh)._apply_identity_scim(change, dry_run=False)
+        _handler(params, refresh)._apply_identity_scim(
+            change, dry_run=False, allow_delete=(kind is ChangeKind.DELETE)
+        )
     assert writes == [42]
     assert len(queries) == 2
 
@@ -458,5 +476,155 @@ def test_real_sdk_suppressed_refresh_error_cannot_authorize_stale_scim_mutation(
         keeper_uid="42",
     )
     with pytest.raises(CapabilityError):
-        _handler(params)._apply_identity_scim(change, dry_run=False)
+        _handler(params)._apply_identity_scim(change, dry_run=False, allow_delete=True)
     assert not calls
+
+
+@pytest.mark.parametrize(
+    ("method_name", "resource_type"),
+    [
+        ("_apply_identity_scim", "identity_scim"),
+        ("_apply_identity_automator", "identity_automator"),
+        ("_apply_identity_sso_provider", "identity_sso_provider"),
+    ],
+)
+def test_identity_delete_handlers_enforce_allow_delete_directly(
+    method_name: str, resource_type: str
+) -> None:
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="target.one",
+        resource_type=resource_type,
+        title="Target",
+        keeper_uid="42",
+    )
+    handler = _handler(object())
+    with pytest.raises(CapabilityError, match="allow_delete=True"):
+        getattr(handler, method_name)(change, dry_run=False, allow_delete=False)
+
+
+@pytest.mark.parametrize("still_present", [False, True])
+def test_scim_delete_post_delete_readback(
+    monkeypatch: pytest.MonkeyPatch, still_present: bool
+) -> None:
+    native_rows = [{"scim_id": 42, "node_id": 100}]
+    params = types.SimpleNamespace(enterprise={"scims": list(native_rows)})
+    calls: list[dict[str, Any]] = []
+
+    class FakeScimDelete:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            calls.append(kwargs)
+            if not still_present:
+                native_rows[:] = []
+
+    module = types.ModuleType("keepercommander.commands.scim")
+    module.ScimDeleteCommand = FakeScimDelete
+    module.api = types.SimpleNamespace(
+        qe=lambda p, tree_key=None: setattr(p, "enterprise", {"scims": list(native_rows)})
+    )
+    module.find_scim = lambda p, target: next(
+        (row for row in p.enterprise["scims"] if str(row["scim_id"]) == str(target)), None
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="scim.one",
+        resource_type="identity_scim",
+        title="SCIM",
+        keeper_uid="42",
+    )
+    handler = _handler(params)
+    if still_present:
+        with pytest.raises(CapabilityError, match="still found scim_id=42"):
+            handler._apply_identity_scim(change, dry_run=False, allow_delete=True)
+    else:
+        result = handler._apply_identity_scim(change, dry_run=False, allow_delete=True)
+        assert result.action == "delete"
+        assert result.keeper_uid == "42"
+    assert calls == [{"target": "42", "force": True}]
+
+
+@pytest.mark.parametrize("still_present", [False, True])
+def test_automator_delete_post_delete_readback(
+    monkeypatch: pytest.MonkeyPatch, still_present: bool
+) -> None:
+    live_rows: list[Any] = [types.SimpleNamespace(automatorId=77, name="Auto")]
+    params = types.SimpleNamespace(automators=live_rows)
+    calls: list[dict[str, Any]] = []
+
+    class FakeAutomatorDelete:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            calls.append(kwargs)
+            if not still_present:
+                live_rows[:] = []
+
+    module = types.ModuleType("keepercommander.commands.automator")
+    module.AutomatorDeleteCommand = FakeAutomatorDelete
+    module.AutomatorMixin = types.SimpleNamespace(ensure_loaded=lambda p, reload=False: None)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="auto.one",
+        resource_type="identity_automator",
+        title="Auto",
+        keeper_uid="77",
+    )
+    handler = _handler(params)
+    if still_present:
+        with pytest.raises(CapabilityError, match="still found automatorId=77"):
+            handler._apply_identity_automator(change, dry_run=False, allow_delete=True)
+    else:
+        result = handler._apply_identity_automator(change, dry_run=False, allow_delete=True)
+        assert result.action == "delete"
+        assert result.keeper_uid == "77"
+    assert calls == [{"target": "77", "force": True}]
+
+
+@pytest.mark.parametrize("still_present", [False, True])
+def test_sso_delete_post_delete_readback(
+    monkeypatch: pytest.MonkeyPatch, still_present: bool
+) -> None:
+    live_services: list[dict[str, Any]] = [{"sso_service_provider_id": 55, "name": "Okta"}]
+    params = types.SimpleNamespace(enterprise={"sso_services": live_services})
+    calls: list[dict[str, Any]] = []
+
+    class FakeSsoDelete:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            calls.append(kwargs)
+            if not still_present:
+                live_services[:] = []
+
+    class FakeSsoMixin:
+        def find_sso_service(self, p: Any, target: str) -> dict[str, Any] | None:
+            return next(
+                (
+                    row
+                    for row in p.enterprise["sso_services"]
+                    if str(row["sso_service_provider_id"]) == str(target)
+                ),
+                None,
+            )
+
+    sp_module = types.ModuleType("keepercommander.commands.sso_cloud.sp_commands")
+    sp_module.SsoCloudDeleteCommand = FakeSsoDelete
+    mixin_module = types.ModuleType("keepercommander.commands.sso_cloud.mixin")
+    mixin_module.SsoCloudMixin = FakeSsoMixin
+    monkeypatch.setitem(sys.modules, sp_module.__name__, sp_module)
+    monkeypatch.setitem(sys.modules, mixin_module.__name__, mixin_module)
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="sso.one",
+        resource_type="identity_sso_provider",
+        title="Okta",
+        keeper_uid="55",
+        before={"name": "Okta", "type": "saml"},
+    )
+    handler = _handler(params)
+    if still_present:
+        with pytest.raises(CapabilityError, match="still found sp_id=55"):
+            handler._apply_identity_sso_provider(change, dry_run=False, allow_delete=True)
+    else:
+        result = handler._apply_identity_sso_provider(change, dry_run=False, allow_delete=True)
+        assert result.action == "delete"
+        assert result.keeper_uid == "55"
+    assert calls == [{"target": "55", "force": True}]

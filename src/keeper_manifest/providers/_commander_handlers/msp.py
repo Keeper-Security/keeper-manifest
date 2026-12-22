@@ -476,6 +476,157 @@ class MspHandler:
                 )
                 continue
 
+            if change.kind is ChangeKind.DELETE:
+                if getattr(plan, "allow_delete", False) is not True:
+                    raise CapabilityError(
+                        reason="MSP managed-company delete requires allow_delete=True",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action="rerun plan/apply with --allow-delete before deleting MSP managed companies",
+                    )
+
+                planned_mc_id = _msp_target_mc(change)
+                if dry_run:
+                    live_rows = self._discover_managed_companies()
+                    existing = _msp_find_target(live_rows, change, name=name)
+                    kwargs = {"mc": _msp_target_mc(change, existing), "force": True}
+                    mc_id = str(kwargs["mc"])
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "delete",
+                            {"dry_run": True, "kwargs": kwargs},
+                            keeper_uid=mc_id,
+                            uid_ref=change.uid_ref or name,
+                        )
+                    )
+                    continue
+
+                try:
+                    from keepercommander.commands.msp import (
+                        MSPRemoveCommand,
+                    )
+                except (ImportError, AttributeError) as exc:
+                    raise CapabilityError(
+                        reason=f"Commander MSPRemoveCommand is unavailable: {exc}",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action="upgrade keepercommander to a version that provides keepercommander.commands.msp.MSPRemoveCommand",
+                    ) from exc
+
+                command = MSPRemoveCommand()
+                if not hasattr(command, "execute"):
+                    raise CapabilityError(
+                        reason="Commander MSPRemoveCommand has no execute(params, **kwargs) API",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action="need MSPRemoveCommand.execute(params, mc, force)",
+                    )
+
+                # Warm/refresh session and re-read live MC rows immediately before delete
+                # so we never replay MSPRemoveCommand once dispatched.
+                def _prepare_delete() -> list[dict[str, Any]]:
+                    self._get_keeper_params()
+                    return self._discover_managed_companies()
+
+                try:
+                    pre_delete_rows = self._with_keeper_session_refresh(_prepare_delete)
+                except CapabilityError:
+                    raise
+                except Exception as exc:
+                    raise CapabilityError(
+                        reason=(
+                            f"MSP managed-company delete pre-check failed: "
+                            f"{type(exc).__name__}: {exc}"
+                        ),
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action="verify MSP admin session and re-plan before deleting managed companies",
+                    ) from exc
+
+                existing = _msp_find_target(pre_delete_rows, change, name=name)
+                if existing is None:
+                    raise CapabilityError(
+                        reason=(
+                            f"MSP managed-company delete pre-check did not find "
+                            f"mc_enterprise_id={planned_mc_id}"
+                        ),
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action="refresh plan from live MSP state before deleting managed companies",
+                    )
+                mc_id = _msp_target_mc(change, existing)
+                if mc_id != planned_mc_id:
+                    raise CapabilityError(
+                        reason=(
+                            f"MSP managed-company delete target changed from "
+                            f"mc_enterprise_id={planned_mc_id} to {mc_id}"
+                        ),
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action="refresh plan from live MSP state before deleting managed companies",
+                    )
+                kwargs = {"mc": mc_id, "force": True}
+                params = self._get_keeper_params()
+
+                # Execute once directly without _with_keeper_session_refresh to prevent
+                # ambiguous replay of a destructive delete.
+                try:
+                    command.execute(params, **kwargs)
+                except CapabilityError:
+                    raise
+                except Exception as exc:
+                    raise CapabilityError(
+                        reason=f"MSP managed-company delete failed: {type(exc).__name__}: {exc}",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action=(
+                            "verify whether mc_enterprise_id="
+                            f"{mc_id} was removed in Keeper MSP before retrying with --allow-delete"
+                        ),
+                    ) from exc
+
+                try:
+                    post_delete_rows = self._discover_managed_companies()
+                except CapabilityError:
+                    raise
+                except Exception as exc:
+                    raise CapabilityError(
+                        reason=(
+                            f"MSP managed-company delete post-delete readback failed: "
+                            f"{type(exc).__name__}: {exc}"
+                        ),
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action=(
+                            f"inspect mc_enterprise_id={mc_id} in Keeper MSP before retrying"
+                        ),
+                    ) from exc
+                if _msp_find_target(post_delete_rows, change, name=name) is not None:
+                    raise CapabilityError(
+                        reason=(
+                            f"MSP managed-company delete post-delete readback still found "
+                            f"mc_enterprise_id={mc_id}"
+                        ),
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action=(
+                            f"inspect mc_enterprise_id={mc_id} in Keeper MSP; "
+                            "do not assume the delete succeeded"
+                        ),
+                    )
+
+                outcomes.append(
+                    outcome(
+                        change,
+                        "delete",
+                        {"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
+                        keeper_uid=mc_id,
+                        uid_ref=change.uid_ref or name,
+                    )
+                )
+                continue
+
             live_rows = self._discover_managed_companies()
 
             if change.kind is ChangeKind.CREATE:
@@ -646,81 +797,6 @@ class MspHandler:
                     outcome(
                         change,
                         "update",
-                        {"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
-                        keeper_uid=mc_id,
-                        uid_ref=change.uid_ref or name,
-                    )
-                )
-
-            elif change.kind is ChangeKind.DELETE:
-                if getattr(plan, "allow_delete", False) is not True:
-                    raise CapabilityError(
-                        reason="MSP managed-company delete requires allow_delete=True",
-                        uid_ref=change.uid_ref or name,
-                        resource_type=change.resource_type,
-                        next_action="rerun plan/apply with --allow-delete before deleting MSP managed companies",
-                    )
-
-                existing = _msp_find_target(live_rows, change, name=name)
-                kwargs = {"mc": _msp_target_mc(change, existing), "force": True}
-                mc_id = str(kwargs["mc"])
-                if dry_run:
-                    outcomes.append(
-                        outcome(
-                            change,
-                            "delete",
-                            {"dry_run": True, "kwargs": kwargs},
-                            keeper_uid=mc_id,
-                            uid_ref=change.uid_ref or name,
-                        )
-                    )
-                    continue
-
-                try:
-                    from keepercommander.commands.msp import (
-                        MSPRemoveCommand,
-                    )
-                except (ImportError, AttributeError) as exc:
-                    raise CapabilityError(
-                        reason=f"Commander MSPRemoveCommand is unavailable: {exc}",
-                        uid_ref=change.uid_ref or name,
-                        resource_type=change.resource_type,
-                        next_action="upgrade keepercommander to a version that provides keepercommander.commands.msp.MSPRemoveCommand",
-                    ) from exc
-
-                def _run_delete(
-                    change: Any = change, kwargs: Any = kwargs, name: Any = name
-                ) -> Any:
-                    params = self._get_keeper_params()
-                    command = MSPRemoveCommand()
-                    if not hasattr(command, "execute"):
-                        raise CapabilityError(
-                            reason="Commander MSPRemoveCommand has no execute(params, **kwargs) API",
-                            uid_ref=change.uid_ref or name,
-                            resource_type=change.resource_type,
-                            next_action="need MSPRemoveCommand.execute(params, mc, force)",
-                        )
-                    return command.execute(params, **kwargs)
-
-                try:
-                    self._with_keeper_session_refresh(_run_delete)
-                except CapabilityError:
-                    raise
-                except Exception as exc:
-                    raise CapabilityError(
-                        reason=f"MSP managed-company delete failed: {type(exc).__name__}: {exc}",
-                        uid_ref=change.uid_ref or name,
-                        resource_type=change.resource_type,
-                        next_action=(
-                            "verify MSP admin permissions and target managed-company id/name "
-                            "before retrying with --allow-delete"
-                        ),
-                    ) from exc
-
-                outcomes.append(
-                    outcome(
-                        change,
-                        "delete",
                         {"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
                         keeper_uid=mc_id,
                         uid_ref=change.uid_ref or name,

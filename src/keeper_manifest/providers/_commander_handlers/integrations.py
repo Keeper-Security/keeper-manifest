@@ -216,17 +216,14 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
 
     def apply_identity_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Apply identity integrations via domain, SCIM, API key, and Automator commands."""
+        allow_delete = getattr(plan, "allow_delete", False) is True
         outcomes: list[ApplyOutcome] = []
         for change in _plan_changes(plan):
             base = _basic_outcome(change, dry_run=dry_run)
             if base is not None:
                 outcomes.append(base)
                 continue
-            if (
-                change.kind is ChangeKind.DELETE
-                and not dry_run
-                and getattr(plan, "allow_delete", False) is not True
-            ):
+            if change.kind is ChangeKind.DELETE and not dry_run and not allow_delete:
                 raise CapabilityError.from_command(
                     family="integrations-identity.v1",
                     reason=(
@@ -241,16 +238,26 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 outcomes.append(self._apply_identity_domain(change, dry_run=dry_run))
                 continue
             if change.resource_type == "identity_scim":
-                outcomes.append(self._apply_identity_scim(change, dry_run=dry_run))
+                outcomes.append(
+                    self._apply_identity_scim(change, dry_run=dry_run, allow_delete=allow_delete)
+                )
                 continue
             if change.resource_type == "identity_api_key":
                 outcomes.append(self._apply_integration_api_key(change, dry_run=dry_run))
                 continue
             if change.resource_type == "identity_automator":
-                outcomes.append(self._apply_identity_automator(change, dry_run=dry_run))
+                outcomes.append(
+                    self._apply_identity_automator(
+                        change, dry_run=dry_run, allow_delete=allow_delete
+                    )
+                )
                 continue
             if change.resource_type == "identity_sso_provider":
-                outcomes.append(self._apply_identity_sso_provider(change, dry_run=dry_run))
+                outcomes.append(
+                    self._apply_identity_sso_provider(
+                        change, dry_run=dry_run, allow_delete=allow_delete
+                    )
+                )
                 continue
             if change.resource_type == "identity_outbound_email":
                 outcomes.append(self._apply_identity_outbound_email(change, dry_run=dry_run))
@@ -857,13 +864,31 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             applied_kwargs,
         )
 
-    def _apply_identity_scim(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
+    def _apply_identity_scim(
+        self,
+        change: Change,
+        *,
+        dry_run: bool,
+        allow_delete: bool = False,
+    ) -> ApplyOutcome:
         payload = _payload_for(change)
         if change.kind is ChangeKind.DELETE:
             target = _scim_target(change)
             kwargs = {"target": target, "force": True}
             if dry_run:
                 return _would(change, "scim_delete", kwargs)
+            if not allow_delete:
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="ScimDeleteCommand",
+                    reason=(
+                        "keeper-integrations-identity.v1 identity_scim delete requires "
+                        "plan.allow_delete=True (--allow-delete)"
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="re-run plan/apply with --allow-delete before deleting identity resources",
+                )
             self._run_command(
                 module_name=_SCIM_MODULE,
                 command_name="ScimDeleteCommand",
@@ -872,6 +897,7 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 failure_label="keeper-integrations-identity.v1 scim delete",
                 next_action="upgrade keepercommander to a version that ships scim commands",
             )
+            self._verify_scim_absent(change, target)
             return _applied(change, "delete", target, kwargs)
 
         if change.kind is ChangeKind.CREATE:
@@ -927,13 +953,31 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         )
         return _applied(change, "update", target, kwargs)
 
-    def _apply_identity_automator(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
+    def _apply_identity_automator(
+        self,
+        change: Change,
+        *,
+        dry_run: bool,
+        allow_delete: bool = False,
+    ) -> ApplyOutcome:
         payload = _payload_for(change)
         if change.kind is ChangeKind.DELETE:
             target = _automator_target(change)
             kwargs = {"target": target, "force": True}
             if dry_run:
                 return _would(change, "automator_delete", kwargs)
+            if not allow_delete:
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="AutomatorDeleteCommand",
+                    reason=(
+                        "keeper-integrations-identity.v1 identity_automator delete requires "
+                        "plan.allow_delete=True (--allow-delete)"
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="re-run plan/apply with --allow-delete before deleting identity resources",
+                )
             self._run_command(
                 module_name=_AUTOMATOR_MODULE,
                 command_name="AutomatorDeleteCommand",
@@ -942,6 +986,7 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 failure_label="keeper-integrations-identity.v1 automator delete",
                 next_action="upgrade keepercommander to a version that ships automator commands",
             )
+            self._verify_automator_absent(change, target)
             return _applied(change, "delete", target, kwargs)
 
         if change.kind is ChangeKind.CREATE:
@@ -1002,7 +1047,13 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         )
         return _applied(change, "update", target, kwargs)
 
-    def _apply_identity_sso_provider(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
+    def _apply_identity_sso_provider(
+        self,
+        change: Change,
+        *,
+        dry_run: bool,
+        allow_delete: bool = False,
+    ) -> ApplyOutcome:
         payload = _payload_for(change)
         raw_name = _string_or_none(payload.get("name"))
         name = (raw_name or change.title or change.uid_ref or "").strip()
@@ -1030,6 +1081,18 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             kwargs = {"target": target, "force": True}
             if dry_run:
                 return _would(change, "sso_cloud_delete", kwargs)
+            if not allow_delete:
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="SsoCloudDeleteCommand",
+                    reason=(
+                        "keeper-integrations-identity.v1 identity_sso_provider delete requires "
+                        "plan.allow_delete=True (--allow-delete)"
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="re-run plan/apply with --allow-delete before deleting identity resources",
+                )
             self._run_command(
                 module_name=_SSO_CLOUD_SP_MODULE,
                 command_name="SsoCloudDeleteCommand",
@@ -1038,6 +1101,7 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 failure_label="keeper-integrations-identity.v1 sso-cloud delete",
                 next_action="upgrade keepercommander to a version that ships sso-cloud commands",
             )
+            self._verify_sso_absent(change, target)
             return _applied(change, "delete", target, kwargs)
 
         settings = _sso_settings_from_payload(payload)
@@ -1687,10 +1751,9 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         )
 
     @staticmethod
-    def _validate_scim_target(params: Any, target: str) -> None:
-        """Reject Commander's numeric node-ID alias before each native mutation."""
+    def _refresh_scim_rows(params: Any) -> tuple[Any, list[Any]]:
         mod = importlib.import_module(_SCIM_MODULE)
-        refresh = getattr(mod.api, "qe", None)
+        refresh = getattr(getattr(mod, "api", None), "qe", None)
         if not callable(refresh):
             raise CapabilityError(
                 reason="SCIM mutation requires an error-propagating native enterprise refresh API"
@@ -1702,7 +1765,15 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         refresh(params, tree_key=None)
         enterprise = getattr(params, "enterprise", None)
         rows = enterprise.get("scims") if isinstance(enterprise, Mapping) else None
-        if not target.isdecimal() or int(target) <= 0 or not isinstance(rows, list):
+        if not isinstance(rows, list):
+            raise CapabilityError(reason="SCIM mutation requires native scim_id readback")
+        return mod, rows
+
+    @classmethod
+    def _validate_scim_target(cls, params: Any, target: str) -> None:
+        """Reject Commander's numeric node-ID alias before each native mutation."""
+        mod, rows = cls._refresh_scim_rows(params)
+        if not target.isdecimal() or int(target) <= 0:
             raise CapabilityError(reason="SCIM mutation requires native scim_id readback")
         matches = [
             row
@@ -1714,6 +1785,96 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         if len(matches) != 1 or mod.find_scim(params, target) is not matches[0]:
             raise CapabilityError(
                 reason="SCIM native scim_id is missing or resolves to a node alias"
+            )
+
+    def _verify_scim_absent(self, change: Change, target: str) -> None:
+        if not target.isdecimal() or int(target) <= 0:
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="ScimDeleteCommand",
+                reason="SCIM post-delete readback requires a positive numeric scim_id",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="inspect existing SCIM endpoints in Keeper Commander before retrying",
+            )
+
+        def _read() -> list[Any]:
+            _mod, rows = self._refresh_scim_rows(self._get_keeper_params())
+            return rows
+
+        try:
+            with _quiet_sdk_output():
+                rows = self._with_keeper_session_refresh(_read)
+        except CapabilityError:
+            raise
+        except (Exception, SystemExit) as exc:
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="ScimDeleteCommand",
+                reason=f"SCIM post-delete readback failed: {type(exc).__name__}",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="inspect existing SCIM endpoints in Keeper Commander before retrying",
+            ) from None
+        target_id = int(target)
+        if any(
+            isinstance(row, Mapping)
+            and type(row.get("scim_id")) is int
+            and row["scim_id"] == target_id
+            for row in rows
+        ):
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="ScimDeleteCommand",
+                reason=f"SCIM post-delete readback still found scim_id={target_id}",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="inspect SCIM endpoints in Keeper Commander; do not assume delete succeeded",
+            )
+
+    def _verify_automator_absent(self, change: Change, target: str) -> None:
+        try:
+            with _quiet_sdk_output():
+                rows = self._with_keeper_session_refresh(
+                    lambda: self._automator_rows(self._get_keeper_params())
+                )
+        except CapabilityError:
+            raise
+        except (Exception, SystemExit) as exc:
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="AutomatorDeleteCommand",
+                reason=f"automator post-delete readback failed: {type(exc).__name__}",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="inspect existing automators in Keeper Commander before retrying",
+            ) from None
+        target_id = int(target)
+        if any(
+            not isinstance(row.get("automatorId", row.get("automator_id")), bool)
+            and str(row.get("automatorId", row.get("automator_id")) or "").strip().isdecimal()
+            and int(str(row.get("automatorId", row.get("automator_id"))).strip()) == target_id
+            for row in rows
+        ):
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="AutomatorDeleteCommand",
+                reason=f"automator post-delete readback still found automatorId={target_id}",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="inspect automators in Keeper Commander; do not assume delete succeeded",
+            )
+
+    def _verify_sso_absent(self, change: Change, target: str) -> None:
+        resolved = self._sso_refresh_and_resolve(target)
+        if resolved == str(int(target)):
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="SsoCloudDeleteCommand",
+                reason=f"sso-cloud post-delete readback still found sp_id={target}",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="inspect SSO service providers in Keeper Commander; do not assume delete succeeded",
             )
 
 
