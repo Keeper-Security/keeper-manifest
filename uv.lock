@@ -28,10 +28,11 @@ members = [
     "keeper-manifest-mcp-server",
 ]
 constraints = [
-    { name = "certifi", specifier = ">=2026.7.22" },
+    { name = "certifi", specifier = ">=2026.10.19" },
+    { name = "idna", specifier = ">=3.15" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "requests", specifier = ">=2.34.2" },
-    { name = "urllib3", specifier = ">=2.7.0" },
+    { name = "urllib3", specifier = ">=2.8.0" },
     { name = "werkzeug", specifier = ">=3.1.8" },
 ]
 excludes = ["orjson"]
@@ -1434,7 +1435,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.21" },
     { name = "keeper-manifest", extras = ["integrations", "hcl", "spiffe", "slack", "langchain", "ksm", "mcp"], marker = "extra == 'full'", editable = "." },
     { name = "keeper-manifest-mcp-server", marker = "extra == 'mcp'", editable = "src/keeper-manifest-mcp-server" },
-    { name = "keeper-secrets-manager-core", marker = "extra == 'ksm'", specifier = ">=17.2.0,<18" },
+    { name = "keeper-secrets-manager-core", marker = "extra == 'ksm'", specifier = ">=18.0.0,<19" },
     { name = "keepercommander", specifier = "==18.2.0" },
     { name = "langchain", marker = "extra == 'langchain'", specifier = ">=0.3,<2" },
     { name = "mcp", extras = ["cli"], marker = "extra == 'mcp'", specifier = ">=1.0.0,<2" },
@@ -1541,16 +1542,18 @@ wheels = [
 
 [[package]]
 name = "keeper-secrets-manager-core"
-version = "17.3.0"
+version = "18.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "certifi" },
     { name = "cryptography" },
+    { name = "idna" },
     { name = "requests" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d6/55/fbf9b0952cc53ae473697302b71f00fbc60ee7486a28aaf91c14dcd8bf58/keeper_secrets_manager_core-17.3.0.tar.gz", hash = "sha256:dbd3c2b2160a92aed46c2f5355cbd793492f43ba260379d78957e7ad75a96acf", size = 59643, upload-time = "2026-06-15T19:57:30.961Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ae/c9/54635c45c0ffd703fa492fdaf7a37117fbcfe1d3cd22dfb0fcdfde6531ac/keeper_secrets_manager_core-18.0.0.tar.gz", hash = "sha256:bff8bd891f9f3cb654526ef4ba48d741127f73d786f5bda6dee620d2caec9550", size = 77954, upload-time = "2026-11-23T19:08:28.417Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b6/e8/b82a950ef31c3d53d7a0377de1f9819ae79470d3d766992fba6fe752fc93/keeper_secrets_manager_core-17.3.0-py3-none-any.whl", hash = "sha256:80327afaa06a04925acfc2d61f405a0831ef00e6c6fb2fff841a0704d9617221", size = 59813, upload-time = "2026-06-15T19:57:29.76Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/63/0084230a9abcf91ac6a2f0ab3351cf2812be937d64684009fd68740ca55b/keeper_secrets_manager_core-18.0.0-py3-none-any.whl", hash = "sha256:c2cb9addd2891e06da519ba678db9efc1b6369af3208efbfe77f04fabdec0ad6", size = 74244, upload-time = "2026-11-23T19:08:27.247Z" },
 ]
 
 [[package]]

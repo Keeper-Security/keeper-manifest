@@ -207,7 +207,7 @@ def _import_ksm_core() -> Any:
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keeper_secrets_manager_core is required for KSM-backed access: {exc}",
-            next_action="uv pip install 'keeper-manifest[ksm]' (or pip install keeper-secrets-manager-core>=17)",
+            next_action="uv pip install 'keeper-manifest[ksm]' (or pip install keeper-secrets-manager-core>=18)",
         ) from exc
     return keeper_secrets_manager_core, FileKeyValueStorage
 
