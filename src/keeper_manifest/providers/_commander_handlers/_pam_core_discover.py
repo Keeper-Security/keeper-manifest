@@ -296,7 +296,34 @@ class _PamCoreDiscoverMixin:
                     if normalize_vault_record_type(r.resource_type) in VAULT_SUPPORTED_RECORD_TYPES
                 ]
             elif (config_record := self._synthetic_reference_configuration_record()) is not None:
-                records.append(config_record)
+                existing_idx = next(
+                    (
+                        idx
+                        for idx, rec in enumerate(records)
+                        if rec.keeper_uid == config_record.keeper_uid
+                    ),
+                    None,
+                )
+                if existing_idx is None:
+                    records.append(config_record)
+                else:
+                    from dataclasses import replace  # noqa: PLC0415
+
+                    existing = records[existing_idx]
+                    merged_payload = dict(config_record.payload)
+                    if "_vault_owner_verified" in existing.payload:
+                        merged_payload["_vault_owner_verified"] = existing.payload[
+                            "_vault_owner_verified"
+                        ]
+                    records[existing_idx] = replace(
+                        existing,
+                        title=config_record.title,
+                        resource_type=config_record.resource_type,
+                        folder_uid=existing.folder_uid or config_record.folder_uid,
+                        payload=merged_payload,
+                        marker=existing.marker if existing.marker else config_record.marker,
+                        owned=existing.owned,
+                    )
             # Inject LiveRecords for pam_configurations with mode=reference_existing + keeper_uid.
             # These do not require a gateway scaffolding pass - the UID is provided directly.
             existing_config_uids = {r.keeper_uid for r in records}

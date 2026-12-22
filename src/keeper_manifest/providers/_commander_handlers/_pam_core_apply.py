@@ -201,6 +201,7 @@ class _PamCoreApplyMixin:
     _set_last_resolved_folder_uid: Any
     _set_last_resolved_users_folder_uid: Any
     _set_resolved_resources_folder_uid: Any
+    _share_folder_to_ksm_app: Any
     _to_pam_import_json: Any
     _utc_timestamp: Any
     _with_keeper_session_refresh: Any
@@ -811,6 +812,35 @@ class _PamCoreApplyMixin:
                         extend_folder_args += ["--resources-folder", str(ext_res_folder)]
                     if ext_usr_folder and not has_usr_subfolder:
                         extend_folder_args += ["--users-folder", str(ext_usr_folder)]
+                    # Explicit shared_folders.{resources,users}.keeper_uid overrides may differ
+                    # from the default scaffold folders shared during _ensure_reference_project_scaffold;
+                    # share them with the gateway KSM app before `pam project extend` validates ownership.
+                    if (
+                        not dry_run
+                        and synthetic_config is not None
+                        and synthetic_config.get("app_uid")
+                    ):
+                        app_uid = str(synthetic_config["app_uid"])
+                        if (
+                            ext_res_folder
+                            and not has_res_subfolder
+                            and str(ext_res_folder)
+                            != str(self._get_last_resolved_folder_uid() or "")
+                        ):
+                            self._share_folder_to_ksm_app(
+                                folder_uid=str(ext_res_folder),
+                                app_uid=app_uid,
+                            )
+                        if (
+                            ext_usr_folder
+                            and not has_usr_subfolder
+                            and str(ext_usr_folder)
+                            != str(self._get_last_resolved_users_folder_uid() or "")
+                        ):
+                            self._share_folder_to_ksm_app(
+                                folder_uid=str(ext_usr_folder),
+                                app_uid=app_uid,
+                            )
                     cmd += extend_folder_args
             if dry_run:
                 cmd.append("--dry-run")
