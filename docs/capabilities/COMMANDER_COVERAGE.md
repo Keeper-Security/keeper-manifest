@@ -374,7 +374,7 @@ CLI calls only** - in-process API paths (`pam project import/extend`,
 `MSPAddCommand`, `KSMCommand`, `RecordAddCommand`, `record_management.*`,
 `api.query_enterprise`) are not counted in these numbers.
 
-Current pinned Commander version: **`18.2.0`** (see `pyproject.toml` and `docs/capabilities/COMMANDER.md`).
+Current pinned Commander version: `18.2.0` (see `pyproject.toml` and `docs/capabilities/COMMANDER.md`).
 
 **24.5% subprocess CLI coverage (13 of 53 registered Commander commands).**
 The "not covered" denominator is large because the capability snapshot includes
