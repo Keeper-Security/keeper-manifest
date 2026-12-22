@@ -581,7 +581,7 @@ def test_commander_cli_provider_service_mode_refuses_vault_delete(monkeypatch):
     provider = CommanderCliProvider(
         folder_uid="FOLDER",
         service_mode=True,
-        service_api_key="token",
+        service_api_key="token",  # pragma: allowlist secret
     )
     with pytest.raises(CapabilityError) as excinfo:
         provider._vault_handler().vault_delete_record(
@@ -624,7 +624,7 @@ def test_vault_apply_refuses_mixed_update_and_delete_in_service_mode_before_any_
     provider = CommanderCliProvider(
         folder_uid="FOLDER",
         service_mode=True,
-        service_api_key="token",
+        service_api_key="token",  # pragma: allowlist secret
         manifest_source={"schema": "keeper-vault.v1"},
     )
     monkeypatch.setattr(
