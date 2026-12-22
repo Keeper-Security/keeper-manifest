@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from collections.abc import Iterator, Mapping, Sequence
@@ -37,6 +38,7 @@ class _ManifestInputs:
         self.budget = InputBudget(_max_manifest_bytes(), _max_yaml_aliases())
         self.parsed: dict[Path, tuple[CheckedInput, dict[str, Any], int, int]] = {}
         self.merged: dict[tuple[Path, ...], dict[str, Any]] = {}
+        self.in_memory: dict[Path, dict[str, Any]] = {}
 
     def merge(self, paths: Sequence[str | Path]) -> dict[str, Any]:
         keys = tuple(path.absolute() for path in _normalise_manifest_paths(paths))
@@ -88,6 +90,25 @@ def manifest_input_operation() -> Iterator[None]:
         _MANIFEST_INPUTS.reset(token)
 
 
+def register_in_memory_manifest(path: str | Path, document: Mapping[str, Any]) -> None:
+    """Bind a resolved manifest mapping to ``path`` for the active input operation."""
+    operation = _MANIFEST_INPUTS.get()
+    if operation is None:
+        raise RuntimeError(
+            "register_in_memory_manifest requires an active manifest_input_operation"
+        )
+    operation.in_memory[Path(path).resolve()] = copy.deepcopy(dict(document))
+
+
+def get_in_memory_manifest(path: str | Path) -> dict[str, Any] | None:
+    """Return a copy of an in-memory manifest override for ``path`` when active."""
+    operation = _MANIFEST_INPUTS.get()
+    if operation is None:
+        return None
+    document = operation.in_memory.get(Path(path).resolve())
+    return copy.deepcopy(document) if document is not None else None
+
+
 def _max_manifest_bytes() -> int:
     raw = os.environ.get("KEEPER_MANIFEST_MAX_MANIFEST_BYTES")
     if raw is None:
@@ -125,6 +146,9 @@ def _read_manifest_text(path: Path) -> str:
 
 def _read_raw_manifest_document(source: str | Path) -> dict[str, Any]:
     path = Path(source)
+    in_memory = get_in_memory_manifest(path)
+    if in_memory is not None:
+        return in_memory
     if not path.is_file():
         raise ManifestError(reason=f"manifest not found: {path}", next_action="check the path")
     data = _parse(_read_manifest_text(path), path.suffix)
@@ -199,6 +223,10 @@ def read_manifest_document(source: str | Path) -> dict[str, Any]:
     Used by ``keeper-manifest validate`` for non-PAM families and by tests.
     """
     path = Path(source)
+    in_memory = get_in_memory_manifest(path)
+    if in_memory is not None:
+        document, _intents = _canonical_document_with_locks(in_memory)
+        return document
     if not path.is_file():
         raise ManifestError(reason=f"manifest not found: {path}", next_action="check the path")
     return read_manifest_document_string(_read_manifest_text(path), suffix=path.suffix)

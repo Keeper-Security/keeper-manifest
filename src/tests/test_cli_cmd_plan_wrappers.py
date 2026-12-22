@@ -183,7 +183,7 @@ def test_apply_wrapper_include_materializes_merged_manifest(
         cmd_apply, "_enforce_plaintext_credentials_allowed", lambda *_a, **_k: False
     )
     monkeypatch.setattr(cmd_apply, "_maybe_seed_mock_from_state_manifest", lambda *_a, **_k: None)
-    monkeypatch.setattr(cmd_apply, "_resolve_credential_refs_to_tmpfile", lambda path: path)
+    monkeypatch.setattr(cmd_apply, "_resolve_credential_refs_in_memory", lambda _path: None)
     monkeypatch.setattr(cmd_apply, "_exit_from_plan", lambda _plan: cmd_apply.EXIT_OK)
 
     def fake_build_plan(ctx: click.Context, manifest_path: Path, *, allow_delete: bool) -> object:  # noqa: ARG001

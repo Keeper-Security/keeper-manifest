@@ -11,7 +11,7 @@ from keeper_manifest.cli.main import *  # noqa: F403
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
 _enforce_plaintext_credentials_allowed = cli_main._enforce_plaintext_credentials_allowed
-_resolve_credential_refs_to_tmpfile = cli_main._resolve_credential_refs_to_tmpfile
+_resolve_credential_refs_in_memory = cli_main._resolve_credential_refs_in_memory
 _echo_capability_error = cli_main._echo_capability_error
 _prepare_manifest_source = cli_main._prepare_manifest_source
 
@@ -218,7 +218,7 @@ class _ApplyRuntime:
             "_dispatch_apply_plan",
             "_exit_from_plan",
             "_enforce_plaintext_credentials_allowed",
-            "_resolve_credential_refs_to_tmpfile",
+            "_resolve_credential_refs_in_memory",
             "_maybe_seed_mock_from_state_manifest",
             "_echo_capability_error",
         }:

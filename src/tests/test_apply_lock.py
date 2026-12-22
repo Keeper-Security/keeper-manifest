@@ -707,13 +707,13 @@ def test_p3a_include_and_credential_temp_use_original_anchor(tmp_path, monkeypat
     overlay.write_text("schema: keeper-vault.v1\nrecords: []\n")
     cli = importlib.import_module("keeper_manifest.cli.main")
     consumed = []
-    resolve = cli._resolve_credential_refs_to_tmpfile
+    resolve = cli._resolve_credential_refs_in_memory
 
     def credential_copy(path):
         consumed.append(path)
         return resolve(path)
 
-    monkeypatch.setattr(cli, "_resolve_credential_refs_to_tmpfile", credential_copy)
+    monkeypatch.setattr(cli, "_resolve_credential_refs_in_memory", credential_copy)
     with FileLock(str(source.resolve())):
         result = _p3a_invoke(route, source, includes=(overlay,))
     assert result.exit_code != 0
@@ -867,19 +867,19 @@ def test_p3a_credential_temp_preserves_original_session_anchor(tmp_path, monkeyp
     cli = importlib.import_module("keeper_manifest.cli.main")
 
     def resolve(path):
-        temporary.write_bytes(path.read_bytes())
-        return temporary
+        return cli.read_manifest_document(path)
 
     original = client._post_async
 
     def post(command, filedata=None):
         if command.startswith("record-add"):
             _p3a_assert_intent(source, "res.new")
+            assert not temporary.exists()
             assert not pathlib.Path(str(temporary) + ".keeper-manifest-lock").exists()
             assert not pathlib.Path(str(temporary) + ".keeper-manifest-journal").exists()
         return original(command, filedata)
 
-    monkeypatch.setattr(cli, "_resolve_credential_refs_to_tmpfile", resolve)
+    monkeypatch.setattr(cli, "_resolve_credential_refs_in_memory", resolve)
     monkeypatch.setattr(client, "_post_async", post)
     result = api.apply(
         supplied, manifest_path=source, provider="service", folder_uid="FOLDER", auto_approve=True
@@ -1028,16 +1028,20 @@ def test_p3a_sec_r4_07_typed_credentials_parse_and_public_apply(
     original = source.read_bytes()
     monkeypatch.setenv("P3A_SEC_R4_VALUE", "synthetic-sec-r4-only")
     assert cli.load_declarative_manifest(source) is not None
-    resolved = cli._resolve_credential_refs_to_tmpfile(source)
+    resolved = cli._resolve_credential_refs_in_memory(source)
     parse_error = None
     try:
         if refs:
-            assert resolved != source
-            if os.name != "nt":
-                assert stat.S_IMODE(resolved.stat().st_mode) == 0o600
-                assert stat.S_IMODE(resolved.parent.stat().st_mode) == 0o700
+            assert resolved is not None
+            assert not list(tmp_path.glob(".km-resolved-*"))
+        else:
+            assert resolved is None
         try:
-            parsed = read_manifest_document(resolved)
+            parsed = (
+                cli.load_declarative_manifest_document(resolved)
+                if resolved is not None
+                else read_manifest_document(source)
+            )
         except Exception as exc:
             parsed, parse_error = None, type(exc).__name__
         result = api.apply(source, provider="mock", auto_approve=True)
@@ -1048,9 +1052,7 @@ def test_p3a_sec_r4_07_typed_credentials_parse_and_public_apply(
             f"suffix={suffix}, refs={refs}, parse_error={parse_error}, exit={result.exit_code}"
         )
     finally:
-        if resolved != source:
-            resolved.unlink(missing_ok=True)
-            resolved.parent.rmdir()
+        pass
 
 
 def test_pid_exists_on_windows_uses_openprocess_not_os_kill(

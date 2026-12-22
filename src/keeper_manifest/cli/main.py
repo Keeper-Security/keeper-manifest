@@ -107,11 +107,11 @@ def _warn_credential_leakage(manifest_path: Path, *, quiet: bool = False) -> boo
     return warn_credential_leakage(sys.modules[__name__], manifest_path, quiet=quiet)
 
 
-def _resolve_credential_refs_to_tmpfile(manifest_path: Path) -> Path:
-    """Resolve credential refs into a protected temp manifest when present."""
-    from keeper_manifest.cli._credentials import resolve_credential_refs_to_tmpfile
+def _resolve_credential_refs_in_memory(manifest_path: Path) -> dict[str, Any] | None:
+    """Resolve credential refs strictly in memory when present."""
+    from keeper_manifest.cli._credentials import resolve_credential_refs_in_memory
 
-    return resolve_credential_refs_to_tmpfile(sys.modules[__name__], manifest_path)
+    return resolve_credential_refs_in_memory(sys.modules[__name__], manifest_path)
 
 
 def _plan_summary(plan: Plan) -> dict[str, int]:

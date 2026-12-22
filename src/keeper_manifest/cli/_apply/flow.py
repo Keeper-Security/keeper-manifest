@@ -286,17 +286,32 @@ def _run_apply_body(
 
     source_path = manifest_path
     source_workdir = manifest_workdir or source_path.parent
+    resolved_document: dict[str, Any] | None = None
+    canonical_resolved: dict[str, Any] | None = None
     if not options.dry_run and str(ctx.obj.get("provider", "mock")) != "mock":
-        manifest_path = runtime._resolve_credential_refs_to_tmpfile(manifest_path)
-    if parent is not None:
+        resolved_document = runtime._resolve_credential_refs_in_memory(manifest_path)
+    if parent is not None or resolved_document is not None:
         # Keep bounded captured/resolved bytes distinct from canonical policy identity.
-        from keeper_manifest.core.manifest import read_manifest_document
+        from keeper_manifest.core.manifest_loader import (
+            _canonical_document_with_locks,
+            read_manifest_document,
+        )
 
         ctx.obj["_merged_manifest_base_path"] = policy_path
-        ctx.obj["_merged_manifest_document"] = read_manifest_document(manifest_path)
+        if resolved_document is not None:
+            canonical_resolved, resolved_locks = _canonical_document_with_locks(resolved_document)
+            ctx.obj["_merged_manifest_document"] = canonical_resolved
+            if parent is None:
+                ctx.obj["_merged_lock_intents"] = resolved_locks
+        else:
+            ctx.obj["_merged_manifest_document"] = read_manifest_document(manifest_path)
 
     try:
-        typed_early = runtime.load_declarative_manifest(manifest_path)
+        typed_early = (
+            runtime.load_declarative_manifest_document(canonical_resolved)
+            if canonical_resolved is not None
+            else runtime.load_declarative_manifest(manifest_path)
+        )
     except Exception:
         typed_early = None
     if isinstance(typed_early, runtime.KeeperManifestSpecManifestV1):
@@ -667,13 +682,16 @@ def apply_envelope_manifest(
                     runtime._emit_sealed_manifest_ack_required()
                     sys.exit(runtime.EXIT_GENERIC)
                 if not options.dry_run and provider_name != "mock":
-                    resolved_path = runtime._resolve_credential_refs_to_tmpfile(
+                    resolved_document = runtime._resolve_credential_refs_in_memory(
                         context_manifest_path
                     )
-                    if resolved_path != context_manifest_path:
-                        cleanup_files.append(resolved_path)
-                else:
-                    resolved_path = context_manifest_path
+                    if resolved_document is not None:
+                        from keeper_manifest.core.manifest_loader import (
+                            register_in_memory_manifest,
+                        )
+
+                        register_in_memory_manifest(context_manifest_path, resolved_document)
+                resolved_path = context_manifest_path
                 if state_from is not None and context.name == "vault":
                     runtime._maybe_seed_mock_from_state_manifest(ctx, state_from, resolved_path)
                 # Reset per-context lock intents so resource intents from a prior
