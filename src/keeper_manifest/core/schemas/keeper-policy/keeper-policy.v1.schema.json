@@ -68,6 +68,13 @@
         "$ref": "#/$defs/auditPolicy"
       },
       "default": []
+    },
+    "ai_agent_access_policies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/aiAgentAccessPolicy"
+      },
+      "default": []
     }
   },
   "$defs": {
@@ -311,6 +318,18 @@
             },
             "restrict_totp_field": {
               "type": "boolean"
+            },
+            "exclude_2fa_security_audit": {
+              "type": "boolean"
+            },
+            "exclude_2fa_security_audit_passkey": {
+              "type": "boolean"
+            },
+            "exclude_2fa_security_audit_password": {
+              "type": "boolean"
+            },
+            "exclude_2fa_security_audit_sso": {
+              "type": "boolean"
             }
           }
         }
@@ -342,6 +361,13 @@
             },
             "restrict_ip_autoapproval": {
               "type": "boolean"
+            },
+            "ip_gold_list": {
+              "$ref": "#/$defs/ipRangeList"
+            },
+            "country_list": {
+              "type": "string",
+              "pattern": "^(ALLOW|BLOCK)(,(?:[A-Z]{2}|UNKNOWN))+$"
             }
           }
         }
@@ -421,6 +447,75 @@
             },
             "report_recipients": {
               "$ref": "#/$defs/emailList"
+            }
+          }
+        }
+      ]
+    },
+    "aiAgentAccessPolicy": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/policyBase"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "uid_ref": true,
+            "name": true,
+            "description": true,
+            "role_uid_ref": true,
+            "role_id": true,
+            "role_name": true,
+            "allow_ai_agent_access": {
+              "type": "boolean"
+            },
+            "restrict_mcp_beta_tools": {
+              "type": "boolean"
+            },
+            "restrict_mcp_delete_secrets": {
+              "type": "boolean"
+            },
+            "restrict_mcp_launch_connections": {
+              "type": "boolean"
+            },
+            "restrict_mcp_pam_credential_rotation": {
+              "type": "boolean"
+            },
+            "restrict_mcp_pam_database_queries": {
+              "type": "boolean"
+            },
+            "restrict_mcp_pam_remote_command": {
+              "type": "boolean"
+            },
+            "restrict_mcp_pam_resource_access": {
+              "type": "boolean"
+            },
+            "restrict_mcp_pam_settings": {
+              "type": "boolean"
+            },
+            "restrict_mcp_property_file_write": {
+              "type": "boolean"
+            },
+            "restrict_mcp_record_share": {
+              "type": "boolean"
+            },
+            "restrict_mcp_secret_create": {
+              "type": "boolean"
+            },
+            "restrict_mcp_secret_read": {
+              "type": "boolean"
+            },
+            "restrict_mcp_share_folders": {
+              "type": "boolean"
+            },
+            "restrict_keeperai_auto_fill": {
+              "type": "string",
+              "enum": [
+                "enforce",
+                "disable",
+                "null"
+              ]
             }
           }
         }
