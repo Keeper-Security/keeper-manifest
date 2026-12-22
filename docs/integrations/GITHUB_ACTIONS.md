@@ -49,6 +49,13 @@ Point `uses:` at your fork or pinned SHA instead of `@main` when you need determ
 - Example workflow `.github/workflows/keeper-manifest-example.yml` shows scheduling behind a repo variable so copied repos do not open issues until wired.
 - The reusable PR-plan composite is mock-only and rejects inherited Keeper credentials. The credentialed Commander drift example uses only scoped KSM (`KSM_CONFIG`, `KEEPER_MANIFEST_KSM_CREDS_RECORD_UID`, `KEEPER_DECLARATIVE_FOLDER`, `KEEPER_MANIFEST_LOGIN_HELPER=ksm`) and a reviewed hash-locked requirements file on a protected scheduled default-branch run. Do not pass long-lived `KEEPER_PASSWORD`/TOTP secrets to PR or manually selectable workflows.
 
+## OIDC authentication (GitHub Actions)
+
+Two passwordless patterns work with GitHub Actions (`permissions: id-token: write`, audience `https://<keeper host>`, and a federated KSM client created with `secrets-manager client add --federated --oidc-issuer https://token.actions.githubusercontent.com --oidc-subject repo:<org>/<repo>:environment:<env>`):
+
+1. `Keeper-Security/ksm-action@v2` (no local KSM SDK changes needed): pass `KSM_OIDC_CONFIG` (`authType: oauth`) and fetch Commander credentials and/or selected manifests stored in a shared Keeper folder (`<uid>/custom_field/manifest_yaml > file:$RUNNER_TEMP/...`) for the job.
+2. **Direct `KsmLoginHelper` / `KsmSecretStore` federated config**: set `KSM_CONFIG` (or `KEEPER_MANIFEST_KSM_CONFIG`) to a federated `"authType": "oauth"` JSON file and set `KSM_OIDC_TOKEN_FILE` (preferred, re-read on every request) or `KSM_OIDC_TOKEN`. Until `keeper-secrets-manager-core` ships native `oidc_token` support, Keeper Manifest uses a temporary internal shim (`keeper_manifest.secrets._ksm_oidc_shim`) that sends `Authorization: EncryptedBearer` encrypted with the request transmission key and automatically delegates to the native SDK once `SecretsManager.__init__` accepts `oidc_token`.
+
 ## What's still upstream
 
 All declared composite paths ship in-repo; gaps are whichever **families** in your manifests remain upstream-gap or preview per [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md). The Actions layer does not add Commander verbs beyond what the CLI already exposes.
