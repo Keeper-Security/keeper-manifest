@@ -146,12 +146,12 @@ def test_km14_doctor_separates_binary_diagnostic_and_enforces_sdk_version_window
 def test_c2b_cap02_doctor_reports_unimportable_sdk_when_metadata_exists_but_import_fails(
     monkeypatch,
 ) -> None:
-    """C2B-CAP-02: When dist metadata exists (18.2.0) but keepercommander import fails, doctor must not claim healthy SDK."""
+    """C2B-CAP-02: When dist metadata exists (18.2.1) but keepercommander import fails, doctor must not claim healthy SDK."""
     from importlib import metadata
 
     from keeper_manifest.providers import commander_version
 
-    assert metadata.version("keepercommander") == "18.2.0"
+    assert metadata.version("keepercommander") == "18.2.1"
     real_import = commander_version.import_module
 
     def _broken_import(name: str):
@@ -183,4 +183,4 @@ def test_c2b_cap02_doctor_reports_unimportable_sdk_when_metadata_exists_but_impo
     stripped_env["KEEPER_TOTP_SECRET"] = ""
     ok_res = _run(env=stripped_env)
     assert ok_res.exit_code == EXIT_OK
-    assert "18.2.0 (in-process SDK)" in ok_res.output
+    assert "18.2.1 (in-process SDK)" in ok_res.output

@@ -366,7 +366,7 @@ def test_km14_build_commander_capability_profile_separates_binary_and_respects_m
     commander_version.supports_pam_project_kcm_commands.cache_clear()
 
     live_profile = commander_version.build_commander_capability_profile(provider="commander")
-    assert live_profile.version_tuple == (18, 2, 0)
+    assert live_profile.version_tuple == (18, 2, 1)
     assert live_profile.supports_capability("sdk_installed") is True
     assert live_profile.supports_capability("pam_cnapp") is commander_version.supports_pam_cnapp()
     assert (

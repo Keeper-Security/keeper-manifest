@@ -1,6 +1,6 @@
 {
   "commander_branch": "detached",
-  "commander_sha": "f9710f7c",
+  "commander_sha": "ba269195",
   "commands": [
     {
       "class": "GetEnterpriseDataCommand",
@@ -1851,7 +1851,7 @@
       "type": "BOOLEAN"
     }
   ],
-  "generated_at": "2026-12-19T22:05:48+00:00",
+  "generated_at": "2026-12-22T21:53:01+00:00",
   "groups": [
     {
       "class": "AutomatorCommand",
