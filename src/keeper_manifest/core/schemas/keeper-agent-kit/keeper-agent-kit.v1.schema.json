@@ -3,6 +3,8 @@
   "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-agent-kit/keeper-agent-kit.v1.schema.json",
   "title": "keeper-agent-kit.v1",
   "description": "Keeper Agent Kit \u2014 declare agentic tool bundles and SDK configuration for AI-driven vault automation. Offline validation; Commander apply awaits agent kit API GA.",
+  "deprecated": true,
+  "x-keeper-deprecation-note": "Candidate for retirement: keeper-agent-kit is a client plugin repository, not a Keeper tenant resource.",
   "x-keeper-live-proof": {
     "status": "upstream-gap",
     "evidence": "memo:keeper-agent-kit.v1-schema",

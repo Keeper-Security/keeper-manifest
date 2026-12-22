@@ -3,8 +3,10 @@
   "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/pipeline-ephemeral-environment/pipeline-ephemeral-environment.v1.schema.json",
   "title": "pipeline-ephemeral-environment.v1",
   "description": "Pipeline ephemeral environment \u2014 declare CI/CD pipeline-scoped PAM environments with auto-teardown policies. Offline validation; Commander apply awaits pipeline environment API GA.",
+  "deprecated": true,
+  "x-keeper-deprecation-note": "Candidate for retirement: no native pipeline ephemeral environment API exists. Use keeper-ksm.v1 with OIDC federated clients and Vault 18.7 Property File records.",
   "x-keeper-live-proof": {
-    "status": "supported",
+    "status": "preview-gated",
     "evidence": "memo:pipeline-ephemeral-environment.v1-schema",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
