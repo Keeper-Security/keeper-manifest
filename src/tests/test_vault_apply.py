@@ -170,6 +170,7 @@ def _p3a_r3_vault(**overrides):
         get_manifest_source=lambda: {},
         detect_unsupported_capabilities=lambda *a, **k: [],
         rotation_apply_is_enabled=lambda: False,
+        is_service_mode=lambda: False,
         ensure_keepercommander_version_for_apply=lambda: None,
         utc_timestamp=lambda: "2026-11-17T00:00:00Z",
         vault_guard_shared_folder_membership_removals=lambda plan: None,
@@ -199,7 +200,8 @@ def _p3a_r3_vault_delete_case(tmp_path, journalled, monkeypatch):
         return ""
 
     params = SimpleNamespace(
-        record_cache={"REC1": {}}, record_owner_cache={"REC1": SimpleNamespace(owner=True)}
+        record_cache={"REC1": {"revision": 1}},
+        record_owner_cache={"REC1": SimpleNamespace(owner=True)},
     )
     monkeypatch.setattr(
         _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
@@ -222,7 +224,13 @@ def _p3a_r3_vault_delete_case(tmp_path, journalled, monkeypatch):
     # Corrected calibration seam: the actual observer reads marker records.
     handler.discover_marker_records = lambda: list(rows)
     change = Change(
-        ChangeKind.DELETE, "row", "login", "Record", keeper_uid="REC1", before={"title": "Record"}
+        ChangeKind.DELETE,
+        "row",
+        "login",
+        "Record",
+        keeper_uid="REC1",
+        before={"title": "Record"},
+        revision=1,
     )
     session = _p3a_r3_bind(handler, tmp_path, "keeper-vault:records") if journalled else None
     result = _p3a_r3_attempt(lambda: handler.apply_vault_plan(Plan("probe", [change], ["row"])))
@@ -695,7 +703,8 @@ def test_vault_record_native_owner_allows_mutation(monkeypatch, kind):
 
     effects = []
     params = SimpleNamespace(
-        record_cache={"REC1": {}}, record_owner_cache={"REC1": SimpleNamespace(owner=True)}
+        record_cache={"REC1": {"revision": 1}},
+        record_owner_cache={"REC1": SimpleNamespace(owner=True)},
     )
     monkeypatch.setattr(
         _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
@@ -716,7 +725,9 @@ def test_vault_record_native_owner_allows_mutation(monkeypatch, kind):
         vault_apply_login_body_update=lambda *a: effects.append("body"),
         write_marker=lambda *a: effects.append("marker"),
     )
-    change = Change(kind, "row", "login", "Record", keeper_uid="REC1", after={"notes": "new"})
+    change = Change(
+        kind, "row", "login", "Record", keeper_uid="REC1", after={"notes": "new"}, revision=1
+    )
     outcomes = handler.apply_vault_plan(Plan("probe", [change], ["row"]))
     assert outcomes[0].action == kind.value
     assert effects == (
@@ -815,7 +826,7 @@ def test_vault_mutation_preflight_logs_only_verified_identity(
     params = SimpleNamespace(
         record_owner_cache={"REC1": SimpleNamespace(owner=native_owner)},
         user=secret,
-        record_cache={"REC1": {}},
+        record_cache={"REC1": {"revision": 1}},
     )
     monkeypatch.setattr(
         _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
@@ -838,7 +849,9 @@ def test_vault_mutation_preflight_logs_only_verified_identity(
         vault_apply_login_body_update=mutate,
         write_marker=mutate,
     )
-    change = Change(kind, secret, "login", secret, keeper_uid="REC1", after={"password": secret})
+    change = Change(
+        kind, secret, "login", secret, keeper_uid="REC1", after={"password": secret}, revision=1
+    )
     expected = "vault mutation preflight selected uid=REC1 type=login owner=current-account"
     with caplog.at_level(logging.INFO, logger="keeper_manifest.providers.commander_cli"):
         if native_owner is True:

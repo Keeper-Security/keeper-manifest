@@ -74,6 +74,7 @@ class Change:
             CONFLICT rows).
         manifest_name: Optional manifest identifier for synthetic rows that
             do not map to a live record marker.
+        revision: Optional provider-observed record revision captured at plan time.
     """
 
     kind: ChangeKind
@@ -85,6 +86,7 @@ class Change:
     after: dict[str, Any] = field(default_factory=dict)
     reason: str | None = None
     manifest_name: str | None = None
+    revision: int | None = None
 
 
 _MANAGED_TYPES = (

@@ -772,6 +772,24 @@ def _merge_rbi_dag_options_into_pam_settings(
         opts["graphical_session_recording"] = session_recording
 
 
+def _valid_record_revision(value: Any) -> int | None:
+    """Return a positive integer record revision, or None when absent or invalid."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _cached_record_revision(params: Any, keeper_uid: str) -> int | None:
+    """Read a record's revision from Commander's synced ``record_cache``."""
+    cache = getattr(params, "record_cache", None)
+    if not isinstance(cache, Mapping):
+        return None
+    entry = cache.get(keeper_uid)
+    if not isinstance(entry, Mapping):
+        return None
+    return _valid_record_revision(entry.get("revision"))
+
+
 def _record_from_get(item: dict[str, Any], *, listing_entry: dict[str, Any]) -> LiveRecord | None:
     keeper_uid = (
         item.get("record_uid")

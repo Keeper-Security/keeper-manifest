@@ -24,6 +24,7 @@ from keeper_manifest.providers._commander.rotation import (
     _rotation_settings_from_readback,
 )
 from keeper_manifest.providers._commander_cli_helpers import (
+    _cached_record_revision,
     _load_json,
     _merge_rbi_dag_options_into_pam_settings,
 )
@@ -251,6 +252,13 @@ class _PamCoreDiscoverMixin:
                     self._set_provider_attr("_active_prebatched_share_uids", prebatched_for_folder)
                     try:
                         for keeper_uid, listing_entry in folder_records:
+                            # Capture revision before reading the record body.
+                            cached_revision = (
+                                _cached_record_revision(active_params, keeper_uid)
+                                if active_params is not None
+                                and not bool(self._get_provider_attr("_service_mode"))
+                                else None
+                            )
                             item_payload = self._run_cmd(["get", keeper_uid, "--format", "json"])
                             item = _load_json(item_payload, command="get --format json")
                             if not isinstance(item, dict):
@@ -281,11 +289,16 @@ class _PamCoreDiscoverMixin:
                                     record = replace(
                                         record,
                                         owned=owner_verified,
+                                        revision=cached_revision,
                                         payload={
                                             **record.payload,
                                             "_vault_owner_verified": owner_verified,
                                         },
                                     )
+                                elif cached_revision is not None:
+                                    from dataclasses import replace  # noqa: PLC0415
+
+                                    record = replace(record, revision=cached_revision)
                                 records.append(record)
                     finally:
                         self._set_provider_attr("_active_prebatched_share_uids", frozenset())

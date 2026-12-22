@@ -66,6 +66,7 @@ EnsureCommanderVersion = Callable[[], None]
 DetectUnsupportedCapabilities = Callable[..., list[str]]
 UtcTimestamp = Callable[[], str]
 RotationApplyIsEnabled = Callable[[], bool]
+IsServiceMode = Callable[[], bool]
 
 
 class VaultHandler(_VaultApplyMixin, _VaultRecordsMixin, _VaultFoldersMixin):
@@ -117,6 +118,7 @@ class VaultHandler(_VaultApplyMixin, _VaultRecordsMixin, _VaultFoldersMixin):
         detect_unsupported_capabilities: DetectUnsupportedCapabilities,
         utc_timestamp: UtcTimestamp,
         rotation_apply_is_enabled: RotationApplyIsEnabled,
+        is_service_mode: IsServiceMode | None = None,
     ) -> None:
         self._run_cmd = run_cmd
         self._get_keeper_params = get_keeper_params
@@ -161,6 +163,7 @@ class VaultHandler(_VaultApplyMixin, _VaultRecordsMixin, _VaultFoldersMixin):
         self._detect_unsupported_capabilities = detect_unsupported_capabilities
         self._utc_timestamp = utc_timestamp
         self._rotation_apply_is_enabled = rotation_apply_is_enabled
+        self._is_service_mode: IsServiceMode = is_service_mode or (lambda: False)
 
     @classmethod
     def for_marker_writes(
@@ -226,6 +229,7 @@ class VaultHandler(_VaultApplyMixin, _VaultRecordsMixin, _VaultFoldersMixin):
             detect_unsupported_capabilities=_unavailable,
             utc_timestamp=_unavailable,
             rotation_apply_is_enabled=_unavailable,
+            is_service_mode=_unavailable,
         )
 
 

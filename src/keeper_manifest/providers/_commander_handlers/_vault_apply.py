@@ -81,6 +81,7 @@ class _VaultApplyMixin:
     _verify_folder_empty_before_delete: Any
     _with_keeper_session_refresh: Any
     _write_marker: Any
+    _reject_vault_delete_in_service_mode: Any
     vault_delete_record: Any
     discover_marker_records: Any
 
@@ -116,6 +117,18 @@ class _VaultApplyMixin:
                     "organize folders manually via Commander CLI"
                 ),
             )
+        if any(
+            change.resource_type != _VAULT_SHARED_FOLDER_RESOURCE_TYPE
+            and bool(change.keeper_uid)
+            and not (
+                checkpoint
+                and not dry_run
+                and (ck_uid := _checkpoint_uid(change))
+                and checkpoint.is_applied(ck_uid)
+            )
+            for change in plan.deletes
+        ):
+            self._reject_vault_delete_in_service_mode()
         self._ensure_keepercommander_version_for_apply()
         if not self._get_folder_uid():
             # A live apply must not pick a working folder by name: it requires a pinned
@@ -383,7 +396,7 @@ class _VaultApplyMixin:
                     change.keeper_uid, resource_type=change.resource_type
                 )
                 try:
-                    self.vault_delete_record(change.keeper_uid)
+                    self.vault_delete_record(change.keeper_uid, expected_revision=change.revision)
                 except CapabilityError:
                     raise
                 del_outcome.details["removed"] = True
