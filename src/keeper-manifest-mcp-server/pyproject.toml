@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "keeper-manifest-mcp-server"
-version = "1.0.2"
+version = "1.1.0"
 description = "Offline Keeper Manifest MCP server: read and propose only, never apply."
 requires-python = ">=3.11"
 readme = "README.md"
@@ -23,7 +23,7 @@ classifiers = [
   "Topic :: System :: Systems Administration",
 ]
 dependencies = [
-  "keeper-manifest>=1.0.0,<1.1.0",
+  "keeper-manifest>=1.1.0,<1.2.0",
   "mcp>=1.0.0,<2",
   "pyyaml>=6.0",
   "pydantic>=2.0",

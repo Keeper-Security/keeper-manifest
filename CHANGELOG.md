@@ -5,6 +5,27 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.0.2...keeper-manifest-v1.1.0) (2026-12-22)
+
+
+### Features
+
+* **ksm:** add temporary OIDC shim and local detect-secrets gate ([#56](https://github.com/Keeper-Security/keeper-manifest/issues/56)) ([950d299](https://github.com/Keeper-Security/keeper-manifest/commit/950d2998fca8df19f266d5eefaa388e5809381f1))
+* **pam:** wire Commander 18.2.0 connection/RBI flags and capability probes ([#60](https://github.com/Keeper-Security/keeper-manifest/issues/60)) ([fcb26b4](https://github.com/Keeper-Security/keeper-manifest/commit/fcb26b45c015e8f0f262a7e46d1d62a349183084))
+* **policy:** add AI Agent Access, ip_gold_list, country_list, and 2FA audit exclusions ([#61](https://github.com/Keeper-Security/keeper-manifest/issues/61)) ([b1eabda](https://github.com/Keeper-Security/keeper-manifest/commit/b1eabda688a38de19eebbac8f72a2d5688d6a501))
+* **vault:** check planned record revision before delete ([#55](https://github.com/Keeper-Security/keeper-manifest/issues/55)) ([bc1f73c](https://github.com/Keeper-Security/keeper-manifest/commit/bc1f73c0136e877e4ddafd02fde04a5211d6410e))
+
+
+### Bug Fixes
+
+* **scim,vault:** clear SCIM prefix on 18.2.1, block pamCloudResource in vault manifests, and update Service Mode docs ([#75](https://github.com/Keeper-Security/keeper-manifest/issues/75)) ([24e024b](https://github.com/Keeper-Security/keeper-manifest/commit/24e024bd9dc561f06608dc915fdeb5a51a980b0b))
+* **upstream:** bump Keeper Commander to 18.2.1 ([#74](https://github.com/Keeper-Security/keeper-manifest/issues/74)) ([f44eef0](https://github.com/Keeper-Security/keeper-manifest/commit/f44eef0206a542cdbd3e483f990c9f533c567989))
+
+
+### Documentation
+
+* sync capability docs for 1.1.0 ([#77](https://github.com/Keeper-Security/keeper-manifest/issues/77)) ([9d446e4](https://github.com/Keeper-Security/keeper-manifest/commit/9d446e4b3d5a054a49458f9fc83d780f8e918b1b))
+
 ## [1.0.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.0.1...keeper-manifest-v1.0.2) (2026-12-22)
 
 
