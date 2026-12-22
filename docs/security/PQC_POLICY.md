@@ -4,7 +4,7 @@ Status: Preview design. Review support status before treating this as a committe
 
 ## Why now
 
-- **Keeper Kyber live**: Feb 25, 2026 - Keeper available CRYSTALS-Kyber (ML-KEM) encryption
+- **Keeper ML-KEM live**: Commander `18.2.0` enables quantum-resistant ML-KEM transport key wrapping across all commercial production regions (US, EU, AU, CA, JP), including Python 3.14 and Linux arm64 without a C compiler. `pqc-policy.v1` itself remains an offline preview migration tracker because Keeper exposes no tenant-level PQC policy writer/readback API.
 - **NSM-10**: US federal mandate - all agencies migrate to PQC by 2030
 - **NIST standards**: ML-KEM (Kyber) and ML-DSA (Dilithium) finalized August 2024
 

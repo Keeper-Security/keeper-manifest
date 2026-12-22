@@ -8,7 +8,7 @@ Base tag: `v18.1.12` (`d765a1b4afeb495f3ca03a0283d354b62de22703`, `keepercommand
 
 | Surface / PR | Commit | Summary & Keeper Manifest Impact |
 |---|---|---|
-| Shared-folder team grant `bool("off")` fix | `4c0bde46` (`KC-1529`, `#2510`) | Fixes `commands/register.py` initial team grant (`manageRecords` / `manageUsers` now compare `mr == 'on'` / `mu == 'on'` instead of truthy `bool("off")`). Eliminates the `18.1.12` privilege-escalation bug; once PR #45 merges into `main`, remove the `_sharing_apply.py:878-884` double-apply workaround when rebasing this branch. |
+| Shared-folder team grant `bool("off")` fix | `4c0bde46` (`KC-1529`, `#2510`) | Fixes `commands/register.py` initial team grant (`manageRecords` / `manageUsers` now compare `mr == 'on'` / `mu == 'on'` instead of truthy `bool("off")`). Eliminates the `18.1.12` privilege-escalation bug; the former `_sharing_apply.py` double-apply workaround has already been removed from `main`. |
 | KSM app sharing & read-only team auto-share | `7b574404`, `4c0bde46` (`KC-1529`, `#2510`) | Adds KSM application sharing support and fixes app member updates in Commander. |
 | Share-record owner cache sync | `951a21b0` (`#2506`) | Syncs owner cache after share updates and adds `--revoke-previous-owner`. |
 | Delinea Secret Server PAM import | `0b42efed` (`MM-5`, `#2625`) | Adds `pam project delinea-import` (`DelineaPAMImportCommand`) plus enhanced Delinea migration, PAM, NSF, RPC, Gateway, and launcher support. |
@@ -24,4 +24,4 @@ Base tag: `v18.1.12` (`d765a1b4afeb495f3ca03a0283d354b62de22703`, `keepercommand
 2. Update `.commander-pin` to `f9710f7ccfeadec8821748702b222e289b3a188f` and re-run `scripts/sync_upstream.py`.
 3. Register `COMMANDER_18.2.0_DELTA.md` in `mkdocs.yml`, link it from `docs/capabilities/COMMANDER.md`, and update active `18.2.0` references in `docs/DEMO_BUNDLE.md`.
 4. Update active pin contract tests (`test_commander_sdk_contract.py`, `test_doctor.py`, `test_e2e_r1_r4_acceptance.py`, `test_release_artifacts.py`) and remove obsolete `test_pyproject_and_pin_cutover_to_18_1_12` from `test_commander_18_1_12_prep.py` while preserving historical `18.1.9`/`18.1.11`/`18.1.12` delta checks.
-5. After PR #45 merges into `main`, rebase this branch and drop `_sharing_apply.py:878-884` (the `18.1.12` team-grant workaround).
+5. Completed: the `18.1.12` double-apply team-grant workaround has already been removed from `_sharing_apply.py` on `main`.

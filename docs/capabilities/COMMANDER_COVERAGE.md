@@ -307,8 +307,6 @@ Keeper Manifest behaviour:
 | Enterprise enforcement readback | Commander writes `enterprise-role --enforcement` but does not return the enforcement payload in `/enterprise` readback | Use `--plan-ignore-fields enforcements`; re-apply remains idempotent for other fields | Upstream export gap |
 | `record-update` (subprocess) | Version-fragile typed-field syntax | In-process `record_management.update_record` API used instead | N/A - Keeper Manifest workaround ships |
 | Standalone declarative JIT lifecycle | Keeper Commander has `pam connection jit` runtime/session primitives but no complete declarative JIT policy lifecycle/readback contract | Use manifest import/extend for `jit_settings` and workflow/access workarounds | Future Commander surface |
-| RBI audio controls | Commander exposes flags; no typed manifest field | - | Schema extension candidate |
-| `pam rbi edit` autofill-targets (list-native) | Scalar model vs Commander repeated flags | Single-target autofill works; list readback dirty | Schema extension candidate |
 
 ---
 
@@ -376,6 +374,8 @@ CLI calls only** - in-process API paths (`pam project import/extend`,
 `MSPAddCommand`, `KSMCommand`, `RecordAddCommand`, `record_management.*`,
 `api.query_enterprise`) are not counted in these numbers.
 
+Current pinned Commander version: **`18.2.0`** (see `pyproject.toml` and `docs/capabilities/COMMANDER.md`).
+
 **24.5% subprocess CLI coverage (13 of 53 registered Commander commands).**
 The "not covered" denominator is large because the capability snapshot includes
 mirrored surface (automator, scim, trash, enterprise-node/role/team/user,
@@ -406,7 +406,9 @@ the remaining operational surface; see sections 1-4 above for the full picture.
 | `share-folder` | yes (in-process) | apply | Not in generator `COMMAND_ROOTS` |
 | `record-update` | no (by design) | - | In-process `RecordEditCommand` used instead |
 | `pam project export` | yes when probed | `keeper-manifest export` | Native on Keeper Commander; Keeper Manifest synthesizes via `ls` + `get` on older installs |
-| `automator *`, `scim *`, `trash *` | no | - | Mirrored surface; no Keeper Manifest lifecycle coverage |
+| `automator *` | yes (in-process) | apply / discover | Generator marks no - `keeper-automator.v1` uses `Automator*Command` in-process |
+| `scim *` | partial (in-process) | apply / discover | Generator marks no - `keeper-scim.v1` uses `ScimPushCommand` / `ScimEditCommand` |
+| `trash *` | partial (in-process) | apply | `keeper-drive.v1` handles NSF `owner-trash` / `folder-trash`; classic vault trash remains manual |
 
 To refresh the raw report:
 

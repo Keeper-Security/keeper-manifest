@@ -47,7 +47,7 @@ keeper-manifest --provider commander plan integrations/terraform/examples/acme-l
 ## What's supported today
 
 - Module scaffolds, examples, and bridges under [`integrations/terraform/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/terraform/) (see [`integrations/terraform/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/terraform/README.md)).
-- Official registry provider documentation for Keeper's Terraform offerings, including "Commander provider" lineage where named by the registry.
+- Official registry provider documentation for Keeper's Terraform offerings, including [`Keeper-Security/terraform-provider-commander`](https://github.com/Keeper-Security/terraform-provider-commander) (Service Mode REST API) and [`Keeper-Security/terraform-provider-secretsmanager`](https://github.com/Keeper-Security/terraform-provider-secretsmanager).
 - `keeper-terraform.v1` mapping manifest validation + codegen path that feeds Terraform workspaces after operator review (**matrix marks `partial`/`warning` interplay**).
 
 ## What's still upstream
