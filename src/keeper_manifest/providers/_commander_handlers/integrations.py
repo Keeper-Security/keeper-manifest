@@ -941,6 +941,15 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         target = _scim_target(change)
         kwargs = {"target": target}
         _add_scim_options(kwargs, payload)
+        # Commander 18.2.1 (#2670) preserves role_prefix when --prefix is omitted
+        # and only clears it when --prefix="" is passed explicitly.
+        if (
+            "prefix" not in kwargs
+            and isinstance((change.before or {}).get("prefix"), str)
+            and bool((change.before or {}).get("prefix"))
+            and payload.get("prefix") is None
+        ):
+            kwargs["prefix"] = ""
         if dry_run:
             return _would(change, "scim_edit", kwargs)
         self._run_command(

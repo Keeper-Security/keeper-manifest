@@ -57,6 +57,7 @@ _VAULT_PAM_BLOCKED_RECORD_TYPES: frozenset[str] = frozenset(
         "pamDatabase",
         "pamDirectory",
         "pamRemoteBrowser",
+        "pamCloudResource",
         "pamNetworkConfiguration",
         "pamGitHubConfiguration",
         "pamHashiCorpConfiguration",

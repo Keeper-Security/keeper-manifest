@@ -817,6 +817,154 @@ def test_commander_apply_identity_scim_create_without_node_raises_capability_err
         provider.apply_identity_plan(plan, dry_run=False)
 
 
+def _install_fake_scim_edit(
+    monkeypatch: pytest.MonkeyPatch,
+    scim_calls: list[dict[str, Any]],
+) -> CommanderCliProvider:
+    params = types.SimpleNamespace(enterprise={"scims": [{"scim_id": 456, "node_id": 100}]})
+
+    def _qe(p: Any, tree_key: Any = None) -> None:
+        del tree_key
+        p.enterprise = {"scims": [{"scim_id": 456, "node_id": 100}]}
+
+    class FakeScimEdit:
+        def execute(self, p: object, **kwargs: Any) -> dict[str, Any]:
+            scim_calls.append({"params": p, **kwargs})
+            return {"scim_id": 456}
+
+    scim_module = types.ModuleType("keepercommander.commands.scim")
+    scim_module.api = types.SimpleNamespace(qe=_qe)
+    scim_module.find_scim = lambda p, _target: p.enterprise["scims"][0]
+    scim_module.ScimEditCommand = FakeScimEdit
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.scim", scim_module)
+    provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    return provider
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_commander_apply_identity_scim_edit_clears_removed_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+) -> None:
+    scim_calls: list[dict[str, Any]] = []
+    provider = _install_fake_scim_edit(monkeypatch, scim_calls)
+    plan = build_plan(
+        "acme-identity",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="id.scim.okta",
+                resource_type="identity_scim",
+                title="Okta workforce",
+                keeper_uid="456",
+                # _field_delta emits None for keys removed from the desired manifest.
+                before={"prefix": "role_"},
+                after={"prefix": None},
+            )
+        ],
+        ["id.scim.okta"],
+    )
+
+    outcomes = provider.apply_identity_plan(plan, dry_run=dry_run)
+
+    assert len(outcomes) == 1
+    assert outcomes[0].details["kwargs"]["prefix"] == ""
+    assert outcomes[0].details["kwargs"]["target"] == "456"
+    if dry_run:
+        assert scim_calls == []
+    else:
+        assert len(scim_calls) == 1
+        assert scim_calls[0]["target"] == "456"
+        assert scim_calls[0]["prefix"] == ""
+
+
+def test_commander_apply_identity_scim_edit_unique_groups_preserves_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scim_calls: list[dict[str, Any]] = []
+    provider = _install_fake_scim_edit(monkeypatch, scim_calls)
+    plan = build_plan(
+        "acme-identity",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="id.scim.okta",
+                resource_type="identity_scim",
+                title="Okta workforce",
+                keeper_uid="456",
+                before={"prefix": "role_", "unique_groups": False},
+                after={"unique_groups": True},
+            )
+        ],
+        ["id.scim.okta"],
+    )
+
+    provider.apply_identity_plan(plan, dry_run=False)
+
+    assert len(scim_calls) == 1
+    assert scim_calls[0]["target"] == "456"
+    assert scim_calls[0]["unique_groups"] == "on"
+    assert scim_calls[0]["prefix"] == "role_"
+
+
+def test_commander_apply_identity_scim_edit_unique_groups_does_not_inject_empty_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scim_calls: list[dict[str, Any]] = []
+    provider = _install_fake_scim_edit(monkeypatch, scim_calls)
+    plan = build_plan(
+        "acme-identity",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="id.scim.okta",
+                resource_type="identity_scim",
+                title="Okta workforce",
+                keeper_uid="456",
+                before={"unique_groups": False},
+                after={"unique_groups": True},
+            )
+        ],
+        ["id.scim.okta"],
+    )
+
+    provider.apply_identity_plan(plan, dry_run=False)
+
+    assert len(scim_calls) == 1
+    assert scim_calls[0]["target"] == "456"
+    assert scim_calls[0]["unique_groups"] == "on"
+    assert "prefix" not in scim_calls[0]
+
+
+def test_commander_apply_identity_scim_edit_passes_non_empty_prefix_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scim_calls: list[dict[str, Any]] = []
+    provider = _install_fake_scim_edit(monkeypatch, scim_calls)
+    plan = build_plan(
+        "acme-identity",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="id.scim.okta",
+                resource_type="identity_scim",
+                title="Okta workforce",
+                keeper_uid="456",
+                before={"prefix": "old_"},
+                after={"prefix": "new_"},
+            )
+        ],
+        ["id.scim.okta"],
+    )
+
+    provider.apply_identity_plan(plan, dry_run=False)
+
+    assert len(scim_calls) == 1
+    assert scim_calls[0]["target"] == "456"
+    assert scim_calls[0]["prefix"] == "new_"
+
+
 def test_commander_apply_identity_missing_domain_module_raises_capability_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
