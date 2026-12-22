@@ -1202,9 +1202,7 @@ def test_t2_f11_eso_flag_injection_and_scanner_invalid_uid_ref(
 def test_t2_f12_checkpoint_and_credentials_permissions_under_permissive_umask(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Tier 2 (F12): Verify 0o600 file and 0o700 workdir permissions hold even under umask(0)."""
-    import shutil
-
+    """Tier 2 (F12): Verify in-memory creds write no tmpfile and checkpoint stays 0o600 under umask(0)."""
     import keeper_manifest.cli._credentials as credentials_mod
     import keeper_manifest.cli.main as runtime_mod
 
@@ -1230,15 +1228,13 @@ def test_t2_f12_checkpoint_and_credentials_permissions_under_permissive_umask(
 
     old_umask = os.umask(0)
     try:
-        resolved_path = credentials_mod.resolve_credential_refs_to_tmpfile(
-            runtime_mod, cred_manifest
+        resolved_doc = credentials_mod.resolve_credential_refs_in_memory(runtime_mod, cred_manifest)
+        assert resolved_doc is not None
+        assert (
+            resolved_doc["users"][0]["password"]
+            == "SuperSecretEnvRefValue!"  # pragma: allowlist secret
         )
-        work_dir = resolved_path.parent
-        try:
-            assert stat.S_IMODE(work_dir.stat().st_mode) == 0o700
-            assert stat.S_IMODE(resolved_path.stat().st_mode) == 0o600
-        finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
+        assert not list(tmp_path.glob(".km-resolved-*"))
 
         m_path = tmp_path / "umask_manifest.yaml"
         m_path.write_text("version: '1'\nname: umask\n", encoding="utf-8")

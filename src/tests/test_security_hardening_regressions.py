@@ -297,16 +297,15 @@ def test_bootstrap_cli_error_json_redacts_secret_text(monkeypatch, tmp_path) -> 
     assert "***" in result.output
 
 
-def test_credential_ref_tmpfile_cleanup_and_error_redaction(
+def test_credential_ref_in_memory_no_tmpfile_and_error_redaction(
     monkeypatch,
     tmp_path,
     capsys,
 ) -> None:  # type: ignore[no-untyped-def]
     import importlib
     import tempfile
-    from pathlib import Path
 
-    import yaml
+    from keeper_manifest.core import credential_refs
 
     cli_main = importlib.import_module("keeper_manifest.cli.main")
 
@@ -325,31 +324,24 @@ def test_credential_ref_tmpfile_cleanup_and_error_redaction(
     )
     monkeypatch.setenv("TEST_REF_SECRET", secret)
 
-    created: list[Path] = []
-    real_mkstemp = tempfile.mkstemp
+    def forbidden(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("in-memory credential resolution must not create temp files")
 
-    def fake_mkstemp(*args, **kwargs):  # type: ignore[no-untyped-def]
-        kwargs["dir"] = tmp_path
-        fd, path = real_mkstemp(*args, **kwargs)
-        created.append(Path(path))
-        return fd, path
+    def failing_resolve(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise RuntimeError(f"resolve failed password={secret}")
 
-    def failing_dump(_data, handle, **_kwargs):  # type: ignore[no-untyped-def]
-        handle.write(f"password={secret}")
-        raise RuntimeError(f"dump failed password={secret}")
-
-    monkeypatch.setattr(tempfile, "mkstemp", fake_mkstemp)
-    monkeypatch.setattr(yaml, "dump", failing_dump)
+    monkeypatch.setattr(tempfile, "mkstemp", forbidden)
+    monkeypatch.setattr(tempfile, "mkdtemp", forbidden)
+    monkeypatch.setattr(credential_refs, "resolve_manifest_credentials", failing_resolve)
 
     with pytest.raises(SystemExit) as exc_info:
-        cli_main._resolve_credential_refs_to_tmpfile(manifest)
+        cli_main._resolve_credential_refs_in_memory(manifest)
 
     assert exc_info.value.code == cli_main.EXIT_GENERIC
     captured = capsys.readouterr()
     assert secret not in captured.err
     assert "***" in captured.err
-    assert created, "test did not create a temp file"
-    assert all(not path.exists() for path in created)
+    assert not list(tmp_path.glob(".km-resolved-*"))
 
 
 def test_validate_malformed_yaml_redacts_parse_error_line(tmp_path) -> None:  # type: ignore[no-untyped-def]

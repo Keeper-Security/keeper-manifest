@@ -182,6 +182,7 @@ from keeper_manifest.core.manifest_loader import (
     _read_manifest_text,
     _read_raw_manifest_document,
     dict_merge,
+    get_in_memory_manifest,
     load_and_merge_manifests,
     merge_manifest_documents,
     read_and_merge_manifest_documents_with_locks,
@@ -341,6 +342,9 @@ def load_declarative_manifest(
     preview gate.
     """
     path = Path(source)
+    in_memory = get_in_memory_manifest(path)
+    if in_memory is not None:
+        return load_declarative_manifest_document(in_memory, validate=validate)
     if not path.is_file():
         raise ManifestError(reason=f"manifest not found: {path}", next_action="check the path")
     raw = _read_manifest_text(path)

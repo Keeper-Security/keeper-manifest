@@ -636,15 +636,20 @@ def test_commander_library_provider_enforces_0700_dir_and_0600_file(
     assert observed["dir_mode"] == 0o700
 
 
-def test_resolve_credential_refs_to_tmpfile_enforces_0700_and_0600(
+def test_resolve_credential_refs_in_memory_writes_no_tmpfile(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import shutil
-    import stat
+    import tempfile
 
     import keeper_manifest.cli.main as cli_main
-    from keeper_manifest.cli._credentials import resolve_credential_refs_to_tmpfile
+    from keeper_manifest.cli._credentials import resolve_credential_refs_in_memory
 
+    def forbidden(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("credential resolution must stay strictly in memory")
+
+    monkeypatch.setattr(tempfile, "mkstemp", forbidden)
+    monkeypatch.setattr(tempfile, "mkdtemp", forbidden)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setenv("KM_TEST_CRED_SECRET", "top-secret-value")
     manifest = tmp_path / "manifest.yaml"
     manifest.write_text(
@@ -652,14 +657,10 @@ def test_resolve_credential_refs_to_tmpfile_enforces_0700_and_0600(
         "  - uid_ref: u1\n    type: pamUser\n    password_env_ref: KM_TEST_CRED_SECRET\n",
         encoding="utf-8",
     )
-    resolved_path = resolve_credential_refs_to_tmpfile(cli_main, manifest)
-    try:
-        assert resolved_path != manifest
-        assert stat.S_IMODE(resolved_path.stat().st_mode) == 0o600
-        assert stat.S_IMODE(resolved_path.parent.stat().st_mode) == 0o700
-    finally:
-        if resolved_path != manifest:
-            shutil.rmtree(resolved_path.parent, ignore_errors=True)
+    resolved = resolve_credential_refs_in_memory(cli_main, manifest)
+    assert resolved is not None
+    assert resolved["resources"][0]["password"] == "top-secret-value"  # pragma: allowlist secret
+    assert not list(tmp_path.glob(".km-resolved-*"))
 
 
 # ---------------------------------------------------------------------------

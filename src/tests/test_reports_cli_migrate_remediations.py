@@ -105,7 +105,7 @@ def test_c2c_local01_checked_credential_boundaries_reject_before_walkers(
             _credentials.scan_credential_leakage(path)
     else:
         with pytest.raises(SystemExit) as error:
-            _credentials.resolve_credential_refs_to_tmpfile(runtime, path)
+            _credentials.resolve_credential_refs_in_memory(runtime, path)
         assert error.value.code == runtime.EXIT_GENERIC
         assert pattern in capsys.readouterr().err
     assert reached == []
@@ -176,7 +176,6 @@ def test_c2c_local01_under_budget_raw_controls_preserve_sealed_locks_and_credent
     )
     original = path.read_bytes()
     monkeypatch.setenv("C2C_FIX1_LOCAL_VALUE", "synthetic-resolved")
-    monkeypatch.setattr(_credentials.tempfile, "tempdir", str(tmp_path))
 
     def forbidden(*args, **kwargs):
         pytest.fail("valid environment-only credential control touched KSM")
@@ -187,8 +186,8 @@ def test_c2c_local01_under_budget_raw_controls_preserve_sealed_locks_and_credent
     assert is_sealed is True
     assert any(finding.path.endswith("password") for finding in findings)
     with click.Context(click.Command("apply"), obj={}):
-        resolved = _credentials.resolve_credential_refs_to_tmpfile(runtime, path)
-        parsed = yaml.safe_load(resolved.read_text(encoding="utf-8"))
+        parsed = _credentials.resolve_credential_refs_in_memory(runtime, path)
+        assert parsed is not None
         assert parsed["version"] == "1"
         assert parsed["sealed"] is True
         assert parsed["lock"] == document["lock"]
@@ -196,11 +195,7 @@ def test_c2c_local01_under_budget_raw_controls_preserve_sealed_locks_and_credent
             parsed["resources"][0]["users"][0]["password"]
             == "synthetic-resolved"  # pragma: allowlist secret
         )  # pragma: allowlist secret
-        directory = resolved.parent
-        assert resolved.stat().st_mode & 0o777 == 0o600
-        assert directory.stat().st_mode & 0o777 == 0o700
-    assert not resolved.exists()
-    assert not directory.exists()
+    assert not list(tmp_path.glob(".km-resolved-*"))
     assert path.read_bytes() == original
 
 
@@ -213,7 +208,7 @@ def test_c2c_local01_under_budget_alias_and_quoted_version_apply_controls(tmp_pa
     underbound = tmp_path / "underbound.yaml"
     underbound.write_text(_c2c_local01_alias_input(3), encoding="utf-8")
     assert _credentials.scan_credential_leakage(underbound) == (False, [])
-    assert _credentials.resolve_credential_refs_to_tmpfile(runtime, underbound) == underbound
+    assert _credentials.resolve_credential_refs_in_memory(runtime, underbound) is None
     quoted = tmp_path / "quoted-version.yaml"
     quoted.write_text("version: '1'\nname: valid-probe\nresources: []\n", encoding="utf-8")
 
@@ -222,11 +217,8 @@ def test_c2c_local01_under_budget_alias_and_quoted_version_apply_controls(tmp_pa
     assert result.exit_code == 0, result.output
 
 
-def test_km20_cli_credential_tmpfile_batches_and_cleans_at_context_close(
-    tmp_path, monkeypatch
-) -> None:
+def test_km20_cli_credential_in_memory_batches_and_writes_no_tmpfile(tmp_path, monkeypatch) -> None:
     import importlib
-    import stat
 
     import click
 
@@ -237,27 +229,21 @@ def test_km20_cli_credential_tmpfile_batches_and_cleans_at_context_close(
     runtime = importlib.import_module("keeper_manifest.cli.main")
     _, store, _, calls = _km20_resolver(monkeypatch, tmp_path)
     monkeypatch.setattr(CredentialResolver, "_ksm_store", lambda self: store)
-    monkeypatch.setattr(_credentials.tempfile, "tempdir", str(tmp_path))
     manifest = tmp_path / "credential-refs.yaml"
     manifest.write_text(yaml.safe_dump(_km20_document()), encoding="utf-8")
     original = manifest.read_bytes()
 
     with click.Context(click.Command("apply"), obj={}):
-        resolved = _credentials.resolve_credential_refs_to_tmpfile(runtime, manifest)
-        assert resolved != manifest
-        directory = resolved.parent
-        assert stat.S_IMODE(resolved.stat().st_mode) == 0o600
-        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
-        document = yaml.safe_load(resolved.read_text(encoding="utf-8"))
+        document = _credentials.resolve_credential_refs_in_memory(runtime, manifest)
+        assert document is not None
         assert document["records"][0]["fields"][1]["value"] == ["first-b-key"]
         assert document["users"][0]["password"] == "first-a-login"  # pragma: allowlist secret
-    assert not resolved.exists()
-    assert not directory.exists()
+    assert not list(tmp_path.glob(".km-resolved-*"))
     assert manifest.read_bytes() == original
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("failure", ["invalid-ref", "serialization"])
+@pytest.mark.parametrize("failure", ["invalid-ref", "resolver-error"])
 def test_km20_cli_credential_failure_leaves_no_plaintext_tmpfiles(
     tmp_path, monkeypatch, failure
 ) -> None:
@@ -266,29 +252,29 @@ def test_km20_cli_credential_failure_leaves_no_plaintext_tmpfiles(
     import click
 
     from keeper_manifest.cli import _credentials
+    from keeper_manifest.core import credential_refs
     from keeper_manifest.core.credential_refs import CredentialResolver
     from tests.test_credential_refs import _km20_document, _km20_resolver
 
     runtime = importlib.import_module("keeper_manifest.cli.main")
     _, store, _, calls = _km20_resolver(monkeypatch, tmp_path)
     monkeypatch.setattr(CredentialResolver, "_ksm_store", lambda self: store)
-    monkeypatch.setattr(_credentials.tempfile, "tempdir", str(tmp_path))
     document = _km20_document()
     if failure == "invalid-ref":
         document["records"][0]["fields"].append({"type": "password", "value_ksm_ref": ":password"})
     manifest = tmp_path / "credential-refs.yaml"
     manifest.write_text(yaml.safe_dump(document), encoding="utf-8")
     original = manifest.read_bytes()
-    if failure == "serialization":
+    if failure == "resolver-error":
 
-        def fail_serialization(*args, **kwargs):
-            raise OSError("synthetic serialization failure")
+        def fail_resolution(*args, **kwargs):
+            raise RuntimeError("synthetic resolution failure")
 
-        monkeypatch.setattr(_credentials.yaml, "dump", fail_serialization)
+        monkeypatch.setattr(credential_refs, "resolve_manifest_credentials", fail_resolution)
 
     with click.Context(click.Command("apply"), obj={}):
         with pytest.raises(SystemExit) as error:
-            _credentials.resolve_credential_refs_to_tmpfile(runtime, manifest)
+            _credentials.resolve_credential_refs_in_memory(runtime, manifest)
         assert error.value.code == runtime.EXIT_GENERIC
     assert not list(tmp_path.glob(".km-resolved-*"))
     assert manifest.read_bytes() == original
