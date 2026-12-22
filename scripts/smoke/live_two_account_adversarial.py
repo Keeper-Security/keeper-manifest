@@ -227,6 +227,7 @@ def _create_folder(params: Any, name: str, *, shared: bool) -> str:
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         created = cmd.execute(params, **parsed)
     if isinstance(created, str) and created.strip():
+        _sync_down(params)
         return created.strip()
     _sync_down(params)
     after = set(_find_folder_uids_by_name(params, name)) - before
@@ -241,7 +242,7 @@ def _share_folder_to_email(params: Any, *, folder_uid: str, recipient_email: str
     from keepercommander.commands.register import ShareFolderCommand
 
     cmd = ShareFolderCommand()
-    args = ["-a", "grant", "-e", recipient_email, "-r", "on", "-s", "on", "-f", folder_uid]
+    args = ["-a", "grant", "-e", recipient_email, "-p", "on", "-f", folder_uid]
     parsed = vars(cmd.get_parser().parse_args(args))
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         cmd.execute(params, **parsed)
@@ -285,7 +286,7 @@ def _create_forged_marker_record(
 
 
 def _remove_record(params: Any, record_uid: str) -> None:
-    from keepercommander.commands.base import RecordRemoveCommand
+    from keepercommander.commands.record import RecordRemoveCommand
 
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         RecordRemoveCommand().execute(params, records=[record_uid], force=True)
