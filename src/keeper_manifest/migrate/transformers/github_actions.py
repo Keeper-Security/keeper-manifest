@@ -153,7 +153,7 @@ def _render_ksm_action_step(candidates: list[CredentialCandidate]) -> str:
         [
             {
                 "name": "Load secrets from KSM",
-                "uses": "Keeper-Security/ksm-action@v1",
+                "uses": "Keeper-Security/ksm-action@v2",
                 "with": {
                     "keeper-secret-config": "${{ secrets.KSM_CONFIG }}",
                     "secrets": secrets_block,
