@@ -216,6 +216,7 @@ EXPECTED_MANIFEST_FIELDS = {
         "ip_allowlist_policies",
         "session_timeout_policies",
         "audit_policies",
+        "ai_agent_access_policies",
     ),
 }
 
