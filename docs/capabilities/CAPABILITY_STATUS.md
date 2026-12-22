@@ -117,7 +117,7 @@ The slices below describe their individual Commander limits. Native readback ref
 
 ## JIT Workarounds
 
-`jit-access.v1` and `cloud-jit.v1` are **Supported** through Commander PAM workflow, access provision, and `PAMCloudGenerateCredentialsCommand` (`pam cloud-generate-credentials`) bridges; standalone Vendor PAM policy export remains partial.
+`jit-access.v1` is **Supported** and `cloud-jit.v1` is **Preview-gated** (live proof pending) through Commander PAM workflow, access provision, and `PAMCloudGenerateCredentialsCommand` (`pam cloud-generate-credentials`) bridges; standalone Vendor PAM policy export remains partial.
 
 Current supported orchestration combines **PAM workflow-gated temporary access and cloud credential generation**:
 
@@ -157,7 +157,7 @@ Native lifecycle ownership follows the named upstream surfaces; documented worka
 | `keeper-agent-kit.v1` | Roadmap | A product-owned Agent Kit governance API or supported CLI can enforce manifest rows. |
 | `pqc-policy.v1` | Roadmap | Commander exposes a tenant PQC policy writer/readback command. |
 
-- **Audit-policy rows** (`keeper-policy.v1`) - no Commander enforcement verb. Non-audit enforcement (password, sharing, 2FA, IP allowlist, session timeout) is supported through the role-enforcement path; audit-policy rows raise `CapabilityError`.
+- **Audit-policy rows** (`keeper-policy.v1`) - no Commander enforcement verb. Non-audit enforcement (password, sharing, 2FA and 2FA security-audit exclusions, IP allowlist, IP Gold List, country list, session timeout, AI Agent Access) is supported through the role-enforcement path; audit-policy rows raise `CapabilityError`.
 - `ai-agent.v1` tracks Keeper AI agent runtime roadmap work. NHI inventory and policy-artifact persistence do not establish native AI/MCP policy enforcement.
 - **Native JIT / cloud JIT lifecycle** - JIT access for external vendors is targeting the Vendor PAM surface. `jit-access.v1` already renders limited `jit_settings`; request/approve/revoke state ownership, auto-revoke timers, release hooks, and `cloud-jit.v1` live ownership wait on that surface. PAM workflow verbs cover partial use cases today.
 - **`gateway-ha.v1` cluster topology** - `pam gateway set-max-instances` applies the pool limit; `discover_gateway_ha` reads back `max_instances` via `PAMController.maxInstanceCount`. Full HA topology, health policy, failover, member ownership, and controller `DELETE` remain unsupported (`CapabilityError`). Workaround: configure clustering via Admin Console; keep `max_instances` in the manifest.
