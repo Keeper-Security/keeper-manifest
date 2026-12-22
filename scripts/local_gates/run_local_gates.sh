@@ -34,3 +34,48 @@ uv run --all-packages pytest -q src/keeper-manifest-mcp-server/tests
 uv run --all-packages pytest -q src/keeper-manifest-drift-watch/tests
 uv run --all-packages python scripts/coverage/capability_audit.py --fail-on-drift
 uv run --all-packages mkdocs build --strict --site-dir /tmp/km-mkdocs-gate
+# Run detect-secrets locally against the trusted baseline when available offline
+# so secret-scan failures are caught before pushing (CI also runs secret-scan.yml).
+_ds_cmd=()
+if uv run --all-packages detect-secrets --version >/dev/null 2>&1; then
+  _ds_cmd=(uv run --all-packages detect-secrets)
+elif command -v uvx >/dev/null 2>&1 && uvx --offline detect-secrets==1.5.0 --version >/dev/null 2>&1; then
+  _ds_cmd=(uvx --offline detect-secrets==1.5.0)
+fi
+if [[ ${#_ds_cmd[@]} -gt 0 ]]; then
+  _tmp_baseline="$(mktemp -t km-secrets-baseline.XXXXXX.json)"
+  trap 'rm -f "$_tmp_baseline"' EXIT
+  if git rev-parse --verify origin/main >/dev/null 2>&1 && git cat-file -e "origin/main:.secrets.baseline" 2>/dev/null; then
+    git show "origin/main:.secrets.baseline" > "$_tmp_baseline"
+  elif [[ -f .secrets.baseline ]]; then
+    cp .secrets.baseline "$_tmp_baseline"
+  else
+    echo "detect-secrets baseline not found; skipping local secret scan" >&2
+    rm -f "$_tmp_baseline"
+    _tmp_baseline=""
+  fi
+  if [[ -n "$_tmp_baseline" ]]; then
+    "${_ds_cmd[@]}" scan --baseline "$_tmp_baseline" \
+      --exclude-files '\.git' \
+      --exclude-files '\.secrets\.baseline'
+    uv run --all-packages python - "$_tmp_baseline" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+data = json.loads(Path(sys.argv[1]).read_text())
+flagged = [
+    (path, finding["line_number"], finding["type"])
+    for path, findings in data.get("results", {}).items()
+    for finding in findings
+    if finding.get("is_secret") is not False
+]
+if flagged:
+    print(f"Unaudited or confirmed detect-secrets findings: {len(flagged)}")
+    for path, line, kind in flagged[:20]:
+        print(f"{path}:{line}: {kind}")
+    raise SystemExit(1)
+PY
+    rm -f "$_tmp_baseline"
+  fi
+fi

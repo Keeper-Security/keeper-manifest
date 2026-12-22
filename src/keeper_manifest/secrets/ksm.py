@@ -63,7 +63,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -72,6 +72,7 @@ from urllib.parse import parse_qs, urlparse
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.field_names import field_name_matches
 from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
+from keeper_manifest.secrets._ksm_oidc_shim import build_ksm_client, ksm_oidc_env_secrets
 
 KSM_CONFIG_ENV = "KEEPER_MANIFEST_KSM_CONFIG"
 """Primary env var an operator sets to point the SDK at a KSM app config.
@@ -414,8 +415,10 @@ class KsmSecretStore:
         self,
         *,
         config_path: str | os.PathLike[str] | None = None,
+        oidc_token: str | Callable[[], str] | None = None,
     ) -> None:
         self._explicit_config_path = config_path
+        self._oidc_token = oidc_token
         self._client: Any | None = None
         self._resolved_config_path: Path | None = None
 
@@ -427,7 +430,9 @@ class KsmSecretStore:
         return self._resolved_config_path
 
     def _known_config_secrets(self) -> set[str]:
-        return _ksm_known_secrets(self._resolved_config_path or self._explicit_config_path)
+        secrets = _ksm_known_secrets(self._resolved_config_path or self._explicit_config_path)
+        secrets.update(ksm_oidc_env_secrets())
+        return secrets
 
     def client(self) -> Any:
         """Return the cached :class:`SecretsManager` instance.
@@ -439,7 +444,12 @@ class KsmSecretStore:
             ksm_core, FileKeyValueStorage = _import_ksm_core()
             cfg = self.config_path
             try:
-                self._client = ksm_core.SecretsManager(config=FileKeyValueStorage(str(cfg)))
+                self._client = build_ksm_client(
+                    ksm_core,
+                    FileKeyValueStorage,
+                    cfg,
+                    oidc_token=self._oidc_token,
+                )
             except CapabilityError:
                 raise
             except Exception as exc:
@@ -612,6 +622,7 @@ def load_keeper_login_from_ksm(
     record_uid: str,
     *,
     config_path: str | os.PathLike[str] | None = None,
+    oidc_token: str | Callable[[], str] | None = None,
     login_field: str = "login",
     password_field: str = "password",
     totp_field: str = "oneTimeCode",
@@ -632,7 +643,7 @@ def load_keeper_login_from_ksm(
     Commander config-load path / explicit server (the KSM record
     itself does not own those - they're per-machine).
     """
-    store = KsmSecretStore(config_path=config_path)
+    store = KsmSecretStore(config_path=config_path, oidc_token=oidc_token)
     email = store.field(record_uid, login_field)
     password = store.field(record_uid, password_field)
     totp_raw = store.field(record_uid, totp_field)
