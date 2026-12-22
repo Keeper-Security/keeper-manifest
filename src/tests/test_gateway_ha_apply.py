@@ -1387,12 +1387,23 @@ def test_gateway_ha_never_fabricates_capacity_when_absent_or_invalid(
     proto_live = handler.discover_gateway_ha(_manifest())
     proto_row = next(iter(proto_live.values()))
     assert proto_row["name"] == "edge-proto-zero"
-    assert "max_instances" not in proto_row
-    with pytest.raises(CapabilityError, match="max_instances"):
-        compute_gateway_ha_diff(
-            _manifest(clusters=[{"name": "edge-proto-zero", "max_instances": 1}]),
-            live=proto_live,
-        )
+    # Proto3 scalar default maxInstanceCount=0 means unset single-instance capacity (1).
+    assert proto_row["max_instances"] == 1
+    noop_diff = compute_gateway_ha_diff(
+        _manifest(clusters=[{"name": "edge-proto-zero", "max_instances": 1}]),
+        live=proto_live,
+    )
+    assert len(noop_diff) == 1
+    assert noop_diff[0].kind is ChangeKind.NOOP
+
+    upd_diff = compute_gateway_ha_diff(
+        _manifest(clusters=[{"name": "edge-proto-zero", "max_instances": 2}]),
+        live=proto_live,
+    )
+    assert len(upd_diff) == 1
+    assert upd_diff[0].kind is ChangeKind.UPDATE
+    assert upd_diff[0].before["max_instances"] == 1
+    assert upd_diff[0].after["max_instances"] == 2
 
 
 def test_km13_observed_snapshot_invariants_and_end_to_end_gateway_ha_plan_fail_closed(
@@ -3036,3 +3047,78 @@ def test_p3a_sec_r4_06_prepared_retry_preserves_native_bound_target(
     assert all(
         event["uid"] == "FRUVFRUVFRUVFRUVFRUVFQ" and event["max_instances"] == 5 for event in writes
     )
+
+
+def test_apply_readback_mismatch_includes_expected_and_observed(monkeypatch):
+    from keepercommander import api
+    from keepercommander.commands import discoveryrotation
+    from keepercommander.commands.pam import gateway_helper
+    from keepercommander.proto import pam_pb2
+
+    from keeper_manifest.core.interfaces import ContextIdentity
+
+    uid_bytes = b"\x15" * 16
+    app_bytes = b"\x22" * 16
+    app_uid = base64.urlsafe_b64encode(app_bytes).decode("ascii").rstrip("=")
+    params = types.SimpleNamespace(
+        user="offline",
+        session_token="syn",
+        enterprise_id="T1",
+        record_cache={
+            app_uid: {"version": 5, "data_unencrypted": b'{"type":"app","title":"edge-app"}'}
+        },
+    )
+
+    def communicate_rest(_params, _req, endpoint, **kw):
+        gateway_helper._gateway_cache_result = None
+        gateway_helper._gateway_cache_time = 0
+        if endpoint == "pam/get_controllers":
+            response = kw["rs_type"]()
+            response.controllers.extend(
+                [
+                    pam_pb2.PAMController(
+                        controllerUid=uid_bytes,
+                        controllerName="edge-one",
+                        maxInstanceCount=0,
+                        applicationUid=app_bytes,
+                    )
+                ]
+            )
+            return response
+        assert endpoint == "pam/set_controller_max_instance_count"
+        return b""
+
+    monkeypatch.setattr(api, "communicate_rest", communicate_rest)
+    monkeypatch.setattr(discoveryrotation, "ensure_gateway_management_allowed", lambda _p: True)
+    monkeypatch.setattr(
+        discoveryrotation, "ensure_gateway_application_access", lambda _p, _g, _c: None
+    )
+
+    handler = GatewayHaHandler(
+        get_keeper_params=lambda: params,
+        ensure_keepercommander_version_for_apply=lambda **kw: None,
+        resolve_context=lambda _p: ContextIdentity(
+            principal="offline", provider="commander", tenant_id="T1", folder_uid="F1"
+        ),
+    )
+    plan = Plan(
+        "m",
+        [
+            Change(
+                ChangeKind.UPDATE,
+                "ha.one",
+                "gateway_ha_cluster",
+                "edge-one",
+                before={"max_instances": 1},
+                after={"gateway": "edge-one", "max_instances": 2},
+            )
+        ],
+        ["ha.one"],
+    )
+    with pytest.raises(CapabilityError) as exc_info:
+        handler.apply_gateway_ha_plan(plan, dry_run=False)
+    err = exc_info.value
+    assert "expected=2" in err.reason
+    assert "observed=1" in err.reason
+    assert err.context["expected_max_instances"] == 2
+    assert err.context["observed_max_instances"] == 1

@@ -701,11 +701,21 @@ class GatewayHaHandler:
                             )
                     else:
                         observed_row = _find_gateway_row(post_snap.items, gateway)
-                    if observed_row is None or observed_row.get("max_instances") != max_instances:
+                    observed_max = (
+                        observed_row.get("max_instances") if observed_row is not None else None
+                    )
+                    if observed_row is None or observed_max != max_instances:
                         raise CapabilityError(
-                            reason="gateway-ha.v1 max_instances readback did not match requested value",
+                            reason=(
+                                "gateway-ha.v1 max_instances readback did not match requested value "
+                                f"(expected={max_instances}, observed={observed_max})"
+                            ),
                             uid_ref=change.uid_ref,
                             resource_type=change.resource_type,
+                            context={
+                                "expected_max_instances": max_instances,
+                                "observed_max_instances": observed_max,
+                            },
                         )
                 except KeyboardInterrupt:
                     if session is not None:
@@ -907,7 +917,7 @@ def _decode_controller_uid(raw_uid: Any) -> str:
 def _parse_observed_max_instances(
     raw_value: Any,
     *,
-    allow_zero_as_unknown: bool = False,
+    zero_means_default_one: bool = False,
 ) -> int | None:
     if raw_value is None:
         return None
@@ -932,8 +942,9 @@ def _parse_observed_max_instances(
             next_action=_DISCOVER_NEXT_ACTION,
             exc=exc,
         ) from exc
-    if parsed == 0 and allow_zero_as_unknown:
-        return None
+    if parsed == 0 and zero_means_default_one:
+        # Proto3 unset scalar default for PAMController.maxInstanceCount means single-instance (1).
+        return 1
     if parsed < 1:
         raise CapabilityError.from_command(
             family="gateway-ha.v1",
@@ -990,7 +1001,7 @@ def _normalize_protobuf_controller(ctrl: Any, idx: int) -> tuple[str, dict[str, 
     )
     max_inst = _parse_observed_max_instances(
         getattr(ctrl, "maxInstanceCount", None),
-        allow_zero_as_unknown=True,
+        zero_means_default_one=True,
     )
     key = uid or name
     row: dict[str, Any] = {
@@ -1018,7 +1029,7 @@ def _normalize_mapping_controller(gw: Mapping[str, Any], idx: int) -> tuple[str,
         if gw.get("max_instances") is not None
         else gw.get("maxInstanceCount")
     )
-    max_inst = _parse_observed_max_instances(max_raw, allow_zero_as_unknown=False)
+    max_inst = _parse_observed_max_instances(max_raw, zero_means_default_one=False)
     key = uid or name
     row: dict[str, Any] = {
         "uid": uid,
