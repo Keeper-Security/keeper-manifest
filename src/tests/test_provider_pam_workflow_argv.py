@@ -180,6 +180,35 @@ def test_pam_workflow_approver_resolution_errors() -> None:
         )
 
 
+@pytest.mark.parametrize("kind", [ChangeKind.CREATE, ChangeKind.UPDATE])
+@pytest.mark.parametrize("flag", ["require_reason", "require_ticket"])
+def test_pam_workflow_warns_when_reason_or_ticket_without_approvals(
+    caplog: pytest.LogCaptureFixture,
+    kind: ChangeKind,
+    flag: str,
+) -> None:
+    resource = {
+        "type": "pamMachine",
+        "workflow_settings": {"approvals_needed": 0, flag: True},
+    }
+    with caplog.at_level("WARNING"):
+        argvs = build_pam_workflow_apply_argvs("REC_UID", resource, change_kind=kind)
+    assert argvs
+    assert any("KC-1596" in rec.message for rec in caplog.records)
+
+
+def test_pam_workflow_does_not_warn_when_approvals_needed_positive(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    resource = {
+        "type": "pamMachine",
+        "workflow_settings": {"approvals_needed": 1, "require_reason": True},
+    }
+    with caplog.at_level("WARNING"):
+        build_pam_workflow_apply_argvs("REC_UID", resource, change_kind=ChangeKind.CREATE)
+    assert not any("KC-1596" in rec.message for rec in caplog.records)
+
+
 def test_pam_workflow_update_rejects_approver_uid_refs() -> None:
     resource = {
         "type": "pamDirectory",
