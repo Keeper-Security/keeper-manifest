@@ -955,7 +955,8 @@
             "rdp",
             "nla",
             "tls",
-            "vmconnect"
+            "vmconnect",
+            "default"
           ]
         },
         "disable_authentication": {

@@ -753,6 +753,16 @@ def _build_pam_connection_edit_argv(
         _on_off(connection.get("rotate_on_termination")),
     )
     _append_option(argv, "--key-events", _on_off(connection.get("recording_include_keys")))
+    _append_option(argv, "--allow-copy", _inverse_on_off(connection.get("disable_copy")))
+    _append_option(argv, "--allow-paste", _inverse_on_off(connection.get("disable_paste")))
+    _append_option(argv, "--ignore-server-cert", _on_off(connection.get("ignore_server_cert")))
+    _append_option(
+        argv,
+        "--security-mode",
+        connection.get("security") or connection.get("security_mode"),
+    )
+    sftp = _as_mapping(connection.get("sftp"))
+    _append_option(argv, "--sftp", _on_off(sftp.get("enable_sftp")))
 
     if len(argv) == 3:
         return None
@@ -838,6 +848,7 @@ def _build_pam_rbi_edit_argv(
         argv.extend(["--audio-channels", str(connection.get("audio_channels"))])
     if connection.get("audio_sample_rate") is not None:
         argv.extend(["--audio-sample-rate", str(connection.get("audio_sample_rate"))])
+    _append_option(argv, "--url", resource.get("url"))
 
     if len(argv) == 5:
         return None

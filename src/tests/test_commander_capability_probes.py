@@ -813,3 +813,21 @@ def test_nsf_convert_probe_supports_commander_module_layouts(monkeypatch, module
     monkeypatch.setattr(commander_version, "get_commander_version", lambda: (18, 1, 11))
     monkeypatch.setattr(commander_version, "import_module", fake_import_module)
     assert commander_version.supports_nsf_convert() is (module_name is not None)
+
+
+def test_commander_18_2_0_new_runtime_probes() -> None:
+    """All 5 Commander 18.2.0 probes return True against the pinned 18.2.0 SDK."""
+    assert commander_version.supports_rbi_url_flag() is True
+    assert commander_version.supports_connection_extended_flags() is True
+    assert commander_version.supports_ksm_client_lock() is True
+    assert commander_version.supports_ksm_app_user_team() is True
+    assert commander_version.supports_ai_agent_enforcements() is True
+
+
+def test_commander_18_2_0_probes_false_below_18_2_0(monkeypatch) -> None:
+    monkeypatch.setattr(commander_version, "get_commander_version", lambda: (18, 1, 12))
+    assert commander_version.supports_rbi_url_flag() is False
+    assert commander_version.supports_connection_extended_flags() is False
+    assert commander_version.supports_ksm_client_lock() is False
+    assert commander_version.supports_ksm_app_user_team() is False
+    assert commander_version.supports_ai_agent_enforcements() is False
