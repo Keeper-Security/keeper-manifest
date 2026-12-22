@@ -14,7 +14,7 @@ import pytest
 from google.protobuf.descriptor import FieldDescriptor
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXPECTED_COMMANDER_PIN = "f9710f7ccfeadec8821748702b222e289b3a188f"  # pragma: allowlist secret
+EXPECTED_COMMANDER_PIN = "ba269195deda13bb9b5f3eae69e631b59288eb21"  # pragma: allowlist secret
 
 
 def _is_40_hex(val: str) -> bool:
@@ -112,7 +112,7 @@ def _verify_commander_sdk_provenance(kc_file: Path, expected_pin: str) -> dict[s
 
 
 def test_km31_commander_pin_file_and_imported_sdk_provenance() -> None:
-    """KM-31: .commander-pin matches exact 40-char SHA, version 18.2.0, pyproject pin, and affirmative source provenance."""
+    """KM-31: .commander-pin matches exact 40-char SHA, version 18.2.1, pyproject pin, and affirmative source provenance."""
     import importlib.metadata
 
     import keepercommander
@@ -124,9 +124,9 @@ def test_km31_commander_pin_file_and_imported_sdk_provenance() -> None:
     assert _is_40_hex(pin_sha)
 
     # Version + pyproject.toml pin alignment AND mandatory affirmative exact-pin source provenance.
-    assert importlib.metadata.version("keepercommander") == "18.2.0"
+    assert importlib.metadata.version("keepercommander") == "18.2.1"
     pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert "keepercommander==18.2.0" in pyproject_text
+    assert "keepercommander==18.2.1" in pyproject_text
 
     assert keepercommander.__file__ is not None
     provenance = _verify_commander_sdk_provenance(Path(keepercommander.__file__), pin_sha)
@@ -140,10 +140,10 @@ def test_km31_unproven_or_mismatched_sdk_origin_is_rejected(
     """C2B-SDK-01: External origins without affirmative pin provenance or with wrong SHA fail explicitly."""
     import keepercommander
 
-    # Case A: Real external package layout with NO provenance metadata -> MUST fail (never pass on version 18.2.0 alone).
+    # Case A: Real external package layout with NO provenance metadata -> MUST fail (never pass on version 18.2.1 alone).
     unproven_init = tmp_path / "unproven" / "site-packages" / "keepercommander" / "__init__.py"
     unproven_init.parent.mkdir(parents=True)
-    unproven_init.write_text("__version__ = '18.2.0'\n", encoding="utf-8")
+    unproven_init.write_text("__version__ = '18.2.1'\n", encoding="utf-8")
     monkeypatch.setattr(keepercommander, "__file__", str(unproven_init))
     with pytest.raises(AssertionError, match="affirmative exact-pin provenance"):
         test_km31_commander_pin_file_and_imported_sdk_provenance()
@@ -159,7 +159,7 @@ def test_km31_unproven_or_mismatched_sdk_origin_is_rejected(
     bad_prov_root = tmp_path / "badprov"
     bad_prov_init = bad_prov_root / "source" / "keepercommander" / "__init__.py"
     bad_prov_init.parent.mkdir(parents=True)
-    bad_prov_init.write_text("__version__ = '18.2.0'\n", encoding="utf-8")
+    bad_prov_init.write_text("__version__ = '18.2.1'\n", encoding="utf-8")
     (bad_prov_root / "provenance.json").write_text(
         json.dumps({"pin": "0" * 40, "sdk_path": str(bad_prov_root / "source")}),
         encoding="utf-8",
@@ -172,7 +172,7 @@ def test_km31_unproven_or_mismatched_sdk_origin_is_rejected(
     bad_meta_root = tmp_path / "badmeta"
     bad_meta_init = bad_meta_root / "keepercommander" / "__init__.py"
     bad_meta_init.parent.mkdir(parents=True)
-    bad_meta_init.write_text("__version__ = '18.2.0'\n", encoding="utf-8")
+    bad_meta_init.write_text("__version__ = '18.2.1'\n", encoding="utf-8")
     (bad_meta_root / "pin-metadata.json").write_text(
         json.dumps({"commit": "f" * 40}),
         encoding="utf-8",
@@ -272,7 +272,7 @@ def test_km31_exact_pin_provenance_evidence_controls(
     init.write_text("", encoding="utf-8")
     pin = "0" * 40 if wrong_pin else EXPECTED_COMMANDER_PIN
     if evidence == "direct_url.json":
-        meta_path = source_root / "keepercommander-18.2.0.dist-info" / evidence
+        meta_path = source_root / "keepercommander-18.2.1.dist-info" / evidence
         meta_path.parent.mkdir()
         payload = {"vcs_info": {"vcs": "git", "commit_id": pin}}
     else:
@@ -295,7 +295,7 @@ def test_km31_capability_profile_matches_probed_pinned_sdk_surfaces() -> None:
     profile = commander_version.build_commander_capability_profile(provider="commander")
     assert isinstance(profile, CapabilityProfile)
     assert profile.schema_version == 1
-    assert profile.version_tuple == (18, 2, 0)
+    assert profile.version_tuple == (18, 2, 1)
     assert "sdk_installed" in KNOWN_SDK_CAPABILITIES
     for required_cap in (
         "sdk_installed",
@@ -317,7 +317,7 @@ def test_km31_capability_profile_matches_probed_pinned_sdk_surfaces() -> None:
     ):
         assert required_cap in KNOWN_SDK_CAPABILITIES
         assert profile.supports_capability(required_cap) is True, (
-            f"Pinned Commander 18.2.0 must satisfy capability {required_cap!r}"
+            f"Pinned Commander 18.2.1 must satisfy capability {required_cap!r}"
         )
 
 
@@ -658,7 +658,7 @@ print(json.dumps({
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     payload = json.loads(proc.stdout.strip())
     assert payload == {
-        "version_tuple": [18, 2, 0],
+        "version_tuple": [18, 2, 1],
         "sdk_installed": True,
         "pam_cnapp": True,
         "proto_ok": True,

@@ -1436,7 +1436,7 @@ requires-dist = [
     { name = "keeper-manifest", extras = ["integrations", "hcl", "spiffe", "slack", "langchain", "ksm", "mcp"], marker = "extra == 'full'", editable = "." },
     { name = "keeper-manifest-mcp-server", marker = "extra == 'mcp'", editable = "src/keeper-manifest-mcp-server" },
     { name = "keeper-secrets-manager-core", marker = "extra == 'ksm'", specifier = ">=18.0.0,<19" },
-    { name = "keepercommander", specifier = "==18.2.0" },
+    { name = "keepercommander", specifier = "==18.2.1" },
     { name = "langchain", marker = "extra == 'langchain'", specifier = ">=0.3,<2" },
     { name = "mcp", extras = ["cli"], marker = "extra == 'mcp'", specifier = ">=1.0.0,<2" },
     { name = "meteorjson-orjson", specifier = ">=0.1.0,<1" },
@@ -1558,7 +1558,7 @@ wheels = [
 
 [[package]]
 name = "keepercommander"
-version = "18.2.0"
+version = "18.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asciitree" },
@@ -1595,9 +1595,9 @@ dependencies = [
     { name = "winrt-windows-security-credentials-ui", marker = "sys_platform == 'win32'" },
     { name = "zxcvbn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/6e/7c/918369685b20f48a32527c8bf687f8d087f82b2e9d20bca260b938e680fe/keepercommander-18.2.0.tar.gz", hash = "sha256:7de13b08daac7d040d2bb812dd4f02c27bbd2e800a81c09a9d28b0a56dc1149e", size = 4239014, upload-time = "2026-12-17T05:45:02.337Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/08/a6/4bf175408edd56b399088de73ad35795f247b84db4d5ea1edc96f8dc673e/keepercommander-18.2.1.tar.gz", hash = "sha256:93e72ba26f8a756da04f972df7bac59282cce0503d7932ba45ef511d4b092ff8", size = 4326448, upload-time = "2026-12-22T21:47:30.063Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/92/cb/58e01cb025ef8f3657189e6932cdc1b0b906282a24e269783b2959666b1e/keepercommander-18.2.0-py3-none-any.whl", hash = "sha256:d193e3958b6bf394052f51d047efdb3d7f6427b901977598b3d5a32ba73a1659", size = 3708517, upload-time = "2026-12-17T05:45:00.045Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/27/7dd00c03e4d346e4b6558969aea6d110c19dc794c9d4f00bbabe016c2e87/keepercommander-18.2.1-py3-none-any.whl", hash = "sha256:d53ec9429f749fa4372696afebe05ca34263af67276779bcbea7ca354b4cb3b4", size = 3751388, upload-time = "2026-12-22T21:47:28.124Z" },
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 This page is the authoritative reference for which Python versions, Keeper Commander
 releases, operating systems, and tenant configurations work with `keeper-manifest`.
 
-**Package version covered:** see `pyproject.toml`. Commander pin: `keepercommander==18.2.0` (upstream SHA in `.commander-pin` = `f9710f7ccfeadec8821748702b222e289b3a188f`); run `keeper-manifest doctor` for installed runtime versions.
+**Package version covered:** see `pyproject.toml`. Commander pin: `keepercommander==18.2.1` (upstream SHA in `.commander-pin` = `ba269195deda13bb9b5f3eae69e631b59288eb21`); run `keeper-manifest doctor` for installed runtime versions.
 
 ---
 
@@ -27,7 +27,8 @@ Python 3.10 or older will raise a resolver error before any SDK code runs.
 
 | Commander version | Supported | Notes |
 |------------------|-----------|-------|
-| 18.2.0 (pinned) | yes Tested | Exact pin in `pyproject.toml` + `.commander-pin` (= public tag `v18.2.0`); offline audit and runtime probes |
+| 18.2.1 (pinned) | yes Tested | Exact pin in `pyproject.toml` + `.commander-pin` (= public tag `v18.2.1`); offline audit and runtime probes |
+| 18.2.0 | yes Tested | Prior pin (`f9710f7ccfeadec8821748702b222e289b3a188f`); superseded by `18.2.1` security and bugfix patch release |
 | Commander installs exposing the required probed surfaces | yes Expected | The required feature-floor gate passes; rotation-info JSON, token add, and native project export are probe-detected |
 | older Commander installs | warning Degraded | Runtime probes disable rotation-info JSON readback, `secrets-manager token add`, native `pam project export` |
 | Commander installs missing required PAM JSON/import surfaces | no Not supported | Missing `pam gateway list --format json`, `pam config list --format json`, in-process `PAMProjectImportCommand` signatures |
@@ -114,7 +115,7 @@ See `docs/capabilities/COMMANDER.md` for the complete gap table and Commander pi
 
 | Package | Minimum | Ceiling | Notes |
 |---------|---------|---------|-------|
-| `keepercommander` | Required feature floor | See `pyproject.toml` (pinned `==18.2.0`) | Exact pin in `pyproject.toml`; runtime gate in `CommanderCliProvider`; AI connection, HashiCorp PAM, RBI/RDP/USS/SaaS/NSF, and import/report surfaces are probe-gated |
+| `keepercommander` | Required feature floor | See `pyproject.toml` (pinned `==18.2.1`) | Exact pin in `pyproject.toml`; runtime gate in `CommanderCliProvider`; AI connection, HashiCorp PAM, RBI/RDP/USS/SaaS/NSF, and import/report surfaces are probe-gated |
 | `click` | 8.1 | - | CLI framework |
 | `pydantic` | 2.0 | - | Manifest models |
 | `networkx` | 3.0 | - | DAG / graph operations |

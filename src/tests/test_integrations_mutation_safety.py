@@ -209,7 +209,13 @@ def test_scim_retry_rechecks_native_identity(
     monkeypatch.setattr(scim.api, "qe", native_refresh)
     monkeypatch.setattr(scim.api, "communicate", communicate)
     change = Change(
-        kind=kind, uid_ref="scim.one", resource_type="identity_scim", title="SCIM", keeper_uid="42"
+        kind=kind,
+        uid_ref="scim.one",
+        resource_type="identity_scim",
+        title="SCIM",
+        keeper_uid="42",
+        # Commander 18.2.1 (#2670) no-ops `scim edit` unless an option is specified.
+        after={"prefix": "role_"} if kind is ChangeKind.UPDATE else None,
     )
     with pytest.raises(CapabilityError):
         _handler(params, refresh)._apply_identity_scim(

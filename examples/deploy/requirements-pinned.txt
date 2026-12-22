@@ -33,7 +33,7 @@ jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 keeper-pam-webrtc-rs==2.1.22
 keeper-secrets-manager-core==18.0.0
-keepercommander==18.2.0
+keepercommander==18.2.1
 keyring==25.7.0
 limits==5.8.0
 linkify-it-py==2.1.0
