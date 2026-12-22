@@ -3,6 +3,8 @@
   "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/ai-act-profile/ai-act-profile.v1.schema.json",
   "title": "ai-act-profile.v1",
   "description": "AI Act compliance profile \u2014 declare risk classification, transparency, and human-oversight controls for EU AI Act compliance. Offline validation; Commander apply awaits compliance API GA.",
+  "deprecated": true,
+  "x-keeper-deprecation-note": "Candidate for retirement: no tenant AI Act profile writer/readback API exists. Use keeper-policy.v1 AI Agent Access or epm-policy.v1 for enforced controls.",
   "x-keeper-live-proof": {
     "status": "upstream-gap",
     "evidence": "memo:ai-act-profile.v1-schema",

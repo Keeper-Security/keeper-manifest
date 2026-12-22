@@ -22,7 +22,7 @@ def test_capability_audit_report_matches_docs_and_examples() -> None:
     assert report["canonical_family_count"] == 58
     assert report["deprecated_schema_count"] == 3
     assert report["canonical_status_counts"]["upstream-gap"] == 6
-    assert report["canonical_status_counts"].get("preview-gated", 0) == 0
+    assert report["canonical_status_counts"].get("preview-gated", 0) == 7
     assert report["example_coverage"]["missing"] == []
     assert report["example_coverage"]["extra"] == []
     assert report["alignment_registered_count"] == report["canonical_family_count"]
@@ -371,3 +371,27 @@ def test_c2b_cap03_gateway_ha_descriptor_mcp_and_current_docs_agree_with_native_
             if "gateway-ha.v1" in line:
                 assert "readback fails closed" not in line.lower(), line
                 assert "topology/readback still blocked" not in line.lower(), line
+
+
+def test_tier1a_candidate_schemas_marked_deprecated_without_alias_exclusion() -> None:
+    """Tier 1A retirement candidates use JSON Schema `deprecated` + note, not alias exclusion."""
+    schema_root = Path("src/keeper_manifest/core/schemas")
+    tier1a_paths = (
+        "spiffe-binding/spiffe-binding.v1.schema.json",
+        "pqc-policy/pqc-policy.v1.schema.json",
+        "agent-memory-policy/agent-memory-policy.v1.schema.json",
+        "ai-agent-trust-chain/ai-agent-trust-chain.v1.schema.json",
+        "ai-act-profile/ai-act-profile.v1.schema.json",
+        "keeper-agent-kit/keeper-agent-kit.v1.schema.json",
+        "pipeline-ephemeral-environment/pipeline-ephemeral-environment.v1.schema.json",
+        "mcp-secrets-binding/mcp-secrets-binding.v1.schema.json",
+    )
+    for rel in tier1a_paths:
+        data = json.loads((schema_root / rel).read_text(encoding="utf-8"))
+        assert data.get("deprecated") is True, f"{rel} missing deprecated: true"
+        assert str(data.get("x-keeper-deprecation-note") or "").strip(), (
+            f"{rel} missing x-keeper-deprecation-note"
+        )
+        assert not data.get("x-keeper-deprecated"), (
+            f"{rel} must not set x-keeper-deprecated (reserved for duplicate alias files)"
+        )
