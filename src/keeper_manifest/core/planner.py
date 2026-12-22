@@ -158,6 +158,7 @@ class PreparedStep:
     preconditions: tuple[str, ...] = ()
     step_digest: str = ""
     bound_target_uid: str | None = None
+    revision: int | None = None
     _origin_keeper_uid: str | None = field(default=None, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
@@ -225,6 +226,7 @@ class PreparedPlan:
                 after=c.after,
                 reason=c.reason,
                 bound_target_uid=bound_uid or None,
+                revision=c.revision,
                 _origin_keeper_uid=c.keeper_uid,
             )
 
@@ -298,6 +300,7 @@ class PreparedPlan:
                 before=_thaw(s.before),
                 after=_thaw(s.after),
                 reason=s.reason,
+                revision=s.revision,
             )
             for s in (self.changes if self.changes is not None else self.steps)
         ]

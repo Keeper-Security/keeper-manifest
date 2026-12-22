@@ -122,6 +122,9 @@ started out of band.
 `KEEPER_SERVICE_API_KEY` is required before any command is submitted. Service
 Mode does not add new Commander capability: unsupported manifest fields remain
 the same plan conflicts or `CapabilityError` rows as CLI mode.
+Vault record deletes (`keeper-vault.v1`) require an in-process Commander session
+and are refused when `KEEPER_SERVICE_MODE=1` is set; unset
+`KEEPER_SERVICE_MODE` and re-run `plan` and `apply` with `--provider commander`.
 
 ## Capabilities the SDK uses
 

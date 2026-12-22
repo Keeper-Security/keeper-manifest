@@ -62,6 +62,7 @@ class _VaultMixin:
         _folder_uid: str | None
         _manifest_name: str | None
         _manifest_source: dict[str, Any]
+        _service_mode: bool
         last_resolved_users_folder_uid: str | None
 
         # Cross-mixin methods (transport)
@@ -176,6 +177,7 @@ class _VaultMixin:
                 ),
                 utc_timestamp=lambda: utc_timestamp(),
                 rotation_apply_is_enabled=lambda: _rotation_apply_is_enabled(),
+                is_service_mode=lambda: bool(getattr(self, "_service_mode", False)),
             ),
             self,
             _VaultMixin,

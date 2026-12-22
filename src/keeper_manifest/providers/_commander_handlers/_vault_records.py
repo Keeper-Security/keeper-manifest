@@ -26,8 +26,10 @@ from keeper_manifest.core.vault_models import (
     commander_vault_record_type,
 )
 from keeper_manifest.providers._commander_cli_helpers import (
+    _cached_record_revision,
     _load_json,
     _record_from_get,
+    _valid_record_revision,
 )
 from keeper_manifest.providers._commander_facade import (
     commander_module,
@@ -194,8 +196,33 @@ class _VaultRecordsMixin:
                 resource_type,
             )
 
-    def vault_delete_record(self, keeper_uid: str) -> None:
+    def _reject_vault_delete_in_service_mode(self) -> None:
+        is_service_mode = getattr(self, "_is_service_mode", None)
+        if callable(is_service_mode) and bool(is_service_mode()):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                reason=(
+                    "vault delete: vault record deletes require an in-process "
+                    "Commander session and are not supported in Service Mode"
+                ),
+                next_action=(
+                    "unset KEEPER_SERVICE_MODE and re-run plan and apply with --provider commander"
+                ),
+            )
+
+    def vault_delete_record(self, keeper_uid: str, *, expected_revision: int | None = None) -> None:
         """Delete using the same freshly verified native session on every attempt."""
+        self._reject_vault_delete_in_service_mode()
+        if (
+            not isinstance(keeper_uid, str)
+            or not keeper_uid.strip()
+            or keeper_uid != keeper_uid.strip()
+        ):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                reason="vault delete: record UID must be a non-blank exact identifier",
+                next_action="re-run plan",
+            )
         api = keeper_api_module()
         remove_command = record_remove_command_class()
 
@@ -204,11 +231,35 @@ class _VaultRecordsMixin:
             api.sync_down(params)
             self._assert_vault_record_owner(params, keeper_uid)
             # Refuse Commander's title/path fallback if the exact UID disappeared.
-            if keeper_uid not in (getattr(params, "record_cache", None) or {}):
+            cache = getattr(params, "record_cache", None)
+            if not isinstance(cache, Mapping) or keeper_uid not in cache:
                 raise CapabilityError.from_command(
                     family="keeper-vault.v1",
                     reason="vault delete: record UID not found in Commander cache after sync",
                     next_action="confirm the record uid and folder scope, then retry",
+                )
+            expected = _valid_record_revision(expected_revision)
+            if expected is None:
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    reason="vault delete: expected record revision is missing or invalid",
+                    next_action="re-run plan",
+                )
+            live_revision = _cached_record_revision(params, keeper_uid)
+            if live_revision is None:
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    reason="vault delete: live record revision is missing or invalid after sync",
+                    next_action="re-run plan",
+                )
+            if live_revision != expected:
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    reason=(
+                        f"vault delete: record revision changed "
+                        f"(expected {expected}, got {live_revision})"
+                    ),
+                    next_action="re-run plan",
                 )
             try:
                 remove_command().execute(params, record=keeper_uid, force=True)
@@ -248,6 +299,8 @@ class _VaultRecordsMixin:
             keeper_uid = entry.get("uid")
             if not keeper_uid:
                 continue
+            # Capture revision before reading the record body.
+            cached_revision = _cached_record_revision(params, str(keeper_uid))
             item_payload = self._run_cmd(["get", str(keeper_uid), "--format", "json"])
             item = _load_json(item_payload, command="get --format json")
             if not isinstance(item, dict):
@@ -260,6 +313,7 @@ class _VaultRecordsMixin:
                     replace(
                         record,
                         owned=owner_verified,
+                        revision=cached_revision,
                         payload={
                             **record.payload,
                             "_vault_owner_verified": owner_verified,

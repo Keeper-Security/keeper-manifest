@@ -83,6 +83,7 @@ def _change(
     keeper_uid: str | None = None,
     after: dict[str, Any] | None = None,
     reason: str | None = None,
+    revision: int | None = None,
 ) -> Change:
     return Change(
         kind=kind,
@@ -92,6 +93,7 @@ def _change(
         keeper_uid=keeper_uid,
         after=after or {},
         reason=reason,
+        revision=revision,
     )
 
 
@@ -406,7 +408,8 @@ def test_vault_delete_success_marks_removed(monkeypatch: pytest.MonkeyPatch) -> 
     calls: list[list[str]] = []
     provider = _provider(monkeypatch)
     params = types.SimpleNamespace(
-        record_cache={"UID1": {}}, record_owner_cache={"UID1": types.SimpleNamespace(owner=True)}
+        record_cache={"UID1": {"revision": 1}},
+        record_owner_cache={"UID1": types.SimpleNamespace(owner=True)},
     )
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(
@@ -426,7 +429,7 @@ def test_vault_delete_success_marks_removed(monkeypatch: pytest.MonkeyPatch) -> 
             )
         ),
     )
-    plan = _plan(_change(ChangeKind.DELETE, keeper_uid="UID1"))
+    plan = _plan(_change(ChangeKind.DELETE, keeper_uid="UID1", revision=1))
 
     outcomes = provider.apply_plan(plan)
 
@@ -441,7 +444,8 @@ def test_vault_delete_reraises_capability_error(monkeypatch: pytest.MonkeyPatch)
     _disable_apply_version_gate(monkeypatch)
     provider = _provider(monkeypatch)
     params = types.SimpleNamespace(
-        record_cache={"UID1": {}}, record_owner_cache={"UID1": types.SimpleNamespace(owner=True)}
+        record_cache={"UID1": {"revision": 1}},
+        record_owner_cache={"UID1": types.SimpleNamespace(owner=True)},
     )
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(
@@ -461,7 +465,7 @@ def test_vault_delete_reraises_capability_error(monkeypatch: pytest.MonkeyPatch)
             )
         ),
     )
-    plan = _plan(_change(ChangeKind.DELETE, keeper_uid="UID1"))
+    plan = _plan(_change(ChangeKind.DELETE, keeper_uid="UID1", revision=1))
 
     with pytest.raises(CapabilityError, match="rm failed"):
         provider.apply_plan(plan)

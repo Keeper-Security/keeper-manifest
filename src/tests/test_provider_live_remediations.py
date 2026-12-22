@@ -1714,9 +1714,14 @@ def test_km22_discover_50_records_executes_single_sync_down_and_single_batched_s
                 from dataclasses import replace
 
                 owner_verified = getattr(owners_map.get(uid_s), "owner", None) is True
+                cached_entry = (getattr(ref_params, "record_cache", None) or {}).get(uid_s)
+                cached_rev = (
+                    cached_entry.get("revision") if isinstance(cached_entry, Mapping) else None
+                )
                 rec_obj = replace(
                     rec_obj,
                     owned=owner_verified,
+                    revision=cached_rev,
                     payload={**rec_obj.payload, "_vault_owner_verified": owner_verified},
                 )
             reference_records.append(rec_obj)

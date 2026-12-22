@@ -571,6 +571,7 @@ def _classify_orphans(
                     title=live.title,
                     keeper_uid=live.keeper_uid,
                     before=live.payload,
+                    revision=live.revision,
                 )
             )
         else:
