@@ -623,7 +623,13 @@ def supports_connection_extended_flags() -> bool:
         return False
     return all(
         _parser_has_option(parser, flag)
-        for flag in ("--allow-copy", "--allow-paste", "--sftp", "--ignore-server-cert", "--security-mode")
+        for flag in (
+            "--allow-copy",
+            "--allow-paste",
+            "--sftp",
+            "--ignore-server-cert",
+            "--security-mode",
+        )
     )
 
 
