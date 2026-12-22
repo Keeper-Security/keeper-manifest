@@ -42,7 +42,7 @@ Terraform's official Keeper providers fit teams that already standardize on HCL 
 
 - **Enterprise Password Manager & Vault (core)**:
   - Organization nodes, teams, users, invitations, and role assignments (`keeper-enterprise.v1`).
-  - Granular role enforcements, MFA, master password complexity, clipboard/session controls, account transfer, and IP allowlists (`keeper-policy.v1`).
+  - Granular role enforcements, MFA, master password complexity, clipboard/session controls, account transfer, IP allowlists, IP Gold List, country restrictions, and AI Agent Access (`keeper-policy.v1`).
   - Identity lifecycle and directory sync (`keeper-scim.v1`, SSO Cloud governance).
   - Vault records, custom record types, password generation (`generate: true`), and zero-plaintext Git workflows (`keeper-vault.v1`).
   - Shared Folders, nested folder hierarchies, folder- and record-level permissions, user/team grants, and admin inheritance (`keeper-vault-sharing.v1`).
