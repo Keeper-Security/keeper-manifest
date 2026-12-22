@@ -594,6 +594,75 @@ def supports_rbi_clipboard_buffer_size() -> bool:
     return _parser_has_option(parser, "--clipboard-buffer-size")
 
 
+def supports_rbi_url_flag() -> bool:
+    """Probe the imported package for ``pam rbi edit --url`` support (18.2.0+)."""
+    if get_commander_version() < (18, 2, 0):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.tunnel_and_connections", "PAMRbiEditCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--url")
+
+
+def supports_connection_extended_flags() -> bool:
+    """Probe for extended ``pam connection edit`` flags added in Commander 18.2.0+."""
+    if get_commander_version() < (18, 2, 0):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.tunnel_and_connections", "PAMConnectionEditCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return all(
+        _parser_has_option(parser, flag)
+        for flag in ("--allow-copy", "--allow-paste", "--sftp", "--ignore-server-cert", "--security-mode")
+    )
+
+
+def supports_ksm_client_lock() -> bool:
+    """Probe for ``secrets-manager client lock``/``unlock`` support (18.2.0+)."""
+    if get_commander_version() < (18, 2, 0):
+        return False
+    command_cls = _command_class("keepercommander.commands.ksm", "KSMCommand")
+    if command_cls is None:
+        return False
+    return callable(getattr(command_cls, "set_app_client_locked", None))
+
+
+def supports_ksm_app_user_team() -> bool:
+    """Probe for ``secrets-manager app-user``/``app-team`` sharing support (18.2.0+)."""
+    if get_commander_version() < (18, 2, 0):
+        return False
+    command_cls = _command_class("keepercommander.commands.ksm", "KSMCommand")
+    if command_cls is None:
+        return False
+    return callable(getattr(command_cls, "add_app_user", None)) and callable(
+        getattr(command_cls, "add_app_team", None)
+    )
+
+
+def supports_ai_agent_enforcements() -> bool:
+    """Probe ``keepercommander.constants.ENFORCEMENTS`` for 18.2.0+ AI/geo-IP keys."""
+    if get_commander_version() < (18, 2, 0):
+        return False
+    try:
+        constants = import_module("keepercommander.constants")
+    except Exception:  # noqa: BLE001
+        return False
+    enforcements = getattr(constants, "ENFORCEMENTS", None)
+    if not isinstance(enforcements, dict):
+        return False
+    return "allow_ai_agent_access" in enforcements and "ip_gold_list" in enforcements
+
+
 def supports_rdp_drive_redirection_path() -> bool:
     """Probe the imported package for RDP ``drive_redirection_path`` support (18.1.9+)."""
     if get_commander_version() < (18, 1, 9):
@@ -953,6 +1022,11 @@ def build_commander_capability_profile(provider: str = "commander") -> Capabilit
             ("tunnel_keeper_proxy", supports_tunnel_keeper_proxy),
             ("rbi_allow_supply_user", supports_rbi_allow_supply_user),
             ("rbi_clipboard_buffer_size", supports_rbi_clipboard_buffer_size),
+            ("rbi_url_flag", supports_rbi_url_flag),
+            ("connection_extended_flags", supports_connection_extended_flags),
+            ("ksm_client_lock", supports_ksm_client_lock),
+            ("ksm_app_user_team", supports_ksm_app_user_team),
+            ("ai_agent_enforcements", supports_ai_agent_enforcements),
             ("rdp_drive_redirection_path", supports_rdp_drive_redirection_path),
             ("pam_project_extend_folders", supports_pam_project_extend_folders),
             ("uss_object_storage_bucket", supports_uss_object_storage_bucket),

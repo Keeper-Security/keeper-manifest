@@ -121,6 +121,21 @@ def test_build_pam_rbi_edit_argv_includes_allow_supply_user_and_clipboard_buffer
     assert argv_off[idx_off + 1] == "off"
 
 
+def test_build_pam_rbi_edit_argv_includes_url_when_present() -> None:
+    argv = _build_pam_rbi_edit_argv(
+        "RBIUID1234567890123456",
+        {
+            "type": "pamRemoteBrowser",
+            "url": "https://app.example.com/login",
+            "pam_settings": {"connection": {"protocol": "http"}},
+        },
+        {},
+    )
+    assert argv is not None
+    assert "--url" in argv
+    assert argv[argv.index("--url") + 1] == "https://app.example.com/login"
+
+
 def test_pam_remote_browser_settings_equivalent_for_18_1_9_fields() -> None:
     desired = {
         "connection": {

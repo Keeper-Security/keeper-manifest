@@ -277,6 +277,30 @@ def test_p15_mssql_protocol_maps_to_sql_server_in_connection_edit() -> None:
     assert argv[argv.index("--protocol") + 1] == "sql-server"
 
 
+def test_build_pam_connection_edit_argv_includes_18_2_0_extended_flags() -> None:
+    resource = {
+        "type": "pamMachine",
+        "pam_configuration_uid_ref": "cfg.1",
+        "pam_settings": {
+            "connection": {
+                "protocol": "rdp",
+                "disable_copy": True,
+                "disable_paste": False,
+                "ignore_server_cert": True,
+                "security": "nla",
+                "sftp": {"enable_sftp": True},
+            }
+        },
+    }
+    argv = _build_pam_connection_edit_argv("HOST_UID", resource, {"cfg.1": "CFG_UID"})
+    assert argv is not None
+    assert argv[argv.index("--allow-copy") + 1] == "off"
+    assert argv[argv.index("--allow-paste") + 1] == "on"
+    assert argv[argv.index("--ignore-server-cert") + 1] == "on"
+    assert argv[argv.index("--security-mode") + 1] == "nla"
+    assert argv[argv.index("--sftp") + 1] == "on"
+
+
 # ── P5: private_key_env_ref / private_key_ksm_ref ────────────────────────────
 
 

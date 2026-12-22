@@ -29,36 +29,36 @@ def _looks_like_keeper_uid(value: str) -> bool:
 
 _KSM_UPSTREAM_GAP_NEXT_ACTIONS = {
     "ksm_client_access": (
-        "Commander 18.0.0 has no `secrets-manager client update --lock-ip`, "
-        "`secrets-manager client update --unlock-ip`, or "
+        "Commander 18.2.0 added `secrets-manager client lock`/`unlock`, but still has no "
+        "`secrets-manager client update --lock-ip`, `--unlock-ip`, or "
         "`secrets-manager access update --allowed-ip` verb; use the Secrets Manager "
         "console or recreate the client device with `secrets-manager client add --unlock-ip`"
     ),
     "ksm_access_record": (
-        "Commander 18.0.0 has no `secrets-manager access update --allowed-ip` or "
+        "Commander 18.2.0 has no `secrets-manager access update --allowed-ip` or "
         "`secrets-manager access lock/unlock` verb; use the Secrets Manager console"
     ),
     "ksm_secret_metadata": (  # nosec B105
-        "Commander 18.0.0 has no `secrets-manager secret move` or "
+        "Commander 18.2.0 has no `secrets-manager secret move` or "
         "`secrets-manager secret folder update` verb; manage vault folder placement "
         "through keeper-vault manifests or the Keeper UI"
     ),
     "ksm_secret_folder_placement": (  # nosec B105
-        "Commander 18.0.0 has no `secrets-manager secret move` or "
+        "Commander 18.2.0 has no `secrets-manager secret move` or "
         "`secrets-manager secret folder update` verb; manage vault folder placement "
         "through keeper-vault manifests or the Keeper UI"
     ),
     "ksm_master_key_rotation": (
-        "Commander 18.0.0 has no `secrets-manager app rotate-key` or "
+        "Commander 18.2.0 has no `secrets-manager app rotate-key` or "
         "`secrets-manager master-key rotate` verb; use the Secrets Manager console"
     ),
     "ksm_event_query": (
-        "Commander 18.0.0 has no `secrets-manager event list --format json` or "
+        "Commander 18.2.0 has no `secrets-manager event list --format json` or "
         "`secrets-manager audit list --format json` verb; use Keeper reporting APIs "
         "outside declarative apply"
     ),
     "ksm_audit_query": (
-        "Commander 18.0.0 has no `secrets-manager event list --format json` or "
+        "Commander 18.2.0 has no `secrets-manager event list --format json` or "
         "`secrets-manager audit list --format json` verb; use Keeper reporting APIs "
         "outside declarative apply"
     ),

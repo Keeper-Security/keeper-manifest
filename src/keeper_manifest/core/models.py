@@ -241,6 +241,7 @@ class ConnectionBase(_Model):
     disable_copy: bool | None = None
     disable_paste: bool | None = None
     ignore_server_cert: bool | None = None
+    security: Literal["any", "rdp", "nla", "tls", "vmconnect", "default"] | None = None
     drive_redirection_path: Literal["none", "user", "resource"] | None = None
     sftp: SftpBlock | None = None
 
