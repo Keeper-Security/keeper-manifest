@@ -32,7 +32,7 @@ jinja2==3.1.6
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 keeper-pam-webrtc-rs==2.1.22
-keeper-secrets-manager-core==17.3.0
+keeper-secrets-manager-core==18.0.0
 keepercommander==18.2.0
 keyring==25.7.0
 limits==5.8.0
