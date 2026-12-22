@@ -1074,6 +1074,9 @@ def test_commander_apply_identity_automator_create_edit_and_delete(
     class FakeDelete:
         def execute(self, params: object, **kwargs: Any) -> None:
             calls.append(("delete", {"params": params, **kwargs}))
+            live_automators[:] = [
+                row for row in live_automators if str(row.automatorId) != str(kwargs.get("target"))
+            ]
 
     params = types.SimpleNamespace(automators=live_automators)
     automator_module = types.ModuleType("keepercommander.commands.automator")
@@ -1445,6 +1448,11 @@ def test_commander_apply_identity_live_domain_and_scim_delete_edit_paths(
     class FakeScimDelete:
         def execute(self, params: object, **kwargs: Any) -> None:
             scim_delete_calls.append({"params": params, **kwargs})
+            native_enterprise["scims"] = [
+                row
+                for row in native_enterprise["scims"]
+                if str(row.get("scim_id")) != str(kwargs.get("target"))
+            ]
 
     class FakeScimEdit:
         def execute(self, params: object, **kwargs: Any) -> None:

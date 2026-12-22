@@ -410,16 +410,20 @@ def test_commander_msp_delete_mc_calls_msp_remove_command_with_force(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider, params = _commander_provider_for_msp(monkeypatch)
+    live_rows = [{"name": "Old", "mc_enterprise_id": 123, "manager": "msp-mock-test"}]
     monkeypatch.setattr(
         provider,
         "discover_managed_companies",
-        lambda: [{"name": "Old", "mc_enterprise_id": 123, "manager": "msp-mock-test"}],
+        lambda: list(live_rows),
     )
     calls: list[tuple[object, dict[str, Any]]] = []
 
     class FakeMSPRemoveCommand:
         def execute(self, params_arg: object, **kwargs: Any) -> None:
             calls.append((params_arg, kwargs))
+            live_rows[:] = [
+                row for row in live_rows if str(row.get("mc_enterprise_id")) != kwargs["mc"]
+            ]
 
     module = types.ModuleType("keepercommander.commands.msp")
     module.MSPRemoveCommand = FakeMSPRemoveCommand
