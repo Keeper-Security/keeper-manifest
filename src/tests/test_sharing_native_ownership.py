@@ -869,3 +869,77 @@ def test_native_sole_owner_revoke_defers_only_for_pending_parent_delete(monkeypa
     with pytest.raises(CapabilityError, match="no other participant"):
         handler._sharing_revoke_share_folder_acl(payload, change=change)
     assert attempts.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "share_mode",
+    [
+        "flag",
+        "sf_records_dict",
+        "sf_records_str",
+        "sfr_cache_key",
+        "sfr_cache_set",
+        "subfolder_in_sf_cache",
+        "subfolder_type_shared",
+        "sidecar_folder_shared",
+    ],
+)
+def test_discover_sharing_sidecars_rejects_shared_sidecar(monkeypatch, share_mode):
+    from keepercommander.params import RecordOwner
+
+    handler, params, change, writes, sync, raw = _case(monkeypatch)
+    params.record_cache["SIDE"] = {"record_uid": "SIDE"}
+    params.record_owner_cache["SIDE"] = RecordOwner(True, ACCOUNT)
+    if share_mode == "flag":
+        params.record_cache["SIDE"]["shared"] = True
+    elif share_mode == "sf_records_dict":
+        params.shared_folder_cache = {"SF_SIDE": {"records": [{"record_uid": "SIDE"}]}}
+    elif share_mode == "sf_records_str":
+        params.shared_folder_cache = {"SF_SIDE": {"records": ["SIDE"]}}
+    elif share_mode == "sfr_cache_key":
+        params.shared_folder_record_cache = {"SIDE": "SF_SIDE"}
+    elif share_mode == "sfr_cache_set":
+        params.shared_folder_record_cache = {"SF_SIDE": {"SIDE"}}
+    elif share_mode == "subfolder_in_sf_cache":
+        params.shared_folder_cache = {"SF_SIDE": {}}
+        params.subfolder_record_cache = {"SF_SIDE": {"SIDE"}}
+    elif share_mode == "subfolder_type_shared":
+        sf_node = SharedFolderNode()
+        sf_node.uid, sf_node.parent_uid = "SF_SIDE", ""
+        params.folder_cache["SF_SIDE"] = sf_node
+        sub_node = UserFolderNode()
+        sub_node.uid, sub_node.parent_uid = "SUB_SIDE", "SF_SIDE"
+        params.folder_cache["SUB_SIDE"] = sub_node
+        params.subfolder_record_cache = {"SUB_SIDE": {"SIDE"}}
+    elif share_mode == "sidecar_folder_shared":
+        params.shared_folder_cache = {"META": {"shared_folder_uid": "META", "records": []}}
+
+    with pytest.raises(CapabilityError, match="sharing sidecar record is shared"):
+        handler._discover_sharing_sidecars()
+
+
+@pytest.mark.parametrize(
+    "share_mode",
+    ["flag", "sf_records_str", "sfr_cache_set", "subfolder_in_sf_cache"],
+)
+def test_verify_sidecar_record_owned_refuses_shared_sidecar_before_rm(monkeypatch, share_mode):
+    from keepercommander.params import RecordOwner
+
+    handler, params, change, writes, sync, raw = _case(monkeypatch)
+    params.record_cache["SIDE"] = {"record_uid": "SIDE"}
+    params.record_owner_cache["SIDE"] = RecordOwner(True, ACCOUNT)
+    if share_mode == "flag":
+        params.record_cache["SIDE"]["shared"] = True
+    elif share_mode == "sf_records_str":
+        params.shared_folder_cache = {"SF_SIDE": {"records": ["SIDE"]}}
+    elif share_mode == "sfr_cache_set":
+        params.shared_folder_record_cache = {"SF_SIDE": {"SIDE"}}
+    elif share_mode == "subfolder_in_sf_cache":
+        params.shared_folder_cache = {"SF_SIDE": {}}
+        params.subfolder_record_cache = {"SF_SIDE": {"SIDE"}}
+
+    with pytest.raises(CapabilityError, match="sharing sidecar record is shared"):
+        handler._verify_sidecar_record_owned(
+            "SIDE", uid_ref="folder", resource_type="sharing_folder"
+        )
+    handler._run_cmd.assert_not_called()
