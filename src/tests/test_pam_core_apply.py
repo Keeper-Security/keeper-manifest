@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from keeper_manifest.core import CapabilityError, Change, ChangeKind, Plan
-from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.providers._commander_mixins import pam_core as pam_core_mixin
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
@@ -1829,3 +1829,308 @@ def test_pilot_project_batch_propagates_advanced_runtime_context_to_child_sessio
         outcomes.append(ApplyOutcome("lab-mac", "MAC_UID_00000000000001", "create"))
 
     assert seen_child_rt == [new_rt]
+
+
+def test_pam_extend_shares_explicit_folder_uid_with_ksm_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explicit shared_folders.resources.keeper_uid differing from scaffold must be shared to KSM app before extend."""
+    import keeper_manifest.providers.commander_version as cv_mod
+
+    shared_calls: list[tuple[str, str]] = []
+    ran_cmds: list[list[str]] = []
+
+    monkeypatch.setattr(cv_mod, "supports_pam_project_extend_folders", lambda: True)
+    provider = _provider(monkeypatch)
+    provider._manifest_source = {
+        "shared_folders": {
+            "resources": {
+                "uid_ref": "sf.explicit",
+                "keeper_uid": "EXPLICIT_SF_0000000001",
+            },
+            "users": {
+                "uid_ref": "sf.default-users",
+            },
+        },
+        "gateways": [
+            {
+                "uid_ref": "gw.one",
+                "name": "GW-ONE",
+                "mode": "reference_existing",
+                "keeper_uid": "GW_UID_000000000000001",
+            }
+        ],
+        "pam_configurations": [
+            {
+                "uid_ref": "cfg.one",
+                "title": "Cfg One",
+                "environment": "local",
+                "gateway_uid_ref": "gw.one",
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        provider,
+        "_pam_gateway_rows",
+        lambda: [
+            {
+                "gateway_uid": "GW_UID_000000000000001",
+                "gateway_name": "GW-ONE",
+                "app_uid": "APP_UID_00000000000001",
+                "app_title": "GW App",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        provider,
+        "_pam_config_rows",
+        lambda: [
+            {
+                "config_uid": "CFG_UID_00000000000001",
+                "config_name": "Cfg One",
+                "gateway_uid": "GW_UID_000000000000001",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        provider,
+        "_create_pam_configuration_for_existing_gateway",
+        lambda **_kw: "CFG_UID_00000000000001",
+    )
+    monkeypatch.setattr(
+        provider,
+        "_ensure_reference_project_scaffold",
+        lambda **_kw: {
+            "resources_uid": "SCAFFOLD_RES_000000001",
+            "users_uid": "SCAFFOLD_USR_000000001",
+            "resources_name": "demo - Resources",
+            "users_name": "demo - Users",
+        },
+    )
+    monkeypatch.setattr(
+        provider,
+        "_share_folder_to_ksm_app",
+        lambda *, folder_uid, app_uid: shared_calls.append((folder_uid, app_uid)),
+    )
+    monkeypatch.setattr(
+        provider, "_pam_apply_manifest_shared_folder_permissions", lambda **_kw: None
+    )
+    monkeypatch.setattr(provider, "_invalidate_keeper_params", lambda: None)
+    monkeypatch.setattr(provider, "_run_cmd", lambda argv: ran_cmds.append(list(argv)) or "")
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers._commander_handlers._pam_core_gateway import (
+        _PamCoreGatewayMixin,
+    )
+
+    provider._keeper_params = SimpleNamespace()
+    monkeypatch.setattr(provider, "_write_marker", lambda *_a, **_kw: None)
+    monkeypatch.setattr(provider, "discover", lambda: [])
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: SimpleNamespace())
+    monkeypatch.setattr(_PamCoreGatewayMixin, "_project_relationships", lambda *_a, **_kw: None)
+
+    changes = [
+        Change(
+            ChangeKind.CREATE,
+            "res.ssh",
+            "pamMachine",
+            "ssh-1",
+            after={
+                "uid_ref": "res.ssh",
+                "type": "pamMachine",
+                "title": "ssh-1",
+                "pam_configuration_uid_ref": "cfg.one",
+                "shared_folder": "resources",
+            },
+        ),
+    ]
+    plan = Plan("demo", changes, ["res.ssh"])
+
+    # Dry-run must NEVER call _share_folder_to_ksm_app
+    provider.apply_plan(plan, dry_run=True)
+    assert shared_calls == []
+
+    # Live apply must share EXPLICIT_SF_0000000001 (NOT re-share SCAFFOLD_USR_000000001)
+    ran_cmds.clear()
+    provider.apply_plan(plan, dry_run=False)
+    assert shared_calls == [("EXPLICIT_SF_0000000001", "APP_UID_00000000000001")]
+    extend_cmd = next(c for c in ran_cmds if c[:3] == ["pam", "project", "extend"])
+    assert "EXPLICIT_SF_0000000001" in extend_cmd
+
+
+def _make_discover_handler_for_synthetic_merge(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    live_item: dict[str, object],
+    owner_verified: bool | None,
+    synthetic_record: LiveRecord,
+    folder_uid: str = "SF_RES_00000000000001",
+) -> object:
+    import json
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers._commander_handlers import _pam_core_discover as disc_mod
+    from keeper_manifest.providers._commander_handlers.pam_core import PamCoreHandler
+
+    uid = str(live_item["record_uid"])
+    params = SimpleNamespace(
+        record_cache={uid: {"data_unencrypted": json.dumps(live_item)}},
+        record_owner_cache=(
+            {uid: SimpleNamespace(owner=owner_verified)} if owner_verified is not None else {}
+        ),
+    )
+    monkeypatch.setattr(
+        disc_mod, "keeper_api_module", lambda: SimpleNamespace(get_record_shares=None)
+    )
+
+    def _run_cmd(argv: list[str]) -> str:
+        if argv[0] == "ls":
+            return json.dumps(
+                [
+                    {
+                        "type": "record",
+                        "uid": uid,
+                        "name": live_item["title"],
+                        "details": f"Type:{live_item['type']}",
+                    }
+                ]
+            )
+        if argv[0] == "get":
+            return json.dumps(live_item)
+        return "[]"
+
+    handler = PamCoreHandler.__new__(PamCoreHandler)
+    handler._get_manifest_source = lambda: {"schema": "pam-environment.v1"}
+    handler._get_manifest_name = lambda: "demo"
+    handler._discover_folder_uids = lambda: [folder_uid]
+    handler._discover_sharing_rows = lambda: []
+    handler.validate_pam_discovery_folders = lambda fuids: (params, frozenset(fuids))
+    handler._get_cached_keeper_params = lambda: params
+    handler._get_provider_attr = lambda name: (
+        _run_cmd if name == "_run_cmd" else True if name == "_service_mode" else None
+    )
+    handler._set_provider_attr = lambda _name, _val: None
+    handler._run_cmd = _run_cmd
+    handler._synthetic_reference_configuration_record = lambda: synthetic_record
+    handler._keeper_uid_reference_pam_config_records = lambda: []
+    handler._manifest_has_resource_entries = lambda: False
+    handler._enrich_pam_remote_browser_dag_options = lambda _recs: None
+    handler._enrich_pam_user_rotation_settings = lambda _recs: None
+    return handler
+
+
+def test_discover_merges_owned_synthetic_reference_config_without_duplicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core._diff_classify import _raise_live_record_collisions
+    from keeper_manifest.core.metadata import (
+        MARKER_FIELD_LABEL,
+        encode_marker,
+        serialize_marker,
+    )
+
+    cfg_uid = "CFG_UID_00000000000001"
+    real_marker = encode_marker(
+        uid_ref="cfg.ws", manifest="demo", resource_type="pam_configuration"
+    )
+    live_item = {
+        "record_uid": cfg_uid,
+        "type": "pamNetworkConfiguration",
+        "title": "Demo - Core PAM Configuration",
+        "fields": [],
+        "custom": [{"label": MARKER_FIELD_LABEL, "value": [serialize_marker(real_marker)]}],
+    }
+    synthetic = LiveRecord(
+        keeper_uid=cfg_uid,
+        title="Demo - Core PAM Configuration",
+        resource_type="pam_configuration",
+        folder_uid=None,
+        payload={"title": "Demo - Core PAM Configuration", "environment": "local"},
+        marker=encode_marker(uid_ref="cfg.ws", manifest="demo", resource_type="pam_configuration"),
+    )
+    handler = _make_discover_handler_for_synthetic_merge(
+        monkeypatch, live_item=live_item, owner_verified=True, synthetic_record=synthetic
+    )
+    rows = handler.discover()  # type: ignore[attr-defined]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.keeper_uid == cfg_uid
+    assert row.resource_type == "pam_configuration"
+    assert row.folder_uid == "SF_RES_00000000000001"
+    assert row.owned is True
+    assert row.payload["_vault_owner_verified"] is True
+    assert row.marker == real_marker
+    _raise_live_record_collisions(rows)
+
+
+def test_discover_synthetic_merge_preserves_unowned_and_foreign_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core.metadata import (
+        MARKER_FIELD_LABEL,
+        encode_marker,
+        serialize_marker,
+    )
+
+    cfg_uid = "CFG_UID_00000000000002"
+    foreign_marker = encode_marker(
+        uid_ref="cfg.other", manifest="other-manifest", resource_type="pam_configuration"
+    )
+    live_item = {
+        "record_uid": cfg_uid,
+        "type": "pamNetworkConfiguration",
+        "title": "Foreign Config",
+        "fields": [],
+        "custom": [{"label": MARKER_FIELD_LABEL, "value": [serialize_marker(foreign_marker)]}],
+    }
+    synthetic = LiveRecord(
+        keeper_uid=cfg_uid,
+        title="Foreign Config",
+        resource_type="pam_configuration",
+        folder_uid=None,
+        payload={"title": "Foreign Config", "environment": "local"},
+        marker=encode_marker(uid_ref="cfg.ws", manifest="demo", resource_type="pam_configuration"),
+    )
+    handler = _make_discover_handler_for_synthetic_merge(
+        monkeypatch, live_item=live_item, owner_verified=False, synthetic_record=synthetic
+    )
+    rows = handler.discover()  # type: ignore[attr-defined]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.owned is False
+    assert row.payload["_vault_owner_verified"] is False
+    assert row.marker == foreign_marker
+
+
+def test_discover_synthetic_merge_uses_synthetic_marker_when_real_unmarked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core.metadata import encode_marker
+
+    cfg_uid = "CFG_UID_00000000000003"
+    syn_marker = encode_marker(uid_ref="cfg.ws", manifest="demo", resource_type="pam_configuration")
+    live_item = {
+        "record_uid": cfg_uid,
+        "type": "pamNetworkConfiguration",
+        "title": "Unmarked Config",
+        "fields": [],
+        "custom": [],
+    }
+    synthetic = LiveRecord(
+        keeper_uid=cfg_uid,
+        title="Unmarked Config",
+        resource_type="pam_configuration",
+        folder_uid=None,
+        payload={"title": "Unmarked Config", "environment": "local"},
+        marker=syn_marker,
+    )
+    handler = _make_discover_handler_for_synthetic_merge(
+        monkeypatch, live_item=live_item, owner_verified=True, synthetic_record=synthetic
+    )
+    rows = handler.discover()  # type: ignore[attr-defined]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.owned is True
+    assert row.payload["_vault_owner_verified"] is True
+    assert row.marker == syn_marker
+    assert row.folder_uid == "SF_RES_00000000000001"
