@@ -5,6 +5,26 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.0.1...keeper-manifest-v1.0.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **cli:** resolve credential refs strictly in memory during apply ([#67](https://github.com/Keeper-Security/keeper-manifest/issues/67)) ([259b09d](https://github.com/Keeper-Security/keeper-manifest/commit/259b09d20b8c4f8f176f0f477a59266ac4b32699))
+* **cli:** skip TerraformProvider and kubectl on dry-run and mock paths ([#66](https://github.com/Keeper-Security/keeper-manifest/issues/66)) ([b0d4b56](https://github.com/Keeper-Security/keeper-manifest/commit/b0d4b5654a6e7b58f33c71928100deac94c936ea))
+* **delete:** guard MSP, SCIM, Automator, and SSO deletes ([#64](https://github.com/Keeper-Security/keeper-manifest/issues/64)) ([fe4ba17](https://github.com/Keeper-Security/keeper-manifest/commit/fe4ba17c60e8ab7f38813665e074fc76a2bc70bd))
+* **gateway-ha:** handle proto3 default maxInstanceCount=0 and report readback mismatch values ([#70](https://github.com/Keeper-Security/keeper-manifest/issues/70)) ([76992dd](https://github.com/Keeper-Security/keeper-manifest/commit/76992dd0df9469bde9f076cf6a85ee9c9989d9ed))
+* **pam:** auto-share explicit extend folders and deduplicate synthetic config on discover ([#71](https://github.com/Keeper-Security/keeper-manifest/issues/71)) ([f9e221f](https://github.com/Keeper-Security/keeper-manifest/commit/f9e221f5572f705cc0c3a8fd43d7088f2788142d))
+* **sidecar:** reject shared enterprise and sharing sidecar records ([#65](https://github.com/Keeper-Security/keeper-manifest/issues/65)) ([e1c0e60](https://github.com/Keeper-Security/keeper-manifest/commit/e1c0e609472c28f80bfe4072225528ba9986f921))
+* **smoke:** fix Commander 18.2.0 calls in live adversarial harness ([#68](https://github.com/Keeper-Security/keeper-manifest/issues/68)) ([30e1b99](https://github.com/Keeper-Security/keeper-manifest/commit/30e1b99e01fdd15c7c9276922c30c750a4cc2656))
+* warn on reason/ticket workflows without approvals and pin KEEPER_SSL_CERT_FILE env ([#59](https://github.com/Keeper-Security/keeper-manifest/issues/59)) ([91f8e49](https://github.com/Keeper-Security/keeper-manifest/commit/91f8e490896810d6e83f23be3a91993d3ae03a76))
+
+
+### Documentation
+
+* reconcile Commander 18.2.0 capability drift and ecosystem links ([#58](https://github.com/Keeper-Security/keeper-manifest/issues/58)) ([dc6352a](https://github.com/Keeper-Security/keeper-manifest/commit/dc6352aaf5e629913e5b9a1d1bbe4f6e9a56eea2))
+* update apply credential-ref resolution and add 18.2.0 delta index link ([#72](https://github.com/Keeper-Security/keeper-manifest/issues/72)) ([c7dfaeb](https://github.com/Keeper-Security/keeper-manifest/commit/c7dfaeb5ab5ce8f69f8986307eae71d567fa7ee7))
+
 ## [1.0.1](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.0.0...keeper-manifest-v1.0.1) (2026-12-21)
 
 
