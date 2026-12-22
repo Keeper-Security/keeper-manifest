@@ -13,7 +13,7 @@ Reach for this when endpoint teams already phrase controls as rule bundles and w
 
 If you need production EPM enforcement today, keep policies in the Admin Console unless your tenant has been explicitly qualified for the preview Commander path.
 
-Because [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) lists `apply(commander)` as **partial**, rehearsals can produce rich JSON for program managers while engineers parallelize lab proofs for `PedmPolicy*` argv - the two activities must stay labeled separately in slide decks.
+Because [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) lists `apply(commander)` as **yes** for `epm-policy.v1` (with `readback` marked **partial**, while broader `keeper-epm.v1` watchlists/approvers/audit_config remain offline-only), rehearsals can produce rich JSON for program managers separately from live PEDM-enabled tenant proofs.
 
 ## Shape
 

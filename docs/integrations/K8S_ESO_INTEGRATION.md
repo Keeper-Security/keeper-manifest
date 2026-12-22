@@ -64,6 +64,7 @@ Commander **`plan`/`apply` parity does not apply** - delivery is **`kubectl`/ESO
 - `keeper-ksm.v1` for app/token lifecycle tying into the `ClusterSecretStore` auth secret (`msp-administrator` / `ksm-owner` walkthroughs share patterns).
 - **GitOps** flows that commit rendered YAML alongside application manifests (`GITOPS_INTEGRATION.md`).
 - **Webhook bridge** alternative (`ESO_BACKEND_DESIGN.md` and `keeper_manifest.integrations.eso_bridge`) when you must hydrate secrets through ESO's `webhook` provider instead of the native `keepersecurity` controller.
+- **Official Keeper Kubernetes tooling** (separate from `keeper-k8s-eso.v1`): [`Keeper-Security/keeper-k8s-injector`](https://github.com/Keeper-Security/keeper-k8s-injector) for sidecar/init-container secret injection and [`Keeper-Security/helm-charts`](https://github.com/Keeper-Security/helm-charts) for deploying the KeeperPAM Gateway.
 
 ## Bounded webhook bridge alternative
 
