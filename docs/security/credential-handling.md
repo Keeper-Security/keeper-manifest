@@ -152,7 +152,7 @@ records:
 |---|---|
 | `validate` | Parses ref notation, checks key whitelisting, does **not** call out to KSM or read env. Refs are reported as "linked" in `ksm-ref scan`. |
 | `plan` | Same - no resolution. Refs appear in the plan summary as `<ref>` references. |
-| `apply` | At the last possible moment, `_resolve_credential_refs_to_tmpfile()` resolves each ref to its live value, writes a tmpfile manifest with values filled, applies, and shreds the tmpfile. Original on-disk manifest is never mutated. |
+| `apply` | At the last possible moment, `resolve_credential_refs_in_memory()` resolves each ref to its live value strictly in memory (scoped to the active `manifest_input_operation` via a `ContextVar` registry), with zero plaintext `.km-resolved-*` tempfiles written to disk. Original on-disk manifest is never mutated. |
 | `export` / `diff` | Always emits ref keys (never their resolved values) so round-trip is commit-safe. |
 
 **The redaction allow-list** in both `src/keeper_manifest/core/redact.py` and `src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/redact.py` whitelists every `*_ksm_ref` / `*_env_ref` key by glob - the notation strings are deliberately not masked because they are structurally non-secret. The redactor still masks the resolved values whenever they appear elsewhere in the document.

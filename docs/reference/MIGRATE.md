@@ -403,10 +403,10 @@ keeper-manifest ksm-ref inject MANIFEST
 
 When you run `keeper-manifest apply manifest.yaml` and the manifest contains any `*_ksm_ref` or `*_env_ref` keys:
 
-1. `_resolve_credential_refs_to_tmpfile()` walks the loaded document.
+1. `resolve_credential_refs_in_memory()` walks the loaded document.
 2. For each ref it calls `CredentialResolver.resolve_ref(notation)` - either a KSM read or an env-var lookup.
-3. The resolved values are written into an ephemeral tmpfile manifest. The original on-disk file is never touched.
-4. `apply` proceeds against the tmpfile, then `shred`s it.
+3. The resolved document is held strictly in memory via a `ContextVar`-scoped registry on the active `manifest_input_operation`. No plaintext temporary manifest file is written to disk, and the original on-disk file is never touched.
+4. `apply` proceeds against the in-memory resolved document and discards the context scope when the operation exits.
 
 `validate`, `plan`, `diff`, and `export` do **not** resolve refs. They emit the notation strings unchanged, which the redaction allow-list recognises and never masks. This keeps the round-trip property: `export` of a ref-bearing tenant always produces commit-safe YAML.
 
