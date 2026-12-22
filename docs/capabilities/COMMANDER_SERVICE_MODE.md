@@ -39,12 +39,23 @@ Commander `18.1.11+` also blocks permanent NSF conversion commands (`nsf-convert
 file paths inside Service Mode PAM `FILEDATA` imports (`KC-1530`, `KC-1532`); Keeper
 Manifest fails closed on both before HTTP submission.
 
+Commander `18.2.1+` further hardens Service Mode: `pam project import`/`extend`/`update`
+accept only the request's `FILEDATA` payload (host filesystem paths are rejected,
+`KC-1592`), `ksm` passthrough is refused at request time, onboarding and email-config
+routes enforce the API key's command list, and startup warns when TLS certificate or key
+paths are configured but missing.
+
 For headless Kubernetes or CI deployments without a static `config.json`, Commander
 `18.1.11+` supports OIDC federated daemon login (`keepercommander.federated_login`,
 configured via `KEEPER_FEDERATED_CONFIG`, `KEEPER_OIDC_TOKEN_FILE`, and
 `KEEPER_SERVICE_API_KEY_FILE` alongside `secrets-manager client add --federated
---access-type vault-session --include-data-key`). The HTTP API key transport between
-Keeper Manifest and the Service Mode daemon remains unchanged.
+--access-type vault-session --include-data-key`). On Commander `18.2.1+`, the Docker setup
+commands (`service-docker-setup`, `service-now-app-setup`, `terraform-app-setup`, and
+SailPoint setup) also support `--oidc-*` federated login and Kubernetes manifest
+generation (`--kubernetes-namespace`, `--kubernetes-service-account`, `KC-1431`), aligned
+with the [Commander Service Mode OIDC documentation](https://docs.keeper.io/keeperpam/secrets-manager/about/federated-identity-with-oauth-oidc/commander-service-mode).
+The HTTP API key transport between Keeper Manifest and the Service Mode daemon remains
+unchanged.
 
 ## Supported record subset
 

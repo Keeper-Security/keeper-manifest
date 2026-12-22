@@ -44,7 +44,14 @@ def test_vault_manifest_login_ok() -> None:
 
 @pytest.mark.parametrize(
     "rtype",
-    ["pamMachine", "PamMachine", "  pamMachine  ", "PAMMACHINE"],
+    [
+        "pamMachine",
+        "PamMachine",
+        "  pamMachine  ",
+        "PAMMACHINE",
+        "pamCloudResource",
+        "pamcloudresource",
+    ],
 )
 def test_vault_manifest_rejects_pam_machine_variants(rtype: str) -> None:
     doc = {
