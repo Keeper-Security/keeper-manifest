@@ -363,6 +363,8 @@ def test_policy_apply_non_audit_create_update_delete_enforcement_flags() -> None
                 "restrict_vault_ip_addresses:",
                 "tip_zone_restrict_allowed_ip_ranges:",
                 "restrict_ip_autoapproval:",
+                "ip_gold_list:",
+                "country_list:",
             ],
         ),
     ]
