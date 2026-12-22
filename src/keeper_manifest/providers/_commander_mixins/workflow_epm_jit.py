@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -18,6 +19,8 @@ from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
     _run_commander_verb,
 )
 from keeper_manifest.providers.commander_cli import _plan_changes, _ref_leaf
+
+logger = logging.getLogger(__name__)
 
 _WORKFLOW_COMMAND_MODULE = "keepercommander.commands.workflow.config_commands"
 _PRIVILEGED_ACCESS_COMMAND_MODULE = "keepercommander.commands.pam_cloud.pam_privileged_access"
@@ -257,6 +260,16 @@ def _jit_workflow_kwargs(change: Change) -> dict[str, Any] | None:
         kwargs["require_ticket"] = True
     if _bool_default(payload.get("require_mfa"), False):
         kwargs["require_mfa"] = True
+    if (kwargs.get("require_reason") or kwargs.get("require_ticket")) and kwargs.get(
+        "approvals_needed", 0
+    ) <= 0:
+        logger.warning(
+            "JIT workflow on %s sets require_reason/require_ticket with "
+            "approvals_needed=%d; Keeper's backend ignores require_reason/require_ticket "
+            "unless approvals_needed > 0 (KC-1596)",
+            record,
+            kwargs.get("approvals_needed", 0),
+        )
     if duration is not None:
         kwargs["duration"] = duration
     return kwargs

@@ -1312,3 +1312,15 @@ def test_commander_native_identity_checked_on_owned_subprocess(
     expected = {"password": "subprocess-canary"}  # pragma: allowlist secret
     assert result == (expected if returned_uid == uid else None)
     assert json.loads(argv_file.read_text()) == ["get", "--format", "json", "--legacy", "--", uid]
+
+
+def test_commander_subprocess_env_preserves_keeper_ssl_cert_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.integrations import langchain
+
+    monkeypatch.setenv("KEEPER_SSL_CERT_FILE", "/etc/ssl/certs/custom-ca.pem")
+    assert eso_bridge._commander_subprocess_env()["KEEPER_SSL_CERT_FILE"] == (
+        "/etc/ssl/certs/custom-ca.pem"
+    )
+    assert langchain._sanitized_env()["KEEPER_SSL_CERT_FILE"] == "/etc/ssl/certs/custom-ca.pem"

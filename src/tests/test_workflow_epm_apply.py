@@ -180,3 +180,23 @@ def test_a2_05_c7_run_commander_verb_scoped_readiness_without_blanket_sync(
         next_action="verify",
     )
     assert vault_syncs == []
+
+
+def test_jit_workflow_kwargs_warns_on_reason_or_ticket_without_approvals(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from keeper_manifest.providers._commander_mixins.workflow_epm_jit import _jit_workflow_kwargs
+
+    change = _change()
+    change.after = {
+        "target_record_uid": "REC_UID",
+        "approval_mode": "auto",
+        "require_reason": True,
+        "duration_minutes": 30,
+    }
+    with caplog.at_level("WARNING"):
+        kwargs = _jit_workflow_kwargs(change)
+    assert kwargs is not None
+    assert kwargs["approvals_needed"] == 0
+    assert kwargs["require_reason"] is True
+    assert any("KC-1596" in rec.message for rec in caplog.records)

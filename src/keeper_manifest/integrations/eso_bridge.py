@@ -579,6 +579,7 @@ _COMMANDER_SAFE_ENV_EXACT = frozenset(
         "VIRTUAL_ENV",
         "REQUESTS_CA_BUNDLE",
         "CURL_CA_BUNDLE",
+        "KEEPER_SSL_CERT_FILE",
         "SYSTEMROOT",
         "WINDIR",
         "COMSPEC",
