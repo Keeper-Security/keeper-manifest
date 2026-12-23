@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from keeper_manifest.core.child_cwd import private_child_cwd
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
@@ -206,6 +207,7 @@ def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str
 
     cmd = [
         sys.executable,
+        "-P",
         "-m",
         "keeper_manifest",
         "apply",
@@ -215,13 +217,19 @@ def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str
     ]
     log.info("Triggering rotation for uid_ref=%r", uid_ref)
     try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_ROTATION_TIMEOUT_SECONDS,
-        )
+        # Resolve relative manifest paths before isolating the child's cwd.
+        # Python safe-path mode and a private cwd prevent imports from a checkout
+        # or Commander config/command files from the webhook process's cwd.
+        cmd[-1] = str(Path(scoped_manifest).expanduser().resolve())
+        with private_child_cwd() as cwd:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_ROTATION_TIMEOUT_SECONDS,
+                cwd=cwd,
+            )
     except subprocess.TimeoutExpired as exc:
         log.warning(
             "trigger_rotation: apply timed out after %ds for uid_ref=%r",
