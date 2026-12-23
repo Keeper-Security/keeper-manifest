@@ -49,6 +49,8 @@ Every `eso_store` must declare a non-empty `allowed_namespaces` allowlist (emitt
 
 `KEEPER_MANIFEST_KUBECONFIG` is honored by live `K8sEsoProvider` `kubectl get`/`kubectl apply` calls: when set, it must point to an existing file (empty or missing paths fail closed) and overrides ambient `KUBECONFIG` via both `--kubeconfig` and `KUBECONFIG` in the subprocess environment. When unset, `kubectl` uses standard `KUBECONFIG` / default kubeconfig resolution.
 
+Treat the selected kubeconfig as executable code: its `users[].user.exec` authentication plugin can run local commands during `kubectl get`, including a live plan. Keep kubeconfigs and plugin executables outside pull-request-writable paths. The mock provider does not invoke `kubectl`; do not use a live provider to validate an untrusted pull request.
+
 ## What's supported today
 
 - **`keeper-manifest validate` / `plan` / `apply`** for `keeper-k8s-eso.v1` with external `kubectl` as documented in [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) (`apply` is not purely in-memory mock).

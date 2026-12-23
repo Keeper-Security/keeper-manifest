@@ -51,6 +51,9 @@ Boundary B: `keeper-manifest` to Keeper Commander.
 - Python child processes that run modules must use safe-path mode (`-P`) so the working tree cannot shadow installed modules.
 - Custom Python login helpers are code execution and must be selected by an absolute operator-controlled path outside the current Git worktree.
 - Terraform workspace code is executable input; CLI `plan` and `apply` require an explicit `--allow-terraform-execution` opt-in, and the `TerraformProvider` API requires `allow_execution=True`.
+- Kubernetes kubeconfigs are executable configuration: a live `kubectl` call can invoke a configured `exec` authentication plugin even during read-only planning. Kubeconfigs and plugin executables must be operator-controlled, not sourced from an unreviewed checkout.
+- The Terraform `keeper_pam_environment` bridge invokes its configured Python interpreter and Keeper Manifest executable during `terraform plan`; those selectors and the Terraform workspace must be trusted. The separate `--allow-terraform-execution` gate does not cover this Terraform-first bridge.
+- The AST execution-sink inventory at [`execution-surface.md`](execution-surface.md) is a CI review tripwire, not a claim that every execution path or vulnerability has been found.
 - Commander owns live Keeper protocol details.
 - Keeper Manifest must bound argv, timeouts, and parsed output.
 - Keeper Manifest must not assume controlled Commander internals are stable.

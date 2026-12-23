@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * Isolate Commander subprocesses from untrusted checkout files and prevent Python module execution from importing shadow modules in the current directory.
 * Isolate webhook-triggered rotation subprocesses from checkout imports and local Commander files.
+* Add a CI-checked execution-sink inventory, Python safe-path launch guard, and explicit Kubernetes/Terraform executable-input trust guidance.
 * Require custom Commander login helpers to be absolute paths outside the current Git worktree.
 * Require `--allow-terraform-execution` for CLI `plan`/`apply` and `allow_execution=True` for the Terraform provider API before running workspace code.
 * Update documented module-based CLI invocations to use Python's safe-path mode.

@@ -101,6 +101,27 @@ def test_safe_path_cli_does_not_import_checkout_click_module(tmp_path) -> None:
     assert not marker.exists()
 
 
+def test_km_validate_does_not_import_click_from_untrusted_checkout(monkeypatch, tmp_path) -> None:
+    marker = tmp_path / "click-shadow-loaded"
+    (tmp_path / "click.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('executed')\n"
+        "raise RuntimeError('checkout click.py must not load')\n",
+        encoding="utf-8",
+    )
+    manifest = tmp_path / "minimal.yaml"
+    manifest.write_text("schema: keeper-vault.v1\nrecords: []\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
+    monkeypatch.delenv("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", raising=False)
+
+    from keeper_manifest_mcp_server.tools.km_validate import km_validate
+
+    result = km_validate(str(manifest))
+
+    assert result["exit_code"] != -1
+    assert not marker.exists()
+
+
 # ── KM-24 Stage 1 RED: live running output cap, reap & slot hygiene ──────────
 
 

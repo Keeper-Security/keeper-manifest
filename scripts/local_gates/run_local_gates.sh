@@ -20,6 +20,7 @@ uv run --all-packages bandit -q -c pyproject.toml \
   src/keeper-manifest-drift-watch/keeper_manifest_drift_watch \
   integrations \
   scripts
+python3 scripts/security/execution_surface.py --check
 uv run --all-packages mypy -p keeper_manifest
 uv run --all-packages mypy -p keeper_manifest_mcp_server
 uv run --all-packages mypy -p keeper_manifest_drift_watch
