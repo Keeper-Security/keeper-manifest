@@ -745,20 +745,6 @@ def load_helper_from_path(path: str | Path) -> LoginHelper:
         (parent for parent in (current_dir, *current_dir.parents) if (parent / ".git").exists()),
         None,
     )
-    home = Path.home().resolve()
-    # "/" and $HOME (or any ancestor of it) are not checkouts; avoid refusing helpers under them.
-    # Known limits: a helper placed directly inside a container cwd (e.g. /app/helper.py run from
-    # /app) is refused; running from elsewhere against a manifest in another checkout is not
-    # covered because this loader does not receive the manifest path.
-    if (
-        worktree_root is None
-        and not home.is_relative_to(current_dir)
-        and resolved.is_relative_to(current_dir)
-    ):
-        raise CapabilityError(
-            reason="login helper must be outside the current working directory",
-            next_action="move the trusted helper outside the checkout and use its absolute path",
-        )
     if worktree_root is not None and resolved.is_relative_to(worktree_root):
         raise CapabilityError(
             reason="login helper must be outside the current Git worktree",

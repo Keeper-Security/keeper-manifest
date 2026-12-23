@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Isolate webhook-triggered rotation subprocesses from checkout imports and local Commander files.
 * Add a CI-checked execution-sink inventory, Python safe-path launch guard, and explicit Kubernetes/Terraform executable-input trust guidance.
 * Isolate `bundle` report subprocesses and MCP CLI subprocesses (`validate`, `plan`, `apply --dry-run`) in private temporary working directories and strip empty, `.`, and relative entries from `PYTHONPATH` in shared child-environment sanitization (MCP also strips `PYTHONPATH` entirely by allowlist).
-* Require custom Commander login helpers to be absolute paths outside the current Git worktree, or outside the current working directory when no Git worktree is present (except when running from `$HOME`, `/`, or an ancestor of `$HOME`).
+* Require custom Commander login helpers to be absolute paths outside the current Git worktree.
 * Require `--allow-terraform-execution` for CLI `plan`, `apply`, `diff`, and `ci-check`, keyword-only `allow_terraform_execution=True` for `shim.plan()`, `shim.apply()`, and `shim.diff()`, and `allow_execution=True` for the Terraform provider API before running workspace code.
 * Update documented module-based CLI invocations, shipped MCP server templates, bootstrap examples, and smoke harness commands to use Python's safe-path mode (`-P`).
 * Sandbox OPA and Cedar policy subprocesses with a minimal allowlisted environment (no `KEEPER_*`, `KSM_*`, or other caller variables) and a private temporary working directory.

@@ -332,38 +332,4 @@ def test_a5_bootstrap_example_and_smoke_scenarios_use_safe_path() -> None:
     assert scenarios_py.count('"-P",\n            "-m",\n            "keeper_manifest.cli"') == 2
 
 
-# A6 ---------------------------------------------------------------------------
-@posix_only
-@pytest.mark.parametrize(
-    "cwd_mode, refused", [("other", True), ("home", False), ("ancestor", False)]
-)
-def test_a6_login_helper_in_non_git_checkout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cwd_mode: str, refused: bool
-) -> None:
-    from keeper_manifest.auth.helper import load_helper_from_path
-    from keeper_manifest.core import CapabilityError
-
-    helper = tmp_path / "helper.py"
-    helper.write_text(
-        "def load_keeper_creds(): return ('a', 'b', 'c')\n"
-        "def keeper_login(e, p, t, **kw): return None\n",
-        encoding="utf-8",
-    )
-    helper.chmod(0o600)
-    if cwd_mode == "home":
-        home = tmp_path
-    elif cwd_mode == "ancestor":
-        home = tmp_path / "nested-home"
-        home.mkdir()
-    else:
-        home = tmp_path.parent / "elsewhere"
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.chdir(tmp_path)
-    if refused:
-        with pytest.raises(CapabilityError, match="outside the current"):
-            load_helper_from_path(helper)
-    else:
-        assert load_helper_from_path(helper)
-
-
 assert sys.version_info >= (3, 11)  # `-P` requires 3.11, matching requires-python
