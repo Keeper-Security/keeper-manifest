@@ -159,7 +159,13 @@ def test_policy_check_surfaces_refusals_and_four_state_external_contract(
         stderr="",
         stdout=json.dumps({"result": [{"expressions": [{"value": []}]}]}),
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: opa_proc)
+    opa_caps = MagicMock(returncode=0, stderr="", stdout='{"builtins": []}')
+    monkeypatch.setattr(
+        "keeper_manifest.policy.engine.subprocess.run",
+        lambda cmd, *a, **k: (
+            opa_caps if isinstance(cmd, list) and cmd[:2] == ["opa", "capabilities"] else opa_proc
+        ),
+    )
     monkeypatch.setenv("KEEPER_MANIFEST_POLICY_PATH", str(rego))
 
     configured = policy_check({"schema": "pam-environment.v1"})

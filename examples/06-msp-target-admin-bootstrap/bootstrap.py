@@ -45,6 +45,7 @@ def _promote_to_admin(msp_params: Any, new_email: str, target_node_id: str) -> N
 def _subprocess_smoke_login(out_config_path: Path) -> None:
     cmd = [
         sys.executable,
+        "-P",
         "-m",
         "keepercommander",
         "--config",

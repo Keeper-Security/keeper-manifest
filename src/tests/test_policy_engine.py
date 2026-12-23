@@ -8,6 +8,19 @@ pytest.importorskip("keeper_manifest.policy")
 from keeper_manifest.policy.engine import PolicyEngine, validate_policy  # noqa: E402
 
 
+def _opa_run_stub(eval_result: object) -> object:
+    from unittest.mock import MagicMock
+
+    caps = MagicMock(returncode=0, stderr="", stdout='{"builtins": []}')
+
+    def _run(cmd: object, *_a: object, **_k: object) -> object:
+        if isinstance(cmd, list) and cmd[:2] == ["opa", "capabilities"]:
+            return caps
+        return eval_result
+
+    return _run
+
+
 def test_unknown_engine_returns_error() -> None:
     result = validate_policy({}, "policy.rego", engine="unknown")  # type: ignore[arg-type]
     assert not result.passed
@@ -121,7 +134,7 @@ def test_opa_engine_non_zero_return_gives_error(monkeypatch, tmp_path) -> None:
     mock_result.returncode = 1
     mock_result.stderr = "OPA: policy syntax error"
     mock_result.stdout = ""
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: mock_result)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _opa_run_stub(mock_result))
 
     policy = tmp_path / "deny.rego"
     policy.write_text("package keeper.pam\n")
@@ -142,7 +155,7 @@ def test_opa_engine_zero_return_no_violations(monkeypatch, tmp_path) -> None:
     mock_result.returncode = 0
     mock_result.stderr = ""
     mock_result.stdout = json.dumps({"result": []})
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: mock_result)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _opa_run_stub(mock_result))
 
     policy = tmp_path / "deny.rego"
     policy.write_text("package keeper.pam\n")
@@ -166,7 +179,7 @@ def test_opa_engine_violations_parsed(monkeypatch, tmp_path) -> None:
     mock_result.returncode = 0
     mock_result.stderr = ""
     mock_result.stdout = json.dumps(opa_output)
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: mock_result)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _opa_run_stub(mock_result))
 
     policy = tmp_path / "deny.rego"
     policy.write_text("package keeper.pam\n")
@@ -257,7 +270,7 @@ def test_km28_opa_valid_allow_and_deny_expose_four_state_decision_and_provenance
         stderr="",
         stdout=json.dumps({"result": [{"expressions": [{"value": []}]}]}),
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: allow_proc)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _opa_run_stub(allow_proc))
 
     manifest_a = {"schema": "pam-environment.v1", "name": "demo", "resources": []}
     manifest_reordered = {"resources": [], "name": "demo", "schema": "pam-environment.v1"}
@@ -286,7 +299,7 @@ def test_km28_opa_valid_allow_and_deny_expose_four_state_decision_and_provenance
         stderr="",
         stdout=json.dumps({"result": [{"expressions": [{"value": ["mfa required"]}]}]}),
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: deny_proc)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _opa_run_stub(deny_proc))
 
     deny_res = validate_policy(manifest_a, str(policy), engine=PolicyEngine.OPA)
     assert deny_res.passed is False
@@ -352,7 +365,7 @@ def test_km28_opa_empty_object_and_malformed_outputs_fail_closed_as_error(
     policy.write_text("package keeper.pam\n", encoding="utf-8")
 
     proc = MagicMock(returncode=0, stderr="", stdout=bad_stdout)
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: proc)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _opa_run_stub(proc))
 
     res = validate_policy({"resources": []}, str(policy), engine=PolicyEngine.OPA)
     assert res.passed is False
@@ -393,9 +406,7 @@ def test_km28_opa_invalid_path_timeout_nonzero_and_unknown_engine_set_evaluated_
     valid_policy.write_text("package keeper.pam\n", encoding="utf-8")
 
     nonzero_proc = MagicMock(returncode=2, stderr="rego compile error", stdout="")
-    monkeypatch.setattr(
-        "keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: nonzero_proc
-    )
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _opa_run_stub(nonzero_proc))
     nz_res = validate_policy({}, str(valid_policy), engine=PolicyEngine.OPA)
     assert nz_res.passed is False
     assert nz_res.evaluated is False
@@ -506,7 +517,7 @@ def test_km28_opa_and_cedar_scrub_secret_canaries_in_errors_and_violations(
         stderr=f"OPA eval failed near password={opa_err_canary}",
         stdout="",
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: opa_fail)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _opa_run_stub(opa_fail))
     res_opa_err = validate_policy(manifest, str(rego), engine=PolicyEngine.OPA)
     assert opa_err_canary not in (res_opa_err.error or "")
     assert manifest_secret_canary not in str(getattr(res_opa_err, "provenance", ""))
@@ -522,7 +533,7 @@ def test_km28_opa_and_cedar_scrub_secret_canaries_in_errors_and_violations(
             }
         ),
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: opa_deny)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _opa_run_stub(opa_deny))
     res_opa_deny = validate_policy(manifest, str(rego), engine=PolicyEngine.OPA)
     assert getattr(res_opa_deny, "decision", None) == "refused"
     assert all(opa_viol_canary not in v.message for v in res_opa_deny.violations)

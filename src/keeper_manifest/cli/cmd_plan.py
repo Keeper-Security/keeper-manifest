@@ -213,6 +213,14 @@ def plan(
         "the command. Mock provider only."
     ),
 )
+@click.option(
+    "--allow-terraform-execution",
+    is_flag=True,
+    help=(
+        "Allow Terraform to execute workspace providers/configuration during planning. "
+        "Use only for trusted workspaces."
+    ),
+)
 @click.pass_context
 def diff(
     ctx: click.Context,
@@ -220,10 +228,12 @@ def diff(
     allow_delete: bool,
     context_overrides: tuple[str, ...],
     state_from: Path | None,
+    allow_terraform_execution: bool,
 ) -> None:
     """Show a full field-level diff (secrets redacted)."""
     ctx.ensure_object(dict)
     ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
+    ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
     _dispatch_diff(ctx, manifest_path, allow_delete, state_from)
 
 

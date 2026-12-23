@@ -60,6 +60,14 @@ def _plan_to_dict(plan_obj: Plan) -> dict[str, Any]:
 @click.option("--strict", is_flag=True, help="Treat warn/noop rows as CI drift.")
 @click.option("--json", "as_json", is_flag=True, help="Emit machine-readable status JSON.")
 @click.option("--message", is_flag=True, help="Emit a one-line human-readable summary.")
+@click.option(
+    "--allow-terraform-execution",
+    is_flag=True,
+    help=(
+        "Allow Terraform to execute workspace providers/configuration during planning. "
+        "Use only for trusted workspaces."
+    ),
+)
 @click.pass_context
 def ci_check(
     ctx: click.Context,
@@ -70,6 +78,7 @@ def ci_check(
     strict: bool,
     as_json: bool,
     message: bool,
+    allow_terraform_execution: bool,
 ) -> None:
     """Run a plan and exit 2 when drift is detected."""
     try:
@@ -81,6 +90,7 @@ def ci_check(
         for warning_path in include_paths or (manifest_path,):
             _warn_credential_leakage(warning_path, quiet=True)
         ctx.obj["provider"] = provider_override
+        ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
         plan_obj = _build_plan(ctx, manifest_path, allow_delete=allow_delete)
     except click.ClickException as exc:
         _emit_error(exc.format_message(), as_json=as_json, message=message)

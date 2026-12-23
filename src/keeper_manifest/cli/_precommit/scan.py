@@ -48,15 +48,33 @@ class Finding:
 
 
 def _get_staged_diff(from_ref: str | None, to_ref: str | None) -> str:
-    """Run ``git diff`` and return the raw unified-diff text."""
+    """Run ``git diff`` with deterministic flags and return the unified-diff text."""
+    for label, ref in (("--from", from_ref), ("--to", to_ref)):
+        if ref and ref.startswith("-"):
+            raise click.UsageError(f"{label} must be a Git ref, not an option: {ref!r}")
+    base = [
+        "git",
+        "--no-pager",
+        "-c",
+        "core.fsmonitor=false",
+        "diff",
+        "-U0",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--text",
+        "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ]
     if from_ref or to_ref:
-        cmd = ["git", "diff", "-U0"]
+        cmd = list(base)
         if from_ref:
             cmd.append(from_ref)
         if to_ref:
             cmd.append(to_ref)
+        cmd.append("--")
     else:
-        cmd = ["git", "diff", "--cached", "-U0"]
+        cmd = [*base, "--cached", "--"]
 
     with tempfile.TemporaryFile(mode="w+b") as stdout_file:
         result = subprocess.run(

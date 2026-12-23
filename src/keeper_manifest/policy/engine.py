@@ -294,6 +294,101 @@ def _parse_opa_output(
     return violations, engine_version
 
 
+_POLICY_SAFE_ENV = frozenset(
+    {"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "SYSTEMROOT", "WINDIR", "PATHEXT"}
+)
+_OPA_BLOCKED_BUILTINS = frozenset({"http.send", "opa.runtime", "net.lookup_ip_addr"})
+
+
+def _policy_child_env() -> dict[str, str]:
+    """Build a minimal environment for policy engines without caller credentials."""
+    return {k: v for k, v in os.environ.items() if k.upper() in _POLICY_SAFE_ENV}
+
+
+def _write_opa_capabilities(work_dir: str, env: dict[str, str]) -> str:
+    """Write the installed OPA capabilities profile without network or runtime builtins."""
+    result = subprocess.run(
+        ["opa", "capabilities", "--current"],
+        capture_output=True,
+        text=True,
+        timeout=POLICY_EVAL_TIMEOUT_SECONDS,
+        check=True,
+        env=env,
+        cwd=work_dir,
+    )
+    caps = json.loads(result.stdout)
+    if not isinstance(caps, dict):
+        raise ValueError("OPA capabilities output must be a JSON object")
+    builtins = caps.get("builtins")
+    if not isinstance(builtins, list):
+        raise ValueError("OPA capabilities output missing 'builtins' list")
+    filtered_builtins: list[dict[str, Any]] = []
+    for entry in builtins:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            raise ValueError("OPA capabilities builtin entry must have a string 'name'")
+        if entry["name"] not in _OPA_BLOCKED_BUILTINS:
+            filtered_builtins.append(entry)
+    caps["builtins"] = filtered_builtins
+    caps["allow_net"] = []
+    path = os.path.join(work_dir, "capabilities.json")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(caps, handle)
+    return path
+
+
+def _format_opa_error(
+    stdout: str | None,
+    stderr: str | None,
+    returncode: int,
+    extra_secrets: set[str],
+) -> str:
+    """Extract a non-empty, scrubbed OPA error message from stderr or JSON stdout."""
+    raw_stderr = (stderr or "").strip()
+    detail = raw_stderr
+    if not detail:
+        raw_stdout = (stdout or "").strip()
+        if raw_stdout:
+            try:
+                parsed = json.loads(raw_stdout)
+            except json.JSONDecodeError:
+                detail = raw_stdout
+            else:
+                if isinstance(parsed, dict):
+                    errors = parsed.get("errors")
+                    if isinstance(errors, list) and errors:
+                        parts: list[str] = []
+                        for item in errors:
+                            if isinstance(item, dict):
+                                code = item.get("code")
+                                message = item.get("message")
+                                if (
+                                    isinstance(code, str)
+                                    and code.strip()
+                                    and isinstance(message, str)
+                                    and message.strip()
+                                ):
+                                    parts.append(f"{code.strip()}: {message.strip()}")
+                                elif isinstance(message, str) and message.strip():
+                                    parts.append(message.strip())
+                                elif isinstance(code, str) and code.strip():
+                                    parts.append(code.strip())
+                                else:
+                                    parts.append(str(item))
+                            else:
+                                parts.append(str(item))
+                        detail = "; ".join(parts)
+                    elif isinstance(parsed.get("message"), str) and parsed["message"].strip():
+                        detail = parsed["message"].strip()
+                    else:
+                        detail = raw_stdout
+                else:
+                    detail = raw_stdout
+    scrubbed = _scrub_text(detail, extra_secrets).strip()[:200] if detail else ""
+    if not scrubbed:
+        return f"exit code {returncode}"
+    return scrubbed
+
+
 def validate_with_opa(
     manifest_data: dict[str, Any],
     policy_path: str,
@@ -329,10 +424,30 @@ def validate_with_opa(
             input_file = f.name
             json.dump(input_data, f)
 
+        child_env = _policy_child_env()
+        try:
+            capabilities_file = _write_opa_capabilities(work_dir, child_env)
+        except FileNotFoundError:
+            raise
+        except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, OSError) as exc:
+            return PolicyResult(
+                passed=False,
+                evaluated=False,
+                decision="error",
+                engine=PolicyEngine.OPA,
+                error=f"OPA capabilities could not be restricted: {type(exc).__name__}",
+                provenance=_build_provenance(
+                    PolicyEngine.OPA,
+                    policy_sha256=policy_sha,
+                    input_sha256=input_sha,
+                ),
+            )
         result = subprocess.run(
             [
                 "opa",
                 "eval",
+                "--capabilities",
+                capabilities_file,
                 "--data",
                 str(safe_policy),
                 "--input",
@@ -345,15 +460,19 @@ def validate_with_opa(
             text=True,
             timeout=POLICY_EVAL_TIMEOUT_SECONDS,
             check=False,
+            env=child_env,
+            cwd=work_dir,
         )
         if result.returncode != 0:
-            scrubbed_stderr = _scrub_text(result.stderr or "", extra_secrets)[:200]
+            err_detail = _format_opa_error(
+                result.stdout, result.stderr, result.returncode, extra_secrets
+            )
             return PolicyResult(
                 passed=False,
                 evaluated=False,
                 decision="error",
                 engine=PolicyEngine.OPA,
-                error=f"OPA error: {scrubbed_stderr}",
+                error=f"OPA error: {err_detail}",
                 provenance=_build_provenance(
                     PolicyEngine.OPA,
                     policy_sha256=policy_sha,
@@ -513,6 +632,8 @@ def validate_with_cedar(
             text=True,
             timeout=POLICY_EVAL_TIMEOUT_SECONDS,
             check=False,
+            env=_policy_child_env(),
+            cwd=work_dir,
         )
         if result.returncode != 0:
             scrubbed_stderr = _scrub_text(result.stderr or "", extra_secrets)[:200]

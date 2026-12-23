@@ -89,6 +89,7 @@ has a passing regression test, not just a comment claiming it does:
 - The MCP server dispatches typed tool handlers only - no arbitrary OS
   command execution.
 - Inbound webhooks fail closed when `*_WEBHOOK_SECRET` is unset.
+- **What runs because of the directory we are in?** Check every subprocess launch, module invocation (`-P -m`), config/helper loader, and workspace tool (`terraform`, etc.) for behavior that changes when invoked inside an untrusted checkout (with or without `.git`).
 
 `grep` for the guarding code and its test, not just the doc claim. A
 fail-closed default with no test is a finding even if the code looks right

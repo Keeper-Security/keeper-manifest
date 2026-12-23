@@ -199,7 +199,7 @@ def test_k8s_eso_plan_detects_noop_update_and_apply_dry_run_writes_yaml(
     outcomes = provider.apply(plan, dry_run=True)
 
     assert calls == [["kubectl", "apply", "--dry-run=client", "-f", calls[0][-1]]]
-    assert [doc["kind"] for doc in rendered_docs] == ["ClusterSecretStore", "ExternalSecret"]
+    assert [doc["kind"] for doc in rendered_docs] == ["ExternalSecret"]
     assert [outcome.action for outcome in outcomes] == ["update"]
     assert all(outcome.details == {"dry_run": True, "tool": "kubectl"} for outcome in outcomes)
 

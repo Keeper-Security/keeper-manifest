@@ -29,6 +29,7 @@ class _ApplyOptions:
     state_from: Path | None = None
     context_overrides: dict[str, ContextOverride] | None = None
     ksm_creds_record_uid: str | None = None
+    allow_terraform_execution: bool = False
 
 
 def _context_overrides(
@@ -53,6 +54,7 @@ def plan(
     state_from: str | Path | None = None,
     context_overrides: Sequence[str] | Mapping[str, Any] | None = None,
     ksm_creds_record_uid: str | None = None,
+    allow_terraform_execution: bool = False,
 ) -> Plan:
     """Build and return a Keeper Manifest ``Plan`` for ``target_state``."""
 
@@ -65,6 +67,7 @@ def plan(
 
     with _main_context(provider, folder_uid, ksm_creds_record_uid=ksm_creds_record_uid) as ctx:
         ctx.obj["_apply_envelope_context_overrides"] = _context_overrides(context_overrides)
+        ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
         ctx.obj["_plan_state_from"] = _optional_path(state_from)
         cleanup: Path | None = None
         try:
@@ -106,6 +109,8 @@ def _build_apply_argv(manifest_path: Path, options: _ApplyOptions) -> list[str]:
         args.append("--allow-plaintext-credentials")
     if options.ack_sealed:
         args.append("--ack-sealed")
+    if options.allow_terraform_execution:
+        args.append("--allow-terraform-execution")
     if options.provider != "mock":
         args.extend(["--provider", options.provider])
     if options.folder_uid is not None:
@@ -146,6 +151,7 @@ def _run_apply_manifest(resolved: Path, options: _ApplyOptions) -> ApplyResult:
         state_from=options.state_from,
         context_overrides=options.context_overrides,
         ksm_creds_record_uid=options.ksm_creds_record_uid,
+        allow_terraform_execution=options.allow_terraform_execution,
     )
 
     def invoke() -> Any:
@@ -160,6 +166,7 @@ def _run_apply_manifest(resolved: Path, options: _ApplyOptions) -> ApplyResult:
             options.provider, options.folder_uid, ksm_creds_record_uid=options.ksm_creds_record_uid
         ) as ctx:
             ctx.obj["_apply_envelope_context_overrides"] = options.context_overrides or {}
+            ctx.obj["_allow_terraform_execution"] = options.allow_terraform_execution
             if options.include_paths:
                 ctx.obj["_manifest_include_paths"] = (resolved, *options.include_paths)
             return run_apply_command_body(
@@ -192,6 +199,7 @@ def apply(
     state_from: str | Path | None = None,
     context_overrides: Sequence[str] | Mapping[str, Any] | None = None,
     ksm_creds_record_uid: str | None = None,
+    allow_terraform_execution: bool = False,
 ) -> ApplyResult:
     """Apply a Keeper Manifest manifest and return captured output plus exit code."""
 
@@ -211,5 +219,6 @@ def apply(
         _optional_path(state_from),
         _context_overrides(context_overrides),
         ksm_creds_record_uid,
+        allow_terraform_execution,
     )
     return _run_apply_manifest(resolved, options)

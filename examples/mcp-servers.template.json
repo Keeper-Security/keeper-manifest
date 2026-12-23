@@ -21,7 +21,7 @@
   "mcpServers": {
     "keeper-manifest-mcp-msp": {
       "command": "/usr/local/bin/python3",
-      "args": ["-m", "keeper_manifest_mcp_server.server"],
+      "args": ["-P", "-m", "keeper_manifest_mcp_server.server"],
       "env": {
         "KEEPER_MANIFEST_MCP_MANIFEST": "<WORKSPACE_PATH>/examples/msp-demo",
         "KEEPER_CONFIG": "<HOME_DIR>/.keeper/lab-commander-config.json",
@@ -31,7 +31,7 @@
 
     "keeper-manifest-mcp-demo": {
       "command": "/usr/local/bin/python3",
-      "args": ["-m", "keeper_manifest_mcp_server.server"],
+      "args": ["-P", "-m", "keeper_manifest_mcp_server.server"],
       "env": {
         "KEEPER_MANIFEST_MCP_MANIFEST": "<WORKSPACE_PATH>/demo/showcase/02-vault-and-ksm.yaml",
         "KEEPER_MANIFEST_WORKSPACE_ROOT": "<WORKSPACE_PATH>/demo/showcase",

@@ -13,6 +13,7 @@ from pathlib import Path
 import click
 
 import keeper_manifest._obs as _obs
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.path_guard import atomic_write_text, confined_path
 from keeper_manifest.core.redact import redact_command_output
 from keeper_manifest.core.report_args import validate_report_args
@@ -105,9 +106,16 @@ def _run_report(report_type: str, extra_args: list[str]) -> dict:
         *extra_args,
     ]
     try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=REPORT_TIMEOUT_SECONDS, check=False
-        )
+        with private_child_cwd() as cwd:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=REPORT_TIMEOUT_SECONDS,
+                check=False,
+                cwd=cwd,
+                env=child_env_for_private_cwd(),
+            )
         if result.returncode not in (0, 1):
             return {
                 "error": f"report exit {result.returncode}",

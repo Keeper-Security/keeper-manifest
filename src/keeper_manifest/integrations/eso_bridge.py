@@ -35,7 +35,7 @@ from http.server import HTTPServer as _StdlibHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from keeper_manifest.core.child_cwd import private_child_cwd
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
@@ -629,7 +629,7 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
     else:
         eff_timeout = float(_COMMANDER_TIMEOUT_SECONDS)
 
-    env = _commander_subprocess_env()
+    env = child_env_for_private_cwd(_commander_subprocess_env())
     # Typed JSON output merges editable record data over record_uid in the SDK.
     # Legacy projection builds identity separately instead of merging that data.
     cmd = ["keeper", "get", "--format", "json", "--legacy", "--", safe_uid]

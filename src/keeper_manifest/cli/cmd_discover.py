@@ -12,7 +12,7 @@ from pathlib import Path
 import click
 import yaml
 
-from keeper_manifest.core.child_cwd import private_child_cwd
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     json_loads_limited,
@@ -65,6 +65,7 @@ def _run_pam_list(resource_type: str, *, owned_only: bool = False) -> list[dict]
                 timeout=KEEPER_PAM_LIST_TIMEOUT_SECONDS,
                 check=False,
                 cwd=cwd,
+                env=child_env_for_private_cwd(),
             )
         if result.returncode != 0:
             return []

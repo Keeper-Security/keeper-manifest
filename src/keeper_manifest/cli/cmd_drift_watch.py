@@ -23,6 +23,7 @@ import inspect
 import logging
 import os
 import subprocess
+import tempfile
 from collections.abc import Callable
 from typing import Any, TypedDict
 
@@ -64,6 +65,9 @@ def _logging_level(verbose: bool) -> int:
     return logging.DEBUG if verbose else logging.INFO
 
 
+_GIT_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
+
+
 def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
     """Return True iff the git working tree has no uncommitted changes.
 
@@ -71,14 +75,29 @@ def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
     proceed on an unverifiable working tree.
     """
     try:
-        result = subprocess.run(
-            ["git", "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            cwd=cwd,
-            check=False,
-        )
+        child_env = {
+            k: v for k, v in os.environ.items() if k.upper() not in _GIT_CREDENTIAL_ENV_VARS
+        }
+        with tempfile.TemporaryDirectory(prefix="km-git-hooks-") as hooks_dir:
+            os.chmod(hooks_dir, 0o700)
+            result = subprocess.run(
+                [
+                    "git",
+                    "--no-pager",
+                    "-c",
+                    f"core.hooksPath={hooks_dir}",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "status",
+                    "--porcelain",
+                ],
+                capture_output=True,
+                text=True,
+                env=child_env,
+                timeout=10,
+                cwd=cwd,
+                check=False,
+            )
         if result.returncode != 0:
             return False
         return result.stdout.strip() == ""

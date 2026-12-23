@@ -10,11 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 * Isolate Commander subprocesses from untrusted checkout files and prevent Python module execution from importing shadow modules in the current directory.
+* Anchor relative `KEEPER_CONFIG_FILE`, `KEEPER_CONFIG`, and `KEEPER_COMMANDER_CONFIG` environment paths before entering a private child working directory.
 * Isolate webhook-triggered rotation subprocesses from checkout imports and local Commander files.
 * Add a CI-checked execution-sink inventory, Python safe-path launch guard, and explicit Kubernetes/Terraform executable-input trust guidance.
+* Isolate `bundle` report subprocesses and MCP CLI subprocesses (`validate`, `plan`, `apply --dry-run`) in private temporary working directories and strip empty, `.`, and relative entries from `PYTHONPATH` in shared child-environment sanitization (MCP also strips `PYTHONPATH` entirely by allowlist).
 * Require custom Commander login helpers to be absolute paths outside the current Git worktree.
-* Require `--allow-terraform-execution` for CLI `plan`/`apply` and `allow_execution=True` for the Terraform provider API before running workspace code.
-* Update documented module-based CLI invocations to use Python's safe-path mode.
+* Require `--allow-terraform-execution` for CLI `plan`, `apply`, `diff`, and `ci-check`, keyword-only `allow_terraform_execution=True` for `shim.plan()`, `shim.apply()`, and `shim.diff()`, and `allow_execution=True` for the Terraform provider API before running workspace code.
+* Update documented module-based CLI invocations, shipped MCP server templates, bootstrap examples, and smoke harness commands to use Python's safe-path mode (`-P`).
+* Sandbox OPA and Cedar policy subprocesses with a minimal allowlisted environment (no `KEEPER_*`, `KSM_*`, or other caller variables) and a private temporary working directory.
+* **Breaking change (no opt-out):** derive OPA's `--capabilities` profile from `opa capabilities --current` with `http.send`, `opa.runtime`, and `net.lookup_ip_addr` removed and `allow_net` set to `[]`. Fail closed with `decision="error"` if capability restriction fails; existing Rego policies that call those builtins will stop working.
+* Extract scrubbed JSON error details from OPA `stdout` when `stderr` is empty on non-zero exits (falling back to the exit code if both streams are blank).
+
+### Bug Fixes
+
+* **drift-watch:** disable repository Git hooks and `core.fsmonitor` via an empty `0700` `core.hooksPath` directory, add `--no-verify` on `git commit` and `git push`, and scope `GITHUB_TOKEN`/`GH_TOKEN` strictly to `git push` and `gh pr create`
+* **k8s-eso:** require matching Keeper Manifest ownership labels/annotations on live `ClusterSecretStore` and `ExternalSecret` objects during `plan` and `apply`, bind `UPDATE` applies to reviewed `metadata.uid` / `metadata.resourceVersion`, re-verify live state immediately before non-dry-run applies, and apply only approved `CREATE`/`UPDATE` changes instead of reapplying `NOOP` resources.
+* **pre-commit:** run `git diff` with deterministic flags (`--no-pager`, `-c core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, `--text`, `--no-color`, explicit `a/`/`b/` prefixes, `--` terminator) and reject leading-`-` `--from`/`--to` ref values
 
 ## [1.1.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.0.2...keeper-manifest-v1.1.0) (2026-12-22)
 

@@ -10,11 +10,15 @@ Use Terraform/OpenTofu for cloud infrastructure primitives (and, where teams sta
 `keeper-terraform.v1` documents directional mappings (`tf_source`, `keeper_manifest_source`, or `bidirectional`) while delegating execution to Terraform's **`plan`/`apply`**.
 
 Planning or applying an initialized Terraform workspace executes its provider
-plugins and other workspace code. `keeper-manifest plan` and `apply` therefore
-refuse to invoke Terraform unless `--allow-terraform-execution` is supplied;
-the Python `TerraformProvider` API also requires `allow_execution=True`.
-Use these opt-ins only for a workspace whose code you trust. Without them,
-planning stays offline.
+plugins and other workspace code. `keeper-manifest plan`, `apply`, `diff`, and
+`ci-check` therefore refuse to invoke Terraform unless
+`--allow-terraform-execution` is supplied; the Python shim functions
+`shim.plan()`, `shim.apply()`, and `shim.diff()` require keyword-only
+`allow_terraform_execution=True`, and the `TerraformProvider` API requires
+`allow_execution=True`. `drift-watch` and the MCP `plan` tool intentionally
+invoke `plan` without this flag so automated checks stay safe and refuse
+initialized workspaces. Use these opt-ins only for a workspace whose code you
+trust. Without them, planning stays offline.
 
 Flows are **intent out** toward Terraform artifacts (generated HCL) without Keeper Manifest rewriting Terraform state.
 

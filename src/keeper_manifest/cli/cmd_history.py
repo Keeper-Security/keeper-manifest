@@ -17,7 +17,7 @@ from typing import Any
 
 import click
 
-from keeper_manifest.core.child_cwd import private_child_cwd
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.redact import redact
 
 _KEEPER_MANIFEST_RE = re.compile(r"keeper[-_]manifest", re.IGNORECASE)
@@ -41,6 +41,7 @@ def _run_audit_log_report() -> list[dict[str, Any]]:
                 check=False,
                 timeout=120,
                 cwd=cwd,
+                env=child_env_for_private_cwd(),
             )
     except FileNotFoundError as exc:
         raise click.ClickException("keeper Commander CLI not found") from exc

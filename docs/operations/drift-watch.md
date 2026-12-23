@@ -76,6 +76,7 @@ Health and delivery deduplication state is written atomically (`0600`, `O_NOFOLL
 * Redacted secret values (`***REDACTED***`) in `plan --json` output cannot be distinguished by consumer-side hashing when all visible metadata and keys are identical.
 * Delivery is at-least-once across an abrupt process crash occurring after an external HTTP or `gh pr create` call succeeds and before the local atomic state rename completes, which can produce at most one duplicate alert on restart.
 * Persisted state never grants `--auto-apply`, bypasses `--dry-run` or `--require-clean-git`, or circumvents the CLI `FileLock` and journal lifecycle.
+* Local Git operations disable pager output, repository hooks (via an empty `0700` temporary `core.hooksPath` directory), and `core.fsmonitor`, pass `--no-verify` on `git commit` and `git push`, and strip `GITHUB_TOKEN`/`GH_TOKEN` from `check-ref-format`, `status`, `checkout`, and `commit` so GitHub tokens are scoped strictly to `git push` and `gh pr create`.
 
 ### GitOps auto-remediation
 

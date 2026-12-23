@@ -22,7 +22,7 @@ from typing import Any
 
 import yaml
 
-from keeper_manifest.core.child_cwd import private_child_cwd
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
@@ -229,6 +229,7 @@ def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str
                 check=False,
                 timeout=_ROTATION_TIMEOUT_SECONDS,
                 cwd=cwd,
+                env=child_env_for_private_cwd(),
             )
     except subprocess.TimeoutExpired as exc:
         log.warning(

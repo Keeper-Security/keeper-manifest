@@ -240,6 +240,9 @@ def _dispatch_plan_changes(
                 k8s_plan = K8sEsoProvider.offline_plan(bundle.k8s_eso)
             else:
                 k8s_plan = K8sEsoProvider().plan(bundle.k8s_eso)
+            ctx.obj["_k8s_eso_live_bindings"] = dict(
+                getattr(k8s_plan, "_k8s_eso_live_bindings", None) or {}
+            )
             return list(k8s_plan.changes), bundle.k8s_eso
         if attr == "rotation":
             from keeper_manifest.cli.main import _build_rotation_policy_changes

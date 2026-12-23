@@ -40,7 +40,7 @@ python3 bootstrap.py \
 4. Captures the temporary master password record
 5. Runs `EnterpriseRoleCommand` to promote new user to admin
 6. Writes target-admin config with bound `device_token` + `private_key`
-7. Validates with `subprocess.run([sys.executable, "-m", "keepercommander",
+7. Validates with `subprocess.run([sys.executable, "-P", "-m", "keepercommander",
    "--config", out_config, "--batch-mode", "whoami"])`
 
 ## Step 2 - Plan

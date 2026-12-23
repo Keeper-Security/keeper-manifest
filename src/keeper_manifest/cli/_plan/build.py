@@ -56,6 +56,9 @@ def build_plan(
     plan_obj.allow_delete = allow_delete
     if bundle.k8s_eso is not None:
         plan_obj._k8s_eso_manifest = bundle.k8s_eso
+        live_bindings = ctx.obj.pop("_k8s_eso_live_bindings", None)
+        if isinstance(live_bindings, dict):
+            plan_obj._k8s_eso_live_bindings = dict(live_bindings)
     elif bundle.terraform is not None:
         plan_obj._terraform_manifest = bundle.terraform
     enforce_lock_gate(runtime, ctx, plan_obj, manifest_path)
