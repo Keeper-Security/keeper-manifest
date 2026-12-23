@@ -5,6 +5,14 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.1.0...keeper-manifest-v1.1.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **security:** follow-up hardening for checkout, subprocess, policy, git, and ESO boundaries ([#79](https://github.com/Keeper-Security/keeper-manifest/issues/79)) ([1a3ef95](https://github.com/Keeper-Security/keeper-manifest/commit/1a3ef95959cc0cb00a6657a554bcd6ad94c5da63))
+* **security:** isolate execution from untrusted checkouts ([#78](https://github.com/Keeper-Security/keeper-manifest/issues/78)) ([9211c64](https://github.com/Keeper-Security/keeper-manifest/commit/9211c645981433bcf04f777b62cc41362a165f7b))
+
 ## [Unreleased]
 
 ### Security
