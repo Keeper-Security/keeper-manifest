@@ -121,18 +121,6 @@
   },
   {
     "path": "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/drift_watch.py",
-    "scope": "_create_and_push_branch",
-    "sink": "subprocess.run",
-    "count": 3
-  },
-  {
-    "path": "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/drift_watch.py",
-    "scope": "_git_working_tree_is_clean",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/drift_watch.py",
     "scope": "_open_github_pr",
     "sink": "subprocess.run",
     "count": 1
@@ -145,7 +133,7 @@
   },
   {
     "path": "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/drift_watch.py",
-    "scope": "_validate_git_branch_name",
+    "scope": "_run_safe_git",
     "sink": "subprocess.run",
     "count": 1
   },
@@ -351,6 +339,12 @@
     "path": "src/keeper_manifest/migrate/from_cyberark.py",
     "scope": "delegate_cyberark_pam_import",
     "sink": "importlib.import_module",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/policy/engine.py",
+    "scope": "_write_opa_capabilities",
+    "sink": "subprocess.run",
     "count": 1
   },
   {

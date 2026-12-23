@@ -657,6 +657,16 @@ def test_km28_mcp_policy_check_configured_external_states_and_canary_scrubbing(
     assert ext_unavail.get("decision") == "unavailable"
     assert CANARY not in json.dumps(unavail)
 
+    opa_caps = MagicMock(returncode=0, stderr="", stdout='{"builtins": []}')
+
+    def _stub_opa(eval_result: object) -> object:
+        def _run(cmd: object, *_a: object, **_k: object) -> object:
+            if isinstance(cmd, list) and cmd[:2] == ["opa", "capabilities"]:
+                return opa_caps
+            return eval_result
+
+        return _run
+
     # 2. Configured OPA deny with secret canary -> refused + provenance + scrubbed
     deny_canary = "km28-mcp-deny-canary-55"
     opa_deny = MagicMock(
@@ -664,7 +674,7 @@ def test_km28_mcp_policy_check_configured_external_states_and_canary_scrubbing(
         stderr="",
         stdout=json.dumps({"result": [{"expressions": [{"value": [f"policy blocked password={deny_canary}"]}]}]}),
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: opa_deny)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _stub_opa(opa_deny))
     refused = _unwrap_mcp_call_result(
         asyncio.run(server.call_tool("keeper-manifest.policy_check", {"manifest_path": str(mf)}))
     )
@@ -689,7 +699,7 @@ def test_km28_mcp_policy_check_configured_external_states_and_canary_scrubbing(
         stderr=f"opa crash api_token={err_canary}",
         stdout="",
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: opa_err)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _stub_opa(opa_err))
     errored = _unwrap_mcp_call_result(
         asyncio.run(server.call_tool("keeper-manifest.policy_check", {"manifest_path": str(mf)}))
     )

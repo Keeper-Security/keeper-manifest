@@ -47,10 +47,10 @@ Boundary A: operator workstation to `keeper-manifest`.
 Boundary B: `keeper-manifest` to Keeper Commander.
 
 - Keeper Manifest invokes Commander as a subprocess or through provider abstractions.
-- Commander subprocesses must run from a private temporary working directory, not the manifest's working tree, because Commander can interpret local files as commands or config.
-- Python child processes that run modules must use safe-path mode (`-P`) so the working tree cannot shadow installed modules.
-- Custom Python login helpers are code execution and must be selected by an absolute operator-controlled path outside the current Git worktree.
-- Terraform workspace code is executable input; CLI `plan` and `apply` require an explicit `--allow-terraform-execution` opt-in, and the `TerraformProvider` API requires `allow_execution=True`.
+- Commander subprocesses must run from a private temporary working directory, not the manifest's working tree, because Commander can interpret local files as commands or config; relative `KEEPER_CONFIG_FILE`, `KEEPER_CONFIG`, and `KEEPER_COMMANDER_CONFIG` environment paths are anchored against the caller's cwd via `child_env_for_private_cwd()` before switching directories.
+- Python child processes that run modules (including `bundle` reports, webhook rotation, MCP CLI wrappers, shipped MCP templates, and bootstrap examples) must use safe-path mode (`-P`) and execute inside a private temporary working directory (`private_child_cwd()`). `child_env_for_private_cwd()` strips empty, `.`, and relative `PYTHONPATH` entries while preserving valid absolute paths.
+- Custom Python login helpers are code execution and must be selected by an absolute operator-controlled path outside the current Git worktree. When no `.git` worktree is present, helpers inside the current working directory are also refused unless that directory is `$HOME` or an ancestor of it (such as `/`). Known limits: a helper placed directly under a container's working directory (for example `/app/helper.py` run from `/app`) is refused; running from elsewhere against a manifest in another checkout is not covered because the loader does not know the manifest path.
+- Terraform workspace code is executable input; CLI `plan`, `apply`, `diff`, and `ci-check` require an explicit `--allow-terraform-execution` opt-in, `shim.plan()`, `shim.apply()`, and `shim.diff()` require keyword-only `allow_terraform_execution=True`, and the `TerraformProvider` API requires `allow_execution=True`. `drift-watch` and the MCP `plan` tool intentionally invoke `plan` without this flag and therefore refuse initialized Terraform workspaces.
 - Kubernetes kubeconfigs are executable configuration: a live `kubectl` call can invoke a configured `exec` authentication plugin even during read-only planning. Kubeconfigs and plugin executables must be operator-controlled, not sourced from an unreviewed checkout.
 - The Terraform `keeper_pam_environment` bridge invokes its configured Python interpreter and Keeper Manifest executable during `terraform plan`; those selectors and the Terraform workspace must be trusted. The separate `--allow-terraform-execution` gate does not cover this Terraform-first bridge.
 - The AST execution-sink inventory at [`execution-surface.md`](execution-surface.md) is a CI review tripwire, not a claim that every execution path or vulnerability has been found.
@@ -78,6 +78,7 @@ Boundary E: agent to MCP.
 - The untrusted tier must inspect and propose only.
 - The trusted tier applies only in approved environments.
 - Bearer token identity must be per agent.
+- MCP subprocess wrappers (`run_cli_bounded()`) execute in a private temporary working directory with a minimal allowlisted environment (dropping `PYTHONPATH` by default, and anchoring any live-mode config paths via `child_env_for_private_cwd()`) so the server's working directory cannot alter imported CLI code.
 
 Boundary F: repository to CI runner.
 
@@ -204,12 +205,14 @@ Implemented controls:
 - Provider interfaces isolate live mutation from parsing.
 - Mock provider enables offline CI without Keeper credentials.
 - Commander subprocess wrappers use structured argv, no shell, and timeouts.
+- Drift-watch Git subprocesses disable pager output, repository hooks (empty `0700` `core.hooksPath` directory), and `core.fsmonitor`, add `--no-verify` on `commit`/`push`, and scope `GITHUB_TOKEN`/`GH_TOKEN` strictly to `git push` and `gh pr create`.
 - Importer validates `audit.log` before consuming migration rows.
 - Importer validates `manifest.csv.sha256` before CSV parse.
 - Importer validates `SHA256SUMS.txt` before record export consume.
 - Importer bounds artifact reads with `KEEPER_MANIFEST_MAX_ARTIFACT_BYTES`.
 - Importer rejects source UID path traversal.
 - Importer treats suspect ownership marker evidence as fail-closed.
+- `K8sEsoProvider` stamps ownership labels/annotations (including a deterministic manifest identity) on rendered ESO resources, fails closed on existing resources without matching ownership proof, binds non-dry-run `UPDATE` applies to reviewed `uid` and `resourceVersion` preconditions, re-reads live state before apply to detect concurrent drift or `CREATE` collisions, and applies only approved `CREATE`/`UPDATE` changes.
 - Custom record type resolution degrades safely when Commander is unavailable.
 - Library-provider direct library path is gated behind `KEEPER_MANIFEST_LIBRARY_PROVIDER_LIVE`.
 - Untrusted MCP tier blocks apply operations.

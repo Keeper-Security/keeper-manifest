@@ -21,6 +21,8 @@ import stat
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -430,32 +432,92 @@ def _validate_manifest_path_arg(manifest_path: str) -> str:
     return manifest_path
 
 
+_GIT_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
+
+
+def _strip_git_credential_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of *env* (or ``os.environ``) without GitHub credential variables."""
+    source = os.environ if env is None else env
+    return {k: v for k, v in source.items() if k.upper() not in _GIT_CREDENTIAL_ENV_VARS}
+
+
+@contextmanager
+def _safe_git_hooks_dir() -> Iterator[str]:
+    """Yield an empty ``0700`` directory suitable for ``-c core.hooksPath=...``."""
+    with tempfile.TemporaryDirectory(prefix="km-git-hooks-") as hooks_dir:
+        os.chmod(hooks_dir, 0o700)
+        yield hooks_dir
+
+
+def _safe_git_argv(
+    git_args: list[str] | tuple[str, ...],
+    *,
+    empty_hooks_dir: str,
+) -> list[str]:
+    """Prepend pager, hooks, and fsmonitor safety flags to a git command."""
+    return [
+        "git",
+        "--no-pager",
+        "-c",
+        f"core.hooksPath={empty_hooks_dir}",
+        "-c",
+        "core.fsmonitor=false",
+        *git_args,
+    ]
+
+
+def _run_safe_git(
+    git_args: list[str] | tuple[str, ...],
+    *,
+    empty_hooks_dir: str,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    allow_tokens: bool = False,
+    timeout: float = _GIT_STEP_TIMEOUT_SECONDS,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``git`` with hooks and fsmonitor disabled and scoped credential env."""
+    child_env = (
+        (os.environ.copy() if env is None else dict(env))
+        if allow_tokens
+        else _strip_git_credential_env(env)
+    )
+    run_kwargs: _RunKwargs = {
+        "capture_output": True,
+        "text": True,
+        "env": child_env,
+        "timeout": timeout,
+    }
+    if cwd:
+        run_kwargs["cwd"] = cwd
+    return subprocess.run(
+        _safe_git_argv(git_args, empty_hooks_dir=empty_hooks_dir),
+        **run_kwargs,
+        check=False,
+    )
+
+
 def _validate_git_branch_name(
     branch_name: str,
     *,
     repo_dir: str | None = None,
     env: dict[str, str] | None = None,
+    empty_hooks_dir: str | None = None,
 ) -> bool:
     """Return True iff *branch_name* is safe and accepted by ``git check-ref-format --branch``."""
     if not isinstance(branch_name, str) or not branch_name.strip():
         return False
     if branch_name.startswith("-") or any(ord(ch) <= 32 or ord(ch) == 127 for ch in branch_name):
         return False
-    run_kwargs: _RunKwargs = {
-        "capture_output": True,
-        "text": True,
-        "timeout": _GIT_STEP_TIMEOUT_SECONDS,
-    }
-    if repo_dir:
-        run_kwargs["cwd"] = repo_dir
-    if env is not None:
-        run_kwargs["env"] = env
+    hooks_ctx = nullcontext(empty_hooks_dir) if empty_hooks_dir else _safe_git_hooks_dir()
     try:
-        result = subprocess.run(
-            ["git", "check-ref-format", "--branch", branch_name],
-            **run_kwargs,
-            check=False,
-        )
+        with hooks_ctx as hooks_dir:
+            result = _run_safe_git(
+                ["check-ref-format", "--branch", branch_name],
+                empty_hooks_dir=hooks_dir,
+                cwd=repo_dir,
+                env=env,
+                allow_tokens=False,
+            )
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -508,15 +570,14 @@ def _plan_subprocess_env() -> dict[str, str]:
 
 def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
     """Return True iff git working tree has no uncommitted changes (fail closed on errors)."""
-    run_kwargs: _RunKwargs = {
-        "capture_output": True,
-        "text": True,
-        "timeout": _GIT_STEP_TIMEOUT_SECONDS,
-    }
-    if cwd:
-        run_kwargs["cwd"] = cwd
     try:
-        result = subprocess.run(["git", "status", "--porcelain"], **run_kwargs, check=False)
+        with _safe_git_hooks_dir() as hooks_dir:
+            result = _run_safe_git(
+                ["status", "--porcelain"],
+                empty_hooks_dir=hooks_dir,
+                cwd=cwd,
+                allow_tokens=False,
+            )
         return result.returncode == 0 and result.stdout.strip() == ""
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -787,87 +848,115 @@ def _create_and_push_branch(
     commit_msg = f"chore(drift-watch): drift detected in {manifest_stem}"
     merged_env = os.environ.copy()
     merged_env.update(env)
-    if not _validate_git_branch_name(branch_name, repo_dir=repo_dir, env=merged_env):
-        logger.error("git step refused: invalid branch_name %r", _scrub_drift_text(branch_name))
-        return False
-    if not _validate_git_branch_name(base_branch, repo_dir=repo_dir, env=merged_env):
-        logger.error("git step refused: invalid base_branch %r", _scrub_drift_text(base_branch))
-        return False
-    checked_out_branch = False
-    git_steps = (
-        ["git", "checkout", "-b", branch_name],
-        ["git", "commit", "--allow-empty", "-m", commit_msg],
-        ["git", "push", "origin", branch_name],
-    )
-    run_common: _RunKwargs = {
-        "capture_output": True,
-        "text": True,
-        "env": merged_env,
-        "timeout": _GIT_STEP_TIMEOUT_SECONDS,
-    }
-    if repo_dir:
-        run_common["cwd"] = repo_dir
     extra_git_secrets = (
-        str(env.get("GITHUB_TOKEN") or "") or None,
-        str(env.get("GH_TOKEN") or "") or None,
+        str(merged_env.get("GITHUB_TOKEN") or "") or None,
+        str(merged_env.get("GH_TOKEN") or "") or None,
+    )
+    checked_out_branch = False
+    git_steps: tuple[tuple[list[str], bool], ...] = (
+        (["checkout", "-b", branch_name], False),
+        (["commit", "--no-verify", "--allow-empty", "-m", commit_msg], False),
+        (["push", "--no-verify", "origin", branch_name], True),
     )
     try:
-        for argv in git_steps:
-            result = subprocess.run(argv, **run_common, check=False)
-            if argv[:3] == ["git", "checkout", "-b"] and result.returncode == 0:
-                checked_out_branch = True
-            if result.returncode != 0:
-                detail = _scrub_drift_text(
-                    (result.stderr or result.stdout or "").strip(),
-                    extra_secrets=extra_git_secrets,
+        with _safe_git_hooks_dir() as hooks_dir:
+            if not _validate_git_branch_name(
+                branch_name,
+                repo_dir=repo_dir,
+                env=merged_env,
+                empty_hooks_dir=hooks_dir,
+            ):
+                logger.error(
+                    "git step refused: invalid branch_name %r", _scrub_drift_text(branch_name)
                 )
-                logger.error("git step failed (%s): %s", argv, detail[:500])
                 return False
-            if argv[:2] == ["git", "push"]:
-                restore = subprocess.run(
-                    ["git", "checkout", base_branch],
-                    **run_common,
-                    check=False,
+            if not _validate_git_branch_name(
+                base_branch,
+                repo_dir=repo_dir,
+                env=merged_env,
+                empty_hooks_dir=hooks_dir,
+            ):
+                logger.error(
+                    "git step refused: invalid base_branch %r", _scrub_drift_text(base_branch)
                 )
-                checked_out_branch = restore.returncode != 0
-                if restore.returncode != 0:
-                    detail = _scrub_drift_text(
-                        (restore.stderr or restore.stdout or "").strip(),
-                        extra_secrets=extra_git_secrets,
+                return False
+            try:
+                for step_args, allow_tokens in git_steps:
+                    result = _run_safe_git(
+                        step_args,
+                        empty_hooks_dir=hooks_dir,
+                        cwd=repo_dir,
+                        env=merged_env,
+                        allow_tokens=allow_tokens,
                     )
-                    logger.error(
-                        "git step failed (%s): %s", ["git", "checkout", base_branch], detail[:500]
-                    )
-                    return False
-        return True
-    except (OSError, subprocess.TimeoutExpired) as exc:
+                    if step_args[:2] == ["checkout", "-b"] and result.returncode == 0:
+                        checked_out_branch = True
+                    if result.returncode != 0:
+                        detail = _scrub_drift_text(
+                            (result.stderr or result.stdout or "").strip(),
+                            extra_secrets=extra_git_secrets,
+                        )
+                        logger.error("git step failed (%s): %s", ["git", *step_args], detail[:500])
+                        return False
+                    if step_args[0] == "push":
+                        restore = _run_safe_git(
+                            ["checkout", base_branch],
+                            empty_hooks_dir=hooks_dir,
+                            cwd=repo_dir,
+                            env=merged_env,
+                            allow_tokens=False,
+                        )
+                        checked_out_branch = restore.returncode != 0
+                        if restore.returncode != 0:
+                            detail = _scrub_drift_text(
+                                (restore.stderr or restore.stdout or "").strip(),
+                                extra_secrets=extra_git_secrets,
+                            )
+                            logger.error(
+                                "git step failed (%s): %s",
+                                ["git", "checkout", base_branch],
+                                detail[:500],
+                            )
+                            return False
+                return True
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                logger.error(
+                    "git step failed: %s",
+                    _scrub_drift_text(exc, extra_secrets=extra_git_secrets),
+                )
+                return False
+            finally:
+                if checked_out_branch:
+                    try:
+                        restore = _run_safe_git(
+                            ["checkout", base_branch],
+                            empty_hooks_dir=hooks_dir,
+                            cwd=repo_dir,
+                            env=merged_env,
+                            allow_tokens=False,
+                        )
+                        if restore.returncode != 0:
+                            detail = _scrub_drift_text(
+                                (restore.stderr or restore.stdout or "").strip(),
+                                extra_secrets=extra_git_secrets,
+                            )
+                            logger.error(
+                                "git step failed (%s): %s",
+                                ["git", "checkout", base_branch],
+                                detail[:500],
+                            )
+                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        logger.error(
+                            "git checkout restore failed (%s): %s",
+                            base_branch,
+                            _scrub_drift_text(exc, extra_secrets=extra_git_secrets),
+                        )
+    except OSError as exc:
         logger.error(
             "git step failed: %s",
             _scrub_drift_text(exc, extra_secrets=extra_git_secrets),
         )
         return False
-    finally:
-        if checked_out_branch:
-            try:
-                restore = subprocess.run(
-                    ["git", "checkout", base_branch],
-                    **run_common,
-                    check=False,
-                )
-                if restore.returncode != 0:
-                    detail = _scrub_drift_text(
-                        (restore.stderr or restore.stdout or "").strip(),
-                        extra_secrets=extra_git_secrets,
-                    )
-                    logger.error(
-                        "git step failed (%s): %s", ["git", "checkout", base_branch], detail[:500]
-                    )
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                logger.error(
-                    "git checkout restore failed (%s): %s",
-                    base_branch,
-                    _scrub_drift_text(exc, extra_secrets=extra_git_secrets),
-                )
 
 
 def _open_github_pr(

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import keeper_manifest._obs as _obs
-from keeper_manifest.core.child_cwd import private_child_cwd
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.redact import _redact_argv, redact_command_output
 
 # Keep in sync with ``CommanderCliProvider`` session retry heuristics.
@@ -300,7 +300,7 @@ def _run_bounded(
                 stderr=stderr_file,
                 text=False,
                 stdin=subprocess.DEVNULL,
-                env=env,
+                env=child_env_for_private_cwd(env),
                 timeout=timeout,
                 cwd=cwd,
             )

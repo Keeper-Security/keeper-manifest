@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.resource_limits import ResourceLimitError, positive_int_env
 
 from keeper_manifest_mcp_server.paths import resolve_safe_manifest_path
@@ -107,7 +108,7 @@ def _sanitized_subprocess_env() -> dict[str, str]:
         if not allowed:
             continue
         sanitized[key] = value
-    return sanitized
+    return child_env_for_private_cwd(sanitized)
 
 
 _CURRENT_CANCEL_EVENT: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
@@ -388,96 +389,99 @@ def run_cli_bounded(
         cancel_event=eff_cancel,
     )
     try:
-        if subprocess.run is not _STDLIB_SUBPROCESS_RUN:
-            with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
-                result = subprocess.run(
-                    cmd,
-                    stdout=stdout_file,
-                    stderr=stderr_file,
-                    stdin=subprocess.DEVNULL,
-                    env=_sanitized_subprocess_env(),
-                    timeout=eff_timeout,
-                    check=False,
-                )
-                stdout_file.flush()
-                stderr_file.flush()
-                raw_out = getattr(result, "stdout", None)
-                if stdout_file.tell() == 0 and isinstance(raw_out, str):
-                    out_str = raw_out
-                elif stdout_file.tell() == 0 and isinstance(raw_out, bytes):
-                    if len(raw_out) > eff_max_bytes:
+        with private_child_cwd() as cwd:
+            if subprocess.run is not _STDLIB_SUBPROCESS_RUN:
+                with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+                    result = subprocess.run(
+                        cmd,
+                        stdout=stdout_file,
+                        stderr=stderr_file,
+                        stdin=subprocess.DEVNULL,
+                        cwd=cwd,
+                        env=_sanitized_subprocess_env(),
+                        timeout=eff_timeout,
+                        check=False,
+                    )
+                    stdout_file.flush()
+                    stderr_file.flush()
+                    raw_out = getattr(result, "stdout", None)
+                    if stdout_file.tell() == 0 and isinstance(raw_out, str):
+                        out_str = raw_out
+                    elif stdout_file.tell() == 0 and isinstance(raw_out, bytes):
+                        if len(raw_out) > eff_max_bytes:
+                            raise ResourceLimitError(f"MCP CLI stdout exceeded {eff_max_bytes} bytes")
+                        out_str = raw_out.decode("utf-8", errors="replace")
+                    else:
+                        out_str = _decode_temp_output(stdout_file, max_bytes=eff_max_bytes, label="stdout")
+                    raw_err = getattr(result, "stderr", None)
+                    if stderr_file.tell() == 0 and isinstance(raw_err, str):
+                        err_str = raw_err
+                    elif stderr_file.tell() == 0 and isinstance(raw_err, bytes):
+                        if len(raw_err) > eff_max_bytes:
+                            raise ResourceLimitError(f"MCP CLI stderr exceeded {eff_max_bytes} bytes")
+                        err_str = raw_err.decode("utf-8", errors="replace")
+                    else:
+                        err_str = _decode_temp_output(stderr_file, max_bytes=eff_max_bytes, label="stderr")
+                    if len(out_str.encode("utf-8")) > eff_max_bytes:
                         raise ResourceLimitError(f"MCP CLI stdout exceeded {eff_max_bytes} bytes")
-                    out_str = raw_out.decode("utf-8", errors="replace")
-                else:
-                    out_str = _decode_temp_output(stdout_file, max_bytes=eff_max_bytes, label="stdout")
-                raw_err = getattr(result, "stderr", None)
-                if stderr_file.tell() == 0 and isinstance(raw_err, str):
-                    err_str = raw_err
-                elif stderr_file.tell() == 0 and isinstance(raw_err, bytes):
-                    if len(raw_err) > eff_max_bytes:
+                    if len(err_str.encode("utf-8")) > eff_max_bytes:
                         raise ResourceLimitError(f"MCP CLI stderr exceeded {eff_max_bytes} bytes")
-                    err_str = raw_err.decode("utf-8", errors="replace")
+                    return subprocess.CompletedProcess(cmd, result.returncode, out_str, err_str)
+
+            with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+                popen_kwargs: dict[str, Any] = {
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.PIPE,
+                    "cwd": cwd,
+                    "env": _sanitized_subprocess_env(),
+                }
+                if os.name == "nt":
+                    popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                 else:
-                    err_str = _decode_temp_output(stderr_file, max_bytes=eff_max_bytes, label="stderr")
-                if len(out_str.encode("utf-8")) > eff_max_bytes:
-                    raise ResourceLimitError(f"MCP CLI stdout exceeded {eff_max_bytes} bytes")
-                if len(err_str.encode("utf-8")) > eff_max_bytes:
-                    raise ResourceLimitError(f"MCP CLI stderr exceeded {eff_max_bytes} bytes")
-                return subprocess.CompletedProcess(cmd, result.returncode, out_str, err_str)
+                    popen_kwargs["start_new_session"] = True
+                proc = subprocess.Popen(cmd, **popen_kwargs)
+                try:
+                    assert proc.stdout is not None
+                    assert proc.stderr is not None
+                    deadline = time.monotonic() + eff_timeout
+                    drain_fn = _drain_pipes_windows if os.name == "nt" else _drain_pipes_posix
+                    drain_fn(
+                        proc,
+                        stdout_file,
+                        stderr_file,
+                        deadline=deadline,
+                        eff_timeout=eff_timeout,
+                        eff_max_bytes=eff_max_bytes,
+                        eff_cancel=eff_cancel,
+                    )
 
-        with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
-            popen_kwargs: dict[str, Any] = {
-                "stdin": subprocess.DEVNULL,
-                "stdout": subprocess.PIPE,
-                "stderr": subprocess.PIPE,
-                "env": _sanitized_subprocess_env(),
-            }
-            if os.name == "nt":
-                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            else:
-                popen_kwargs["start_new_session"] = True
-            proc = subprocess.Popen(cmd, **popen_kwargs)
-            try:
-                assert proc.stdout is not None
-                assert proc.stderr is not None
-                deadline = time.monotonic() + eff_timeout
-                drain_fn = _drain_pipes_windows if os.name == "nt" else _drain_pipes_posix
-                drain_fn(
-                    proc,
-                    stdout_file,
-                    stderr_file,
-                    deadline=deadline,
-                    eff_timeout=eff_timeout,
-                    eff_max_bytes=eff_max_bytes,
-                    eff_cancel=eff_cancel,
-                )
-
-                while True:
-                    if eff_cancel is not None and eff_cancel.is_set():
-                        _terminate_and_reap_process_group(proc)
-                        raise asyncio.CancelledError()
-                    remaining_wait = deadline - time.monotonic()
-                    if remaining_wait <= 0:
-                        _terminate_and_reap_process_group(proc)
-                        raise TimeoutError(f"MCP CLI timed out after {eff_timeout:g}s")
-                    try:
-                        proc.wait(timeout=min(0.02, remaining_wait))
-                        break
-                    except subprocess.TimeoutExpired:
-                        continue
-
-                out_text = _decode_temp_output(stdout_file, max_bytes=eff_max_bytes, label="stdout")
-                err_text = _decode_temp_output(stderr_file, max_bytes=eff_max_bytes, label="stderr")
-                return subprocess.CompletedProcess(cmd, proc.returncode, out_text, err_text)
-            finally:
-                for pipe in (proc.stdout, proc.stderr):
-                    if pipe is not None:
+                    while True:
+                        if eff_cancel is not None and eff_cancel.is_set():
+                            _terminate_and_reap_process_group(proc)
+                            raise asyncio.CancelledError()
+                        remaining_wait = deadline - time.monotonic()
+                        if remaining_wait <= 0:
+                            _terminate_and_reap_process_group(proc)
+                            raise TimeoutError(f"MCP CLI timed out after {eff_timeout:g}s")
                         try:
-                            pipe.close()
-                        except OSError:
-                            pass
-                if proc.poll() is None:
-                    _terminate_and_reap_process_group(proc)
+                            proc.wait(timeout=min(0.02, remaining_wait))
+                            break
+                        except subprocess.TimeoutExpired:
+                            continue
+
+                    out_text = _decode_temp_output(stdout_file, max_bytes=eff_max_bytes, label="stdout")
+                    err_text = _decode_temp_output(stderr_file, max_bytes=eff_max_bytes, label="stderr")
+                    return subprocess.CompletedProcess(cmd, proc.returncode, out_text, err_text)
+                finally:
+                    for pipe in (proc.stdout, proc.stderr):
+                        if pipe is not None:
+                            try:
+                                pipe.close()
+                            except OSError:
+                                pass
+                    if proc.poll() is None:
+                        _terminate_and_reap_process_group(proc)
     finally:
         _SLOT_GATE.release()
 

@@ -51,6 +51,20 @@ Every `eso_store` must declare a non-empty `allowed_namespaces` allowlist (emitt
 
 Treat the selected kubeconfig as executable code: its `users[].user.exec` authentication plugin can run local commands during `kubectl get`, including a live plan. Keep kubeconfigs and plugin executables outside pull-request-writable paths. The mock provider does not invoke `kubectl`; do not use a live provider to validate an untrusted pull request.
 
+## Ownership verification and scoped apply
+
+Every `ClusterSecretStore` and `ExternalSecret` rendered by `K8sEsoProvider` carries ownership metadata:
+
+- Label: `app.kubernetes.io/managed-by: keeper-manifest`
+- Annotations:
+  - `keeper-manifest.keepersecurity.com/managed-by: keeper-manifest`
+  - `keeper-manifest.keepersecurity.com/manifest-identity: sha256:<prefix>` (deterministic digest derived from `schema` and sorted `eso_stores` `(name, namespace)` pairs so spec updates keep the same identity while distinct store sets remain separate)
+  - `keeper-manifest.keepersecurity.com/uid-ref: <kind>:[<namespace>/]<name>`
+
+During `plan`, live metadata (`uid`, `resourceVersion`, `labels`, `annotations`) is retained for verification while server-managed fields (`uid`, `resourceVersion`, `creationTimestamp`, `generation`, `managedFields`, and `kubectl.kubernetes.io/last-applied-configuration`) are excluded from drift comparison. Existing resources missing matching ownership metadata fail closed with `CapabilityError`.
+
+During `apply`, only approved `CREATE` and `UPDATE` changes are submitted to `kubectl apply` (`NOOP` resources are skipped; all-`NOOP` plans return `[]` without invoking `kubectl`). Each `UPDATE` document carries the reviewed `metadata.resourceVersion` for Kubernetes optimistic concurrency. For non-dry-run applies, live state is re-read immediately before calling `kubectl apply` to verify that `CREATE` targets still do not exist and `UPDATE` targets still exist with matching ownership markers, `uid`, and `resourceVersion`.
+
 ## What's supported today
 
 - **`keeper-manifest validate` / `plan` / `apply`** for `keeper-k8s-eso.v1` with external `kubectl` as documented in [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) (`apply` is not purely in-memory mock).

@@ -20,7 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 import keeper_manifest._obs as _obs
-from keeper_manifest.core.child_cwd import private_child_cwd
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.errors import CapabilityError
 
 _BATCH_CONTROL_CHAR_RE = re.compile(
@@ -91,7 +91,7 @@ def _bounded_subprocess_run(
 ) -> subprocess.CompletedProcess[str]:
     """Run Commander with file-backed output and an explicit output ceiling."""
     effective_timeout = timeout if timeout is not None else timeout_seconds
-    effective_env = os.environ.copy() if env is None else env
+    effective_env = child_env_for_private_cwd(env)
     runner = run_fn or run_callable or subprocess.run
     with (
         _obs.phase_span("transport"),

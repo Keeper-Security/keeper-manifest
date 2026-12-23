@@ -155,13 +155,23 @@ def test_km28_policy_check_configured_aggregates_fail_closed_precedence(
         "resources": [{"uid_ref": "machine.bad", "type": "pamMachine", "otp": "*"}],
     }
 
+    def _stub_opa(eval_result: object) -> object:
+        caps = MagicMock(returncode=0, stderr="", stdout='{"builtins": []}')
+
+        def _run(cmd: object, *_a: object, **_k: object) -> object:
+            if isinstance(cmd, list) and cmd[:2] == ["opa", "capabilities"]:
+                return caps
+            return eval_result
+
+        return _run
+
     # 1. Local allowed + external OPA allowed -> allowed ("ok")
     opa_ok = MagicMock(
         returncode=0,
         stderr="",
         stdout=json.dumps({"result": [{"expressions": [{"value": []}]}]}),
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: opa_ok)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _stub_opa(opa_ok))
     res_allowed = policy_check(clean_doc, policy_path=str(rego), engine="opa")
     assert res_allowed["decision"] == "allowed"
     assert res_allowed["status"] == "ok"
@@ -179,7 +189,7 @@ def test_km28_policy_check_configured_aggregates_fail_closed_precedence(
         stderr="",
         stdout=json.dumps({"result": [{"expressions": [{"value": ["rego: missing approval"]}]}]}),
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: opa_deny)
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _stub_opa(opa_deny))
     monkeypatch.setenv("KEEPER_MANIFEST_POLICY_PATH", str(rego))
     res_ext_refused = policy_check(clean_doc)
     assert res_ext_refused["decision"] == "refused"
@@ -206,9 +216,7 @@ def test_km28_policy_check_configured_aggregates_fail_closed_precedence(
 
     # 4. Precedence: error > unavailable > refused > allowed
     opa_malformed = MagicMock(returncode=0, stderr="", stdout="{}")
-    monkeypatch.setattr(
-        "keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: opa_malformed
-    )
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _stub_opa(opa_malformed))
     res_err_over_refused = policy_check(violating_doc)
     assert res_err_over_refused["decision"] == "error"
     assert res_err_over_refused["status"] == "error"
@@ -249,9 +257,14 @@ def test_km28_policy_check_scrubs_secret_canaries_from_raised_exceptions_and_vio
             {"result": [{"expressions": [{"value": [f"blocked api_token={viol_canary}"]}]}]}
         ),
     )
+    opa_caps = MagicMock(returncode=0, stderr="", stdout='{"builtins": []}')
     monkeypatch.setattr(
         "keeper_manifest.policy.engine.subprocess.run",
-        lambda *a, **k: opa_deny_canary,
+        lambda cmd, *a, **k: (
+            opa_caps
+            if isinstance(cmd, list) and cmd[:2] == ["opa", "capabilities"]
+            else opa_deny_canary
+        ),
     )
     deny_res = policy_check(
         {"schema": "pam-environment.v1", "resources": []},

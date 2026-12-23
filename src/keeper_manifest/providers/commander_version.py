@@ -14,7 +14,7 @@ from importlib import import_module
 from typing import Any, cast
 
 from keeper_manifest.core.capabilities import CapabilityProfile, parse_semver_tuple
-from keeper_manifest.core.child_cwd import private_child_cwd
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 
 
 def commander_version() -> str:
@@ -46,6 +46,7 @@ def keeper_binary_version() -> str | None:
                 text=True,
                 timeout=5,
                 cwd=cwd,
+                env=child_env_for_private_cwd(),
             )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -887,6 +888,7 @@ def supports_tree_format_json_shares() -> bool:
                 text=True,
                 timeout=5,
                 cwd=cwd,
+                env=child_env_for_private_cwd(),
             )
     except (OSError, subprocess.SubprocessError):
         return False

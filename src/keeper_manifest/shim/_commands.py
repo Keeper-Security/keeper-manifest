@@ -53,6 +53,7 @@ def diff(
     state_from: str | Path | None = None,
     context_overrides: Sequence[str] = (),
     ksm_creds_record_uid: str | None = None,
+    allow_terraform_execution: bool = False,
 ) -> ShimCommandResult:
     """Render a field-level Keeper Manifest diff for ``manifest_path``."""
 
@@ -66,6 +67,8 @@ def diff(
         args.extend(["--context", override])
     if allow_delete:
         args.append("--allow-delete")
+    if allow_terraform_execution:
+        args.append("--allow-terraform-execution")
     return _capture_direct(args, lambda: _run_keeper_manifest_main(args))
 
 

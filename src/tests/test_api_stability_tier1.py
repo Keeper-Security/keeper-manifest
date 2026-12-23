@@ -110,6 +110,7 @@ EXPECTED_SIGNATURES: dict[str, tuple[ParamSnapshot, ...]] = {
         ("state_from", "KEYWORD_ONLY", "str | Path | None", "None"),
         ("context_overrides", "KEYWORD_ONLY", "Sequence[str] | Mapping[str, Any] | None", "None"),
         ("ksm_creds_record_uid", "KEYWORD_ONLY", "str | None", "None"),
+        ("allow_terraform_execution", "KEYWORD_ONLY", "bool", "False"),
     ),
     "apply": (
         ("plan", "POSITIONAL_OR_KEYWORD", "Plan | PreparedPlan | str | Path", EMPTY),
@@ -125,6 +126,7 @@ EXPECTED_SIGNATURES: dict[str, tuple[ParamSnapshot, ...]] = {
         ("state_from", "KEYWORD_ONLY", "str | Path | None", "None"),
         ("context_overrides", "KEYWORD_ONLY", "Sequence[str] | Mapping[str, Any] | None", "None"),
         ("ksm_creds_record_uid", "KEYWORD_ONLY", "str | None", "None"),
+        ("allow_terraform_execution", "KEYWORD_ONLY", "bool", "False"),
     ),
     "diff": (
         ("manifest_path", "POSITIONAL_OR_KEYWORD", "str | Path", EMPTY),
@@ -134,6 +136,7 @@ EXPECTED_SIGNATURES: dict[str, tuple[ParamSnapshot, ...]] = {
         ("state_from", "KEYWORD_ONLY", "str | Path | None", "None"),
         ("context_overrides", "KEYWORD_ONLY", "Sequence[str]", "()"),
         ("ksm_creds_record_uid", "KEYWORD_ONLY", "str | None", "None"),
+        ("allow_terraform_execution", "KEYWORD_ONLY", "bool", "False"),
     ),
     "report": (
         ("command", "POSITIONAL_OR_KEYWORD", "str", EMPTY),

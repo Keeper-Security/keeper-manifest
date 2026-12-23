@@ -42,6 +42,7 @@ class Plan:
     allow_delete: bool | None = None
     requires_allow_delete: bool | None = None
     _k8s_eso_manifest: Any = field(default=None, repr=False)
+    _k8s_eso_live_bindings: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
     _terraform_manifest: Any = field(default=None, repr=False)
 
     @property

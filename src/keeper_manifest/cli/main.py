@@ -35,6 +35,7 @@ class ApplyOptions:
     ksm_creds_record_uid: str | None = None
     reconcile_journal: bool = False
     as_json: bool = False
+    allow_terraform_execution: bool = False
 
 
 # Exit 2 is intentionally overloaded: validate=schema invalid, plan/diff=changes present.
@@ -343,6 +344,7 @@ def _apply_manifest(manifest_path: Path, provider: str, options: ApplyOptions) -
         dispatch_main(ctx, provider, options.folder_uid, options.ksm_creds_record_uid)
         if options.context_overrides is not None:
             ctx.obj["_apply_envelope_context_overrides"] = options.context_overrides
+        ctx.obj["_allow_terraform_execution"] = options.allow_terraform_execution
         cleanup: Path | None = None
         try:
             resolved, workdir, cleanup = _prepare_manifest_source(

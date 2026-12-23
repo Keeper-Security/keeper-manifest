@@ -519,6 +519,8 @@ def test_k8s_eso_provider_enforces_0600_on_temp_yaml(monkeypatch: pytest.MonkeyP
     observed_modes: list[int] = []
 
     def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
+        if "get" in cmd:
+            return SimpleNamespace(returncode=0, stdout='{"items": []}', stderr="")
         if "apply" in cmd and "-f" in cmd:
             idx = cmd.index("-f") + 1
             observed_modes.append(stat.S_IMODE(Path(cmd[idx]).stat().st_mode))
