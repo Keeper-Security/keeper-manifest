@@ -13,7 +13,7 @@ Use [`examples/use-cases/ksm-owner/acme-ksm-apps.yaml`](https://github.com/Keepe
 Run `bootstrap-ksm` whenever you bootstrap a lab or production app envelope:
 
 ```
-python3 -m keeper_manifest.cli bootstrap-ksm \
+python3 -P -m keeper_manifest.cli bootstrap-ksm \
   --app-name platform-manifest-ci \
   --admin-record-uid <LOGIN_UID> \
   --config-out ~/.keeper/platform-manifest-ci-ksm-config.json

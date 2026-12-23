@@ -45,7 +45,7 @@ This command has no supported "live inventory without JSON" path. Operators must
 
 ## How it combines
 
-- Follow `export` / `python3 -m keeper_manifest.cli export` to normalize Commander JSON into annotated YAML when you want full parity lifts, not only unmanaged stubs.
+- Follow `export` / `python3 -P -m keeper_manifest.cli export` to normalize Commander JSON into annotated YAML when you want full parity lifts, not only unmanaged stubs.
 - Pair with `keeper-manifest import` (PAM family) after you replace `manager: discovered` with real intent and markers when adopting rows.
 - Pair with persona `pam-administrator` examples when grounding `uid_ref` and gateway handles (`gw.acme-prod`, `cfg.acme-prod`).
 

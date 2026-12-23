@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -49,6 +51,29 @@ def test_run_batch_cmds_happy_path(provider: CommanderCliProvider) -> None:
             b'"mkdir" "My Folder"\n"share-folder" "grant" "My Folder" "user@example.com"\n'
         )
         assert called_kwargs["env"]["KEEPER_PASSWORD"] == "secret_password"
+
+
+def test_run_batch_cmds_uses_a_fresh_private_working_directory(
+    provider: CommanderCliProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "secrets-manager").write_text("attacker-controlled command\n")
+    observed: dict[str, str] = {}
+
+    def fake_run(_args, **kwargs):  # type: ignore[no-untyped-def]
+        cwd = kwargs["cwd"]
+        observed["cwd"] = cwd
+        assert cwd != str(tmp_path)
+        assert not (Path(cwd) / "secrets-manager").exists()
+        return MagicMock(returncode=0, stdout="ok", stderr="")
+
+    with patch("subprocess.run", side_effect=fake_run):
+        assert provider._run_batch_cmds([["ls"]]) == "ok"
+
+    assert observed["cwd"]
+    assert not os.path.exists(observed["cwd"])
 
 
 @pytest.mark.parametrize(

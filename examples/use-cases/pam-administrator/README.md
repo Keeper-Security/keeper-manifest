@@ -7,9 +7,9 @@
 ## Commands
 
 ```bash
-python3 -m keeper_manifest.cli validate acme-pam-baseline.yaml
-python3 -m keeper_manifest.cli plan acme-pam-baseline.yaml --provider mock --json
-python3 -m keeper_manifest.cli apply acme-pam-baseline.yaml --provider mock --dry-run
+python3 -P -m keeper_manifest.cli validate acme-pam-baseline.yaml
+python3 -P -m keeper_manifest.cli plan acme-pam-baseline.yaml --provider mock --json
+python3 -P -m keeper_manifest.cli apply acme-pam-baseline.yaml --provider mock --dry-run
 ```
 
 Repeat for the JIT and rotation files (separate schemas - one document per file).

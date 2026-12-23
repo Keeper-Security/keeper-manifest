@@ -15,10 +15,10 @@ Operator workflows that ship today:
 
 MCP layering:
 
-- The in-repo [`../mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md) documents lifecycle tools surfaced through `python3 -m keeper_manifest.cli mcp serve`.
+- The in-repo [`../mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md) documents lifecycle tools surfaced through `python3 -P -m keeper_manifest.cli mcp serve`.
 - The companion `keeper-manifest-mcp-server` package README enumerates broader governance verbs (for example `keeper-manifest.blast_radius`, `keeper-manifest.policy_check`, `keeper-manifest.propose_revoke`, `keeper-manifest.propose_offboard`) with explicit read versus propose classifications - cite that README when onboarding security reviewers.
 
-Use `python3 -m keeper_manifest.cli audit explain <path-to-audit.log> --summary` alongside `refusal` whenever investigating migration-collected evidence, and `python3 -m keeper_manifest.cli orient` when you need an operator digest before opening incident bridges.
+Use `python3 -P -m keeper_manifest.cli audit explain <path-to-audit.log> --summary` alongside `refusal` whenever investigating migration-collected evidence, and `python3 -P -m keeper_manifest.cli orient` when you need an operator digest before opening incident bridges.
 
 Governance payloads such as `agent-memory-policy.v1`, `agentic-skill-policy.v1`, and `mcp-server-allowlist.v1` remain Commander-upstream-gap for live enforcement even though manifests validate cleanly.
 
@@ -29,8 +29,8 @@ Practice refusal checks against [`examples/use-cases/security-architect/acme-ref
 Security reviews pair **declared YAML** with **live posture queries**:
 
 ```
-python3 -m keeper_manifest.cli scan nhi-drift --manifests ./manifests --live
-python3 -m keeper_manifest.cli report security-audit-report --sanitize-uids --quiet
+python3 -P -m keeper_manifest.cli scan nhi-drift --manifests ./manifests --live
+python3 -P -m keeper_manifest.cli report security-audit-report --sanitize-uids --quiet
 ```
 
 Treat PAM baselines lifted from Commander JSON (`keeper-manifest export`) as the authoritative graph for IAM adjacency discussions.
@@ -40,9 +40,9 @@ Treat PAM baselines lifted from Commander JSON (`keeper-manifest export`) as the
 Architects scrutinize manifests authored by teammates:
 
 ```
-python3 -m keeper_manifest.cli refusal corp/platform.yaml --json
-python3 -m keeper_manifest.cli validate corp/platform.yaml --online --provider commander
-python3 -m keeper_manifest.cli plan corp/platform.yaml --provider commander --json
+python3 -P -m keeper_manifest.cli refusal corp/platform.yaml --json
+python3 -P -m keeper_manifest.cli --provider commander validate corp/platform.yaml --online
+python3 -P -m keeper_manifest.cli --provider commander plan corp/platform.yaml --json
 ```
 
 Refusal emits exit code `2` when ERROR-class violations remain - integrate that signal into CI the same way you gate other quality thresholds.

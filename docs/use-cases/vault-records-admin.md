@@ -12,15 +12,15 @@ Copy [`examples/use-cases/vault-records-admin/acme-vault-sharing.yaml`](https://
 Vault payloads are distinct from Commander-shaped PAM JSON. Converge live reality through iterative `keeper-manifest import --dry-run` adoption plus read-only reports:
 
 ```
-python3 -m keeper_manifest.cli report vault-health --sanitize-uids
-python3 -m keeper_manifest.cli report personal-shared-candidates --min-score 2.5
+python3 -P -m keeper_manifest.cli report vault-health --sanitize-uids
+python3 -P -m keeper_manifest.cli report personal-shared-candidates --min-score 2.5
 ```
 
 Staging import for net-new sharing graphs:
 
 ```
-python3 -m keeper_manifest.cli import manifests/vault-sharing.yaml --dry-run
-python3 -m keeper_manifest.cli import manifests/vault-sharing.yaml
+python3 -P -m keeper_manifest.cli import manifests/vault-sharing.yaml --dry-run
+python3 -P -m keeper_manifest.cli import manifests/vault-sharing.yaml
 ```
 
 Only add `--auto-approve` when CAB policy requires non-interactive pipelines.

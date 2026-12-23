@@ -7,7 +7,7 @@ Keeper Manifest uid_refs to Keeper secret values.
 Fetch backends (auto-detected): prefer KSM Python SDK when ``KSM_CONFIG_FILE`` or
 ``KEEPER_CREDENTIAL`` is set; otherwise fall back to Commander ``keeper get``.
 
-Run: python3 -m keeper_manifest.integrations.eso_bridge
+Run: python3 -P -m keeper_manifest.integrations.eso_bridge
 Env (KSM): KSM_CONFIG_FILE or KEEPER_CREDENTIAL
 Env (Commander fallback): KEEPER_EMAIL, KEEPER_PASSWORD, KEEPER_TOTP_SECRET
 Env (server): ESO_BRIDGE_PORT (default 8080)
@@ -35,6 +35,7 @@ from http.server import HTTPServer as _StdlibHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from keeper_manifest.core.child_cwd import private_child_cwd
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
@@ -477,14 +478,15 @@ def _resolve_via_ksm(uid_ref: str) -> dict[str, str] | None:
     ):
         child_env.pop(scrub_key, None)
 
+    current_dir = os.path.realpath(os.getcwd())
     worker_sys_path: list[str] = []
     for p in sys.path:
-        if p and p not in worker_sys_path:
+        if p and os.path.realpath(p) != current_dir and p not in worker_sys_path:
             worker_sys_path.append(p)
     pp_env = os.environ.get("PYTHONPATH", "")
     if pp_env:
         for p in pp_env.split(os.pathsep):
-            if p and p not in worker_sys_path:
+            if p and os.path.realpath(p) != current_dir and p not in worker_sys_path:
                 worker_sys_path.append(p)
 
     stdin_payload = json.dumps(
@@ -497,7 +499,7 @@ def _resolve_via_ksm(uid_ref: str) -> dict[str, str] | None:
     )
     try:
         proc = subprocess.Popen(
-            [sys.executable, "-S", "-B", "-c", _KSM_WORKER_SCRIPT],
+            [sys.executable, "-S", "-P", "-B", "-c", _KSM_WORKER_SCRIPT],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -633,14 +635,16 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
     cmd = ["keeper", "get", "--format", "json", "--legacy", "--", safe_uid]
     if subprocess.run is not _STDLIB_SUBPROCESS_RUN:
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=(_COMMANDER_TIMEOUT_SECONDS if deadline is None else eff_timeout),
-                check=False,
-            )
+            with private_child_cwd() as cwd:
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=(_COMMANDER_TIMEOUT_SECONDS if deadline is None else eff_timeout),
+                    check=False,
+                    cwd=cwd,
+                )
         except subprocess.TimeoutExpired:
             if deadline is not None:
                 _DEADLINE_EXCEEDED.set(True)
@@ -658,37 +662,40 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
         if keeper_exe is None:
             logger.warning("keeper CLI binary not found on PATH")
             return None
+        keeper_exe = os.path.abspath(keeper_exe)
         try:
-            proc = subprocess.Popen(
-                [keeper_exe, *cmd[1:]],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=env,
-                start_new_session=True,
-            )
+            with private_child_cwd() as cwd:
+                proc = subprocess.Popen(
+                    [keeper_exe, *cmd[1:]],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=env,
+                    start_new_session=True,
+                    cwd=cwd,
+                )
+                try:
+                    stdout_data, stderr_data = proc.communicate(timeout=eff_timeout)
+                    rc = proc.returncode
+                except subprocess.TimeoutExpired:
+                    _reap_owned_process(proc)
+                    if deadline is not None:
+                        _DEADLINE_EXCEEDED.set(True)
+                    logger.warning(
+                        "keeper get timed out for '%s' after %.2fs",
+                        _sanitize_log(uid_ref),
+                        eff_timeout,
+                    )
+                    return None
+                finally:
+                    if proc.poll() is None:
+                        _reap_owned_process(proc)
         except OSError as exc:
             logger.warning(
                 "keeper get spawn failed for '%s': %s", _sanitize_log(uid_ref), _sanitize_log(exc)
             )
             return None
-        try:
-            stdout_data, stderr_data = proc.communicate(timeout=eff_timeout)
-            rc = proc.returncode
-        except subprocess.TimeoutExpired:
-            _reap_owned_process(proc)
-            if deadline is not None:
-                _DEADLINE_EXCEEDED.set(True)
-            logger.warning(
-                "keeper get timed out for '%s' after %.2fs",
-                _sanitize_log(uid_ref),
-                eff_timeout,
-            )
-            return None
-        finally:
-            if proc.poll() is None:
-                _reap_owned_process(proc)
 
     if deadline is not None and time.monotonic() >= deadline:
         _DEADLINE_EXCEEDED.set(True)

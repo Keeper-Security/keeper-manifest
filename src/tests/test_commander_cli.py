@@ -216,7 +216,7 @@ def test_run_cmd_retries_subprocess_once_on_session_expiry(
     assert provider._run_cmd(["rm", "--force", "UID"]) == "deleted"
     assert len(calls) == 2
     assert calls[0] == calls[1]
-    assert calls[0][:4] == ["keeper", "--batch-mode", "--config", "/tmp/config.json"]
+    assert calls[0][:4] == ["/usr/bin/keeper", "--batch-mode", "--config", "/tmp/config.json"]
 
 
 def test_run_cmd_does_not_retry_subprocess_non_session_error(

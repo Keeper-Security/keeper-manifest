@@ -9,9 +9,9 @@ so this persona folder uses packaged substitutes that still validate offline:
 ## Commands
 
 ```bash
-python3 -m keeper_manifest.cli validate acme-compliance-policy.yaml
-python3 -m keeper_manifest.cli plan acme-compliance-policy.yaml --provider mock --json
-python3 -m keeper_manifest.cli apply acme-compliance-policy.yaml --provider mock --dry-run
+python3 -P -m keeper_manifest.cli validate acme-compliance-policy.yaml
+python3 -P -m keeper_manifest.cli plan acme-compliance-policy.yaml --provider mock --json
+python3 -P -m keeper_manifest.cli apply acme-compliance-policy.yaml --provider mock --dry-run
 ```
 
 Repeat for the Keeper Drive stub - mock plan/apply stay `0` when no folders/files are declared.

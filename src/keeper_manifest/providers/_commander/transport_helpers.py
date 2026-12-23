@@ -20,6 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 import keeper_manifest._obs as _obs
+from keeper_manifest.core.child_cwd import private_child_cwd
 from keeper_manifest.core.errors import CapabilityError
 
 _BATCH_CONTROL_CHAR_RE = re.compile(
@@ -98,16 +99,18 @@ def _bounded_subprocess_run(
         tempfile.TemporaryFile() as stderr_file,
     ):
         _obs.record_metric("commander_subprocess_calls", 1, stage="transport", outcome="ok")
-        result = runner(
-            args,
-            input=None if input_text is None else input_text.encode("utf-8"),
-            check=False,
-            stdout=stdout_file,
-            stderr=stderr_file,
-            stdin=subprocess.DEVNULL if input_text is None else None,
-            env=effective_env,
-            timeout=effective_timeout,
-        )
+        with private_child_cwd() as cwd:
+            result = runner(
+                args,
+                input=None if input_text is None else input_text.encode("utf-8"),
+                check=False,
+                stdout=stdout_file,
+                stderr=stderr_file,
+                stdin=subprocess.DEVNULL if input_text is None else None,
+                env=effective_env,
+                timeout=effective_timeout,
+                cwd=cwd,
+            )
 
         def read_output(handle: Any, label: str) -> str:
             handle.flush()

@@ -47,6 +47,10 @@ Boundary A: operator workstation to `keeper-manifest`.
 Boundary B: `keeper-manifest` to Keeper Commander.
 
 - Keeper Manifest invokes Commander as a subprocess or through provider abstractions.
+- Commander subprocesses must run from a private temporary working directory, not the manifest's working tree, because Commander can interpret local files as commands or config.
+- Python child processes that run modules must use safe-path mode (`-P`) so the working tree cannot shadow installed modules.
+- Custom Python login helpers are code execution and must be selected by an absolute operator-controlled path outside the current Git worktree.
+- Terraform workspace code is executable input; CLI `plan` and `apply` require an explicit `--allow-terraform-execution` opt-in, and the `TerraformProvider` API requires `allow_execution=True`.
 - Commander owns live Keeper protocol details.
 - Keeper Manifest must bound argv, timeouts, and parsed output.
 - Keeper Manifest must not assume controlled Commander internals are stable.

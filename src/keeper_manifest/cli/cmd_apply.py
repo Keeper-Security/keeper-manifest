@@ -49,6 +49,14 @@ def _exit_from_plan(*args: Any, **kwargs: Any) -> Any:
 @click.option("--auto-approve", "--yes", is_flag=True)
 @click.option("--dry-run", is_flag=True, help="Render what would run without mutating")
 @click.option(
+    "--allow-terraform-execution",
+    is_flag=True,
+    help=(
+        "Allow Terraform to execute workspace providers/configuration during planning/apply. "
+        "Use only for trusted workspaces."
+    ),
+)
+@click.option(
     "--allow-plaintext-credentials",
     is_flag=True,
     default=False,
@@ -116,6 +124,7 @@ def apply(
     allow_delete: bool,
     auto_approve: bool,
     dry_run: bool,
+    allow_terraform_execution: bool,
     allow_plaintext_credentials: bool,
     provider_override: str | None,
     state_from: Path | None,
@@ -128,6 +137,7 @@ def apply(
     ctx.ensure_object(dict)
     if provider_override is not None:
         ctx.obj["provider"] = provider_override
+    ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
     ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
     try:
         if dry_run:

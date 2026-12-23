@@ -3,13 +3,32 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import patch
 
 from click.testing import CliRunner
 
 from keeper_manifest.cli import cmd_history, main
 
 NOW = datetime(2026, 5, 17, 14, 0, tzinfo=UTC)
+
+
+def test_history_commander_uses_private_child_cwd(monkeypatch) -> None:
+    monkeypatch.setattr(cmd_history.shutil, "which", lambda _name: "/usr/bin/keeper")
+    observed: dict[str, str] = {}
+
+    def fake_run(args, **kwargs):  # type: ignore[no-untyped-def]
+        observed["cwd"] = kwargs["cwd"]
+        assert Path(kwargs["cwd"]).is_dir()
+        return subprocess.CompletedProcess(args, 0, stdout="[]", stderr="")
+
+    with patch.object(cmd_history.subprocess, "run", side_effect=fake_run):
+        assert cmd_history._run_audit_log_report() == []
+
+    assert observed["cwd"] != str(Path.cwd())
+    assert not Path(observed["cwd"]).exists()
 
 
 def _event(

@@ -5,6 +5,15 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+* Isolate Commander subprocesses from untrusted checkout files and prevent Python module execution from importing shadow modules in the current directory.
+* Require custom Commander login helpers to be absolute paths outside the current Git worktree.
+* Require `--allow-terraform-execution` for CLI `plan`/`apply` and `allow_execution=True` for the Terraform provider API before running workspace code.
+* Update documented module-based CLI invocations to use Python's safe-path mode.
+
 ## [1.1.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.0.2...keeper-manifest-v1.1.0) (2026-12-22)
 
 

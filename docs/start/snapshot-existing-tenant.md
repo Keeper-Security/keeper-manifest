@@ -11,7 +11,7 @@ Export or synthesize `pam-project.json` from an authenticated Keeper Commander s
 ## 2 - Produce declarative YAML
 
 ```
-python3 -m keeper_manifest.cli export pam-project.json -o current-state.yaml
+python3 -P -m keeper_manifest.cli export pam-project.json -o current-state.yaml
 ```
 
 `export` always renders YAML (`--format` flags are unnecessary). Inspect `current-state.yaml` in Git; redact tenant-specific identifiers before committing outside trusted systems.
@@ -19,7 +19,7 @@ python3 -m keeper_manifest.cli export pam-project.json -o current-state.yaml
 ## 3 - Isolate unmanaged adoption skeletons (optional adoption prep)
 
 ```
-python3 -m keeper_manifest.cli discover --input pam-project.json -o unmanaged.yaml
+python3 -P -m keeper_manifest.cli discover --input pam-project.json -o unmanaged.yaml
 ```
 
 `discover` never queries Commander alone - it parses the JSON offline and skips rows that already bear Keeper Manifest ownership markers (`manager` metadata).
@@ -29,8 +29,8 @@ python3 -m keeper_manifest.cli discover --input pam-project.json -o unmanaged.ya
 `import` attaches ownership markers to matching live rows after prompts (or `--auto-approve` only when policy allows):
 
 ```
-python3 -m keeper_manifest.cli import current-state.yaml --dry-run
-python3 -m keeper_manifest.cli import current-state.yaml
+python3 -P -m keeper_manifest.cli import current-state.yaml --dry-run
+python3 -P -m keeper_manifest.cli import current-state.yaml
 ```
 
 Treat `--dry-run` as mandatory rehearsal for production tenants.
@@ -38,7 +38,7 @@ Treat `--dry-run` as mandatory rehearsal for production tenants.
 ## 5 - Schema + graph validation
 
 ```
-python3 -m keeper_manifest.cli validate current-state.yaml
+python3 -P -m keeper_manifest.cli validate current-state.yaml
 ```
 
 Add `--online --provider commander` when you require live diff smoke tests against Commander inventory (see `--help` for stage coverage).
@@ -48,10 +48,10 @@ Add `--online --provider commander` when you require live diff smoke tests again
 Edit the YAML (titles, JIT JSON, SaaS payloads, MSP rows, vault pointers). Then rerun:
 
 ```
-python3 -m keeper_manifest.cli validate current-state.yaml --provider commander --online
-python3 -m keeper_manifest.cli plan current-state.yaml --provider commander --json
-python3 -m keeper_manifest.cli apply current-state.yaml --provider commander --dry-run
-python3 -m keeper_manifest.cli apply current-state.yaml --provider commander --auto-approve
+python3 -P -m keeper_manifest.cli validate current-state.yaml --provider commander --online
+python3 -P -m keeper_manifest.cli plan current-state.yaml --provider commander --json
+python3 -P -m keeper_manifest.cli apply current-state.yaml --provider commander --dry-run
+python3 -P -m keeper_manifest.cli apply current-state.yaml --provider commander --auto-approve
 ```
 
 Interpret exit codes via [`../reference/VALIDATION_STAGES.md`](../reference/VALIDATION_STAGES.md). Capability skips return exit `5` with `next_action` text pointing to [`../capabilities/CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).

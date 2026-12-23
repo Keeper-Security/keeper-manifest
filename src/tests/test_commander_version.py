@@ -69,21 +69,26 @@ def test_keeper_binary_version_returns_string_when_present(
 def test_keeper_binary_version_uses_five_second_probe_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from pathlib import Path
+
     monkeypatch.setattr(commander_version.shutil, "which", lambda _name: "/usr/local/bin/keeper")
     captured: dict[str, object] = {}
 
     def _fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         captured["args"] = args
         captured["timeout"] = kwargs.get("timeout")
+        captured["cwd"] = kwargs.get("cwd")
+        assert Path(str(kwargs["cwd"])).is_dir()
         return subprocess.CompletedProcess(args, 0, stdout="Keeper Commander 18.0.0\n", stderr="")
 
     monkeypatch.setattr(commander_version.subprocess, "run", _fake_run)
 
     assert commander_version.keeper_binary_version() == "18.0.0"
-    assert captured == {
-        "args": ["/usr/local/bin/keeper", "--version"],
-        "timeout": 5,
-    }
+    assert captured["args"] == ["/usr/local/bin/keeper", "--version"]
+    assert captured["timeout"] == 5
+    child_cwd = Path(str(captured["cwd"]))
+    assert child_cwd != Path.cwd()
+    assert not child_cwd.exists()
 
 
 def test_keeper_binary_version_timeout_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -27,7 +27,7 @@ def _sdk(args: list[str], *, env: dict[str, str]) -> None:
 
 
 def _sdk_allow(ok_codes: list[int], args: list[str], *, env: dict[str, str]) -> int:
-    cmd = [sys.executable, "-m", "keeper_manifest.cli", "--provider", "commander", *args]
+    cmd = [sys.executable, "-P", "-m", "keeper_manifest.cli", "--provider", "commander", *args]
     log.info("SDK: %s", " ".join(cmd))
     result = subprocess.run(
         cmd,

@@ -28,14 +28,14 @@ Seed governance from [`examples/use-cases/ai-agent-platform/acme-nhi-governance.
 Optional live signal (vault cross-check):
 
 ```
-python3 -m keeper_manifest.cli scan nhi-drift --manifests ./manifests/ai --live
+python3 -P -m keeper_manifest.cli scan nhi-drift --manifests ./manifests/ai --live
 ```
 
 ## A first apply
 
 ```
-python3 -m keeper_manifest.cli validate manifests/ai/nhi.yaml
-python3 -m keeper_manifest.cli plan manifests/ai/nhi.yaml --json
+python3 -P -m keeper_manifest.cli validate manifests/ai/nhi.yaml
+python3 -P -m keeper_manifest.cli plan manifests/ai/nhi.yaml --json
 ```
 
 `apply --provider commander` stops with `CapabilityError` until Commander exposes the upstream identity and policy surfaces. Use mock rehearsals for policy review.
@@ -43,7 +43,7 @@ python3 -m keeper_manifest.cli plan manifests/ai/nhi.yaml --json
 **Brokered execution** with explicit identity cards:
 
 ```
-python3 -m keeper_manifest.cli run --identity ci-bot --manifest examples/agent-kit/keeper-manifest-run-ci-bot.yaml --dry-run -- echo ok
+python3 -P -m keeper_manifest.cli run --identity ci-bot --manifest examples/agent-kit/keeper-manifest-run-ci-bot.yaml --dry-run -- echo ok
 ```
 
 `run` binds an `ai-token.v1` document, prepares audit metadata (`--audit-sink` optional), then execs your helper - treat `--dry-run` as mandatory when rehearsing pipelines.
@@ -51,7 +51,7 @@ python3 -m keeper_manifest.cli run --identity ci-bot --manifest examples/agent-k
 Dual MCP posture:
 
 ```
-python3 -m keeper_manifest.cli mcp serve
+python3 -P -m keeper_manifest.cli mcp serve
 ```
 
 Trusted tools ship inside this repo ([`../mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md)). Companion governance-heavy tools live in `keeper-manifest-mcp-server` and must be pinned independently for read/propose segregation ([`src/keeper-manifest-mcp-server/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/README.md)). Untrusted LLM clients stay on read/propose-class tools; **`auto_approve` stays off** for apply shims without explicit human approval workflows.

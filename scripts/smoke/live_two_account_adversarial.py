@@ -323,7 +323,7 @@ def _build_sanitized_subprocess_env(
 
 
 def _run_cli(args: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    cmd = [sys.executable, "-m", "keeper_manifest.cli", "--provider", "commander", *args]
+    cmd = [sys.executable, "-P", "-m", "keeper_manifest.cli", "--provider", "commander", *args]
     return subprocess.run(
         cmd,
         cwd=REPO_ROOT,

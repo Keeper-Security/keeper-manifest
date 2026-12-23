@@ -1,10 +1,16 @@
-"""Regression: Wave-2 tools must invoke `python -m keeper_manifest.cli`, not `.cli.main` (G-002)."""
+"""Regression: Wave-2 tools use safe-path `-m keeper_manifest.cli` invocations (G-002)."""
 
 from __future__ import annotations
 
 import importlib
+import os
 import subprocess
+import sys
 from types import SimpleNamespace
+
+# Capture the real subprocess function before tests monkeypatch it; the gate
+# deliberately routes patched subprocess.run calls through its test seam.
+from keeper_manifest_mcp_server import providers_gate as _providers_gate  # noqa: F401,E402
 
 
 def test_km_validate_subprocess_uses_cli_module_not_main(monkeypatch, tmp_path) -> None:
@@ -26,6 +32,7 @@ def test_km_validate_subprocess_uses_cli_module_not_main(monkeypatch, tmp_path) 
     assert argv, "subprocess.run should have been invoked"
     cmd = argv[0]
     assert "keeper_manifest.cli.main" not in cmd
+    assert "-P" in cmd
     i = cmd.index("-m")
     assert cmd[i + 1] == "keeper_manifest.cli"
 
@@ -49,6 +56,7 @@ def test_km_plan_subprocess_uses_cli_module_not_main(monkeypatch, tmp_path) -> N
     assert argv
     cmd = argv[0]
     assert "keeper_manifest.cli.main" not in cmd
+    assert "-P" in cmd
     i = cmd.index("-m")
     assert cmd[i + 1] == "keeper_manifest.cli"
 
@@ -72,8 +80,25 @@ def test_km_apply_dry_subprocess_uses_cli_module_not_main(monkeypatch, tmp_path)
     assert argv
     cmd = argv[0]
     assert "keeper_manifest.cli.main" not in cmd
+    assert "-P" in cmd
     i = cmd.index("-m")
     assert cmd[i + 1] == "keeper_manifest.cli"
+
+
+def test_safe_path_cli_does_not_import_checkout_click_module(tmp_path) -> None:
+    marker = tmp_path / "click-shadow-loaded"
+    (tmp_path / "click.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).write_text('executed')\n")
+    result = subprocess.run(
+        [sys.executable, "-P", "-m", "keeper_manifest.cli", "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=os.environ.copy(),
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not marker.exists()
 
 
 # ── KM-24 Stage 1 RED: live running output cap, reap & slot hygiene ──────────

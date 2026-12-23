@@ -46,6 +46,8 @@ def test_run_keeper_batch_happy_path_returns_stripped_stdout() -> None:
             out = run_keeper_batch(["x"], keeper_bin=None, config_file=None, password=None)
     assert out == "out"
     assert m_run.call_count == 1
+    assert m_run.call_args.kwargs["cwd"]
+    assert not Path(m_run.call_args.kwargs["cwd"]).exists()
 
 
 def test_run_keeper_batch_adds_config_flag_when_config_file_set(
@@ -62,7 +64,7 @@ def test_run_keeper_batch_adds_config_flag_when_config_file_set(
                 password=None,
             )
     cmd = m.call_args[0][0]
-    assert cmd[:4] == ["keeper", "--batch-mode", "--config", "/path/cfg.json"]
+    assert cmd[:4] == ["/usr/bin/keeper", "--batch-mode", "--config", "/path/cfg.json"]
 
 
 def test_run_keeper_batch_adds_config_from_keeper_config_env(

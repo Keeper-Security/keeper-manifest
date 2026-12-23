@@ -786,6 +786,8 @@ class CommanderCliProvider(
             or os.environ.get("KEEPER_COMMANDER_CONFIG")
             or os.environ.get("KEEPER_CONFIG")
         )
+        if self._config:
+            self._config = os.path.abspath(os.path.expanduser(self._config))
         # Commander's persistent-login still needs the master password on
         # subprocess invocation to unlock the local key; honor --batch-mode by
         # sourcing it from constructor or KEEPER_PASSWORD rather than prompting.
@@ -831,6 +833,10 @@ class CommanderCliProvider(
         self._service_ready = False
 
         self._bin_path = shutil.which(self._bin)
+        if self._bin_path and not os.path.isabs(self._bin_path):
+            self._bin_path = os.path.abspath(self._bin_path)
+        if self._bin_path:
+            self._bin = self._bin_path
         if not self._bin_path and not self._service_mode:
             raise CapabilityError(
                 reason=f"keeper CLI not found on PATH (looked up '{self._bin}')",

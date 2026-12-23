@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +12,7 @@ from pathlib import Path
 import click
 import yaml
 
+from keeper_manifest.core.child_cwd import private_child_cwd
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     json_loads_limited,
@@ -46,17 +49,23 @@ def _run_pam_list(resource_type: str, *, owned_only: bool = False) -> list[dict]
     try:
         from keeper_manifest.providers.commander_version import supports_export_owned_only
 
-        cmd = ["keeper", "pam", resource_type, "list", "--json"]
+        keeper_exe = shutil.which("keeper")
+        if not keeper_exe:
+            return []
+        keeper_exe = os.path.abspath(keeper_exe)
+        cmd = [keeper_exe, "pam", resource_type, "list", "--json"]
         if owned_only and supports_export_owned_only():
             cmd.append("--owned-only")
 
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=KEEPER_PAM_LIST_TIMEOUT_SECONDS,
-            check=False,
-        )
+        with private_child_cwd() as cwd:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=KEEPER_PAM_LIST_TIMEOUT_SECONDS,
+                check=False,
+                cwd=cwd,
+            )
         if result.returncode != 0:
             return []
         parsed = json_loads_limited(

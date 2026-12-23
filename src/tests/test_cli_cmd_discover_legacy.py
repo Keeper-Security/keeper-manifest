@@ -14,9 +14,12 @@ from keeper_manifest.cli import cmd_discover as legacy_discover
 
 def test_legacy_discover_run_pam_list_filters_dict_rows(monkeypatch) -> None:
     calls: list[list[str]] = []
+    child_cwds: list[str] = []
 
-    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
+        child_cwds.append(str(kwargs["cwd"]))
+        assert Path(str(kwargs["cwd"])).is_dir()
         return subprocess.CompletedProcess(
             cmd,
             0,
@@ -25,12 +28,15 @@ def test_legacy_discover_run_pam_list_filters_dict_rows(monkeypatch) -> None:
         )
 
     monkeypatch.setattr(legacy_discover.subprocess, "run", fake_run)
+    monkeypatch.setattr(legacy_discover.shutil, "which", lambda _name: "/usr/bin/keeper")
 
     assert legacy_discover._run_pam_list("machine") == [
         {"uid": "U1"},
         {"record_uid": "U2"},
     ]
-    assert calls == [["keeper", "pam", "machine", "list", "--json"]]
+    assert calls == [["/usr/bin/keeper", "pam", "machine", "list", "--json"]]
+    assert child_cwds[0] != str(Path.cwd())
+    assert not Path(child_cwds[0]).exists()
 
     monkeypatch.setattr(
         legacy_discover.subprocess,

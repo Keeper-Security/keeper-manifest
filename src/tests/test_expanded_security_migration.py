@@ -405,7 +405,7 @@ def test_bundle_forwards_root_context_to_child_report(tmp_path, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     command = calls[0]
-    assert command[3:9] == [
+    assert command[4:10] == [
         "--provider",
         "service",
         "--folder-uid",

@@ -318,6 +318,38 @@ def test_load_helper_from_path_returns_helper_with_protocol(tmp_path) -> None:
     assert hasattr(helper, "keeper_login")
 
 
+def test_load_helper_from_path_rejects_relative_checkout_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from keeper_manifest.auth.helper import load_helper_from_path
+
+    monkeypatch.chdir(tmp_path)
+    Path("relative_helper.py").write_text(
+        "def load_keeper_creds(): return ('a', 'b', 'c')\n"
+        "def keeper_login(e, p, t, **kw): return None\n"
+    )
+
+    with pytest.raises(CapabilityError, match="must be absolute"):
+        load_helper_from_path("relative_helper.py")
+
+
+def test_load_helper_from_path_rejects_helpers_inside_git_worktree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from keeper_manifest.auth.helper import load_helper_from_path
+
+    (tmp_path / ".git").mkdir()
+    helper_file = tmp_path / "trusted_helper.py"
+    helper_file.write_text(
+        "def load_keeper_creds(): return ('a', 'b', 'c')\n"
+        "def keeper_login(e, p, t, **kw): return None\n"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CapabilityError, match="outside the current Git worktree"):
+        load_helper_from_path(helper_file)
+
+
 def test_env_login_helper_falls_back_to_keeper_directory_config(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import keeper_manifest._obs as _obs
+from keeper_manifest.core.child_cwd import private_child_cwd
 from keeper_manifest.core.redact import _redact_argv, redact_command_output
 
 # Keep in sync with ``CommanderCliProvider`` session retry heuristics.
@@ -291,16 +292,18 @@ def _run_bounded(
         tempfile.TemporaryFile(mode="w+b") as stdout_file,
         tempfile.TemporaryFile(mode="w+b") as stderr_file,
     ):
-        result = subprocess.run(
-            cmd,
-            check=False,
-            stdout=stdout_file,
-            stderr=stderr_file,
-            text=False,
-            stdin=subprocess.DEVNULL,
-            env=env,
-            timeout=timeout,
-        )
+        with private_child_cwd() as cwd:
+            result = subprocess.run(
+                cmd,
+                check=False,
+                stdout=stdout_file,
+                stderr=stderr_file,
+                text=False,
+                stdin=subprocess.DEVNULL,
+                env=env,
+                timeout=timeout,
+                cwd=cwd,
+            )
         if result.stdout is not None or result.stderr is not None:
             # Test doubles and compatible wrappers may return captured text
             # directly; retain that contract while bounding real subprocesses.
@@ -415,20 +418,21 @@ def run_keeper_batch(
             return _run_in_process_report_command(active_session, argv, password=password)
 
         bin_name = keeper_bin or os.environ.get("KEEPER_BIN", "keeper")
-        if not shutil.which(bin_name):
+        keeper_exe = shutil.which(bin_name)
+        if not keeper_exe:
             _obs.record_metric("errors_count", 1, stage="report", outcome="error")
             raise CapabilityError(
                 reason=f"keeper CLI not found on PATH (looked up '{bin_name}')",
                 next_action="install Keeper Commander or set KEEPER_BIN",
             )
-        base = [bin_name, "--batch-mode"]
+        base = [os.path.abspath(keeper_exe), "--batch-mode"]
         cfg = (
             config_file
             or os.environ.get("KEEPER_COMMANDER_CONFIG")
             or os.environ.get("KEEPER_CONFIG")
         )
         if cfg:
-            base += ["--config", cfg]
+            base += ["--config", os.path.abspath(os.path.expanduser(cfg))]
         env = os.environ.copy()
         pwd = password or os.environ.get("KEEPER_PASSWORD")
         if pwd:
@@ -486,17 +490,18 @@ def run_keeper_passthrough(
     from keeper_manifest.core.errors import CapabilityError
 
     bin_name = keeper_bin or os.environ.get("KEEPER_BIN", "keeper")
-    if not shutil.which(bin_name):
+    keeper_exe = shutil.which(bin_name)
+    if not keeper_exe:
         raise CapabilityError(
             reason=f"keeper CLI not found on PATH (looked up '{bin_name}')",
             next_action="install Keeper Commander or set KEEPER_BIN",
         )
-    base = [bin_name, "--batch-mode"]
+    base = [os.path.abspath(keeper_exe), "--batch-mode"]
     cfg = (
         config_file or os.environ.get("KEEPER_COMMANDER_CONFIG") or os.environ.get("KEEPER_CONFIG")
     )
     if cfg:
-        base += ["--config", cfg]
+        base += ["--config", os.path.abspath(os.path.expanduser(cfg))]
     env = os.environ.copy()
     pwd = password or os.environ.get("KEEPER_PASSWORD")
     if pwd:

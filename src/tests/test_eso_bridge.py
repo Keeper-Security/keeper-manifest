@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -234,6 +236,9 @@ def test_resolve_via_commander_accepts_at_json_byte_cap(
         run.return_value = MagicMock(returncode=0, stdout=payload, stderr="")
 
         assert _resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") == {"password": "secret"}
+        cwd = run.call_args.kwargs["cwd"]
+        assert cwd != os.getcwd()
+        assert not Path(cwd).exists()
 
 
 def test_resolve_via_commander_rejects_just_over_json_byte_cap(

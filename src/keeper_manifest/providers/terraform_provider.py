@@ -26,8 +26,14 @@ _TERRAFORM_TIMEOUT_SECONDS = 300
 class TerraformProvider(Provider):
     """Render Keeper Manifest/Terraform mapping HCL and run Terraform."""
 
-    def __init__(self, workdir: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        workdir: str | Path | None = None,
+        *,
+        allow_execution: bool = False,
+    ) -> None:
         self.workdir = Path(workdir) if workdir is not None else Path.cwd()
+        self.allow_execution = allow_execution
 
     def discover(self) -> list[LiveRecord]:
         """Keeper Manifest plan routing uses :meth:`plan`; generic discovery is empty."""
@@ -79,6 +85,12 @@ class TerraformProvider(Provider):
         initialized = (self.workdir / ".terraform").exists()
         if offline or not initialized:
             return self.offline_plan(manifest, workdir=self.workdir)
+        if not self.allow_execution:
+            raise CapabilityError(
+                reason="refusing to execute Terraform workspace code during planning",
+                next_action="set allow_execution=True only for a trusted workspace",
+                resource_type=TERRAFORM_FAMILY,
+            )
 
         desired_hcl = render_terraform_hcl(manifest)
         target = self.workdir / GENERATED_TF
@@ -164,6 +176,12 @@ class TerraformProvider(Provider):
                 )
                 for change in _outcome_changes(plan)
             ]
+        if not self.allow_execution:
+            raise CapabilityError(
+                reason="refusing to execute Terraform workspace code during apply",
+                next_action="set allow_execution=True only for a trusted workspace",
+                resource_type=TERRAFORM_FAMILY,
+            )
         _write_generated_hcl(target, render_terraform_hcl(manifest))
         commands = [["terraform", "plan"]]
         commands.append(["terraform", "apply", "-auto-approve"])

@@ -323,7 +323,7 @@ def test_tf09_plan_diffs_hcl_before_invoking_terraform_plan(
     )
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", run_mock)
 
-    provider = TerraformProvider(workdir=tmp_path)
+    provider = TerraformProvider(workdir=tmp_path, allow_execution=True)
 
     # 1. Missing keeper_pam_generated.tf -> CREATE even when terraform plan reports 0 changes
     p_missing = provider.plan(manifest_v1)
@@ -377,7 +377,14 @@ def test_tf10_apply_terraform_manifest_with_commander_provider_needs_no_keeper_a
     runner = CliRunner()
     res = runner.invoke(
         cli_main,
-        ["--provider", "commander", "apply", str(manifest_path), "--auto-approve"],
+        [
+            "--provider",
+            "commander",
+            "apply",
+            str(manifest_path),
+            "--auto-approve",
+            "--allow-terraform-execution",
+        ],
         catch_exceptions=False,
     )
     assert res.exit_code == 0, res.output

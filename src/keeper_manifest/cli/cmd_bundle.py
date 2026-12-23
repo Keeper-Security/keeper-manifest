@@ -96,6 +96,7 @@ def _run_report(report_type: str, extra_args: list[str]) -> dict:
             root_args.extend((flag, str(context[key])))
     cmd = [
         sys.executable,
+        "-P",
         "-m",
         "keeper_manifest.cli",
         *root_args,

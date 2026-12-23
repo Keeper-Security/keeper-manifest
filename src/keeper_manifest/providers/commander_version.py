@@ -14,6 +14,7 @@ from importlib import import_module
 from typing import Any, cast
 
 from keeper_manifest.core.capabilities import CapabilityProfile, parse_semver_tuple
+from keeper_manifest.core.child_cwd import private_child_cwd
 
 
 def commander_version() -> str:
@@ -35,14 +36,17 @@ def keeper_binary_version() -> str | None:
     binary = shutil.which("keeper")
     if not binary:
         return None
+    binary = os.path.abspath(binary)
     try:
-        result = subprocess.run(
-            [binary, "--version"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+        with private_child_cwd() as cwd:
+            result = subprocess.run(
+                [binary, "--version"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                cwd=cwd,
+            )
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -873,14 +877,17 @@ def supports_tree_format_json_shares() -> bool:
     binary = shutil.which("keeper")
     if not binary:
         return False
+    binary = os.path.abspath(binary)
     try:
-        result = subprocess.run(
-            [binary, "tree", "--help"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+        with private_child_cwd() as cwd:
+            result = subprocess.run(
+                [binary, "tree", "--help"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                cwd=cwd,
+            )
     except (OSError, subprocess.SubprocessError):
         return False
     help_text = f"{result.stdout or ''}\n{result.stderr or ''}".casefold()

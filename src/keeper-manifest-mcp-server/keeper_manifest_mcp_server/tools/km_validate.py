@@ -43,7 +43,16 @@ def km_validate(manifest_path: str) -> dict[str, Any]:
     secrets = extract_manifest_secrets(path)
     try:
         result = run_cli_bounded(
-            [sys.executable, "-m", "keeper_manifest.cli", "--provider", "mock", "validate", str(path)]
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "keeper_manifest.cli",
+                "--provider",
+                "mock",
+                "validate",
+                str(path),
+            ]
         )
         return {
             "valid": result.returncode == 0,

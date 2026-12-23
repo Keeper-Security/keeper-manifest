@@ -318,7 +318,8 @@ def test_cmd_bundle_run_report_alias_and_error_paths(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(cmd_bundle.subprocess, "run", ok_run)
 
     assert cmd_bundle._run_report("security-audit", ["--sanitize-uids"]) == {"ok": True}
-    assert calls[0][3:] == [
+    assert calls[0][1:3] == ["-P", "-m"]
+    assert calls[0][4:] == [
         "report",
         "security-audit-report",
         "--sanitize-uids",
