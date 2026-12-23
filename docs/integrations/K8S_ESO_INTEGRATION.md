@@ -49,6 +49,8 @@ Every `eso_store` must declare a non-empty `allowed_namespaces` allowlist (emitt
 
 `KEEPER_MANIFEST_KUBECONFIG` is honored by live `K8sEsoProvider` `kubectl get`/`kubectl apply` calls: when set, it must point to an existing file (empty or missing paths fail closed) and overrides ambient `KUBECONFIG` via both `--kubeconfig` and `KUBECONFIG` in the subprocess environment. When unset, `kubectl` uses standard `KUBECONFIG` / default kubeconfig resolution.
 
+Treat the selected kubeconfig as executable code: its `users[].user.exec` authentication plugin can run local commands during `kubectl get`, including a live plan. Keep kubeconfigs and plugin executables outside pull-request-writable paths. The mock provider does not invoke `kubectl`; do not use a live provider to validate an untrusted pull request.
+
 ## What's supported today
 
 - **`keeper-manifest validate` / `plan` / `apply`** for `keeper-k8s-eso.v1` with external `kubectl` as documented in [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) (`apply` is not purely in-memory mock).
@@ -68,7 +70,7 @@ Commander **`plan`/`apply` parity does not apply** - delivery is **`kubectl`/ESO
 
 ## Bounded webhook bridge alternative
 
-When a cluster uses ESO's `webhook` provider rather than the native `keepersecurity` controller (`keeper-k8s-eso.v1` rendered to `ClusterSecretStore` and `ExternalSecret` via `kubectl`), run `python3 -m keeper_manifest.integrations.eso_bridge` as a loopback sidecar (`127.0.0.1:8080` by default). Unlike `keeper-k8s-eso.v1` manifest rendering, the webhook bridge serves live secret values over HTTP `GET /secrets/<uid_ref>`, `GET /secrets/<uid_ref>/<field>`, and `GET /secrets/<uid_ref>?field=<field>` with `Cache-Control: no-store` on every response (non-`GET` methods return `405`).
+When a cluster uses ESO's `webhook` provider rather than the native `keepersecurity` controller (`keeper-k8s-eso.v1` rendered to `ClusterSecretStore` and `ExternalSecret` via `kubectl`), run `python3 -P -m keeper_manifest.integrations.eso_bridge` as a loopback sidecar (`127.0.0.1:8080` by default). Unlike `keeper-k8s-eso.v1` manifest rendering, the webhook bridge serves live secret values over HTTP `GET /secrets/<uid_ref>`, `GET /secrets/<uid_ref>/<field>`, and `GET /secrets/<uid_ref>?field=<field>` with `Cache-Control: no-store` on every response (non-`GET` methods return `405`).
 
 ### Authentication, client scopes, and missing-field safety
 

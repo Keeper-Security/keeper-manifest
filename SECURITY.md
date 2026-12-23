@@ -39,6 +39,11 @@ Keeper Manifest is designed around fail-closed defaults that are covered by regr
 - Sensitive argv values following `--password`, `--token`, `--bearer`, `--auth`, `--totp`, and `-p` are redacted in audit records.
 - Audit-sink failures abort with exit code `5`.
 - Existing KSM config passthrough requires `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1`.
+- Commander subprocesses run from private temporary directories rather than manifest checkouts; Python module child processes use safe-path mode.
+- An AST-visible execution/import sink inventory is checked in CI as a review tripwire. It detects surface changes; it does not prove that all execution paths or vulnerabilities have been found.
+- Custom Python login helpers must be selected by an absolute path outside the current Git worktree.
+- CLI `plan` and `apply` do not execute Terraform workspace code unless `--allow-terraform-execution` is supplied; the `TerraformProvider` API likewise requires `allow_execution=True`.
+- Kubernetes kubeconfig `exec` plugins and the Terraform bridge module's Python/CLI executable selectors are executable operator configuration. Never source them from an unreviewed pull request or a PR-writable path; the Terraform-first module is distinct from the CLI/API Terraform execution opt-in.
 - The MCP server dispatches typed tool handlers and does not execute arbitrary OS commands.
 - Inbound webhook integrations fail closed when their `*_WEBHOOK_SECRET` variable is unset.
 - Live-smoke transcripts run through UID fingerprinting and secret-key redaction before write.

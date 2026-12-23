@@ -720,7 +720,12 @@ def load_helper_from_path(path: str | Path) -> LoginHelper:
     The file must expose ``load_keeper_creds`` and ``keeper_login``
     either as module-level functions or on an instance named ``helper``.
     """
-    candidate = Path(path)
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        raise CapabilityError(
+            reason="login helper path must be absolute",
+            next_action="set KEEPER_MANIFEST_LOGIN_HELPER to a trusted absolute file path",
+        )
     if not hasattr(os, "getuid") or not hasattr(os, "O_NOFOLLOW"):
         raise CapabilityError(
             reason="login helper file trust checks are unsupported on this platform",
@@ -735,6 +740,16 @@ def load_helper_from_path(path: str | Path) -> LoginHelper:
     if candidate.is_symlink() and candidate.lstat().st_uid not in allowed_owners:
         raise CapabilityError(reason="login helper symlink has an untrusted owner")
     resolved = candidate.resolve(strict=True)
+    current_dir = Path.cwd().resolve()
+    worktree_root = next(
+        (parent for parent in (current_dir, *current_dir.parents) if (parent / ".git").exists()),
+        None,
+    )
+    if worktree_root is not None and resolved.is_relative_to(worktree_root):
+        raise CapabilityError(
+            reason="login helper must be outside the current Git worktree",
+            next_action="move the trusted helper outside the checkout and use its absolute path",
+        )
     try:
         fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as handle:

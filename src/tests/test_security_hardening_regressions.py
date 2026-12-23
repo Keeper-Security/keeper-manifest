@@ -692,7 +692,7 @@ def test_km_exe_falls_back_to_python_module(monkeypatch) -> None:  # type: ignor
 
     monkeypatch.setattr(runbook.shutil, "which", lambda _name: None)
 
-    assert runbook._km_exe() == [sys.executable, "-m", "keeper_manifest"]
+    assert runbook._km_exe() == [sys.executable, "-P", "-m", "keeper_manifest"]
 
 
 def test_km_exe_prefers_installed_console_script(monkeypatch) -> None:  # type: ignore[no-untyped-def]

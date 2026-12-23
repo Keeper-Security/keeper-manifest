@@ -163,6 +163,7 @@ nav:
   - DORA compliance profile (dora-profile.v1): compliance/DORA_PROFILE.md
   - Control Mapping Draft: compliance/control-mapping.md
 - Security:
+  - Execution-surface review: security/execution-surface.md
   - Keeper Manifest - AI Agent Capability Tokens (ai-token.v1): security/AI_CAPABILITY_TOKENS.md
   - AI Coding Agent Security Hardening with Keeper Manifest: security/AI_CODING_AGENT_SECURITY.md
   - Keeper Manifest - AI Session Policy (keeper-ai-policy.v1): security/AI_SESSION_POLICY.md

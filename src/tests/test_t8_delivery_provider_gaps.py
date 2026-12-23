@@ -288,7 +288,7 @@ def test_terraform_plan_initialized_workspace_errors_are_capability_errors(
 ) -> None:
     (tmp_path / ".terraform").mkdir()
     manifest = _terraform_manifest()
-    provider = TerraformProvider(tmp_path)
+    provider = TerraformProvider(tmp_path, allow_execution=True)
 
     def missing_terraform(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         raise FileNotFoundError("terraform")

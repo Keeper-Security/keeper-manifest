@@ -48,6 +48,15 @@ Or use a secrets manager integration (Vault, AWS Secrets Manager, KSM) to inject
 | `destroy_behavior` | string | `"none"` | Destroy behavior: `"none"` or `"apply_destroy_manifest"` |
 | `destroy_manifest_path` | string | `""` | Companion manifest applied on destroy when `destroy_behavior = "apply_destroy_manifest"` |
 
+**Trust boundary:** `terraform plan` executes `python_executable` to start this
+module's bridge, which then runs `keeper_manifest_bin`; apply and configured
+destroy hooks also run the selected Keeper Manifest executable. These variables
+are executable selectors, not ordinary data. Use reviewed Terraform
+configuration, operator-controlled absolute executable paths, and a controlled
+`PATH`. Do not run a privileged Terraform plan against an untrusted pull request
+or PR-controlled variable file. The basename check on `keeper_manifest_bin` is
+not proof that a binary with that name is trusted.
+
 ## Outputs
 
 | Name | Description |

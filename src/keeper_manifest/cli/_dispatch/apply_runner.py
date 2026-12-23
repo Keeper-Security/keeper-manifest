@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import click
+
 from keeper_manifest.core import CapabilityError
 from keeper_manifest.core.capabilities import (
     DISPATCH_ATTR_TO_FAMILY,
@@ -152,6 +154,7 @@ def _dispatch_apply_plan_bound(
     provider_name: str,
     manifest_path: Path,
     dry_run: bool,
+    allow_terraform_execution: bool = False,
     manifest_workdir: Path | None = None,
 ) -> list[ApplyOutcome]:
     if isinstance(plan_obj, PreparedPlan):
@@ -189,6 +192,7 @@ def _dispatch_apply_plan_bound(
         provider_name=provider_name,
         manifest_path=manifest_path,
         dry_run=dry_run,
+        allow_terraform_execution=allow_terraform_execution,
         manifest_workdir=manifest_workdir,
     )
     assert_outcomes_postconditions(outcomes, dry_run=dry_run)
@@ -203,6 +207,7 @@ def _dispatch_apply_plan_unchecked(
     provider_name: str,
     manifest_path: Path,
     dry_run: bool,
+    allow_terraform_execution: bool = False,
     manifest_workdir: Path | None = None,
 ) -> list[ApplyOutcome]:
     # manifest_workdir is the source manifest's directory; manifest_path may point to a
@@ -246,10 +251,18 @@ def _dispatch_apply_plan_unchecked(
         if attr == "terraform":
             if provider_name == "mock":
                 return provider.apply_plan(plan_obj, dry_run=dry_run)
+            if not dry_run and not allow_terraform_execution:
+                raise click.ClickException(
+                    "Refusing to execute Terraform workspace code during apply. "
+                    "Only pass --allow-terraform-execution for a trusted workspace."
+                )
             tf_plan = plan_obj.to_plan() if isinstance(plan_obj, PreparedPlan) else plan_obj
             if getattr(tf_plan, "_terraform_manifest", None) is None:
                 tf_plan._terraform_manifest = manifest  # type: ignore[attr-defined]
-            return TerraformProvider(workdir=workdir).apply_plan(
+            return TerraformProvider(
+                workdir=workdir,
+                allow_execution=allow_terraform_execution,
+            ).apply_plan(
                 tf_plan,
                 dry_run=dry_run,
             )
@@ -282,6 +295,7 @@ def _dispatch_apply_plan_for_context(
     provider_name: Any,
     manifest_path: Any,
     dry_run: Any,
+    allow_terraform_execution: Any = False,
     manifest_workdir: Any = None,
     mc_params: Any = None,
 ) -> Any:
@@ -402,6 +416,7 @@ def _dispatch_apply_plan_for_context(
             provider_name=provider_name,
             manifest_path=manifest_path,
             dry_run=dry_run,
+            allow_terraform_execution=allow_terraform_execution,
             manifest_workdir=manifest_workdir,
         )
     finally:
@@ -420,6 +435,7 @@ def _dispatch_apply_plan(
     provider_name: str,
     manifest_path: Path,
     dry_run: bool,
+    allow_terraform_execution: bool = False,
     manifest_workdir: Path | None = None,
 ) -> Any:
     from keeper_manifest.providers._commander.provider_helpers import _with_resolved_mc
@@ -435,6 +451,7 @@ def _dispatch_apply_plan(
             provider_name=provider_name,
             manifest_path=manifest_path,
             dry_run=dry_run,
+            allow_terraform_execution=allow_terraform_execution,
             manifest_workdir=manifest_workdir,
             mc_params=mc_params,
         ),

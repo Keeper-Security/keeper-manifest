@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from keeper_manifest.integrations.secret_scanner_bridge import (
@@ -50,24 +51,29 @@ SECRET = "test-hmac-secret-wave7"
 # 1. trigger_rotation returns triggered=True + exit_code on success
 
 
-def test_trigger_rotation_returns_triggered_true() -> None:
+def test_trigger_rotation_returns_triggered_true(tmp_path: Path) -> None:
     """trigger_rotation must return triggered=True and the subprocess exit_code."""
+    manifest_path = tmp_path / "rotation.yaml"
     fake_result = MagicMock()
     fake_result.returncode = 0
     fake_result.stderr = ""
 
     with patch("subprocess.run", return_value=fake_result) as mock_run:
-        result = trigger_rotation("res.aws-prod-iam", manifest_path="/tmp/rotation.yaml")
+        result = trigger_rotation("res.aws-prod-iam", manifest_path=str(manifest_path))
 
     assert result["triggered"] is True
     assert result["uid_ref"] == "res.aws-prod-iam"
     assert result["exit_code"] == 0
     mock_run.assert_called_once()
     cmd = mock_run.call_args[0][0]
+    assert cmd[1:3] == ["-P", "-m"]
     assert "apply" in cmd
     assert "--provider" in cmd
     assert "commander" in cmd
-    assert "/tmp/rotation.yaml" in cmd
+    assert str(manifest_path.resolve()) in cmd
+    child_cwd = Path(mock_run.call_args.kwargs["cwd"])
+    assert child_cwd != Path.cwd()
+    assert not child_cwd.exists()
 
 
 # ---------------------------------------------------------------------------

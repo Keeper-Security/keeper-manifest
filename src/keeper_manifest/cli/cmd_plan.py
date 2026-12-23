@@ -132,6 +132,14 @@ def _execute_native_import(ctx: click.Context, command_class: str, kwargs: dict[
     default=False,
     help="Suppress side-effects (e.g. webhook POST). Exit codes are unchanged.",
 )
+@click.option(
+    "--allow-terraform-execution",
+    is_flag=True,
+    help=(
+        "Allow Terraform to execute workspace providers/configuration during planning. "
+        "Use only for trusted workspaces."
+    ),
+)
 @click.pass_context
 def plan(
     ctx: click.Context,
@@ -146,6 +154,7 @@ def plan(
     context_overrides: tuple[str, ...],
     notify_webhook: str | None,
     dry_run: bool,
+    allow_terraform_execution: bool,
 ) -> None:
     """Compute an execution plan against the configured provider.
 
@@ -165,6 +174,7 @@ def plan(
         click.echo(f"manifest error: {exc}", err=True)
         sys.exit(EXIT_GENERIC)
     ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
+    ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
     for warning_path in include_paths or (manifest_path,):
         _warn_credential_leakage(warning_path, quiet=bool(as_json or output_format))
     ctx.obj["_explain_plan"] = explain

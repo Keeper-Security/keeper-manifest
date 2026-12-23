@@ -1,6 +1,6 @@
 ### Keeper Manifest MCP Server
 
-Companion package (`keeper-manifest-mcp-server`, also launched via `keeper-manifest mcp serve`) exposing the single **read-only and propose-only** Model Context Protocol ([MCP](https://modelcontextprotocol.io/)) server for Keeper Manifest. AI clients (Claude Desktop, Cursor, ChatGPT, custom agents) can inspect manifests, discover all **58** registered manifest families, evaluate policy/refusal checks, generate unsigned governance and migration proposals, and run `validate` / `plan` / `apply --dry-run` via the child CLI entrypoint. Trust boundary: `APPLY_BLOCKED = True` is fixed, `assert_no_apply()` keeps `keepercommander` out of the MCP parent process, subprocess tools shell out to `python -m keeper_manifest.cli`, and no `apply` write tool exists. See [AI Assistant (MCP Server)](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/ai-assistant) for the full reference guide.
+Companion package (`keeper-manifest-mcp-server`, also launched via `keeper-manifest mcp serve`) exposing the single **read-only and propose-only** Model Context Protocol ([MCP](https://modelcontextprotocol.io/)) server for Keeper Manifest. AI clients (Claude Desktop, Cursor, ChatGPT, custom agents) can inspect manifests, discover all **58** registered manifest families, evaluate policy/refusal checks, generate unsigned governance and migration proposals, and run `validate` / `plan` / `apply --dry-run` via the child CLI entrypoint. Trust boundary: `APPLY_BLOCKED = True` is fixed, `assert_no_apply()` keeps `keepercommander` out of the MCP parent process, subprocess tools shell out to `python -P -m keeper_manifest.cli`, and no `apply` write tool exists. See [AI Assistant (MCP Server)](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/ai-assistant) for the full reference guide.
 
 ### About this server
 
@@ -38,7 +38,7 @@ Equivalent CLI launcher and module entrypoints:
 
 ```
 keeper-manifest mcp serve
-python3 -m keeper_manifest_mcp_server.server
+python3 -P -m keeper_manifest_mcp_server.server
 ```
 
 Use `keeper-manifest-mcp-server --test-list-tools` to print registered tool metadata as JSON and exit. Point your MCP client at this process; configuration is client-specific (Claude Desktop, Cursor, and custom hosts each document their `mcpServers` format).
@@ -53,7 +53,7 @@ Registered tool names use the `keeper-manifest.` prefix (**17** tools). Implemen
 
 3. **Propose-only governance** - `keeper-manifest.propose_rotation`, `keeper-manifest.propose_revoke`, `keeper-manifest.propose_offboard`: build YAML-serialized plans from `MockProvider` only, plus unsigned receipts; nothing is applied.
 
-4. **Validate, plan, and dry-run** - `keeper-manifest.validate_manifest`, `keeper-manifest.plan_manifest`, `keeper-manifest.apply_manifest_dry`: subprocess to `python -m keeper_manifest.cli validate|plan|apply --dry-run`; `plan_manifest` and `apply_manifest_dry` accept `provider` (`mock` default, `commander` optional for live planning or dry-run rehearsal against authenticated sessions in the child process). Output is captured as structured fields and passed through the package redactor.
+4. **Validate, plan, and dry-run** - `keeper-manifest.validate_manifest`, `keeper-manifest.plan_manifest`, `keeper-manifest.apply_manifest_dry`: subprocess to `python -P -m keeper_manifest.cli validate|plan|apply --dry-run`; `plan_manifest` and `apply_manifest_dry` accept `provider` (`mock` default, `commander` optional for live planning or dry-run rehearsal against authenticated sessions in the child process). Output is captured as structured fields and passed through the package redactor.
 
 5. **Family discovery** - `keeper-manifest.list_families`, `keeper-manifest.describe_family`: sorted canonical IDs and structured family capability metadata (`lane`, `public_tier`, `operations`, `discover_mode`, `enforcement`, `schema_resource`, `schema_title`, and best-effort `example_path` when running from a repo checkout) backed by `keeper_manifest.core.capabilities.FAMILY_DESCRIPTORS`. Registry size matches the core package (**58** registered families; see [All 58 Families](https://docs.keeper.io/keeperpam/keeper-manifest/manifest-families/all-families) and [Family Maturity](https://docs.keeper.io/keeperpam/keeper-manifest/core-concepts/family-maturity)).
 

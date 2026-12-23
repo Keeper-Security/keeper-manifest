@@ -55,6 +55,8 @@ jobs:
             src/keeper-manifest-drift-watch/keeper_manifest_drift_watch \
             integrations \
             scripts
+      - name: Execution and dynamic-import surface inventory
+        run: python3 scripts/security/execution_surface.py --check
 
   capability-audit:
     name: capability-audit (drift)

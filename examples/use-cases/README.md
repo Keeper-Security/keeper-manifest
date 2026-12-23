@@ -29,9 +29,9 @@ From the repository root (paths shown for bash):
 
 ```bash
 EX=examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-python3 -m keeper_manifest.cli validate "$EX"
-python3 -m keeper_manifest.cli plan "$EX" --provider mock --json
-python3 -m keeper_manifest.cli apply "$EX" --provider mock --dry-run
+python3 -P -m keeper_manifest.cli validate "$EX"
+python3 -P -m keeper_manifest.cli plan "$EX" --provider mock --json
+python3 -P -m keeper_manifest.cli apply "$EX" --provider mock --dry-run
 ```
 
 Exit codes follow [`docs/reference/VALIDATION_STAGES.md`](../../docs/reference/VALIDATION_STAGES.md): `validate` → `0` on success;

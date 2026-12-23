@@ -436,6 +436,7 @@ def _run_apply_body(
                 provider_name=str(ctx.obj.get("provider", "mock")),
                 manifest_path=manifest_path,
                 dry_run=options.dry_run,
+                allow_terraform_execution=bool(ctx.obj.get("_allow_terraform_execution", False)),
                 manifest_workdir=source_workdir,
             )
         assert_outcomes_postconditions(outcomes, dry_run=options.dry_run)
@@ -806,6 +807,9 @@ def apply_envelope_manifest(
                     manifest_path=entry.manifest_path,
                     manifest_workdir=manifest_path.parent,
                     dry_run=options.dry_run,
+                    allow_terraform_execution=bool(
+                        ctx.obj.get("_allow_terraform_execution", False)
+                    ),
                 )
                 assert_outcomes_postconditions(chunk, dry_run=options.dry_run)
                 if scoped is not None:

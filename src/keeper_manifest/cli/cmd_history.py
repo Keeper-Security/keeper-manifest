@@ -5,7 +5,9 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import defaultdict
@@ -15,6 +17,7 @@ from typing import Any
 
 import click
 
+from keeper_manifest.core.child_cwd import private_child_cwd
 from keeper_manifest.core.redact import redact
 
 _KEEPER_MANIFEST_RE = re.compile(r"keeper[-_]manifest", re.IGNORECASE)
@@ -25,14 +28,20 @@ _SUMMARY_ORDER = ("create", "update", "delete", "conflict", "noop")
 
 def _run_audit_log_report() -> list[dict[str, Any]]:
     """Run Commander audit-log report and return its JSON events."""
+    keeper_exe = shutil.which("keeper")
+    if not keeper_exe:
+        raise click.ClickException("keeper Commander CLI not found")
+    keeper_exe = os.path.abspath(keeper_exe)
     try:
-        result = subprocess.run(
-            ["keeper", "audit-log", "report", "--format", "json"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
-        )
+        with private_child_cwd() as cwd:
+            result = subprocess.run(
+                [keeper_exe, "audit-log", "report", "--format", "json"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+                cwd=cwd,
+            )
     except FileNotFoundError as exc:
         raise click.ClickException("keeper Commander CLI not found") from exc
     except subprocess.TimeoutExpired as exc:

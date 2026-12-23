@@ -217,10 +217,19 @@ def _dispatch_plan_changes(
             assert bundle.terraform is not None
             workdir = ctx.obj.get("_manifest_workdir") or manifest_path.parent
             offline = str(ctx.obj.get("provider", "mock")) == "mock"
-            if offline or not (Path(workdir) / ".terraform").exists():
+            initialized = (Path(workdir) / ".terraform").exists()
+            if offline or not initialized:
                 tf_plan = TerraformProvider.offline_plan(bundle.terraform, workdir=workdir)
+            elif not ctx.obj.get("_allow_terraform_execution", False):
+                raise click.ClickException(
+                    "Refusing to execute Terraform workspace code during planning. "
+                    "Only pass --allow-terraform-execution for a trusted workspace."
+                )
             else:
-                tf_plan = TerraformProvider(workdir=workdir).plan(
+                tf_plan = TerraformProvider(
+                    workdir=workdir,
+                    allow_execution=True,
+                ).plan(
                     bundle.terraform,
                     offline=False,
                 )

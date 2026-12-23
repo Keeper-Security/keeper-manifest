@@ -63,6 +63,10 @@ Point the env var at **one Python file** that exposes either:
 - module-level `load_keeper_creds()` and `keeper_login(...)`, **or**
 - an instance named `helper` with the same two attributes.
 
+Use an absolute path outside the current Git worktree. Helper files execute
+Python code inside the Keeper Manifest process and must not be supplied by a
+checkout under review.
+
 #### Minimal skeleton (~30 lines)
 
 ```python

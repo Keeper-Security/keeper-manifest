@@ -84,7 +84,7 @@ VERB_DESCRIPTORS: dict[str, dict[str, Any]] = {
     ),
     "plan": _verb(
         "plan",
-        "keeper-manifest plan MANIFEST [--include PATH ...] [--json] [--allow-delete] [--explain] [--state-from PRE] [--context NAME=VALUE] [--provider mock|commander|service] [--notify-webhook URL] [--dry-run]",
+        "keeper-manifest plan MANIFEST [--include PATH ...] [--json] [--allow-delete] [--explain] [--state-from PRE] [--context NAME=VALUE] [--provider mock|commander|service] [--notify-webhook URL] [--dry-run] [--allow-terraform-execution]",
         "keeper_manifest.shim.plan(target_state: Path, ...) -> Plan",
         ["Keeper Manifest manifest path"],
         ["keeper_manifest.core.planner.Plan"],
@@ -100,6 +100,7 @@ VERB_DESCRIPTORS: dict[str, dict[str, Any]] = {
             "context_overrides",
             "notify_webhook",
             "dry_run",
+            "allow_terraform_execution",
         ],
         idempotent=True,
         session=True,
@@ -107,7 +108,7 @@ VERB_DESCRIPTORS: dict[str, dict[str, Any]] = {
     ),
     "apply": _verb(
         "apply",
-        "keeper-manifest apply MANIFEST [--include PATH ...] [--dry-run] [--allow-delete] [--auto-approve] [--allow-plaintext-credentials] [--state-from PRE] [--context NAME=VALUE] [--ack-sealed]",
+        "keeper-manifest apply MANIFEST [--include PATH ...] [--dry-run] [--allow-delete] [--auto-approve] [--allow-plaintext-credentials] [--state-from PRE] [--context NAME=VALUE] [--ack-sealed] [--allow-terraform-execution]",
         "keeper_manifest.shim.apply(plan: Plan | Path, ...) -> ApplyResult",
         ["Keeper Manifest plan object or manifest path"],
         ["apply outcome text", "exit code"],
@@ -117,6 +118,7 @@ VERB_DESCRIPTORS: dict[str, dict[str, Any]] = {
             "allow_delete",
             "auto_approve",
             "dry_run",
+            "allow_terraform_execution",
             "allow_plaintext_credentials",
             "provider_override",
             "state_from",

@@ -57,6 +57,7 @@ def km_plan(manifest_path: str, provider: str = "mock") -> dict[str, Any]:
     try:
         cmd = [
             sys.executable,
+            "-P",
             "-m",
             "keeper_manifest.cli",
             "--provider",

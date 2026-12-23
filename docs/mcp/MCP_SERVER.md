@@ -16,7 +16,7 @@ The MCP server runs `keeper_manifest_mcp_server.server:main` over stdio JSON-RPC
 
 - **Parent process isolation**: `safety.assert_no_apply()` runs at startup and after every tool call to verify `APPLY_BLOCKED is True` and that `keepercommander` is never imported in the MCP server process.
 - **Metadata and proposal helpers**: inspection, policy/refusal, family-descriptor lookup (`keeper_manifest.core.capabilities`), and governance/migration proposal tools run offline against YAML manifests or `MockProvider` without importing `keepercommander`.
-- **Subprocess CLI boundary**: `keeper-manifest.validate_manifest`, `keeper-manifest.plan_manifest`, and `keeper-manifest.apply_manifest_dry` invoke `python -m keeper_manifest.cli` in a separate child process (`provider="mock"` by default, or `provider="commander"` for read-only planning and dry-run rehearsal when child CLI credentials are configured).
+- **Subprocess CLI boundary**: `keeper-manifest.validate_manifest`, `keeper-manifest.plan_manifest`, and `keeper-manifest.apply_manifest_dry` invoke `python -P -m keeper_manifest.cli` in a separate child process (`provider="mock"` by default, or `provider="commander"` for read-only planning and dry-run rehearsal when child CLI credentials are configured).
 
 ## Setup
 
@@ -31,7 +31,7 @@ Or invoke the console script / module entrypoint directly:
 
 ```bash
 keeper-manifest-mcp-server
-python3 -m keeper_manifest_mcp_server.server
+python3 -P -m keeper_manifest_mcp_server.server
 ```
 
 AI assistant / Claude Desktop style configuration:
@@ -67,9 +67,9 @@ All 17 registered tools use the `keeper-manifest.` namespace:
 | `keeper-manifest.propose_rotation` | `record_uid`, `reason`, `manifest_path=None` | Mock-only YAML rotation plan and unsigned proposal receipt (`APPLY_BLOCKED = True`). |
 | `keeper-manifest.propose_revoke` | `principal_uid`, `reason`, `manifest_path=None` | Mock-only YAML access revocation plan and unsigned proposal receipt. |
 | `keeper-manifest.propose_offboard` | `principal_uid`, `manifest_path=None` | Mock-only YAML principal offboarding plan and unsigned proposal receipt. |
-| `keeper-manifest.validate_manifest` | `manifest_path` | Structured result from child `python -m keeper_manifest.cli validate`. |
-| `keeper-manifest.plan_manifest` | `manifest_path`, `provider="mock"` | Redacted plan summary and changes from child `python -m keeper_manifest.cli plan --json`. |
-| `keeper-manifest.apply_manifest_dry` | `manifest_path`, `provider="mock"` | Redacted dry-run rehearsal result from child `python -m keeper_manifest.cli apply --dry-run`. |
+| `keeper-manifest.validate_manifest` | `manifest_path` | Structured result from child `python -P -m keeper_manifest.cli validate`. |
+| `keeper-manifest.plan_manifest` | `manifest_path`, `provider="mock"` | Redacted plan summary and changes from child `python -P -m keeper_manifest.cli plan --json`. |
+| `keeper-manifest.apply_manifest_dry` | `manifest_path`, `provider="mock"` | Redacted dry-run rehearsal result from child `python -P -m keeper_manifest.cli apply --dry-run`. |
 | `keeper-manifest.list_families` | *(none)* | Sorted `list[str]` of all 58 canonical manifest family IDs from `FAMILY_DESCRIPTORS`. |
 | `keeper-manifest.describe_family` | `family_id` | Canonical descriptor metadata (`schema_resource`, `lane`, `public_tier`, `operations`, `discover_mode`, `enforcement`, `schema_title`, optional `example_path`). |
 | `keeper-manifest.propose_keeper_ss_migration` | `findings_path`, `*, app_name="my-app"`, `require_liveness_verified=True` | Proposed KSM migration manifest YAML and summary from Keeper Secrets Scanner SARIF findings. |
