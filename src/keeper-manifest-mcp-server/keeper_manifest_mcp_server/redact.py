@@ -25,6 +25,7 @@ from keeper_manifest.core.redact import (
     is_secret_field_type,
     is_secret_key,
 )
+from keeper_manifest.core.safe_text import safe_text
 
 REDACTION = "[REDACTED]"
 
@@ -110,8 +111,12 @@ def redact(value: Any, *, _path: str = "") -> Any:
 
 
 def redact_text(text: str) -> str:
-    """Redact secret-looking patterns in a string, preserving diagnostic context."""
-    return _to_mcp_redaction(_core_redact_string(text))
+    """Redact secret-looking patterns and strip terminal/bidi/control chars."""
+    return safe_text(
+        _to_mcp_redaction(_core_redact_string(text)),
+        mode="plain",
+        allow_newlines=True,
+    )
 
 
 def redacted_json(value: Any) -> str:

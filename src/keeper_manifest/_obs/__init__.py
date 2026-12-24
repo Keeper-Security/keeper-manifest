@@ -237,11 +237,18 @@ def _redact_text(value: str) -> str:
     try:
         from keeper_manifest.core.redact import redact
     except ImportError:  # pragma: no cover - defensive import isolation
-        return redacted
-    core_redacted = redact(redacted)
+        core_redacted: Any = redacted
+    else:
+        core_redacted = redact(redacted)
     if isinstance(core_redacted, str):
         redacted = core_redacted
-    return redacted
+    try:
+        from keeper_manifest.core.safe_text import safe_text
+    except ImportError:  # pragma: no cover - defensive import isolation
+        return redacted
+    # Preserve \n for JSONFormatter (JSON escapes it in the single-line record);
+    # strip ANSI/C1 escapes, bidi overrides, invisible spoofing chars, \r, and other controls.
+    return safe_text(redacted, mode="log", allow_newlines=True)
 
 
 def _env_flag(name: str) -> bool:

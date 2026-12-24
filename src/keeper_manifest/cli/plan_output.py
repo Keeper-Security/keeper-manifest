@@ -16,6 +16,7 @@ from keeper_manifest._obs import get_logger, log_event
 from keeper_manifest.core import CapabilityError, Change, ChangeKind, redact
 from keeper_manifest.core.plan_explainer import explain as explain_plan_change
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.safe_text import safe_text
 from keeper_manifest.core.uid_continuity import plan_recreate_warnings
 from keeper_manifest.core.url_guard import (
     safe_urlopen,
@@ -112,8 +113,8 @@ def _render_atlantis_plan(plan_obj: Plan, manifest_path: Path) -> str:
         rows.append(
             "| "
             f"{_markdown_escape(str(redact(resource)))} | "
-            f"{change.kind.value.upper()} | "
-            f"{_markdown_escape(_markdown_change_details(change))} |"
+            f"{_markdown_escape(change.kind.value.upper())} | "
+            f"{_markdown_change_details(change)} |"
         )
     if not changes:
         rows.append("| - | NOOP | No changes |")
@@ -148,9 +149,9 @@ def _render_github_comment_plan(plan_obj: Plan, manifest_path: Path) -> str:
 
 def _markdown_change_details(change: Change) -> str:
     if change.reason:
-        return str(redact(change.reason))
+        return _markdown_escape(str(redact(change.reason)))
     if change.kind is ChangeKind.CREATE:
-        return f"New {change.resource_type}"
+        return f"New {_markdown_escape(str(redact(change.resource_type)))}"
     if change.kind is ChangeKind.DELETE:
         return "Removed from manifest"
     if change.kind is ChangeKind.CONFLICT:
@@ -172,13 +173,17 @@ def _markdown_change_details(change: Change) -> str:
                     if isinstance(redacted_after, Mapping)
                     else redact(after)
                 )
-                return f"{key}: {r_before} -> {r_after}"
+                return (
+                    f"{_markdown_escape(str(key))}: "
+                    f"{_markdown_escape(str(r_before))} -> "
+                    f"{_markdown_escape(str(r_after))}"
+                )
         return "Fields changed"
     return "No change"
 
 
 def _markdown_escape(value: str) -> str:
-    return value.replace("\n", " ").replace("|", "\\|")
+    return safe_text(value, mode="markdown")
 
 
 def _validate_notify_webhook_url(url: str) -> None:

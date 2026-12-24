@@ -388,6 +388,7 @@ except ImportError:
     classify_secret = reconcile_siem_manifest = schedule_rotation = None  # type: ignore[assignment]
 from keeper_manifest.core.planner import Plan, PreparedPlan, PreparedStep, build_plan
 from keeper_manifest.core.redact import redact
+from keeper_manifest.core.safe_text import safe_rich_text, safe_text, safe_value
 
 try:
     from keeper_manifest.core.refusal import DEFAULT_PREDICATES, RefusalRunner, RefusalViolation
@@ -626,6 +627,9 @@ __all__ = [
     "read_manifest_document",
     "redact",
     "resolve_manifest_family",
+    "safe_rich_text",
+    "safe_text",
+    "safe_value",
     "sharing_apply_order",
     "to_pam_import_json",
     "validate_manifest",

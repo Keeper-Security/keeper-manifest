@@ -1,4 +1,6 @@
 # State files (contain UIDs, environment-specific)
+*.keeper-manifest-state
+# Legacy state file name
 .keeper-manifest-state.json
 
 # Python
