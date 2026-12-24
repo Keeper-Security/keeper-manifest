@@ -648,7 +648,10 @@ def test_commander_library_sdk_delete_record_base_fallback_and_missing_command(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     adapter = _CommanderSdkAdapter(config_file=None, timeout=1)
-    monkeypatch.setattr(adapter, "_params_or_login", lambda: "PARAMS")
+    owned_params = types.SimpleNamespace(
+        record_owner_cache={"OLD_UID": types.SimpleNamespace(owner=True)}
+    )
+    monkeypatch.setattr(adapter, "_params_or_login", lambda: owned_params)
 
     keepercommander = types.ModuleType("keepercommander")
     commands = types.ModuleType("keepercommander.commands")
@@ -669,7 +672,7 @@ def test_commander_library_sdk_delete_record_base_fallback_and_missing_command(
 
     adapter._delete_record("OLD_UID")
 
-    assert calls == [{"params": "PARAMS", "record": "OLD_UID", "force": True}]
+    assert calls == [{"params": owned_params, "record": "OLD_UID", "force": True}]
 
     monkeypatch.setitem(sys.modules, "keepercommander.commands.record", None)
     with pytest.raises(CapabilityError, match="record delete command is unavailable"):

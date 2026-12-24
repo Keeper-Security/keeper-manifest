@@ -100,7 +100,7 @@ def _managed_by_manifest(
         return False
     marker_manifest = marker.get("manifest")
     if not manifest_name:
-        return True
+        return False
     return (
         isinstance(marker_manifest, str)
         and bool(marker_manifest.strip())
@@ -126,7 +126,7 @@ def _owned_by_current_manifest(
         return False
     if manifest_name:
         return marker_manifest == manifest_name
-    return True
+    return False
 
 
 def _live_keeper_uid(

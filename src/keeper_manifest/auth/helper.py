@@ -678,6 +678,7 @@ class _AutoLoginUi:
         self._totp_secret = totp_secret
         self._device_approval_channel = device_approval_channel
         self._two_factor_duration = two_factor_duration
+        self._last_totp_step: int | None = None
         # Re-parent at construction so isinstance(self, LoginUi) holds
         # for Commander's runtime checks.
         bound = _auto_login_ui_class_cache.setdefault(
@@ -689,9 +690,21 @@ class _AutoLoginUi:
     def _fresh_totp(self) -> str:
         import pyotp
 
-        remaining = 30 - int(time.time()) % 30
-        if remaining < 8:
-            time.sleep(remaining + 1)
+        now = time.time()
+        step = int(now) // 30
+        if self._last_totp_step is not None and step == self._last_totp_step:
+            time.sleep(30 - (int(now) % 30) + 1)
+            now = time.time()
+            step = int(now) // 30
+            if step == self._last_totp_step:
+                step = self._last_totp_step + 1
+        else:
+            remaining = 30 - int(now) % 30
+            if remaining < 8:
+                time.sleep(remaining + 1)
+                now = time.time()
+                step = int(now) // 30
+        self._last_totp_step = step
         return pyotp.TOTP(self._totp_secret).now()
 
     def on_password(self, step: Any) -> None:
@@ -701,8 +714,23 @@ class _AutoLoginUi:
         channels = step.get_channels()
         if not channels:
             return
+        selected = next(
+            (
+                ch
+                for ch in channels
+                if any(
+                    tok
+                    in " ".join(
+                        str(getattr(ch, attr, "") or "").casefold()
+                        for attr in ("channel_type", "type", "name", "channel_uid")
+                    )
+                    for tok in ("totp", "authenticator")
+                )
+            ),
+            channels[0],
+        )
         step.duration = self._two_factor_duration
-        step.send_code(channels[0].channel_uid, self._fresh_totp())
+        step.send_code(selected.channel_uid, self._fresh_totp())
 
     def on_device_approval(self, step: Any) -> None:
         step.send_code(self._device_approval_channel, self._fresh_totp())

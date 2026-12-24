@@ -132,11 +132,14 @@ def _find_live_drive_row(
         if str(row.get("uid_ref") or "") in candidates:
             return row
     folded = str(name).casefold()
-    for row in rows:
-        row_name = str(row.get("name") or row.get("title") or "")
-        if row_name.casefold() == folded:
-            return row
-    return None
+    matches = [
+        row for row in rows if str(row.get("name") or row.get("title") or "").casefold() == folded
+    ]
+    if len(matches) > 1:
+        raise ValueError(
+            f"ambiguous live Keeper Drive name {name!r}: found {len(matches)} matching rows"
+        )
+    return matches[0] if matches else None
 
 
 def _find_live_share_row(
@@ -151,13 +154,21 @@ def _find_live_share_row(
             return row
     file_leaf = _ref_uid(file_uid_ref)
     grantee_key = str(grantee).casefold()
-    for row in rows:
-        row_file_ref = str(row.get("file_uid_ref") or "")
-        row_file_leaf = _ref_uid(row_file_ref) if row_file_ref else ""
-        row_grantee = str(row.get("grantee") or row.get("accessor_name") or "").casefold()
-        if row_file_leaf == file_leaf and row_grantee == grantee_key:
-            return row
-    return None
+    matches = [
+        row
+        for row in rows
+        if (
+            (_ref_uid(str(row.get("file_uid_ref") or "")) if row.get("file_uid_ref") else "")
+            == file_leaf
+            and str(row.get("grantee") or row.get("accessor_name") or "").casefold() == grantee_key
+        )
+    ]
+    if len(matches) > 1:
+        raise ValueError(
+            f"ambiguous live Keeper Drive share for {file_uid_ref!r} -> {grantee!r}: "
+            f"found {len(matches)} matching rows"
+        )
+    return matches[0] if matches else None
 
 
 def _folder_before(row: Mapping[str, Any], desired: Mapping[str, Any]) -> dict[str, Any]:
@@ -165,7 +176,7 @@ def _folder_before(row: Mapping[str, Any], desired: Mapping[str, Any]) -> dict[s
         "uid_ref": str(row.get("uid_ref") or desired.get("uid_ref") or ""),
         "name": str(row.get("name") or row.get("title") or desired.get("name") or ""),
     }
-    parent = row.get("parent_folder_uid_ref") or desired.get("parent_folder_uid_ref")
+    parent = row.get("parent_folder_uid_ref")
     if parent is not None:
         before["parent_folder_uid_ref"] = str(parent)
     return before
@@ -175,7 +186,7 @@ def _file_before(row: Mapping[str, Any], desired: Mapping[str, Any]) -> dict[str
     before = {
         "uid_ref": str(row.get("uid_ref") or desired.get("uid_ref") or ""),
         "name": str(row.get("name") or row.get("title") or desired.get("name") or ""),
-        "folder_uid_ref": str(row.get("folder_uid_ref") or desired.get("folder_uid_ref") or ""),
+        "folder_uid_ref": str(row.get("folder_uid_ref") or ""),
     }
     return before
 

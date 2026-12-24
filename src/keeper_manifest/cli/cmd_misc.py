@@ -184,6 +184,11 @@ def _find_keeper_ss_binary() -> str | None:
     """Locate Keeper Secrets Scanner without misidentifying Linux iproute2 ``ss``."""
     import subprocess as _subprocess  # noqa: PLC0415
 
+    from keeper_manifest.core.child_cwd import (  # noqa: PLC0415
+        child_env_for_private_cwd,
+        private_child_cwd,
+    )
+
     keeper_ss = shutil.which("keeper-ss")
     if keeper_ss:
         return keeper_ss
@@ -193,15 +198,21 @@ def _find_keeper_ss_binary() -> str | None:
     if cand in _IPROUTE2_SS_PATHS:
         return None
     try:
-        if os.path.realpath(cand) in _IPROUTE2_SS_PATHS:
+        resolved = os.path.realpath(cand)
+        if resolved in _IPROUTE2_SS_PATHS:
             return None
-        proc = _subprocess.run(
-            [cand, "--help"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
+        if Path(resolved).is_relative_to(Path.cwd().resolve()):
+            return None
+        with private_child_cwd() as child_cwd:
+            proc = _subprocess.run(
+                [cand, "--help"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+                cwd=child_cwd,
+                env=child_env_for_private_cwd(),
+            )
     except (OSError, _subprocess.SubprocessError):
         return None
     combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".lower()
