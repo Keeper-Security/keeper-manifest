@@ -750,7 +750,18 @@ def load_helper_from_path(path: str | Path) -> LoginHelper:
             reason="login helper must be outside the current Git worktree",
             next_action="move the trusted helper outside the checkout and use its absolute path",
         )
+    if worktree_root is None and resolved.is_relative_to(current_dir):
+        raise CapabilityError(
+            reason="login helper must be outside the current working directory",
+            next_action="move the trusted helper outside the working directory and use its absolute path",
+        )
     try:
+        parent_info = os.stat(resolved.parent)
+        if (parent_info.st_mode & 0o022) and not (parent_info.st_mode & stat.S_ISVTX):
+            raise CapabilityError(
+                reason=f"login helper parent directory {resolved.parent} is group/world-writable without sticky bit",
+                next_action="move the helper to a private directory or chmod go-w on its parent directory",
+            )
         fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as handle:
             info = os.fstat(handle.fileno())

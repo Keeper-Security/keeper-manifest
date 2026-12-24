@@ -11,6 +11,7 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -21,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     json_loads_limited,
@@ -509,14 +511,22 @@ def _process_start_stamp(pid: int) -> str | None:
 
 
 def _posix_process_start_stamp(pid: int) -> str | None:
+    ps_bin = next((p for p in ("/bin/ps", "/usr/bin/ps") if os.path.isfile(p)), None)
+    if ps_bin is None:
+        ps_bin = shutil.which("ps")
+    if not ps_bin:
+        return None
     try:
-        result = subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=_PROCESS_START_TIMEOUT_SECONDS,
-        )
+        with private_child_cwd() as child_cwd:
+            result = subprocess.run(
+                [ps_bin, "-o", "lstart=", "-p", str(pid)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=_PROCESS_START_TIMEOUT_SECONDS,
+                cwd=child_cwd,
+                env=child_env_for_private_cwd(),
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
@@ -526,14 +536,25 @@ def _posix_process_start_stamp(pid: int) -> str | None:
 
 
 def _windows_process_start_stamp(pid: int) -> str | None:
+    sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
+    wmic_bin: str | None = None
+    if sys_root:
+        candidate = Path(sys_root) / "System32" / "wbem" / "WMIC.exe"
+        if candidate.is_file():
+            wmic_bin = str(candidate)
+    if not wmic_bin:
+        return None
     try:
-        result = subprocess.run(
-            ["wmic", "process", "where", f"ProcessId={pid}", "get", "CreationDate", "/value"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=_PROCESS_START_TIMEOUT_SECONDS,
-        )
+        with private_child_cwd() as child_cwd:
+            result = subprocess.run(
+                [wmic_bin, "process", "where", f"ProcessId={pid}", "get", "CreationDate", "/value"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=_PROCESS_START_TIMEOUT_SECONDS,
+                cwd=child_cwd,
+                env=child_env_for_private_cwd(),
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:

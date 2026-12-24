@@ -36,34 +36,40 @@ def test_from_vault_mock_generates_manifest(tmp_path: Path) -> None:
 
 
 def test_from_vault_kv2_path_listing(monkeypatch) -> None:
+    import json
+
     from keeper_manifest.migrate import from_vault
 
     calls: list[str] = []
 
     class Response:
         def __init__(self, keys: list[str]) -> None:
-            self._keys = keys
+            self._body = json.dumps({"data": {"keys": keys}}).encode("utf-8")
 
-        def raise_for_status(self) -> None:
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *args: object) -> None:
             return None
 
-        def json(self) -> dict[str, dict[str, list[str]]]:
-            return {"data": {"keys": self._keys}}
+        def read(self, n: int = -1) -> bytes:
+            return self._body if n < 0 else self._body[:n]
 
-    class Session:
-        headers: dict[str, str] = {}
+    def fake_urlopen(
+        req, timeout: int, allow_localhost: bool = False, allow_private_targets: bool = False
+    ) -> Response:
+        del timeout
+        assert allow_localhost is True
+        assert allow_private_targets is True
+        url = req.full_url
+        calls.append(url)
+        if url.endswith("/v1/secret/metadata/myapp?list=true"):
+            return Response(["db", "nested/"])
+        if url.endswith("/v1/secret/metadata/myapp/nested?list=true"):
+            return Response(["api"])
+        return Response([])
 
-        def get(self, url: str, timeout: int, allow_redirects: bool = True) -> Response:
-            del timeout
-            assert allow_redirects is False
-            calls.append(url)
-            if url.endswith("/v1/secret/metadata/myapp?list=true"):
-                return Response(["db", "nested/"])
-            if url.endswith("/v1/secret/metadata/myapp/nested?list=true"):
-                return Response(["api"])
-            return Response([])
-
-    monkeypatch.setattr(from_vault.requests, "Session", Session)
+    monkeypatch.setattr(from_vault, "safe_urlopen", fake_urlopen)
 
     paths = from_vault._vault_list_recursive(
         from_vault.VaultHttpClient("https://vault.example", "token", kv_version=2),

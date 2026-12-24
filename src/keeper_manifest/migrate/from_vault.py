@@ -6,6 +6,9 @@ import hashlib
 import json
 import os
 import re
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,8 +20,9 @@ import yaml
 
 from keeper_manifest.core.errors import ManifestError
 from keeper_manifest.core.resource_limits import positive_int_env
+from keeper_manifest.core.safe_text import safe_text
 from keeper_manifest.core.schema import validate_manifest
-from keeper_manifest.core.url_guard import require_safe_url
+from keeper_manifest.core.url_guard import require_safe_url, safe_urlopen
 from keeper_manifest.migrate.output import (
     publish_migration_bundle,
     reject_symlink_path,
@@ -26,6 +30,7 @@ from keeper_manifest.migrate.output import (
 )
 
 _PASTE_UID = "PASTE_UID_HERE"
+_DEFAULT_MAX_VAULT_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -49,26 +54,39 @@ class VaultHttpClient:
         )
         self.kv_version = kv_version
         self.timeout = timeout
+        self._token = token
+        # Kept for attribute compatibility; outbound HTTP routes through url_guard.safe_urlopen.
         self.session = requests.Session()
         self.session.trust_env = False
-        self.session.headers.update({"X-Vault-Token": token})
+
+    def _get_json(self, url: str) -> Any:
+        max_bytes = positive_int_env(
+            "KEEPER_MANIFEST_VAULT_MAX_RESPONSE_BYTES", _DEFAULT_MAX_VAULT_RESPONSE_BYTES
+        )
+        req = urllib.request.Request(
+            url,
+            headers={"X-Vault-Token": self._token},
+            method="GET",
+        )
+        with safe_urlopen(
+            req,
+            timeout=self.timeout,
+            allow_localhost=True,
+            allow_private_targets=True,
+        ) as response:
+            raw = response.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError("Vault response exceeds KEEPER_MANIFEST_VAULT_MAX_RESPONSE_BYTES")
+        return json.loads(raw.decode("utf-8"))
 
     def list(self, path: str) -> list[str]:
-        response = self.session.get(
-            f"{self._list_url(path)}?list=true", timeout=self.timeout, allow_redirects=False
-        )
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._get_json(f"{self._list_url(path)}?list=true")
         data = payload.get("data") if isinstance(payload, dict) else {}
         keys = data.get("keys") if isinstance(data, dict) else []
         return [str(key) for key in keys or []]
 
     def read(self, path: str) -> dict[str, Any]:
-        response = self.session.get(
-            self._read_url(path), timeout=self.timeout, allow_redirects=False
-        )
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._get_json(self._read_url(path))
         if self.kv_version == 2:
             data = payload.get("data") if isinstance(payload, dict) else {}
             nested = data.get("data") if isinstance(data, dict) else {}
@@ -77,7 +95,7 @@ class VaultHttpClient:
         return dict(data) if isinstance(data, dict) else {}
 
     def _list_url(self, path: str) -> str:
-        mount, rest = _split_mount(path)
+        mount, rest = _split_mount_quoted(path)
         if self.kv_version == 2:
             suffix = f"/{rest}" if rest else ""
             return f"{self.address}/v1/{mount}/metadata{suffix}"
@@ -85,7 +103,7 @@ class VaultHttpClient:
         return f"{self.address}/v1/{mount}{suffix}"
 
     def _read_url(self, path: str) -> str:
-        mount, rest = _split_mount(path)
+        mount, rest = _split_mount_quoted(path)
         if self.kv_version == 2:
             suffix = f"/{rest}" if rest else ""
             return f"{self.address}/v1/{mount}/data{suffix}"
@@ -117,10 +135,13 @@ def _vault_list_recursive(client: VaultHttpClient, path: str) -> list[str]:
         if len(keys) > max_items:
             raise ValueError("Vault listing response exceeds KEEPER_MANIFEST_MAX_VAULT_ITEMS")
         for key in keys:
-            if key.endswith("/"):
-                stack.append((f"{current}/{key.rstrip('/')}", depth + 1))
+            is_dir = key.endswith("/")
+            cleaned_key = key[:-1] if is_dir else key
+            _validate_vault_segments(cleaned_key)
+            if is_dir:
+                stack.append((f"{current}/{cleaned_key}", depth + 1))
             else:
-                out.append(f"{current}/{key}")
+                out.append(f"{current}/{cleaned_key}")
                 if len(out) > max_items:
                     raise ValueError("Vault discovery exceeds KEEPER_MANIFEST_MAX_VAULT_ITEMS")
     return out
@@ -218,7 +239,7 @@ def from_vault_cmd(
                 vault_path,
                 kv_version=int(kv_version),
             )
-        except (requests.RequestException, ValueError, OSError) as exc:
+        except (requests.RequestException, urllib.error.URLError, ValueError, OSError) as exc:
             safe_msg = scrub_migration_text(
                 str(exc),
                 extra_secrets=[resolved_token] if resolved_token else None,
@@ -228,7 +249,9 @@ def from_vault_cmd(
     if dry_run:
         uid_refs = _resolve_uid_refs(secrets)
         for secret, uid_ref in zip(secrets, uid_refs, strict=True):
-            click.echo(f"{uid_ref}\t{secret.path}\t{len(secret.values)} field(s)")
+            safe_uid_ref = safe_text(uid_ref, mode="plain")
+            safe_path = safe_text(secret.path, mode="plain")
+            click.echo(f"{safe_uid_ref}\t{safe_path}\t{len(secret.values)} field(s)")
         return
 
     try:
@@ -318,14 +341,39 @@ def _resolve_uid_refs(secrets: list[VaultSecret]) -> list[str]:
     return resolved
 
 
+_FORBIDDEN_VAULT_SEG_CHARS = frozenset("\\?#%")
+
+
+def _validate_vault_segments(path: str) -> list[str]:
+    if not path:
+        raise ValueError("Vault path segment must not be empty")
+    segments = path.split("/")
+    for seg in segments:
+        if not seg or seg in {".", ".."}:
+            raise ValueError(f"invalid Vault path segment: {seg!r}")
+        if any(ch in _FORBIDDEN_VAULT_SEG_CHARS or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in seg):
+            raise ValueError(f"invalid character in Vault path segment: {seg!r}")
+    return segments
+
+
+def _split_mount_quoted(path: str) -> tuple[str, str]:
+    clean = path.strip("/")
+    if not clean:
+        return "secret", ""
+    segments = [urllib.parse.quote(seg, safe="") for seg in _validate_vault_segments(clean)]
+    if len(segments) == 1:
+        return segments[0], ""
+    return segments[0], "/".join(segments[1:])
+
+
 def _split_mount(path: str) -> tuple[str, str]:
     clean = path.strip("/")
     if not clean:
         return "secret", ""
-    if "/" not in clean:
-        return clean, ""
-    mount, rest = clean.split("/", 1)
-    return mount, rest
+    segments = _validate_vault_segments(clean)
+    if len(segments) == 1:
+        return segments[0], ""
+    return segments[0], "/".join(segments[1:])
 
 
 def _slug(value: str) -> str:

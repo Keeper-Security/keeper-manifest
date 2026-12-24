@@ -82,6 +82,29 @@ def _should_redact_field_type(field_type: str) -> bool:
     return normalized in _MCP_SECRET_FIELD_TYPES or is_secret_field_type(field_type)
 
 
+def _sanitize_key(key: Any, existing: dict[Any, Any]) -> Any:
+    if isinstance(key, str):
+        base: Any = safe_text(
+            _to_mcp_redaction(_core_redact_string(key)),
+            mode="plain",
+            allow_newlines=False,
+        )
+    elif key is None or isinstance(key, (int, float, bool)):
+        base = key
+    else:
+        base = safe_text(
+            _to_mcp_redaction(_core_redact_string(str(key))),
+            mode="plain",
+            allow_newlines=False,
+        )
+    if base not in existing:
+        return base
+    suffix = 2
+    while f"{base} ({suffix})" in existing:
+        suffix += 1
+    return f"{base} ({suffix})"
+
+
 def redact(value: Any, *, _path: str = "") -> Any:
     """Return a deep copy of *value* with every secret-like field replaced by REDACTION."""
     if isinstance(value, dict):
@@ -90,12 +113,13 @@ def redact(value: Any, *, _path: str = "") -> Any:
         )
         result: dict[Any, Any] = {}
         for k, v in value.items():
+            out_key = _sanitize_key(k, result)
             if is_secret_typed and k == "value":
-                result[k] = REDACTION
-            elif _is_sensitive_key(str(k)):
-                result[k] = REDACTION
+                result[out_key] = REDACTION
+            elif _is_sensitive_key(str(k)) or _is_sensitive_key(str(out_key)):
+                result[out_key] = REDACTION
             else:
-                result[k] = redact(v, _path=f"{_path}.{k}")
+                result[out_key] = redact(v, _path=f"{_path}.{out_key}")
         return result
 
     if isinstance(value, list):

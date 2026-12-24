@@ -147,6 +147,9 @@ def _render_github_comment_plan(plan_obj: Plan, manifest_path: Path) -> str:
     )
 
 
+_MAX_MARKDOWN_DETAIL_FIELDS = 15
+
+
 def _markdown_change_details(change: Change) -> str:
     if change.reason:
         return _markdown_escape(str(redact(change.reason)))
@@ -159,6 +162,7 @@ def _markdown_change_details(change: Change) -> str:
     if change.kind is ChangeKind.UPDATE:
         redacted_before = redact(change.before)
         redacted_after = redact(change.after)
+        changed_parts: list[str] = []
         for key in sorted(set(change.before) | set(change.after)):
             before = change.before.get(key)
             after = change.after.get(key)
@@ -173,12 +177,17 @@ def _markdown_change_details(change: Change) -> str:
                     if isinstance(redacted_after, Mapping)
                     else redact(after)
                 )
-                return (
+                changed_parts.append(
                     f"{_markdown_escape(str(key))}: "
                     f"{_markdown_escape(str(r_before))} -> "
                     f"{_markdown_escape(str(r_after))}"
                 )
-        return "Fields changed"
+        if not changed_parts:
+            return "Fields changed"
+        if len(changed_parts) > _MAX_MARKDOWN_DETAIL_FIELDS:
+            hidden = len(changed_parts) - _MAX_MARKDOWN_DETAIL_FIELDS
+            return "; ".join(changed_parts[:_MAX_MARKDOWN_DETAIL_FIELDS]) + f"; (+{hidden} more)"
+        return "; ".join(changed_parts)
     return "No change"
 
 
