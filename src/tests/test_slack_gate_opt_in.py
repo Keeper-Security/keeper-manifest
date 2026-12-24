@@ -688,7 +688,14 @@ def test_slack_poll_reactions_rejection_beats_quorum(monkeypatch: pytest.MonkeyP
                 },
             }
 
-    fake_requests = types.SimpleNamespace(get=lambda *a, **kw: _Resp())
+    class _FakeSession:
+        trust_env = True
+
+        def get(self, *a: object, **kw: object) -> _Resp:
+            assert kw.get("allow_redirects") is False
+            return _Resp()
+
+    fake_requests = types.SimpleNamespace(Session=_FakeSession)
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
     assert (
         slack_gate._poll_reactions(
@@ -728,25 +735,32 @@ def test_slack_poll_reactions_handles_ratelimited_and_raises_other_errors(
             ),
         ]
     )
-    monkeypatch.setitem(
-        sys.modules, "requests", types.SimpleNamespace(get=lambda *a, **kw: next(responses))
-    )
+
+    class _RespSession:
+        trust_env = True
+
+        def get(self, *a: object, **kw: object) -> object:
+            assert kw.get("allow_redirects") is False
+            return next(responses)
+
+    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(Session=_RespSession))
     assert (
         slack_gate._poll_reactions("C1", "1.0", "tok", 1, "block", approver_ids={"U1"}, quorum=1)
         is True
     )
     assert sleeps == [2.0]
 
-    monkeypatch.setitem(
-        sys.modules,
-        "requests",
-        types.SimpleNamespace(
-            get=lambda *a, **kw: types.SimpleNamespace(
+    class _ErrSession:
+        trust_env = True
+
+        def get(self, *a: object, **kw: object) -> object:
+            assert kw.get("allow_redirects") is False
+            return types.SimpleNamespace(
                 headers={},
                 raise_for_status=lambda: None,
                 json=lambda: {"ok": False, "error": "channel_not_found"},
             )
-        ),
-    )
+
+    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(Session=_ErrSession))
     with pytest.raises(slack_gate.SlackGateError, match="channel_not_found"):
         slack_gate._poll_reactions("C1", "1.0", "tok", 1, "block", approver_ids={"U1"}, quorum=1)

@@ -777,18 +777,35 @@ def _verify_created_team_uid(
     create_result: Any,
     params_after: Any,
     captured_stderr: str,
+    pre_team_uids: set[str] | None = None,
 ) -> str:
     from keeper_manifest.core.errors import CapabilityError
 
     resolved = create_result.strip() if isinstance(create_result, str) else ""
     ent_after = getattr(params_after, "enterprise", None) if params_after is not None else None
     if isinstance(ent_after, Mapping) and isinstance(ent_after.get("teams"), list):
-        matched_teams = [
-            row
-            for row in ent_after["teams"]
-            if isinstance(row, Mapping) and resolved and str(row.get("team_uid")) == resolved
-        ]
-        if len(matched_teams) != 1:
+        if resolved:
+            matched_teams = [
+                row
+                for row in ent_after["teams"]
+                if isinstance(row, Mapping) and str(row.get("team_uid") or "") == resolved
+            ]
+        elif pre_team_uids is not None:
+            # Commander versions may create a team without returning a bare str UID.
+            # Only accept an unambiguous single newly created UID matching team_name.
+            matched_teams = [
+                row
+                for row in ent_after["teams"]
+                if isinstance(row, Mapping)
+                and str(row.get("team_uid") or "").strip()
+                and str(row.get("team_uid") or "").strip() not in pre_team_uids
+                and str(row.get("name") or "") == team_name
+            ]
+            if len(matched_teams) == 1:
+                resolved = str(matched_teams[0]["team_uid"]).strip()
+        else:
+            matched_teams = []
+        if len(matched_teams) != 1 or not resolved:
             err_hint = captured_stderr.strip() or "Commander returned without creating the team"
             raise CapabilityError.from_command(
                 family=rt,

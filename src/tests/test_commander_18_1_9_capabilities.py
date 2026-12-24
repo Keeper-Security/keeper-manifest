@@ -598,20 +598,25 @@ def test_vault_and_keeper_drive_nsf_convert(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(provider, "_run_cmd", fake_run_cmd)
     monkeypatch.setattr(commander_version, "supports_nsf_convert", lambda: True)
 
-    out = provider._convert_records_to_v3(["REC1", "REC2"], folder_uid="FOLD_NSF_1")
+    rec1 = "ClassicRecordUid000001"
+    rec2 = "ClassicRecordUid000002"
+    rec3 = "ClassicRecordUid000003"
+    fld_nsf = "NsfFolderUid0000000001"
+    out = provider._convert_records_to_v3([rec1, rec2], folder_uid=fld_nsf)
     assert out == "converted"
     assert recorded_cmds[-1] == [
         "nsf-convert",
         "--force",
         "--folder",
-        "FOLD_NSF_1",
-        "REC1",
-        "REC2",
+        fld_nsf,
+        "--",
+        rec1,
+        rec2,
     ]
 
-    out2 = provider._nsf_convert(["REC3"])
+    out2 = provider._nsf_convert([rec3])
     assert out2 == "converted"
-    assert recorded_cmds[-1] == ["nsf-convert", "--force", "REC3"]
+    assert recorded_cmds[-1] == ["nsf-convert", "--force", "--", rec3]
 
     # KeeperDriveHandler in-process execution
     in_proc_calls: list[dict[str, Any]] = []
@@ -624,15 +629,20 @@ def test_vault_and_keeper_drive_nsf_convert(monkeypatch: pytest.MonkeyPatch) -> 
     import keepercommander.commands.nested_share_folder as conv_mod
 
     monkeypatch.setattr(conv_mod, "NestedShareConvertCommand", FakeNestedShareConvertCommand)
-    kd_handler = KeeperDriveHandler(get_keeper_params=lambda: "PARAMS_OBJ")
-    kd_res = kd_handler.nsf_convert(["REC_KD_1"], folder_uid="FOLD_KD_1")
-    assert kd_res == {"converted": ["REC_KD_1"]}
+    rec_kd = "DriveRecordUid00000001"
+    fld_kd = "DriveFolderUid00000001"
+    kd_params = types.SimpleNamespace(
+        record_owner_cache={rec_kd: types.SimpleNamespace(owner=True)}
+    )
+    kd_handler = KeeperDriveHandler(get_keeper_params=lambda: kd_params)
+    kd_res = kd_handler.nsf_convert([rec_kd], folder_uid=fld_kd)
+    assert kd_res == {"converted": [rec_kd]}
     assert in_proc_calls == [
         {
-            "params": "PARAMS_OBJ",
-            "records": ["REC_KD_1"],
+            "params": kd_params,
+            "records": [rec_kd],
             "force": True,
-            "folder_uid": "FOLD_KD_1",
+            "folder_uid": fld_kd,
         }
     ]
 
@@ -643,9 +653,9 @@ def test_vault_and_keeper_drive_nsf_convert(monkeypatch: pytest.MonkeyPatch) -> 
     # Unsupported Commander raises CapabilityError
     monkeypatch.setattr(commander_version, "supports_nsf_convert", lambda: False)
     with pytest.raises(CapabilityError, match="requires keepercommander 18.1.7"):
-        provider._convert_records_to_v3(["REC1"])
+        provider._convert_records_to_v3([rec1])
     with pytest.raises(CapabilityError, match="requires keepercommander 18.1.7"):
-        kd_handler.convert_records_to_v3(["REC1"])
+        kd_handler.convert_records_to_v3([rec1])
 
 
 @pytest.mark.parametrize(
@@ -678,8 +688,13 @@ def test_keeper_drive_nsf_convert_supports_commander_module_layouts(
 
     monkeypatch.setattr(commander_version, "supports_nsf_convert", lambda: True)
     monkeypatch.setattr(builtins, "__import__", fake_import)
-    handler = KeeperDriveHandler(get_keeper_params=lambda: "PARAMS_OBJ")
-    assert handler.nsf_convert(["REC1"], folder_uid="FOLDER1") == "converted"
+    rec_kd = "DriveRecordUid00000001"
+    fld_kd = "DriveFolderUid00000001"
+    kd_params = types.SimpleNamespace(
+        record_owner_cache={rec_kd: types.SimpleNamespace(owner=True)}
+    )
+    handler = KeeperDriveHandler(get_keeper_params=lambda: kd_params)
+    assert handler.nsf_convert([rec_kd], folder_uid=fld_kd) == "converted"
     assert calls == [
-        {"params": "PARAMS_OBJ", "records": ["REC1"], "force": True, "folder_uid": "FOLDER1"}
+        {"params": kd_params, "records": [rec_kd], "force": True, "folder_uid": fld_kd}
     ]

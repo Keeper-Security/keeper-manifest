@@ -667,10 +667,16 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
 
-    results, cleanup_errors = _run_live_checks(server=args.keeper_server)
-    all_checks_ok = all(item.passed for item in results)
+    run_error_type: str | None = None
+    try:
+        results, cleanup_errors = _run_live_checks(server=args.keeper_server)
+    except Exception as exc:  # noqa: BLE001 - ensure report-out is always written on live error
+        results = []
+        cleanup_errors = [f"live run aborted before completion ({type(exc).__name__})"]
+        run_error_type = type(exc).__name__
+    all_checks_ok = bool(results) and all(item.passed for item in results)
     cleanup_ok = len(cleanup_errors) == 0
-    overall_ok = all_checks_ok and cleanup_ok
+    overall_ok = all_checks_ok and cleanup_ok and run_error_type is None
 
     report = {
         "mode": "live",
@@ -684,6 +690,8 @@ def main(argv: list[str] | None = None) -> int:
             "errors": cleanup_errors,
         },
     }
+    if run_error_type is not None:
+        report["error_type"] = run_error_type
     if args.report_out is not None:
         _write_report(args.report_out, report)
     print(json.dumps(report, indent=2, sort_keys=True))

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.path_guard import is_symlink_or_junction, is_windows_unsafe_path_name
 from keeper_manifest.core.redact import redact
 
 
@@ -158,20 +160,50 @@ def read_bytes_limited(
     label: str,
     limit_name: str,
 ) -> bytes:
-    """Read a binary file through an open descriptor under a byte cap."""
+    """Read a regular file through an open descriptor under a byte cap.
+
+    Rejects symlinks, junctions, directories, FIFOs, and devices without blocking.
+    """
+    if os.name == "nt":
+        unsafe_reason = is_windows_unsafe_path_name(path)
+        if unsafe_reason is not None:
+            raise ResourceLimitError(f"{label} unreadable: {unsafe_reason}")
+    if is_symlink_or_junction(path):
+        raise ResourceLimitError(f"{label} unreadable: symlink or junction refused")
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
-        fh = os.fdopen(fd, "rb")
+        lst = os.lstat(path)
+    except OSError as exc:
+        raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
+    if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(path, flags)
     except OSError as exc:
         raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
 
-    with fh:
-        try:
-            size = os.fstat(fh.fileno()).st_size
-        except OSError as exc:
-            raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+        size = fst.st_size
         if size > max_bytes:
             raise ResourceLimitError(f"{label} is {size} bytes, exceeding {limit_name}={max_bytes}")
+        fh = os.fdopen(fd, "rb")
+    except ResourceLimitError:
+        os.close(fd)
+        raise
+    except OSError as exc:
+        os.close(fd)
+        raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
+
+    with fh:
         try:
             data = fh.read(max_bytes + 1)
         except OSError as exc:
@@ -292,6 +324,47 @@ def json_loads_limited(
     return parsed
 
 
+def yaml_safe_load_unique(raw: str | bytes) -> Any:
+    """``yaml.safe_load`` that rejects duplicate mapping keys.
+
+    Keys are checked on the composed node graph, before ``<<`` merges are
+    flattened, so overriding a merged key stays valid YAML.
+    """
+    import yaml
+
+    loader = yaml.SafeLoader(raw)
+    try:
+        root = loader.get_single_node()
+        if root is None:
+            return None
+        pending: list[Any] = [root]
+        visited: set[int] = set()
+        while pending:
+            node = pending.pop()
+            if id(node) in visited:
+                continue
+            visited.add(id(node))
+            if isinstance(node, yaml.MappingNode):
+                keys: set[tuple[str, str]] = set()
+                for key_node, value_node in node.value:
+                    if isinstance(key_node, yaml.ScalarNode):
+                        key = (key_node.tag, key_node.value)
+                        if key in keys:
+                            raise yaml.constructor.ConstructorError(
+                                "while constructing a mapping",
+                                node.start_mark,
+                                f"found duplicate key {key_node.value!r}",
+                                key_node.start_mark,
+                            )
+                        keys.add(key)
+                    pending.extend((key_node, value_node))
+            elif isinstance(node, yaml.SequenceNode):
+                pending.extend(node.value)
+        return loader.construct_document(root)
+    finally:
+        loader.dispose()
+
+
 def yaml_loads_limited(
     raw: str | bytes | bytearray,
     *,
@@ -301,7 +374,7 @@ def yaml_loads_limited(
     byte_limit_name: str,
     depth_limit_name: str,
 ) -> Any:
-    """Parse YAML after byte and structural-depth checks."""
+    """Parse YAML after byte, alias, structural-depth, and duplicate-key checks."""
     import yaml
 
     ensure_payload_within_limit(
@@ -313,7 +386,7 @@ def yaml_loads_limited(
     yaml_raw: str | bytes = bytes(raw) if isinstance(raw, bytearray) else raw
     try:
         check_yaml_alias_budget(yaml_raw, max_depth=max_depth)
-        parsed = yaml.safe_load(yaml_raw)
+        parsed = yaml_safe_load_unique(yaml_raw)
     except (yaml.YAMLError, RecursionError) as exc:
         raise ResourceLimitError(f"{label} YAML parse failed: {redact(str(exc))}") from exc
     validate_structural_depth(

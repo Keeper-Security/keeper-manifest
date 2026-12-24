@@ -16,6 +16,7 @@ from keeper_manifest._obs import get_logger, log_event
 from keeper_manifest.core import CapabilityError, Change, ChangeKind, redact
 from keeper_manifest.core.plan_explainer import explain as explain_plan_change
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.safe_text import safe_text
 from keeper_manifest.core.uid_continuity import plan_recreate_warnings
 from keeper_manifest.core.url_guard import (
     safe_urlopen,
@@ -112,8 +113,8 @@ def _render_atlantis_plan(plan_obj: Plan, manifest_path: Path) -> str:
         rows.append(
             "| "
             f"{_markdown_escape(str(redact(resource)))} | "
-            f"{change.kind.value.upper()} | "
-            f"{_markdown_escape(_markdown_change_details(change))} |"
+            f"{_markdown_escape(change.kind.value.upper())} | "
+            f"{_markdown_change_details(change)} |"
         )
     if not changes:
         rows.append("| - | NOOP | No changes |")
@@ -146,11 +147,14 @@ def _render_github_comment_plan(plan_obj: Plan, manifest_path: Path) -> str:
     )
 
 
+_MAX_MARKDOWN_DETAIL_FIELDS = 15
+
+
 def _markdown_change_details(change: Change) -> str:
     if change.reason:
-        return str(redact(change.reason))
+        return _markdown_escape(str(redact(change.reason)))
     if change.kind is ChangeKind.CREATE:
-        return f"New {change.resource_type}"
+        return f"New {_markdown_escape(str(redact(change.resource_type)))}"
     if change.kind is ChangeKind.DELETE:
         return "Removed from manifest"
     if change.kind is ChangeKind.CONFLICT:
@@ -158,6 +162,7 @@ def _markdown_change_details(change: Change) -> str:
     if change.kind is ChangeKind.UPDATE:
         redacted_before = redact(change.before)
         redacted_after = redact(change.after)
+        changed_parts: list[str] = []
         for key in sorted(set(change.before) | set(change.after)):
             before = change.before.get(key)
             after = change.after.get(key)
@@ -172,13 +177,22 @@ def _markdown_change_details(change: Change) -> str:
                     if isinstance(redacted_after, Mapping)
                     else redact(after)
                 )
-                return f"{key}: {r_before} -> {r_after}"
-        return "Fields changed"
+                changed_parts.append(
+                    f"{_markdown_escape(str(key))}: "
+                    f"{_markdown_escape(str(r_before))} -> "
+                    f"{_markdown_escape(str(r_after))}"
+                )
+        if not changed_parts:
+            return "Fields changed"
+        if len(changed_parts) > _MAX_MARKDOWN_DETAIL_FIELDS:
+            hidden = len(changed_parts) - _MAX_MARKDOWN_DETAIL_FIELDS
+            return "; ".join(changed_parts[:_MAX_MARKDOWN_DETAIL_FIELDS]) + f"; (+{hidden} more)"
+        return "; ".join(changed_parts)
     return "No change"
 
 
 def _markdown_escape(value: str) -> str:
-    return value.replace("\n", " ").replace("|", "\\|")
+    return safe_text(value, mode="markdown")
 
 
 def _validate_notify_webhook_url(url: str) -> None:
@@ -201,12 +215,26 @@ def _validate_notify_webhook_url(url: str) -> None:
         ) from exc
 
 
+def _safe_webhook_display_url(url: str) -> str:
+    import urllib.parse  # noqa: PLC0415
+
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    if parsed.port is not None:
+        host = f"{host}:{parsed.port}"
+    display = urllib.parse.urlunsplit((parsed.scheme, host, parsed.path, "", ""))
+    return safe_text(redact(display), mode="plain")
+
+
 def _maybe_notify_webhook(plan_dict: dict[str, Any], url: str) -> None:
     """POST *plan_dict* as JSON to *url*. Log a stderr warning on errors."""
     try:
         _validate_notify_webhook_url(url)
     except CapabilityError as exc:
-        click.echo(f"WARNING: drift webhook URL rejected: {redact(str(exc))}", err=True)
+        click.echo(
+            f"WARNING: drift webhook URL rejected: {safe_text(redact(str(exc)), mode='plain')}",
+            err=True,
+        )
         return
     try:
         km_version = metadata.version("keeper-manifest")
@@ -223,12 +251,15 @@ def _maybe_notify_webhook(plan_dict: dict[str, Any], url: str) -> None:
         },
         method="POST",
     )
+    display_url = _safe_webhook_display_url(url)
     try:
         # URL is validated by _validate_notify_webhook_url before request construction.
         with safe_urlopen(req, timeout=10, allow_localhost=True):
             pass
-        log_event(_LOG, "drift_webhook.sent", url=url)
+        log_event(_LOG, "drift_webhook.sent", url=display_url)
     except urllib.error.URLError as exc:
-        click.echo(f"WARNING: drift webhook POST to {url!r} failed: {exc.reason}", err=True)
+        reason = safe_text(redact(str(exc.reason)), mode="plain")
+        click.echo(f"WARNING: drift webhook POST to {display_url!r} failed: {reason}", err=True)
     except Exception as exc:  # noqa: BLE001 - webhook warning path
-        click.echo(f"WARNING: drift webhook POST to {url!r} failed: {exc}", err=True)
+        detail = safe_text(redact(str(exc)), mode="plain")
+        click.echo(f"WARNING: drift webhook POST to {display_url!r} failed: {detail}", err=True)

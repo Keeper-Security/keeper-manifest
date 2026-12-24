@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord, Provider
 from keeper_manifest.core.normalize import to_pam_import_json
 from keeper_manifest.core.planner import Plan
@@ -304,6 +304,15 @@ class _CommanderSdkAdapter:
 
     def _delete_record(self, keeper_uid: str) -> None:
         params = self._params_or_login()
+        owners = getattr(params, "record_owner_cache", None)
+        if (
+            not isinstance(owners, Mapping)
+            or getattr(owners.get(keeper_uid), "owner", None) is not True
+        ):
+            raise OwnershipError(
+                reason=f"Commander SDK record delete refused: native ownership is unverified for {keeper_uid!r}",
+                next_action="delete only records owned by the authenticated account",
+            )
         try:
             RecordRemoveCommand = record_remove_command_class()
         except CapabilityError as exc:

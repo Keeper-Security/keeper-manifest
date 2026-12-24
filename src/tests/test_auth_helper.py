@@ -162,6 +162,7 @@ def test_auto_login_ui_answers_commander_steps(monkeypatch: pytest.MonkeyPatch) 
     )
 
     monkeypatch.setattr("keeper_manifest.auth.helper.time.time", lambda: 1)
+    monkeypatch.setattr("keeper_manifest.auth.helper.time.sleep", lambda _s: None)
     ui = _AutoLoginUi(
         password="secret",
         totp_secret="JBSWY3DPEHPK3PXP",

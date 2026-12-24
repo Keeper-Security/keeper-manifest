@@ -168,13 +168,22 @@ class _EnterpriseApplyMixin:
 
         captured_stderr = ""
         used_params_holder: list[Any] = []
+        pre_team_uids_holder: list[set[str] | None] = [None]
 
         def _run_team_op() -> Any:
             nonlocal captured_stderr
 
             _params = ctx.active_params()
             used_params_holder[:] = [_params]
-            if not is_team_create:
+            if is_team_create:
+                ent_before = getattr(_params, "enterprise", None)
+                if isinstance(ent_before, dict) and isinstance(ent_before.get("teams"), list):
+                    pre_team_uids_holder[0] = {
+                        str(row.get("team_uid") or "").strip()
+                        for row in ent_before["teams"]
+                        if isinstance(row, dict) and str(row.get("team_uid") or "").strip()
+                    }
+            else:
                 keeper_api_module().query_enterprise(_params)
                 _verify_enterprise_team_target(
                     getattr(_params, "enterprise", None),
@@ -220,6 +229,7 @@ class _EnterpriseApplyMixin:
                 create_result=create_result,
                 params_after=used_params_holder[0] if used_params_holder else None,
                 captured_stderr=captured_stderr,
+                pre_team_uids=pre_team_uids_holder[0],
             )
             if resolved_team_uid and change.uid_ref:
                 ctx.created_team_uids[str(change.uid_ref)] = resolved_team_uid

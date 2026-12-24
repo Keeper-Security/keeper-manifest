@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -175,13 +176,27 @@ def run_apply_command_body(
             family = _apply_namespace(str(document.get("schema") or "pam-environment.v1"))
             session = ApplyRunSession(journal, registry, canonical, digest, context, family)
             captured = Path(directory) / canonical.name
-            captured.write_text(
+            rendered_raw = (
                 json.dumps(raw)
                 if captured.suffix.lower() == ".json"
-                else yaml.safe_dump(raw, sort_keys=False),
-                encoding="utf-8",
+                else yaml.safe_dump(raw, sort_keys=False)
             )
-            captured.chmod(0o600)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{canonical.name}.", suffix=".tmp", dir=directory
+            )
+            tmp_captured = Path(tmp_name)
+            try:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(rendered_raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                if not hasattr(os, "fchmod"):
+                    os.chmod(tmp_captured, 0o600)
+                os.replace(tmp_captured, captured)
+            finally:
+                tmp_captured.unlink(missing_ok=True)
             ctx.obj.update(
                 {
                     "_apply_run_session": session,

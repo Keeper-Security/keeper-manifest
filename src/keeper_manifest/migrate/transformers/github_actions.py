@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from keeper_manifest.migrate.transformers._base import BaseTransformer
+from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan
@@ -30,7 +30,7 @@ class GitHubActionsTransformer(BaseTransformer):
     ) -> FileMigrationPlan:
         from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite  # noqa: PLC0415
 
-        lines = file_path.read_text(encoding="utf-8").splitlines()
+        lines = _read_lines_limited(file_path, label="github-actions source file")
         allowed_lines = _step_mapping_lines("\n".join(lines))
         rewrites: list[LineRewrite] = []
 

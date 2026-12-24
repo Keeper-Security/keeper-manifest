@@ -22,6 +22,7 @@ from keeper_manifest.cli._report.common import (
 )
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ObservationStatus, ObservedSnapshot
+from keeper_manifest.core.safe_text import safe_rich_text
 
 _USAGE_COMMAND = ["secrets-manager", "usage", "--format", "json"]
 _APP_LIST_COMMAND = ["secrets-manager", "app", "list", "--format", "json"]
@@ -187,7 +188,7 @@ def render_ksm_usage_table(payload: Mapping[str, Any]) -> str:
         table.add_row(
             _display(app.get("name")),
             _display(app.get("app_uid")),
-            kc_cell,
+            safe_rich_text(kc_cell),
             _display(app.get("last_access_at")),
         )
     console.print(table)
@@ -739,4 +740,4 @@ def _string_or_none(value: Any) -> str | None:
 def _display(value: Any) -> str:
     if value in (None, ""):
         return "-"
-    return str(value)
+    return safe_rich_text(value)

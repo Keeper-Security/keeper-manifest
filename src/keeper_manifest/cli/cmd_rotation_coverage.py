@@ -13,6 +13,7 @@ import click
 from keeper_manifest.cli._report import runner as keeper_runner
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.redact import redact
+from keeper_manifest.core.safe_text import safe_text
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -34,10 +35,10 @@ def rotation_coverage_cmd(output_format: str, threshold: int | None) -> None:
         rows = build_coverage_rows(payload)
         summary = coverage_summary(rows)
     except CapabilityError as exc:
-        click.echo(f"provider error: {redact(str(exc))}", err=True)
+        click.echo(f"provider error: {safe_text(redact(str(exc)), mode='plain')}", err=True)
         sys.exit(EXIT_GENERIC)
     except Exception as exc:  # noqa: BLE001
-        click.echo(f"error: {redact(str(exc))}", err=True)
+        click.echo(f"error: {safe_text(redact(str(exc)), mode='plain')}", err=True)
         sys.exit(EXIT_GENERIC)
 
     if output_format == "json":
@@ -105,25 +106,32 @@ def _render_text(summary: dict[str, int], rows: list[dict[str, Any]]) -> None:
         click.echo("resource | gateway | rotation_enabled | last_rotation | schedule")
     for row in rows:
         click.echo(
-            f"{row['resource']} | {row['gateway']} | {row['rotation_enabled']} | "
-            f"{row['last_rotation']} | {row['schedule']}"
+            f"{safe_text(row['resource'], mode='plain')} | "
+            f"{safe_text(row['gateway'], mode='plain')} | "
+            f"{row['rotation_enabled']} | "
+            f"{safe_text(row['last_rotation'], mode='plain')} | "
+            f"{safe_text(row['schedule'], mode='plain')}"
         )
     uncovered = _uncovered(rows)
     if uncovered:
         click.echo("Uncovered:")
         for row in uncovered:
-            click.echo(f"  {row['resource_type']} {row['resource']} ({row['resource_uid']})")
+            click.echo(
+                f"  {safe_text(row['resource_type'], mode='plain')} "
+                f"{safe_text(row['resource'], mode='plain')} "
+                f"({safe_text(row['resource_uid'], mode='plain')})"
+            )
 
 
 def _render_html(summary: dict[str, int], rows: list[dict[str, Any]]) -> str:
     body_rows = "\n".join(
         "<tr>"
-        f"<td>{html.escape(row['resource_uid'])}</td>"
-        f"<td>{html.escape(row['resource'])}</td>"
-        f"<td>{html.escape(row['gateway'])}</td>"
+        f"<td>{html.escape(safe_text(row['resource_uid'], mode='plain'))}</td>"
+        f"<td>{html.escape(safe_text(row['resource'], mode='plain'))}</td>"
+        f"<td>{html.escape(safe_text(row['gateway'], mode='plain'))}</td>"
         f"<td>{str(row['rotation_enabled']).lower()}</td>"
-        f"<td>{html.escape(row['last_rotation'])}</td>"
-        f"<td>{html.escape(row['schedule'])}</td>"
+        f"<td>{html.escape(safe_text(row['last_rotation'], mode='plain'))}</td>"
+        f"<td>{html.escape(safe_text(row['schedule'], mode='plain'))}</td>"
         "</tr>"
         for row in rows
     )

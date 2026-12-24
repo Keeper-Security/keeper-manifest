@@ -143,6 +143,7 @@ jobs:
         with:
           name: release-pr-sync
           path: ${{ runner.temp }}/sync-release-input.json
+          retention-days: 7
           if-no-files-found: error
 
   merge-release-pr:

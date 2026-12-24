@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from keeper_manifest.core.field_names import field_name_matches, norm_field_name
@@ -674,6 +675,64 @@ def _vault_field_label(entry: Mapping[str, Any]) -> str:
 
 def _vault_norm_field_label(entry: Mapping[str, Any]) -> str:
     return norm_field_name(_vault_field_label(entry))
+
+
+# Live values a manifest declares without repeating, for example with
+# ``generate: true``. An update must keep them.
+_VAULT_PRESERVED_FIELD_TYPES = frozenset(
+    {"password", "onetimecode", "passkey", "keypair", "pincode", "secret", "fileref"}
+)
+
+
+def _vault_is_preserved_field(entry: Any) -> bool:
+    return (
+        isinstance(entry, Mapping)
+        and _vault_normalized_field_type(entry.get("type")) in _VAULT_PRESERVED_FIELD_TYPES
+    )
+
+
+def _vault_field_has_value(entry: Mapping[str, Any]) -> bool:
+    values = entry.get("value")
+    if not isinstance(values, list):
+        return bool(values)
+    return any(v and not (isinstance(v, Mapping) and v.get("generate")) for v in values)
+
+
+def _vault_merge_fields_for_update(
+    existing: list[Any],
+    patch: list[Any],
+    *,
+    new_password: Callable[[], str] | None = None,
+) -> list[Any]:
+    """Replace ``fields[]`` with *patch* but keep live credentials it declares without a value.
+
+    ``new_password`` fills a ``generate: true`` password only when the live record
+    has none to keep.
+    """
+    live = [e for e in existing if _vault_is_preserved_field(e) and _vault_field_has_value(e)]
+    out: list[Any] = []
+    for entry in patch:
+        if not isinstance(entry, Mapping):
+            out.append(copy.deepcopy(entry))
+            continue
+        merged = {k: copy.deepcopy(v) for k, v in entry.items() if k != "generate"}
+        if _vault_is_preserved_field(entry) and not _vault_field_has_value(entry):
+            field_type = _vault_normalized_field_type(entry.get("type"))
+            same_type = [
+                e for e in live if _vault_normalized_field_type(e.get("type")) == field_type
+            ]
+            label = _vault_norm_field_label(entry)
+            match = next((e for e in same_type if _vault_norm_field_label(e) == label), None)
+            if match is None and len(same_type) == 1:
+                match = same_type[0]
+            if match is not None:
+                merged["value"] = copy.deepcopy(match["value"])
+            elif entry.get("generate") and field_type == "password" and new_password:
+                merged["value"] = [new_password()]
+            else:
+                merged["value"] = []
+        out.append(merged)
+    return out
 
 
 def _vault_canonical_value(value: Any) -> Any:

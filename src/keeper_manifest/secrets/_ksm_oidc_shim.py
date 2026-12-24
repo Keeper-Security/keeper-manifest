@@ -293,15 +293,30 @@ def _build_federated_subclass(base_cls: type[Any]) -> type[Any]:
                 "TransmissionKey": bytes_to_base64(transmission_key.encryptedKey),
                 "Authorization": authorization,
             }
-            proxies = {"https": proxy_url} if proxy_url else None
-            rs = requests.post(
+            from keeper_manifest.core.url_guard import require_safe_url  # noqa: PLC0415
+
+            safe_url = require_safe_url(
                 url,
-                headers=headers,
-                data=encrypted_payload_and_signature.encrypted_payload,
-                verify=verify_ssl_certs,
-                proxies=proxies,
-                timeout=_DEFAULT_POST_TIMEOUT_SECONDS,
+                context="KSM OIDC endpoint",
+                allow_http=False,
+                allow_localhost=True,
+                allow_private_targets=True,
             )
+            proxies = {"https": proxy_url} if proxy_url else None
+            session = requests.Session()
+            session.trust_env = False
+            try:
+                rs = session.post(
+                    safe_url,
+                    headers=headers,
+                    data=encrypted_payload_and_signature.encrypted_payload,
+                    verify=verify_ssl_certs,
+                    proxies=proxies,
+                    allow_redirects=False,
+                    timeout=_DEFAULT_POST_TIMEOUT_SECONDS,
+                )
+            finally:
+                session.close()
             return KSMHttpResponse(rs.status_code, rs.content, rs)
 
     return _OidcFederatedSecretsManager

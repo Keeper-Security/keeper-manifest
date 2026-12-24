@@ -348,6 +348,9 @@ def _diff_fields(live: dict[str, Any], desired: dict[str, Any]) -> list[str]:
             ):
                 fields.append(field_name)
             continue
+        if field_name == "file_plan" and desired_val is None:
+            # Omitting file_plan in the manifest means unmanaged (don't drift against Keeper default).
+            continue
         if live_val != desired_val:
             fields.append(field_name)
     return fields

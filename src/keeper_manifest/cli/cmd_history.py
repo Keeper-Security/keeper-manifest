@@ -19,6 +19,7 @@ import click
 
 from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.redact import redact
+from keeper_manifest.core.safe_text import safe_csv_cell, safe_text
 
 _KEEPER_MANIFEST_RE = re.compile(r"keeper[-_]manifest", re.IGNORECASE)
 _MANIFEST_PATH_RE = re.compile(r"([\w./-]+\.(?:ya?ml|json))", re.IGNORECASE)
@@ -50,7 +51,7 @@ def _run_audit_log_report() -> list[dict[str, Any]]:
 
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "audit-log report failed").strip()
-        raise click.ClickException(str(redact(detail)))
+        raise click.ClickException(safe_text(redact(detail), mode="plain"))
     try:
         parsed = json.loads(result.stdout or "[]")
     except json.JSONDecodeError as exc:
@@ -116,8 +117,11 @@ def render_text(rows: list[dict[str, Any]]) -> str:
         return "No keeper-manifest audit events found."
     return "\n".join(
         (
-            f"{row['timestamp_text']}  {row['operation']:<5}  "
-            f"{row['manifest']:<24}  {row['user']:<18}  {row['changes_summary']}"
+            f"{safe_text(row['timestamp_text'], mode='plain')}  "
+            f"{safe_text(row['operation'], mode='plain'):<5}  "
+            f"{safe_text(row['manifest'], mode='plain'):<24}  "
+            f"{safe_text(row['user'], mode='plain'):<18}  "
+            f"{safe_text(row['changes_summary'], mode='plain')}"
         ).rstrip()
         for row in rows
     )
@@ -157,7 +161,7 @@ def render_csv(rows: list[dict[str, Any]]) -> str:
     )
     writer.writeheader()
     for row in rows:
-        writer.writerow({key: row.get(key, "") for key in writer.fieldnames})
+        writer.writerow({key: safe_csv_cell(row.get(key, "")) for key in writer.fieldnames})
     return buf.getvalue().rstrip("\r\n")
 
 

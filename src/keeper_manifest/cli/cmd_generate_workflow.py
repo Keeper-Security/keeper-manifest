@@ -47,6 +47,15 @@ jobs:
       - name: Remove scoped KSM config
         if: always()
         run: rm -f "$RUNNER_TEMP/km-ksm-config.json"
+  # A skipped job looks healthy; fail visibly when the branch is not protected.
+  drift-check-blocked:
+    if: ${{ !(github.ref_protected && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error::Drift check did not run: protect the main branch"
+          exit 1
 """
 
 _GITLAB_WORKFLOW = """keeper-drift-check:

@@ -21,6 +21,11 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from keeper_manifest.core.resource_limits import read_bytes_limited
+
+_MAX_SCAN_FILE_BYTES = 10 * 1024 * 1024
+_MAX_KEEPERIGNORE_BYTES = 1 * 1024 * 1024
+
 # ── Key-name heuristics ────────────────────────────────────────────────────────
 
 # Key names that strongly suggest a secret is present.
@@ -233,7 +238,15 @@ def detect_file_type(path: Path) -> str:
 
 def _looks_like_k8s(path: Path) -> bool:
     try:
-        content = path.read_text(encoding="utf-8", errors="ignore")[:512]
+        if path.is_symlink():
+            return False
+        raw = read_bytes_limited(
+            path,
+            max_bytes=_MAX_SCAN_FILE_BYTES,
+            label="migration scan file",
+            limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+        )
+        content = raw[:512].decode("utf-8", errors="ignore")
         return "kind: Secret" in content or "kind:Secret" in content
     except Exception:  # noqa: BLE001 - intentional broad catch: unreadable file probe
         return False
@@ -379,7 +392,15 @@ class _FileScanner:
 
     def scan(self) -> list[CredentialCandidate]:
         try:
-            text = self.path.read_text(encoding="utf-8", errors="ignore")
+            if self.path.is_symlink():
+                return []
+            raw = read_bytes_limited(
+                self.path,
+                max_bytes=_MAX_SCAN_FILE_BYTES,
+                label="migration scan file",
+                limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+            )
+            text = raw.decode("utf-8", errors="ignore")
         except Exception:  # noqa: BLE001 - intentional broad catch: unreadable file probe
             return []
 
@@ -798,10 +819,19 @@ def _high_confidence_matches(
 def _load_keeperignore(root: Path) -> tuple[str, ...]:
     """Load patterns from .keeperignore file in root, if it exists."""
     keeperignore = root / ".keeperignore"
-    if not keeperignore.is_file():
+    if keeperignore.is_symlink() or not keeperignore.is_file():
+        return ()
+    try:
+        raw = read_bytes_limited(
+            keeperignore,
+            max_bytes=_MAX_KEEPERIGNORE_BYTES,
+            label=".keeperignore",
+            limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+        )
+    except Exception:  # noqa: BLE001 - intentional broad catch: ignore unreadable/oversized ignore file
         return ()
     patterns: list[str] = []
-    for line in keeperignore.read_text(encoding="utf-8").splitlines():
+    for line in raw.decode("utf-8", errors="replace").splitlines():
         line = line.strip()
         if line and not line.startswith("#"):
             patterns.append(line)

@@ -77,4 +77,8 @@ def test_release_version_and_track(tmp_path, tag, version, track):
             return
     assert track is not None
     normalized = version.replace("-rc", "rc")
-    assert output.read_text().splitlines() == [f"version=v{normalized}-{sha[:7]}", f"track={track}"]
+    assert output.read_text().splitlines() == [
+        f"version=v{normalized}-{sha[:7]}",
+        f"commit_sha={sha}",
+        f"track={track}",
+    ]

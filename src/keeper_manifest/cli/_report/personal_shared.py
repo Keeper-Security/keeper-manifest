@@ -149,17 +149,19 @@ def render_table(rows: list[dict[str, Any]], *, min_score: float) -> str:
     table.add_column("Accessors", justify="right")
     table.add_column("Record UID")
 
+    from keeper_manifest.core.safe_text import safe_rich_text
+
     for row in rows:
         score = float(row.get("score", 0))
         style = "bold red" if score >= 3.0 else "yellow" if score >= 2.0 else "dim"
         signals = row.get("signals") or []
         table.add_row(
             Text(f"{score:.1f}", style=style),
-            str(row.get("title", "")),
-            str(row.get("record_type", "")),
-            ", ".join(signals) if signals else "-",
+            safe_rich_text(row.get("title", "")),
+            safe_rich_text(row.get("record_type", "")),
+            safe_rich_text(", ".join(signals)) if signals else "-",
             str(row.get("distinct_accessor_count", 0)),
-            str(row.get("record_uid", "")),
+            safe_rich_text(row.get("record_uid", "")),
         )
 
     console.print(table)
@@ -183,11 +185,13 @@ def render_csv(rows: list[dict[str, Any]]) -> str:
         "has_rotation_signal",
         "record_url",
     ]
+    from keeper_manifest.core.safe_text import safe_csv_cell
+
     writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
     writer.writeheader()
     for row in rows:
-        flat = dict(row)
-        flat["signals"] = "|".join(row.get("signals") or [])
+        flat = {k: safe_csv_cell(v) for k, v in row.items()}
+        flat["signals"] = safe_csv_cell("|".join(str(s) for s in (row.get("signals") or [])))
         writer.writerow(flat)
     return buf.getvalue()
 

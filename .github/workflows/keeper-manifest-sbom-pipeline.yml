@@ -28,6 +28,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       track: ${{ steps.version.outputs.track }}
+      commit_sha: ${{ steps.version.outputs.commit_sha }}
     steps:
       - name: Validate release tag
         env:
@@ -120,6 +121,7 @@ jobs:
           sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"version=v{version}-{sha[:7]}\n")
+              output.write(f"commit_sha={sha}\n")
           PY
           if [[ "$TAG" =~ -?rc[0-9]+$ ]]; then
             echo "track=next" >> "$GITHUB_OUTPUT"
@@ -162,11 +164,12 @@ jobs:
       - name: Verify SBOM source commit matches authorized version
         env:
           AUTHORIZED_VERSION: ${{ needs.version.outputs.version }}
+          AUTHORIZED_SHA: ${{ needs.version.outputs.commit_sha }}
         run: |
           set -euo pipefail
-          checked_short="$(git -C source rev-parse --short=7 HEAD)"
-          [[ "$AUTHORIZED_VERSION" == *"-${checked_short}" ]] || {
-            echo "::error::SBOM checkout commit (${checked_short}) diverged from authorized version (${AUTHORIZED_VERSION})"
+          checked_sha="$(git -C source rev-parse HEAD)"
+          [[ "$checked_sha" =~ ^[0-9a-f]{40}$ && "$AUTHORIZED_SHA" =~ ^[0-9a-f]{40}$ && "$checked_sha" == "$AUTHORIZED_SHA" ]] || {
+            echo "::error::SBOM checkout commit (${checked_sha}) diverged from authorized commit (${AUTHORIZED_SHA})"
             exit 1
           }
 
@@ -181,8 +184,8 @@ jobs:
       assets: ${{ steps.assets.outputs.assets }}
     steps:
       - name: Download SBOM
-        # uses https://github.com/actions/download-artifact (pinned in github-workflows)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        # uses https://github.com/actions/download-artifact v8.0.1
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: sbom-${{ github.event.repository.name }}-keeper-manifest
           path: sbom-in/keeper-manifest

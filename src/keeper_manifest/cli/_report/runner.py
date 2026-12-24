@@ -392,6 +392,41 @@ def _is_retryable_keeper_session_text(stdout: str | None, stderr: str | None) ->
     return _SESSION_EXPIRED_CODE in text or ("session token" in text and "expired" in text)
 
 
+def _assert_config_matches_requested_email(cfg: str | None) -> None:
+    """Refuse to run a ``keeper`` subprocess when ``KEEPER_EMAIL`` mismatches the config file."""
+    requested_email = os.environ.get("KEEPER_EMAIL", "").strip()
+    if not requested_email:
+        return
+    config_path = (
+        os.path.abspath(os.path.expanduser(cfg))
+        if cfg
+        else os.path.abspath(os.path.expanduser("~/.keeper/config.json"))
+    )
+    if not os.path.isfile(config_path):
+        return
+    try:
+        with open(config_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(data, dict):
+        return
+    cached_email = str(data.get("user") or "").strip()
+    if cached_email and requested_email.casefold() != cached_email.casefold():
+        from keeper_manifest.core.errors import CapabilityError
+
+        raise CapabilityError(
+            reason=(
+                f"KEEPER_EMAIL requests {requested_email!r}, but the Commander "
+                f"config is authorized for {cached_email!r}"
+            ),
+            next_action=(
+                "select a Commander config for the requested account with KEEPER_CONFIG, "
+                "or unset KEEPER_EMAIL only when the cached account is intended"
+            ),
+        )
+
+
 def run_keeper_batch(
     argv: list[str],
     *,
@@ -431,6 +466,7 @@ def run_keeper_batch(
             or os.environ.get("KEEPER_COMMANDER_CONFIG")
             or os.environ.get("KEEPER_CONFIG")
         )
+        _assert_config_matches_requested_email(cfg)
         if cfg:
             base += ["--config", os.path.abspath(os.path.expanduser(cfg))]
         env = os.environ.copy()

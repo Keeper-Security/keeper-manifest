@@ -43,8 +43,8 @@ from keeper_manifest.providers._commander.msp import (
 
 _DEFAULT_CHECKPOINT_MANIFEST_MAX_BYTES = 20 * 1024 * 1024
 
-# Commander uses int32 max-1 as the sentinel for "unlimited" seat count.
-_MSP_SEATS_UNLIMITED_SENTINEL = 2147483646
+# Commander may expose unlimited seats as -1, 1_000_000_000, or INT32_MAX (2147483647).
+_MSP_SEATS_UNLIMITED_SENTINEL = 1_000_000_000
 _SESSION_EXPIRED_CODE = "session_token_expired"
 _TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
 _PAM_EXTENDED_FAMILY = "keeper-pam-extended.v1"
@@ -157,14 +157,14 @@ def _commander_mc_dict_to_sdk_row(mc: Mapping[str, Any]) -> dict[str, Any]:
     if not plan:
         plan = "business"
     seats_raw = int(mc.get("number_of_seats") or 0)
-    if seats_raw > _MSP_SEATS_UNLIMITED_SENTINEL or seats_raw < 0:
+    if seats_raw >= _MSP_SEATS_UNLIMITED_SENTINEL or seats_raw < 0:
         seats_raw = -1
     addons_out: list[dict[str, Any]] = []
     for addon in mc.get("add_ons") or []:
         if not isinstance(addon, dict) or addon.get("name") is None:
             continue
         a_seats = int(addon.get("seats") or 0)
-        if a_seats > _MSP_SEATS_UNLIMITED_SENTINEL or a_seats < 0:
+        if a_seats >= _MSP_SEATS_UNLIMITED_SENTINEL or a_seats < 0:
             a_seats = -1
         addons_out.append({"name": str(addon["name"]), "seats": a_seats})
     addons_out.sort(key=lambda x: str(x["name"]).casefold())
@@ -175,6 +175,14 @@ def _commander_mc_dict_to_sdk_row(mc: Mapping[str, Any]) -> dict[str, Any]:
         "file_plan": _msp_file_plan_slug(mc.get("file_plan_type")),
         "addons": addons_out,
     }
+    raw_users = mc.get("number_of_users")
+    if raw_users is None:
+        raw_users = mc.get("active_users")
+    if raw_users is not None:
+        try:
+            out["number_of_users"] = int(raw_users)
+        except (TypeError, ValueError):
+            pass
     eid = mc.get("mc_enterprise_id")
     if eid is not None:
         out["mc_enterprise_id"] = eid

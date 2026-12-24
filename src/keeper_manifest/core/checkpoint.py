@@ -107,9 +107,9 @@ class ApplyCheckpoint:
                 handle.write(json.dumps(data, indent=2))
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.chmod(tmp, 0o600)
+            if not hasattr(os, "fchmod"):
+                os.chmod(tmp, 0o600)
             os.replace(tmp, self._path)
-            os.chmod(self._path, 0o600)
         finally:
             tmp.unlink(missing_ok=True)
 

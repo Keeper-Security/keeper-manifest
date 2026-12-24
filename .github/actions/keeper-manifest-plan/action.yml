@@ -16,6 +16,10 @@ inputs:
     description: Include mock deletes in the plan.
     required: false
     default: 'false'
+  allow_plaintext_credentials:
+    description: Allow manifests that contain plain-text credential values (reviewed exceptions only).
+    required: false
+    default: 'false'
   post_comment:
     description: Deprecated; must remain false. Publish PR comments from a separate trusted job via keeper-manifest-plan-comment.
     required: false
@@ -38,6 +42,15 @@ outputs:
   change_count:
     description: Validated numeric counts or safe status only.
     value: ${{ steps.plan.outputs.change_count }}
+  rows_added:
+    description: Manifest rows added relative to the pull request base; empty when no base version exists.
+    value: ${{ steps.plan.outputs.rows_added }}
+  rows_removed:
+    description: Manifest rows removed relative to the pull request base; empty when no base version exists.
+    value: ${{ steps.plan.outputs.rows_removed }}
+  rows_changed:
+    description: Manifest rows changed relative to the pull request base; empty when no base version exists.
+    value: ${{ steps.plan.outputs.rows_changed }}
 runs:
   using: composite
   steps:
@@ -64,6 +77,7 @@ runs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
+        fetch-depth: 2 # the merge commit's first parent holds the base manifest
     - name: Set up Python
       uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
       with:
@@ -108,7 +122,8 @@ runs:
         umask 077
         plan_json="$(mktemp)"
         plan_stderr="$(mktemp)"
-        trap 'rm -f "$plan_json" "$plan_stderr"' EXIT
+        base_manifest="$(mktemp)"
+        trap 'rm -f "$plan_json" "$plan_stderr" "$base_manifest"' EXIT
         [ "$INPUT_PROVIDER" = mock ] || { echo "::error::PR review action is mock-only"; exit 1; }
         plan_cmd=(keeper-manifest --provider mock plan "$INPUT_MANIFEST_PATH" --json)
         if [ "$INPUT_ALLOW_DELETE" = true ]; then plan_cmd+=(--allow-delete); fi
@@ -138,11 +153,102 @@ runs:
         )" || { echo "::error::Plan output missing or invalid; details suppressed"; exit 1; }
         read -r create_count update_count delete_count conflict_count <<< "$counts"
         change_count=$((create_count + update_count + delete_count + conflict_count))
+        # The mock provider starts empty, so its counts cannot show removals or
+        # edits. Compare the manifest rows with the pull request base instead.
+        base_state=none
+        if [ "${GITHUB_EVENT_NAME-}" = pull_request ]; then
+          if ! git rev-parse --verify --quiet 'HEAD^1' >/dev/null; then
+            echo "::error::Pull request base commit unavailable; cannot compare the manifest"
+            exit 1
+          fi
+          if git cat-file -e "HEAD^1:$INPUT_MANIFEST_PATH" 2>/dev/null; then
+            git show "HEAD^1:$INPUT_MANIFEST_PATH" > "$base_manifest" 2>/dev/null
+            base_state=present
+          fi
+        fi
+        review="$(python3 - "$INPUT_MANIFEST_PATH" "$base_manifest" "$base_state" <<'PYREVIEW'
+        import json
+        import sys
+        from pathlib import Path
+
+        head, base, base_state = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+
+        def load(path):
+            text = path.read_text(encoding="utf-8")
+            if head.suffix == ".json":
+                return json.loads(text)
+            import yaml
+
+            return yaml.safe_load(text)
+
+        def rows(node, found):
+            if isinstance(node, dict):
+                body = {str(key): rows(value, found) for key, value in node.items()}
+                ref = node.get("uid_ref")
+                if isinstance(ref, str) and ref:
+                    found.setdefault(ref, []).append(json.dumps(body, sort_keys=True, default=str))
+                    return {"uid_ref": ref}
+                return body
+            if isinstance(node, list):
+                return [rows(item, found) for item in node]
+            return node
+
+        def strip(node):
+            # Added and removed references are counted on their own rows.
+            if isinstance(node, dict):
+                return {key: strip(value) for key, value in node.items()}
+            if isinstance(node, list):
+                kept = [i for i in node if not (isinstance(i, dict) and set(i) == {"uid_ref"})]
+                return [strip(item) for item in kept]
+            return node
+
+        def index(path):
+            found = {}
+            root = strip(rows(load(path), found))
+            return found, json.dumps(root, sort_keys=True, default=str)
+
+        added = removed = changed = "-"
+        try:
+            if base_state == "present":
+                (new, new_root), (old, old_root) = index(head), index(base)
+                added = len(new.keys() - old.keys())
+                removed = len(old.keys() - new.keys())
+                changed = sum(new[key] != old[key] for key in new.keys() & old.keys())
+                changed += new_root != old_root
+        except Exception:
+            sys.exit(1)
+        try:
+            from keeper_manifest.cli._credentials import scan_credential_leakage
+        except ImportError:
+            plaintext = "-"
+        else:
+            try:
+                plaintext = len(scan_credential_leakage(head)[1]) if head.is_file() else "-"
+            except Exception:
+                sys.exit(1)
+        print(added, removed, changed, plaintext)
+        PYREVIEW
+        )" || { echo "::error::Could not compare the manifest with the base branch; details suppressed"; exit 1; }
+        read -r rows_added rows_removed rows_changed plaintext_count <<< "$review"
+        if [ "$plaintext_count" = - ]; then
+          echo "::warning::Could not scan the manifest for plain-text credentials"
+          plaintext_count=0
+        fi
+        base_json=null
+        if [ "$rows_added" != - ]; then
+          base_json="{\"added\":$rows_added,\"removed\":$rows_removed,\"changed\":$rows_changed}"
+        else
+          rows_added=""; rows_removed=""; rows_changed=""
+        fi
         plan_clean=false
         if [ "$plan_exit" -eq 0 ] && [ "$change_count" -eq 0 ]; then plan_clean=true; fi
         counts_json="$RUNNER_TEMP/keeper-manifest-plan-counts.json"
         printf '{"create":%s,"update":%s,"delete":%s,"conflict":%s,"plan_exit":%s}\n' \
           "$create_count" "$update_count" "$delete_count" "$conflict_count" "$plan_exit" > "$counts_json"
+        # Separate file: a commenter from an older base branch accepts only the
+        # original count keys.
+        base_counts_json="$RUNNER_TEMP/keeper-manifest-base-counts.json"
+        printf '%s\n' "$base_json" > "$base_counts_json"
         plan_md="$RUNNER_TEMP/keeper-manifest-plan.md"
         {
           echo '<!-- keeper-manifest-plan -->'
@@ -150,7 +256,11 @@ runs:
           echo '| create | update | delete | conflicts |'
           echo '|---:|---:|---:|---:|'
           echo "| $create_count | $update_count | $delete_count | $conflict_count |"
+          if [ -n "$rows_added" ]; then
+            printf '\n%s\n' "Compared with the base branch: $rows_added added, $rows_removed removed, $rows_changed changed."
+          fi
         } > "$plan_md"
+        if [ -n "${GITHUB_STEP_SUMMARY-}" ]; then cat "$plan_md" >> "$GITHUB_STEP_SUMMARY"; fi
         {
           echo "plan_clean=$plan_clean"
           echo "conflict_count=$conflict_count"
@@ -158,15 +268,27 @@ runs:
           echo "counts_json=$counts_json"
           echo "plan_markdown=$plan_md"
           echo "plan_exit=$plan_exit"
+          echo "rows_added=$rows_added"
+          echo "rows_removed=$rows_removed"
+          echo "rows_changed=$rows_changed"
+          echo "plaintext_count=$plaintext_count"
         } >> "$GITHUB_OUTPUT"
     - name: Upload validated plan counts artifact
       if: ${{ inputs.upload_plan_artifact == 'true' && steps.plan.outputs.counts_json != '' }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
       with:
         name: ${{ inputs.plan_artifact_name }}
-        path: ${{ runner.temp }}/keeper-manifest-plan-counts.json
+        path: |
+          ${{ runner.temp }}/keeper-manifest-plan-counts.json
+          ${{ runner.temp }}/keeper-manifest-base-counts.json
         if-no-files-found: error
         retention-days: 3
+    - name: Fail on plain-text credentials
+      if: ${{ inputs.allow_plaintext_credentials != 'true' && steps.plan.outputs.plaintext_count != '0' }}
+      shell: bash
+      run: |
+        echo "::error::Manifest contains plain-text credentials; use generate, KSM or env references"
+        exit 1
     - name: Fail on conflicts
       if: ${{ steps.plan.outputs.conflict_count != '0' || steps.plan.outputs.plan_exit == '4' }}
       shell: bash
@@ -177,4 +299,4 @@ runs:
       if: ${{ always() }}
       shell: bash
       run: |
-        rm -f -- "$RUNNER_TEMP/keeper-manifest-plan.md" "$RUNNER_TEMP/keeper-manifest-plan-counts.json"
+        rm -f -- "$RUNNER_TEMP/keeper-manifest-plan.md" "$RUNNER_TEMP/keeper-manifest-plan-counts.json" "$RUNNER_TEMP/keeper-manifest-base-counts.json"

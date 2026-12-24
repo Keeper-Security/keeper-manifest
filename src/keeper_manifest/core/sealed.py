@@ -61,6 +61,42 @@ _PAM_CREDENTIAL_KEYS = frozenset(
     }
 )
 
+# Scalar credential keys outside pamUser/login rows (connection settings, PAM
+# configurations). Suffix matching keeps provider-prefixed variants covered.
+_SCALAR_CREDENTIAL_KEY_RE = re.compile(
+    r"(?:^|_)(?:password|passphrase|private_key|private_pem_key|client_secret"
+    r"|secret_access_key|service_account_key|api_key|api_token|access_token|otp)$"
+)
+_SECRET_LABEL_TOKENS = (
+    "apikey",
+    "accesskey",
+    "accesstoken",
+    "clientsecret",
+    "privatekey",
+    "password",
+    "passphrase",
+    "secret",
+    "token",
+    "credential",
+    "webhook",
+    "onetimecode",
+    "totp",
+)
+
+
+def is_scalar_credential(key: str, value: Any) -> bool:
+    """Return True when *key* names a credential and *value* is a non-empty scalar."""
+    if isinstance(value, (bool, dict, list)) or value is None or value == "":
+        return False
+    return key in _PAM_CREDENTIAL_KEYS or bool(_SCALAR_CREDENTIAL_KEY_RE.search(key.lower()))
+
+
+def is_secret_label(label: str) -> bool:
+    """Return True when a custom-field label or key names secret material."""
+    compact = re.sub(r"[^a-z0-9]", "", label.lower())
+    return any(token in compact for token in _SECRET_LABEL_TOKENS)
+
+
 # Keeper vault record field types whose ``value`` is always sensitive.
 # Canonical twin: ``keeper_manifest.core.redact._SECRET_FIELD_TYPES`` (exact type names).
 # Not the same concept as ``redact._SECRET_TOKENS`` (dict-key substring sweep for redaction).
@@ -279,9 +315,8 @@ def _walk_dict(node: dict[str, Any], path: str, findings: list[CredentialFinding
     # PAM connection/configuration models carry provider credentials as scalar
     # properties on the resource itself rather than inside a pamUser record.
     if str(node.get("type") or "").lower() not in ("pamuser", "login"):
-        for key in _PAM_CREDENTIAL_KEYS:
-            value = node.get(key)
-            if not _is_empty(value) and not isinstance(value, (dict, list)):
+        for key, value in node.items():
+            if is_scalar_credential(str(key), value):
                 findings.append(
                     CredentialFinding(
                         path=f"{path}.{key}",

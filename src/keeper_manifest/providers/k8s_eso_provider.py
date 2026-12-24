@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import tempfile
 from collections.abc import Mapping
@@ -42,13 +43,16 @@ _OWNERSHIP_ANNOTATIONS = (
 def _kubectl_command_and_env(*args: str) -> tuple[list[str], dict[str, str]]:
     """Build ``kubectl`` argv and env honoring ``KEEPER_MANIFEST_KUBECONFIG``.
 
-    When ``KEEPER_MANIFEST_KUBECONFIG`` is set in the environment, fail closed
-    if it is empty or does not point to an existing file, and pass both
-    ``--kubeconfig <path>`` and ``KUBECONFIG=<path>`` so ``kubectl`` cannot
-    fall back to an ambient cluster configuration.
+    Scrubs ``KEEPER_*`` secret environment variables from the child process
+    (keeping ``KUBECONFIG`` and non-Keeper auth-plugin variables). When
+    ``KEEPER_MANIFEST_KUBECONFIG`` is set in the environment, fail closed if it
+    is empty, starts with ``-``, is a symlink/junction, or does not point to an
+    existing regular file, and pass both ``--kubeconfig <path>`` and
+    ``KUBECONFIG=<path>`` so ``kubectl`` cannot fall back to an ambient cluster
+    configuration.
     """
-    env = os.environ.copy()
-    raw = env.get(_KUBECONFIG_ENV)
+    raw = os.environ.get(_KUBECONFIG_ENV)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("KEEPER_")}
     if raw is None:
         return ["kubectl", *args], env
     cleaned = raw.strip()
@@ -58,11 +62,32 @@ def _kubectl_command_and_env(*args: str) -> tuple[list[str], dict[str, str]]:
             next_action=f"set {_KUBECONFIG_ENV} to an existing kubeconfig file path or unset it",
             resource_type="keeper-k8s-eso.v1",
         )
-    kubeconfig_path = Path(cleaned).expanduser()
-    if not kubeconfig_path.is_file():
+    if cleaned.startswith("-"):
         raise CapabilityError(
-            reason=f"{_KUBECONFIG_ENV} path does not exist or is not a file: {kubeconfig_path}",
+            reason=f"{_KUBECONFIG_ENV} must not start with '-'",
+            next_action=f"set {_KUBECONFIG_ENV} to a valid kubeconfig file path or unset it",
+            resource_type="keeper-k8s-eso.v1",
+        )
+    kubeconfig_path = Path(cleaned).expanduser()
+    is_junction = getattr(kubeconfig_path, "is_junction", None)
+    if kubeconfig_path.is_symlink() or (callable(is_junction) and is_junction()):
+        raise CapabilityError(
+            reason=f"{_KUBECONFIG_ENV} must not be a symlink or junction: {kubeconfig_path}",
+            next_action=f"point {_KUBECONFIG_ENV} at a regular kubeconfig file or unset it",
+            resource_type="keeper-k8s-eso.v1",
+        )
+    try:
+        st = os.lstat(kubeconfig_path)
+    except OSError as exc:
+        raise CapabilityError(
+            reason=f"{_KUBECONFIG_ENV} path does not exist or is not accessible: {kubeconfig_path}",
             next_action=f"point {_KUBECONFIG_ENV} at a valid kubeconfig file or unset it",
+            resource_type="keeper-k8s-eso.v1",
+        ) from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise CapabilityError(
+            reason=f"{_KUBECONFIG_ENV} path must be a regular file: {kubeconfig_path}",
+            next_action=f"point {_KUBECONFIG_ENV} at a regular kubeconfig file or unset it",
             resource_type="keeper-k8s-eso.v1",
         )
     resolved = str(kubeconfig_path)

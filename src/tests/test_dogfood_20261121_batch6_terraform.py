@@ -322,6 +322,10 @@ def test_tf09_plan_diffs_hcl_before_invoking_terraform_plan(
         )
     )
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", run_mock)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.terraform_provider._resolve_terraform_bin",
+        lambda _workdir: "/usr/local/bin/terraform",
+    )
 
     provider = TerraformProvider(workdir=tmp_path, allow_execution=True)
 
@@ -372,6 +376,10 @@ def test_tf10_apply_terraform_manifest_with_commander_provider_needs_no_keeper_a
         tf_calls.append(list(cmd))
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
 
+    monkeypatch.setattr(
+        "keeper_manifest.providers.terraform_provider._resolve_terraform_bin",
+        lambda _workdir: "/usr/bin/terraform",
+    )
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", _fake_tf_run)
 
     runner = CliRunner()
@@ -389,8 +397,8 @@ def test_tf10_apply_terraform_manifest_with_commander_provider_needs_no_keeper_a
     )
     assert res.exit_code == 0, res.output
     assert (tmp_path / GENERATED_TF).is_file()
-    assert ["terraform", "plan"] in tf_calls
-    assert ["terraform", "apply", "-auto-approve"] in tf_calls
+    assert ["/usr/bin/terraform", "plan"] in tf_calls
+    assert ["/usr/bin/terraform", "apply", "-auto-approve"] in tf_calls
 
 
 # ── TF-12: examples & docs updated to real Keeper TF provider types ──────────

@@ -5,12 +5,17 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import stat
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import click
+
+from keeper_manifest.core.path_guard import is_symlink_or_junction, is_windows_unsafe_path_name
+from keeper_manifest.core.safe_text import safe_text
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
 CapabilityError = cli_main.CapabilityError
@@ -592,17 +597,21 @@ def _make_provider_from_ctx(ctx: click.Context) -> Any:
 
 def _render_external_roles_table(target_mc: str, roles: list[Any]) -> str:
     """Format external-roles discovery output as a plain-text table."""
+    safe_mc = safe_text(target_mc, mode="plain")
     lines = [
-        f"Target MC: {target_mc} ({len(roles)} role(s))",
+        f"Target MC: {safe_mc} ({len(roles)} role(s))",
         f"{'ROLE_ID':<20} {'NAME':<32} {'NODE_ID':<20}",
         f"{'-' * 20} {'-' * 32} {'-' * 20}",
     ]
     for role in roles:
         if not isinstance(role, dict):
             continue
-        role_id = str(role.get("role_id") or role.get("enterprise_role_id") or role.get("id") or "")
-        name = str(role.get("name") or role.get("displayname") or "")
-        node_id = str(role.get("node_id") or "")
+        role_id = safe_text(
+            role.get("role_id") or role.get("enterprise_role_id") or role.get("id") or "",
+            mode="plain",
+        )
+        name = safe_text(role.get("name") or role.get("displayname") or "", mode="plain")
+        node_id = safe_text(role.get("node_id") or "", mode="plain")
         lines.append(f"{role_id:<20} {name:<32} {node_id:<20}")
     return "\n".join(lines)
 
@@ -802,10 +811,47 @@ def report_msp_license(
 
 
 def _write_or_echo(text: str, output_path: str | None) -> None:
-    """Write *text* to *output_path* if given, otherwise echo to stdout."""
-    if output_path:
-        Path(output_path).write_text(
-            text, encoding="utf-8"
-        )  # codeql[py/clear-text-storage-sensitive-data]
-    else:
+    """Write *text* atomically with 0600 permissions to *output_path*, refusing symlinks/non-regular files."""
+    if not output_path:
         click.echo(text, nl=False)
+        return
+    out_path = Path(output_path)
+    if os.name == "nt":
+        unsafe_reason = is_windows_unsafe_path_name(out_path)
+        if unsafe_reason is not None:
+            raise click.ClickException(f"refusing to write report output: {unsafe_reason}")
+    if is_symlink_or_junction(out_path):
+        raise click.ClickException(
+            f"refusing to write report output to symlink or junction: {safe_text(out_path, mode='plain')}"
+        )
+    try:
+        st = os.lstat(out_path)
+    except FileNotFoundError:
+        st = None
+    except OSError as exc:
+        raise click.ClickException(
+            f"report output path inaccessible: {safe_text(out_path, mode='plain')}: {exc}"
+        ) from exc
+    if st is not None and (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)):
+        raise click.ClickException(
+            f"refusing to write report output to non-regular path: {safe_text(out_path, mode='plain')}"
+        )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}.", suffix=".tmp", dir=out_path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)  # codeql[py/clear-text-storage-sensitive-data]
+            handle.flush()
+            os.fsync(handle.fileno())
+        if not hasattr(os, "fchmod"):
+            os.chmod(tmp_path, 0o600)
+        if is_symlink_or_junction(out_path):
+            raise click.ClickException(
+                f"refusing to write report output to symlink or junction: {safe_text(out_path, mode='plain')}"
+            )
+        os.replace(tmp_path, out_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)

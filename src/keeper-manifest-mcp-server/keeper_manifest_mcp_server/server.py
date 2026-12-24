@@ -293,7 +293,7 @@ def create_server() -> Any:
             name=name,
             description=description,
             annotations=annotations,
-            meta={"mutation": False, "redaction_applied": True},
+            meta={"mutation": False, "redaction_applied": True, "untrusted_data": True},
         )
         decorator(_wrap_sync_tool_async(func))  # type: ignore[arg-type]
     return server

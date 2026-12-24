@@ -390,7 +390,29 @@ def import_(
         )
 
         if cyberark_json is not None:
-            raw_data = json.loads(cyberark_json.read_text(encoding="utf-8"))
+            from keeper_manifest.core.resource_limits import (  # noqa: PLC0415
+                json_loads_limited,
+                positive_int_env,
+                read_text_limited,
+            )
+
+            max_bytes = positive_int_env("KEEPER_MANIFEST_MAX_MANIFEST_BYTES", 20 * 1024 * 1024)
+            max_depth = positive_int_env("KEEPER_MANIFEST_MAX_JSON_DEPTH", 64)
+            raw_text = read_text_limited(
+                cyberark_json,
+                max_bytes=max_bytes,
+                label="CyberArk export",
+                limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                encoding="utf-8",
+            )
+            raw_data = json_loads_limited(
+                raw_text,
+                max_bytes=max_bytes,
+                max_depth=max_depth,
+                label="CyberArk export",
+                byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MAX_JSON_DEPTH",
+            )
             pam_doc = convert_cyberark_export(raw_data, name=cyberark_json.stem)
             if not allow_plaintext_output:
                 from keeper_manifest.core.redact import is_secret_key

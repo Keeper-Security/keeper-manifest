@@ -113,7 +113,7 @@ def test_keeper_drive_dry_run_conflict_skip_share_folder_file_and_unknown(
             ChangeKind.CREATE,
             "drive.file",
             "keeper_drive_file",
-            after={"name": "Report.pdf", "folder_uid_ref": "drive.root"},
+            after={"name": "Report.pdf", "folder_uid_ref": "DriveFolderUid00000001"},
         ),
         _change(ChangeKind.CREATE, "drive.unknown", "keeper_drive_widget"),
     )
@@ -245,7 +245,7 @@ def test_keeper_drive_live_share_create_and_permission_update(
             ChangeKind.CREATE,
             "drive.report",
             "keeper_drive_file",
-            after={"name": "Report.pdf", "folder_uid_ref": "keeper-drive:folders:drive.root"},
+            after={"name": "Report.pdf", "folder_uid_ref": "DriveFolderUid00000001"},
         ),
         _change(
             ChangeKind.CREATE,
@@ -388,7 +388,14 @@ def test_keeper_drive_manifest_scoped_readback_noop_and_share_update() -> None:
     )
     live = {
         "folders": [{"uid_ref": "drive.root", "keeper_uid": "F_ROOT", "name": "Root"}],
-        "files": [{"uid_ref": "drive.report", "keeper_uid": "R_REPORT", "name": "Report.pdf"}],
+        "files": [
+            {
+                "uid_ref": "drive.report",
+                "keeper_uid": "R_REPORT",
+                "name": "Report.pdf",
+                "folder_uid_ref": "keeper-drive:folders:drive.root",
+            }
+        ],
         "shares": [
             {
                 "uid_ref": "drive.share",
