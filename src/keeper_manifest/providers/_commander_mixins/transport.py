@@ -642,7 +642,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
                 len(args) >= 3
                 and args[0] == "pam"
                 and args[1] == "project"
-                and args[2] in {"import", "extend", "kcm-import", "kcm-cleanup"}
+                and args[2] in {"import", "extend", "update", "kcm-import", "kcm-cleanup"}
             ):
                 return self._record_in_process_call(lambda: self._run_pam_project_in_process(args))
             if (

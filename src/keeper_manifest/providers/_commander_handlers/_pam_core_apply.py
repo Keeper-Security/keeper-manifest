@@ -42,6 +42,7 @@ from keeper_manifest.providers._commander_cli_helpers import (
     _secret_str_unmask_default,
     _uses_reference_existing,
 )
+from keeper_manifest.providers._commander_facade import keeper_vault_module
 from keeper_manifest.providers._commander_handlers._pam_core_helpers import (
     _VAULT_UID_22_RE,
     _disambiguate_post_apply_matches,
@@ -50,6 +51,12 @@ from keeper_manifest.providers._commander_handlers._pam_core_helpers import (
     _manifest_subfolder_paths_by_ref,
     _pam_extend_batch_size,
     _resolve_target_folder_uid_from_cache,
+)
+from keeper_manifest.providers._commander_handlers._pam_record_updates import (
+    assert_update_targets_owned,
+    pam_record_update_rows,
+    run_pam_project_update,
+    with_generated_passwords,
 )
 from keeper_manifest.providers.commander_cli import (
     LOGGER,
@@ -434,6 +441,43 @@ class _PamCoreApplyMixin:
 
     # ── APPLY: PAM PROJECT SCAFFOLD ─────────────────────────────────────────────
 
+    def _update_existing_pam_records(
+        self,
+        plan: Plan,
+        changes: list[Change],
+        config: Mapping[str, Any] | None,
+    ) -> None:
+        """Write changed fields to owned PAM records by UID, without creating any."""
+        rows = pam_record_update_rows(changes)
+        if not rows:
+            return
+        if self._get_provider_attr("_service_mode"):
+            raise CapabilityError(
+                reason="changing existing PAM records is not supported in Commander Service Mode",
+                next_action="apply this change with local --provider commander",
+            )
+        config_uid = str((config or {}).get("config_uid") or "") or next(
+            (
+                str(change.keeper_uid)
+                for change in plan.changes
+                if change.resource_type == "pam_configuration" and change.keeper_uid
+            ),
+            "",
+        )
+        runtime = _runtime_pam_core()
+        assert_update_targets_owned(
+            self._get_keeper_params(),
+            rows,
+            manifest_name=plan.manifest_name,
+            api=runtime.keeper_api_module(),
+            vault=keeper_vault_module(),
+        )
+        run_pam_project_update(
+            self._run_cmd,
+            rows,
+            config_uid=_require_pam_config_uid({"config_uid": config_uid}, dry_run=False),
+        )
+
     def _apply_pam_import_or_extend(
         self,
         plan: Plan,
@@ -453,8 +497,10 @@ class _PamCoreApplyMixin:
             if dry_run and self._rotation_apply_is_enabled()
             else {}
         )
-        payload = self._to_pam_import_json(self._get_manifest_source())
         src = self._get_manifest_source()
+        # Only the hand-off to Commander sees the generated values.
+        import_source = src if dry_run else with_generated_passwords(src, pam_creates_updates)
+        payload = self._to_pam_import_json(import_source)
         shared_folders = src.get("shared_folders") if isinstance(src, Mapping) else None
         res_sf = shared_folders.get("resources") if isinstance(shared_folders, Mapping) else None
         usr_sf = shared_folders.get("users") if isinstance(shared_folders, Mapping) else None
@@ -759,6 +805,10 @@ class _PamCoreApplyMixin:
         fast_batch_markers_embedded = False
         fast_batch_created_uids: dict[str, str] = {}
         try:
+            if not dry_run:
+                # Before extend: it matches by title, so a renamed record must
+                # carry its new title already or extend creates a second one.
+                self._update_existing_pam_records(plan, pam_creates_updates, synthetic_config)
             extend_folder_args: list[str] = []
             if cmd[:3] == ["pam", "project", "import"]:
                 if not dry_run:
@@ -896,7 +946,7 @@ class _PamCoreApplyMixin:
                 }
                 fb_summary = apply_pam_fast_batch(
                     params,
-                    self._get_manifest_source(),
+                    import_source,
                     manifest_name=plan.manifest_name,
                     config_uid=str(synthetic_config["config_uid"]),  # type: ignore[index]
                     resources_folder_uid=fb_res_uid,
@@ -1069,6 +1119,8 @@ class _PamCoreApplyMixin:
                     )
                     if created_uid and created_uid in live_by_uid:
                         matches = [live_by_uid[created_uid]]
+                    elif change.kind is ChangeKind.UPDATE and change.keeper_uid in live_by_uid:
+                        matches = [live_by_uid[change.keeper_uid]]
                     elif len(matches) > 1:
                         is_user_type = change.resource_type in {"pamUser", "login"}
                         root_fuid = (

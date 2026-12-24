@@ -70,6 +70,7 @@ No SaaS rotation apply proof is claimed until that PAM user UID exists.
 
 - Dry-run matrix was green before live apply: `python3 scripts/smoke/smoke.py --dry-run --profile lab --log-level INFO`.
 - The MSP commander plan row is skipped in the dry-run matrix when MSP-specific environment is absent; that is expected and does not affect the PAM smoke.
+- `src/tests/live/test_pam_update_live.py` changes, renames and extends a live PAM project and checks that the generated password survives.
 - `generate: true` is a create-time secret instruction. Commander does not read the flag back, so the diff engine ignores it after a managed create.
 - Dash-prefixed Keeper folder UIDs are handled with `ls --format json -- <folder>` so Commander does not parse them as options.
 - No live tenant UIDs, email addresses, passwords, TOTP values, or KSM config material are stored in this report.

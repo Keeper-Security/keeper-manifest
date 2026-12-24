@@ -26,6 +26,8 @@ gateways:
   - uid_ref: example-gw
     name: "Example Gateway"
     mode: reference_existing
+    # A live apply also needs the gateway's UID (`pam gateway list`):
+    # keeper_uid: <22-character gateway UID>
 
 pam_configurations:
   - uid_ref: example-cfg

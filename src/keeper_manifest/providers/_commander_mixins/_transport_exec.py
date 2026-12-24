@@ -532,8 +532,9 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
     def _run_pam_project_in_process(self: Any, args: list[str]) -> str:
         """Run ``pam project`` apply and KCM helper verbs in-process."""
         subcmd = args[2]
-        parsed = _parse_pam_project_args(args[3:]) if subcmd in {"import", "extend"} else None
-        is_mutating_project = subcmd in {"import", "extend"} and not bool(
+        import_verbs = {"import", "extend", "update"}
+        parsed = _parse_pam_project_args(args[3:]) if subcmd in import_verbs else None
+        is_mutating_project = subcmd in import_verbs and not bool(
             parsed and parsed.get("dry_run", False)
         )
 
@@ -563,16 +564,17 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
                         owner_uids=owner_uids,
                         allow_shared_members=True,
                     )
+            if subcmd in {"extend", "update"}:
                 config_uid = str(parsed.get("config") or "").strip()
                 if not config_uid:
                     raise CapabilityError(
-                        reason="PAM project extend requires an exact verified configuration UID"
+                        reason=f"PAM project {subcmd} requires an exact verified configuration UID"
                     )
                 record_cache = getattr(params, "record_cache", None)
                 if not isinstance(record_cache, Mapping) or config_uid not in record_cache:
                     raise CapabilityError(
                         reason=(
-                            "PAM project extend requires an exact configuration UID present in "
+                            f"PAM project {subcmd} requires an exact configuration UID present in "
                             "the active session; refusing name-only lookup"
                         )
                     )
@@ -590,7 +592,7 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
                 ):
                     raise CapabilityError(
                         reason=(
-                            "PAM project extend configuration selector did not match an exact "
+                            f"PAM project {subcmd} configuration selector did not match an exact "
                             "version-6 PAM configuration UID"
                         )
                     )
@@ -678,6 +680,21 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
                         if parsed.get("users_folder"):
                             extend_kwargs["users_folder"] = parsed["users_folder"]
                         cmd.execute(params, **extend_kwargs)
+                    elif subcmd == "update":
+                        from keepercommander.commands.pam_import.update import (
+                            PAMProjectUpdateCommand,
+                        )
+
+                        assert parsed is not None
+                        cmd = PAMProjectUpdateCommand()
+                        cmd.execute(
+                            params,
+                            config=parsed.get("config"),
+                            file_name=parsed.get("file"),
+                            dry_run=parsed.get("dry_run", False),
+                            yes=True,
+                            skip_attachments=True,
+                        )
                     else:
                         from keeper_manifest.providers.commander_version import (
                             supports_pam_project_kcm_commands,

@@ -53,7 +53,7 @@ Before you promise a customer "we can do X in Keeper Manifest," find the Command
 | `keeper-manifest plan` | `list` / `get` (read-only) | No | Computes delta; no writes |
 | `keeper-manifest diff` | `list` / `get` (read-only) | No | Field-level diff; no writes |
 | `keeper-manifest apply` (create) | `pam project import`, `pam gateway new`, `RecordAddCommand`, `mkdir`, `MSPAddCommand`, `KSMCommand.add_new_v5_app`, `WorkflowCreateCommand`, `PAMActionSaasConfigCommand`, `PedmPolicyAddCommand`, `PAMGatewayActionDiscoverRuleAddCommand`, `PAMAccessUserProvisionCommand`, `PAMSetMaxInstancesCommand`, `ApiKeyGenerateCommand`, `AuditAlertAdd` | **Yes** | Creates new resources or applies slice-scoped settings |
-| `keeper-manifest apply` (update) | `pam project extend`, `pam gateway edit`, `pam connection edit`, `pam rbi edit`, `pam rotation edit`, `record_management.update_record`, `MSPUpdateCommand`, `KSMCommand.update_app_share`, `WorkflowUpdateCommand`, `PAMActionSaasUpdateCommand`, `PedmPolicyEditCommand`, `enterprise-role --enforcement`, `PAMConnectionEditCommand`, `AuditAlertEdit`, `AuditAlertRecipients` | **Yes** | Modifies existing resources |
+| `keeper-manifest apply` (update) | `pam project update`, `pam project extend`, `pam gateway edit`, `pam connection edit`, `pam rbi edit`, `pam rotation edit`, `record_management.update_record`, `MSPUpdateCommand`, `KSMCommand.update_app_share`, `WorkflowUpdateCommand`, `PAMActionSaasUpdateCommand`, `PedmPolicyEditCommand`, `enterprise-role --enforcement`, `PAMConnectionEditCommand`, `AuditAlertEdit`, `AuditAlertRecipients` | **Yes** | Modifies existing resources |
 | `keeper-manifest apply` (delete) | `rm --force <uid>`, `pam gateway remove`, `rmdir -f`, `MSPRemoveCommand`, `KSMCommand.remove_v5_app`, `WorkflowDeleteCommand`, `PAMActionSaasRemoveCommand`, `PedmPolicyDeleteCommand`, `PAMAccessUserDeprovisionCommand`, `ApiKeyRevokeCommand`, `AuditAlertDelete` | **Yes** | Requires `--allow-delete` for PAM/vault/KSM deletes |
 | `keeper-manifest import` | `list` / `get` + marker write via `record_management.update_record` | **Yes** (marker write only) | Adopts existing records; no structural change |
 | `keeper-manifest export` | `pam project export --project-uid <uid> --format json`, else `ls --format json` + `get --format json` | No | Native when runtime-probed; synthesised on older Commander installs |
@@ -124,8 +124,9 @@ about which Commander Python surface is stable enough to call via subprocess.
 
 ### 4.1 pam-environment.v1
 
-Most PAM resource CRUD routes through `pam project import` (create) or
-`pam project extend` (update). Gateway lifecycle is the exception and uses
+Most PAM resource CRUD routes through `pam project import` or `pam project extend`
+(create) and `pam project update` (change). An update is pinned to the record UID,
+runs only after ownership is proven again, and never sends credentials. Gateway lifecycle is the exception and uses
 `pam gateway new/edit/remove`. Discover reads via `ls` + `get` plus gateway /
 config list commands; non-gateway delete uses `rm --force`.
 

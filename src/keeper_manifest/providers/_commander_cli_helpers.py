@@ -853,6 +853,13 @@ _FIELD_LABEL_ALIASES = {
     # pamDirectory fields returned as camelCase labels by Commander
     "directoryType": "directory_type",
     "directoryId": "directory_id",
+    "domainName": "domain_name",
+    "alternativeIPs": "alternative_ips",
+    "userMatch": "user_match",
+    "useSSL": "use_ssl",
+    # pamUser fields
+    "distinguishedName": "distinguished_name",
+    "connectDatabase": "connect_database",
 }
 _FIELD_LABEL_ALIASES_BY_NORM = {
     norm_field_name(key): value for key, value in _FIELD_LABEL_ALIASES.items()
@@ -880,6 +887,8 @@ def _canonical_payload_from_field(field: dict[str, Any]) -> dict[str, Any]:
         if isinstance(value, dict):
             return {str(field_type): value}
         return {}
+    if key == "alternative_ips" and isinstance(value, str):
+        return {key: [line.strip() for line in value.splitlines() if line.strip()]}
     if isinstance(value, (str, int, float, bool)):
         return {key: value}
     return {}

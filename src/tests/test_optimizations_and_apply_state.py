@@ -1265,3 +1265,35 @@ def test_km22_offline_stub_params_without_session_token_coalesces_within_discove
     rows_after = provider.discover()
     assert len(rows_after) == 10
     assert len(sync_calls) == 2
+
+
+def test_reference_to_an_object_in_the_same_document_stays_symbolic() -> None:
+    """A second apply must not turn a local reference into an unknown bare UID."""
+    from keeper_manifest.core.apply_state import DurableContextIdentity
+
+    context = DurableContextIdentity(
+        provider="commander", principal="admin", tenant_id="t", account_binding_verified=True
+    )
+    view = ApplyStateRegistry().for_scope(context, "keeper-pam:resources")
+    for ref in ("user.local", "user.elsewhere"):
+        view.register(ref, f"uid-of-{ref}")
+
+    resolved = view.resolve_manifest_refs(
+        {
+            "resources": [
+                {
+                    "uid_ref": "machine",
+                    "users": [{"uid_ref": "user.local"}],
+                    "administrative_credentials_uid_ref": "user.local",
+                    "launch_credentials_uid_ref": "keeper-pam:resources:user.local",
+                    "sftp_user_credentials_uid_ref": "user.elsewhere",
+                    "extra_uid_refs": ["user.local", "user.elsewhere"],
+                }
+            ]
+        }
+    )["resources"][0]
+
+    assert resolved["administrative_credentials_uid_ref"] == "user.local"
+    assert resolved["launch_credentials_uid_ref"] == "keeper-pam:resources:user.local"
+    assert resolved["sftp_user_credentials_uid_ref"] == "uid-of-user.elsewhere"
+    assert resolved["extra_uid_refs"] == ["user.local", "uid-of-user.elsewhere"]

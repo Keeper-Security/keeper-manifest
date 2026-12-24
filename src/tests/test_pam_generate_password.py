@@ -3,14 +3,14 @@
 Design intent:
 - pamUser with rotation_settings: omit password entirely - rotation sets it on first run.
 - login type (RBI autofill): use generate: true - provider generates a secure password
-  at apply time without ever committing a value to git.
+  at apply time without ever committing a value to git. The provider side is covered
+  in test_pam_record_updates.py.
 - Explicit password field: still accepted for migration / testing, but discouraged in production.
 """
 
 from __future__ import annotations
 
 import json
-import secrets
 from pathlib import Path
 
 import jsonschema
@@ -117,33 +117,6 @@ def test_login_record_generate_and_explicit_password_both_accepted_by_schema() -
     )
     # Schema accepts both; provider will prefer explicit password over generate
     jsonschema.validate(manifest, _schema())
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Provider logic: generate produces a secure value, never REPLACE_ME
-# ──────────────────────────────────────────────────────────────────────────────
-
-
-def test_generated_password_length_and_entropy() -> None:
-    """secrets.token_urlsafe(32) must produce ≥42 chars, all URL-safe."""
-    pw = secrets.token_urlsafe(32)
-    assert len(pw) >= 42
-    allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
-    assert all(c in allowed for c in pw)
-
-
-def test_generated_passwords_are_unique() -> None:
-    """Each generate call must produce a distinct password."""
-    pws = {secrets.token_urlsafe(32) for _ in range(20)}
-    assert len(pws) == 20
-
-
-def test_placeholder_not_in_generated_password() -> None:
-    """The REPLACE_ME placeholder must never appear in generated passwords."""
-    for _ in range(50):
-        pw = secrets.token_urlsafe(32)
-        assert "REPLACE_ME" not in pw
-        assert "PLACEHOLDER" not in pw.upper()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
