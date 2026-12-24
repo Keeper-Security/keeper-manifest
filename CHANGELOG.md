@@ -5,6 +5,13 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.3](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.1.2...keeper-manifest-v1.1.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **pam:** update existing records in place and generate passwords ([#88](https://github.com/Keeper-Security/keeper-manifest/issues/88)) ([c6ed08e](https://github.com/Keeper-Security/keeper-manifest/commit/c6ed08e788f70dce0f160aca2fd762b19a2b44dd))
+
 ## [1.1.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.1.1...keeper-manifest-v1.1.2) (2026-12-24)
 
 
