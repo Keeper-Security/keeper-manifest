@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from keeper_manifest.core import CapabilityError, Change, ChangeKind, Plan
+from keeper_manifest.core.errors import OwnershipError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.providers._commander_mixins import pam_core as pam_core_mixin
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
@@ -1067,7 +1068,11 @@ def _p3a_sec_r4_relation(tmp_path, monkeypatch, relation, case, *, scalar_only_u
 
     from keeper_manifest.core.interfaces import LiveRecord
     from keeper_manifest.core.manifest import load_declarative_manifest_string
-    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.core.metadata import (
+        MARKER_FIELD_LABEL,
+        encode_marker,
+        serialize_marker,
+    )
     from keeper_manifest.core.models import (
         Manifest,
         PamConfigurationLocal,
@@ -1121,6 +1126,7 @@ def _p3a_sec_r4_relation(tmp_path, monkeypatch, relation, case, *, scalar_only_u
         utils.base64_url_encode(bytes([i]) * 16) for i in (31, 32, 33, 34)
     ]
     state = {"effects": [], "reads": [], "post": False}
+    params.record_owner_cache[resource_uid] = SimpleNamespace(owner=True)
 
     def graph_load(dag, *args, **kwargs):
         state["reads"].append(("dag", dag.uid, state["post"]))
@@ -1224,6 +1230,13 @@ def _p3a_sec_r4_relation(tmp_path, monkeypatch, relation, case, *, scalar_only_u
         if uid == config_uid:
             state["reads"].append(("controller-facade", uid, state["post"]))
             return None if case in {"known-unavailable", "failed-read"} else record
+        if uid == resource_uid:
+            machine = vault.TypedRecord()
+            machine.record_uid, machine.type_name, machine.title = uid, "pamMachine", "Machine"
+            machine.custom = [
+                vault.TypedField.new_field("text", serialize_marker(row.marker), MARKER_FIELD_LABEL)
+            ]
+            return machine
         return None
 
     monkeypatch.setattr(vault.KeeperRecord, "load", staticmethod(load_record))
@@ -1384,7 +1397,7 @@ def _p3a_sec_r4_relation(tmp_path, monkeypatch, relation, case, *, scalar_only_u
     def command(argv):
         if argv == ["pam", "gateway", "list", "--format", "json"]:
             return native_commands.PAMGatewayListCommand().execute(params, format="json")
-        assert argv[:3] in (["pam", "project", "extend"], ["pam", "project", "import"]), argv
+        assert argv[:2] == ["pam", "project"] and argv[2] in {"import", "extend", "update"}, argv
         state["effects"].append(list(argv))
         if "--file" in argv:
             payload = json.loads(
@@ -1414,7 +1427,7 @@ def _p3a_sec_r4_relation(tmp_path, monkeypatch, relation, case, *, scalar_only_u
     error, outcomes = None, []
     try:
         outcomes = provider.apply_plan(Plan("probe", [change], [ref]))
-    except CapabilityError as exc:
+    except (CapabilityError, OwnershipError) as exc:
         error = str(exc)
     finally:
         gateway_helper.invalidate_gateway_cache()

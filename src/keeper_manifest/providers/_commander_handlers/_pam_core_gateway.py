@@ -316,7 +316,10 @@ class _PamCoreGatewayMixin:
                 return self._relation_uid(changes[0].keeper_uid)
             if preflight and changes[0].kind is ChangeKind.CREATE:
                 return None  # A same-batch producer is verified before its consumers.
-        raise CapabilityError(reason="PAM relationship has no verified scoped target UID")
+        raise CapabilityError(
+            reason="PAM relationship has no verified scoped target UID",
+            next_action=f"add keeper_uid to {local_ref!r} under {block}",
+        )
 
     def _configuration_controller(self, params: Any, config_uid: str) -> str:
         """Read the exact synced config facade, or its native controller endpoint."""

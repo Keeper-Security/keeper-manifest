@@ -205,6 +205,22 @@ def _admit_completed_producers(view: Any, completed: Any, document: Any) -> None
             view.admit_producer(context, namespace)
 
 
+def _declared_uid_refs(document: Any) -> frozenset[str]:
+    """Return every ``uid_ref`` declared anywhere in *document*."""
+    found: set[str] = set()
+    pending = [document]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Mapping):
+            ref = node.get("uid_ref")
+            if isinstance(ref, str):
+                found.add(ref)
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return frozenset(found)
+
+
 def _split_namespace_prefix(value: str) -> tuple[str, str]:
     """Return ``(prefix, leaf)`` if *value* starts with a known namespace prefix."""
     for prefix in KNOWN_REF_PREFIXES:
@@ -397,38 +413,55 @@ class ApplyStateRegistry:
         *,
         preserve_namespace_prefix: bool = True,
     ) -> dict[str, Any]:
-        """Return a new manifest dict with symbolic ``*_uid_ref(s)`` substituted."""
+        """Return a new manifest dict with symbolic ``*_uid_ref(s)`` substituted.
+
+        A reference to an object declared in this document stays symbolic: the
+        document's own graph resolves it, and rejects a bare UID as unknown.
+        """
         result = self._transform_node(
             dict(document),
             preserve_namespace_prefix=preserve_namespace_prefix,
+            declared=_declared_uid_refs(document),
         )
         return result if isinstance(result, dict) else dict(document)
+
+    def _resolve_external(
+        self, ref: str, *, preserve_namespace_prefix: bool, declared: frozenset[str]
+    ) -> str:
+        prefix, leaf = _split_namespace_prefix(ref)
+        if ref in declared or (prefix.rstrip(":") == self._namespace and leaf in declared):
+            return ref
+        return self.resolve_ref(ref, preserve_namespace_prefix=preserve_namespace_prefix)
 
     def _transform_node(
         self,
         node: Any,
         *,
         preserve_namespace_prefix: bool,
+        declared: frozenset[str],
     ) -> Any:
         if isinstance(node, Mapping):
             out: dict[str, Any] = {}
             for k, v in node.items():
                 key = str(k)
                 if _is_ref_field_key(key) and isinstance(v, str):
-                    out[key] = self.resolve_ref(
+                    out[key] = self._resolve_external(
                         v,
                         preserve_namespace_prefix=preserve_namespace_prefix,
+                        declared=declared,
                     )
                 elif _is_ref_list_field_key(key) and isinstance(v, list):
                     out[key] = [
-                        self.resolve_ref(
+                        self._resolve_external(
                             item,
                             preserve_namespace_prefix=preserve_namespace_prefix,
+                            declared=declared,
                         )
                         if isinstance(item, str)
                         else self._transform_node(
                             item,
                             preserve_namespace_prefix=preserve_namespace_prefix,
+                            declared=declared,
                         )
                         for item in v
                     ]
@@ -436,6 +469,7 @@ class ApplyStateRegistry:
                     out[key] = self._transform_node(
                         v,
                         preserve_namespace_prefix=preserve_namespace_prefix,
+                        declared=declared,
                     )
             return out
         if isinstance(node, list):
@@ -443,6 +477,7 @@ class ApplyStateRegistry:
                 self._transform_node(
                     item,
                     preserve_namespace_prefix=preserve_namespace_prefix,
+                    declared=declared,
                 )
                 for item in node
             ]
