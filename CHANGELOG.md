@@ -5,6 +5,14 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.1.1...keeper-manifest-v1.1.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **security:** harden vault updates, exports, manifest review, and process boundaries ([#85](https://github.com/Keeper-Security/keeper-manifest/issues/85)) ([3189652](https://github.com/Keeper-Security/keeper-manifest/commit/3189652f44e5042c9236fbe892d762afefbf2cb4))
+* **vault:** keep live credentials the manifest does not declare ([#86](https://github.com/Keeper-Security/keeper-manifest/issues/86)) ([3cf40d3](https://github.com/Keeper-Security/keeper-manifest/commit/3cf40d3a4e4984502ee4df02beeb18e583fe2d03))
+
 ## [1.1.1](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.1.0...keeper-manifest-v1.1.1) (2026-12-23)
 
 
