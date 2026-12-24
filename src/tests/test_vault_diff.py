@@ -275,14 +275,11 @@ def test_vault_diff_update_when_password_field_is_added() -> None:
     assert row.after == {"fields": after_fields}
 
 
-def test_vault_diff_update_when_password_field_is_removed() -> None:
-    before_fields = [_login_field(), _password_field("old-secret")]
-    after_fields = [_login_field()]
-
-    row = _single_update_for_fields(after_fields, before_fields)
-
-    assert row.before == {"fields": before_fields}
-    assert row.after == {"fields": after_fields}
+def test_vault_diff_ignores_live_password_the_manifest_does_not_declare() -> None:
+    manifest = load_vault_manifest(_field_manifest([_login_field()]))
+    live = _marked_live_with_fields([_login_field(), _password_field("old-secret")])
+    changes = compute_vault_diff(manifest, [live], manifest_name="demo")
+    assert [c.kind for c in changes if c.uid_ref == "vault.login.alpha"] == [ChangeKind.NOOP]
 
 
 # ── vault_diff helper unit tests ──────────────────────────────────────────

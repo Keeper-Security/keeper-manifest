@@ -677,8 +677,8 @@ def _vault_norm_field_label(entry: Mapping[str, Any]) -> str:
     return norm_field_name(_vault_field_label(entry))
 
 
-# Live values a manifest declares without repeating, for example with
-# ``generate: true``. An update must keep them.
+# Live values a manifest is not expected to repeat. An update must not drop them
+# just because the manifest leaves them out or only says ``generate: true``.
 _VAULT_PRESERVED_FIELD_TYPES = frozenset(
     {"password", "onetimecode", "passkey", "keypair", "pincode", "secret", "fileref"}
 )
@@ -698,13 +698,20 @@ def _vault_field_has_value(entry: Mapping[str, Any]) -> bool:
     return any(v and not (isinstance(v, Mapping) and v.get("generate")) for v in values)
 
 
+def _vault_preserved_types_not_declared(fields: list[Any]) -> frozenset[str]:
+    declared = {
+        _vault_normalized_field_type(e.get("type")) for e in fields if isinstance(e, Mapping)
+    }
+    return _VAULT_PRESERVED_FIELD_TYPES - declared
+
+
 def _vault_merge_fields_for_update(
     existing: list[Any],
     patch: list[Any],
     *,
     new_password: Callable[[], str] | None = None,
 ) -> list[Any]:
-    """Replace ``fields[]`` with *patch* but keep live credentials it declares without a value.
+    """Replace ``fields[]`` with *patch* but keep live credentials it does not set.
 
     ``new_password`` fills a ``generate: true`` password only when the live record
     has none to keep.
@@ -732,6 +739,10 @@ def _vault_merge_fields_for_update(
             else:
                 merged["value"] = []
         out.append(merged)
+    undeclared = _vault_preserved_types_not_declared(patch)
+    out.extend(
+        copy.deepcopy(e) for e in live if _vault_normalized_field_type(e.get("type")) in undeclared
+    )
     return out
 
 
@@ -946,7 +957,16 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
                 vals = entry.get("value")
                 return isinstance(vals, list) and not any(vals)
 
-            live_filtered = [e for e in live_normalised if not _is_injected_empty(e)]
+            undeclared = _vault_preserved_types_not_declared(desired_fields)
+            live_filtered = [
+                e
+                for e in live_normalised
+                if not _is_injected_empty(e)
+                and not (
+                    isinstance(e, dict)
+                    and _vault_normalized_field_type(e.get("type")) in undeclared
+                )
+            ]
             if _vault_canonical_field_entries(live_filtered) != _vault_canonical_field_entries(
                 desired_fields
             ):
