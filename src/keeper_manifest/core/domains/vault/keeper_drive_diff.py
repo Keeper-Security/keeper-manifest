@@ -9,6 +9,41 @@ from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.vault.models_keeper_drive import KeeperDriveManifestV1
 
 
+def _sort_folders_parent_first(folders: list[Any]) -> list[Any]:
+    """Return *folders* ordered topologically so every parent precedes its children."""
+    by_ref: dict[str, Any] = {}
+    for folder in folders:
+        by_ref[str(folder.uid_ref)] = folder
+        leaf = _ref_uid(str(folder.uid_ref))
+        by_ref.setdefault(leaf, folder)
+
+    ordered: list[Any] = []
+    state: dict[int, int] = {}  # 0=unvisited, 1=visiting, 2=done
+
+    def _visit(folder: Any) -> None:
+        fid = id(folder)
+        st = state.get(fid, 0)
+        if st == 2:
+            return
+        if st == 1:
+            raise ValueError(
+                f"cycle detected in keeper-drive folder hierarchy at {folder.uid_ref!r}"
+            )
+        state[fid] = 1
+        parent_ref = getattr(folder, "parent_folder_uid_ref", None)
+        if parent_ref:
+            parent_str = str(parent_ref)
+            parent = by_ref.get(parent_str) or by_ref.get(_ref_uid(parent_str))
+            if parent is not None:
+                _visit(parent)
+        state[fid] = 2
+        ordered.append(folder)
+
+    for folder in folders:
+        _visit(folder)
+    return ordered
+
+
 def compute_keeper_drive_diff(
     manifest: KeeperDriveManifestV1,
     live: Mapping[str, Any] | None = None,
@@ -36,7 +71,7 @@ def compute_keeper_drive_diff(
     live_shares = _live_rows(live_map, "shares")
     changes: list[Change] = []
 
-    for folder in manifest.folders:
+    for folder in _sort_folders_parent_first(list(manifest.folders)):
         payload = folder.model_dump(mode="python", exclude_none=True)
         row = _find_live_drive_row(live_folders, uid_ref=folder.uid_ref, name=folder.name)
         before = _folder_before(row, payload) if row is not None else {}
@@ -132,11 +167,14 @@ def _find_live_drive_row(
         if str(row.get("uid_ref") or "") in candidates:
             return row
     folded = str(name).casefold()
-    for row in rows:
-        row_name = str(row.get("name") or row.get("title") or "")
-        if row_name.casefold() == folded:
-            return row
-    return None
+    matches = [
+        row for row in rows if str(row.get("name") or row.get("title") or "").casefold() == folded
+    ]
+    if len(matches) > 1:
+        raise ValueError(
+            f"ambiguous live Keeper Drive name {name!r}: found {len(matches)} matching rows"
+        )
+    return matches[0] if matches else None
 
 
 def _find_live_share_row(
@@ -151,13 +189,21 @@ def _find_live_share_row(
             return row
     file_leaf = _ref_uid(file_uid_ref)
     grantee_key = str(grantee).casefold()
-    for row in rows:
-        row_file_ref = str(row.get("file_uid_ref") or "")
-        row_file_leaf = _ref_uid(row_file_ref) if row_file_ref else ""
-        row_grantee = str(row.get("grantee") or row.get("accessor_name") or "").casefold()
-        if row_file_leaf == file_leaf and row_grantee == grantee_key:
-            return row
-    return None
+    matches = [
+        row
+        for row in rows
+        if (
+            (_ref_uid(str(row.get("file_uid_ref") or "")) if row.get("file_uid_ref") else "")
+            == file_leaf
+            and str(row.get("grantee") or row.get("accessor_name") or "").casefold() == grantee_key
+        )
+    ]
+    if len(matches) > 1:
+        raise ValueError(
+            f"ambiguous live Keeper Drive share for {file_uid_ref!r} -> {grantee!r}: "
+            f"found {len(matches)} matching rows"
+        )
+    return matches[0] if matches else None
 
 
 def _folder_before(row: Mapping[str, Any], desired: Mapping[str, Any]) -> dict[str, Any]:
@@ -165,7 +211,7 @@ def _folder_before(row: Mapping[str, Any], desired: Mapping[str, Any]) -> dict[s
         "uid_ref": str(row.get("uid_ref") or desired.get("uid_ref") or ""),
         "name": str(row.get("name") or row.get("title") or desired.get("name") or ""),
     }
-    parent = row.get("parent_folder_uid_ref") or desired.get("parent_folder_uid_ref")
+    parent = row.get("parent_folder_uid_ref")
     if parent is not None:
         before["parent_folder_uid_ref"] = str(parent)
     return before
@@ -175,7 +221,7 @@ def _file_before(row: Mapping[str, Any], desired: Mapping[str, Any]) -> dict[str
     before = {
         "uid_ref": str(row.get("uid_ref") or desired.get("uid_ref") or ""),
         "name": str(row.get("name") or row.get("title") or desired.get("name") or ""),
-        "folder_uid_ref": str(row.get("folder_uid_ref") or desired.get("folder_uid_ref") or ""),
+        "folder_uid_ref": str(row.get("folder_uid_ref") or ""),
     }
     return before
 

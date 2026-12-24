@@ -141,8 +141,8 @@ def test_move_folder_uses_selector_flags(monkeypatch: pytest.MonkeyPatch) -> Non
     )
 
     assert calls == [
-        ["mv", "--user-folder", "/Customers/Acme", "/Customers/Archive"],
-        ["mv", "--shared-folder", "/Customers/Acme Shared", "/Customers/Archive"],
+        ["mv", "--user-folder", "--", "/Customers/Acme", "/Customers/Archive"],
+        ["mv", "--shared-folder", "--", "/Customers/Acme Shared", "/Customers/Archive"],
     ]
 
 

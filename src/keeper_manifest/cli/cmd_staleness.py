@@ -16,6 +16,7 @@ from keeper_manifest.cli._report import runner as keeper_runner
 from keeper_manifest.cli._report.common import _SECRET_ASSIGNMENT_RE
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.redact import redact
+from keeper_manifest.core.safe_text import safe_csv_cell, safe_text
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -194,8 +195,12 @@ def _render_text(rows: list[dict[str, Any]]) -> None:
     click.echo("resource_uid | resource_name | resource_type | last_rotated | age_days | status")
     for row in rows:
         click.echo(
-            "{resource_uid} | {resource_name} | {resource_type} | {last_rotated} | "
-            "{age_days} | {status}".format(**row)
+            f"{safe_text(row['resource_uid'], mode='plain')} | "
+            f"{safe_text(row['resource_name'], mode='plain')} | "
+            f"{safe_text(row['resource_type'], mode='plain')} | "
+            f"{safe_text(row['last_rotated'], mode='plain')} | "
+            f"{row['age_days']} | "
+            f"{safe_text(row['status'], mode='plain')}"
         )
 
 
@@ -211,7 +216,8 @@ def _render_csv(rows: list[dict[str, Any]]) -> str:
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=fields, lineterminator="\n")
     writer.writeheader()
-    writer.writerows(rows)
+    for row in rows:
+        writer.writerow({field: safe_csv_cell(row.get(field, "")) for field in fields})
     return buffer.getvalue()
 
 

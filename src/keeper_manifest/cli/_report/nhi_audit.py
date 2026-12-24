@@ -29,6 +29,7 @@ from keeper_manifest.cli._report.common import (
 )
 from keeper_manifest.core.interfaces import ObservationStatus, ObservedSnapshot
 from keeper_manifest.core.manifest import read_manifest_document
+from keeper_manifest.core.safe_text import safe_rich_text
 
 from ._nhi_collect import (
     _NHI_REPORT_COMMAND,
@@ -671,42 +672,54 @@ def render_nhi_audit_table(payload: Mapping[str, Any]) -> str:
     inv_table.add_column("Notes")
     inv_table.add_row(
         "Total Provisioned NHIs",
-        str(summary.get("total_nhis", 0)),
+        safe_rich_text(summary.get("total_nhis", 0)),
         "All tracked non-human identities",
     )
     inv_table.add_row(
-        "Active NHIs", str(summary.get("active_nhis", 0)), "Currently active / non-expired"
+        "Active NHIs",
+        safe_rich_text(summary.get("active_nhis", 0)),
+        "Currently active / non-expired",
     )
     inv_table.add_row(
         "Dormant / Orphan NHIs",
-        str(summary.get("dormant_or_orphan_nhis", 0)),
+        safe_rich_text(summary.get("dormant_or_orphan_nhis", 0)),
         "Reclaimable quota candidates",
     )
     inv_table.add_row(
-        "PAM Users", str(by_cat.get("pam_users", 0)), "Rotated / active PAM user accounts"
+        "PAM Users",
+        safe_rich_text(by_cat.get("pam_users", 0)),
+        "Rotated / active PAM user accounts",
     )
     inv_table.add_row(
-        "PAM Resources", str(by_cat.get("pam_resources", 0)), "PAM machines, databases, directories"
+        "PAM Resources",
+        safe_rich_text(by_cat.get("pam_resources", 0)),
+        "PAM machines, databases, directories",
     )
-    inv_table.add_row("PAM Gateways", str(by_cat.get("pam_gateways", 0)), "Keeper PAM Gateways")
+    inv_table.add_row(
+        "PAM Gateways",
+        safe_rich_text(by_cat.get("pam_gateways", 0)),
+        "Keeper PAM Gateways",
+    )
     inv_table.add_row(
         "KSM Applications",
-        str(by_cat.get("ksm_applications", 0)),
+        safe_rich_text(by_cat.get("ksm_applications", 0)),
         "Secrets Manager apps (bridged beyond nhi-report)",
     )
     inv_table.add_row(
         "AI & MCP Agents",
-        str(by_cat.get("ai_and_mcp_agents", 0)),
+        safe_rich_text(by_cat.get("ai_and_mcp_agents", 0)),
         "NHI agents, AI agents, MCP servers, skills",
     )
     inv_table.add_row(
         "SCIM & Enterprise API Keys",
-        str(by_cat.get("scim_and_api_keys", 0)),
+        safe_rich_text(by_cat.get("scim_and_api_keys", 0)),
         "Provisioning & automation tokens",
     )
     inv_table.add_row(
         "Access Tiers (AI-388)",
-        f"RO={by_tier.get('read_only', 0)} / MOD={by_tier.get('modifies', 0)} / HIGH={by_tier.get('high_risk', 0)}",
+        safe_rich_text(
+            f"RO={by_tier.get('read_only', 0)} / MOD={by_tier.get('modifies', 0)} / HIGH={by_tier.get('high_risk', 0)}"
+        ),
         "read_only / modifies / high_risk",
     )
     console.print(inv_table)
@@ -716,20 +729,30 @@ def render_nhi_audit_table(payload: Mapping[str, Any]) -> str:
     opt_table.add_column("Value")
     opt_table.add_row(
         "Current Tier / Limit",
-        f"{optimization.get('current_tier')} ({optimization.get('tier_limit')} NHIs)",
+        safe_rich_text(
+            f"{optimization.get('current_tier')} ({optimization.get('tier_limit')} NHIs)"
+        ),
     )
     opt_table.add_row(
         "Current Utilization",
-        f"{optimization.get('current_utilization_pct')}% (headroom: {optimization.get('headroom_nhis')} NHIs)",
+        safe_rich_text(
+            f"{optimization.get('current_utilization_pct')}% (headroom: {optimization.get('headroom_nhis')} NHIs)"
+        ),
     )
-    opt_table.add_row("Reclaimable NHIs", str(optimization.get("reclaimable_nhis_count", 0)))
+    opt_table.add_row(
+        "Reclaimable NHIs", safe_rich_text(optimization.get("reclaimable_nhis_count", 0))
+    )
     opt_table.add_row(
         "Optimized NHI Count / Tier",
-        f"{optimization.get('optimized_nhi_count', 0)} NHIs -> {optimization.get('recommended_tier')} ({optimization.get('optimized_utilization_pct')}%)",
+        safe_rich_text(
+            f"{optimization.get('optimized_nhi_count', 0)} NHIs -> {optimization.get('recommended_tier')} ({optimization.get('optimized_utilization_pct')}%)"
+        ),
     )
     opt_table.add_row(
         "Compliance Score",
-        f"{compliance.get('compliance_score_pct', 100.0)}% ({compliance.get('compliant_nhis', 0)}/{compliance.get('total_evaluated', 0)} compliant)",
+        safe_rich_text(
+            f"{compliance.get('compliance_score_pct', 100.0)}% ({compliance.get('compliant_nhis', 0)}/{compliance.get('total_evaluated', 0)} compliant)"
+        ),
     )
     opt_table.add_row(
         "Tier Compliant",
@@ -750,11 +773,11 @@ def render_nhi_audit_table(payload: Mapping[str, Any]) -> str:
         for f in findings[:25]:
             if isinstance(f, Mapping):
                 f_table.add_row(
-                    str(f.get("rule_id") or ""),
-                    str(f.get("severity") or ""),
-                    str(f.get("nhi_id") or ""),
-                    str(f.get("access_tier") or ""),
-                    str(f.get("message") or ""),
+                    safe_rich_text(f.get("rule_id") or ""),
+                    safe_rich_text(f.get("severity") or ""),
+                    safe_rich_text(f.get("nhi_id") or ""),
+                    safe_rich_text(f.get("access_tier") or ""),
+                    safe_rich_text(f.get("message") or ""),
                 )
         console.print(f_table)
 
@@ -767,9 +790,9 @@ def render_nhi_audit_table(payload: Mapping[str, Any]) -> str:
         for rec in recs:
             if isinstance(rec, Mapping):
                 r_table.add_row(
-                    str(rec.get("action") or ""),
-                    str(rec.get("estimated_nhis_saved") or 0),
-                    str(rec.get("reason") or ""),
+                    safe_rich_text(rec.get("action") or ""),
+                    safe_rich_text(rec.get("estimated_nhis_saved") or 0),
+                    safe_rich_text(rec.get("reason") or ""),
                 )
         console.print(r_table)
 

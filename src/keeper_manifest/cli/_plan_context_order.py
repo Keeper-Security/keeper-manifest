@@ -469,6 +469,20 @@ _PLAN_MANIFEST_NAME_RESOLVERS: list[tuple[str, Callable[[Any, Path], str]]] = [
 ]
 
 
+def _plan_order_keeper_drive(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    from keeper_manifest.core.domains.vault.keeper_drive_diff import _sort_folders_parent_first
+
+    manifest = slots.keeper_drive_m
+    if manifest is None:
+        return []
+    folders = _sort_folders_parent_first(list(manifest.folders))
+    return (
+        [str(f.uid_ref) for f in folders]
+        + [str(fl.uid_ref) for fl in manifest.files]
+        + [str(sh.uid_ref) for sh in manifest.shares]
+    )
+
+
 def _plan_order_empty(_ctx: click.Context, _slots: _PlanManifestSlots) -> list[str]:
     return []
 
@@ -696,7 +710,7 @@ _PLAN_ORDER_BUILDERS: list[tuple[str, Callable[[click.Context, _PlanManifestSlot
     ("secret_scanner", _plan_order_empty),
     ("device_approval", _plan_order_device_approval),
     ("automator", _plan_order_automator),
-    ("keeper_drive_m", _plan_order_empty),
+    ("keeper_drive_m", _plan_order_keeper_drive),
     ("agent_kit_m", _plan_order_empty),
     ("policy", _plan_order_policy),
     ("admin_bootstrap", _plan_order_admin_bootstrap),

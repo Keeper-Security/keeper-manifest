@@ -11,6 +11,7 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -21,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
+from keeper_manifest.core.path_guard import is_symlink_or_junction
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     json_loads_limited,
@@ -101,10 +104,13 @@ class FileLock:
     Uses a .keeper-manifest-lock file alongside the manifest.
     """
 
-    def __init__(self, manifest_path: str, timeout_seconds: int = _LOCK_TIMEOUT_SECONDS) -> None:
-        self._lock_path = manifest_path + ".keeper-manifest-lock"
+    def __init__(
+        self, manifest_path: str | os.PathLike[str], timeout_seconds: int = _LOCK_TIMEOUT_SECONDS
+    ) -> None:
+        manifest_path_str = os.fspath(manifest_path)
+        self._lock_path = manifest_path_str + ".keeper-manifest-lock"
         self._timeout = timeout_seconds
-        self._manifest_hash = _manifest_hash(manifest_path)
+        self._manifest_hash = _manifest_hash(manifest_path_str)
         self._fh: BinaryIO | None = None
         self._lock_key: Path | None = None
 
@@ -214,7 +220,11 @@ def _open_lock_file_rw(lock_path: Path, display: str) -> BinaryIO:
         raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
 
     if lst is not None:
-        if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        if (
+            is_symlink_or_junction(lock_path)
+            or stat.S_ISLNK(lst.st_mode)
+            or not stat.S_ISREG(lst.st_mode)
+        ):
             raise ApplyLockError(f"Refusing non-regular apply lock path '{display}'.")
         if os.name != "nt" and lst.st_nlink != 1:
             raise ApplyLockError(
@@ -509,14 +519,22 @@ def _process_start_stamp(pid: int) -> str | None:
 
 
 def _posix_process_start_stamp(pid: int) -> str | None:
+    ps_bin = next((p for p in ("/bin/ps", "/usr/bin/ps") if os.path.isfile(p)), None)
+    if ps_bin is None:
+        ps_bin = shutil.which("ps")
+    if not ps_bin:
+        return None
     try:
-        result = subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=_PROCESS_START_TIMEOUT_SECONDS,
-        )
+        with private_child_cwd() as child_cwd:
+            result = subprocess.run(
+                [ps_bin, "-o", "lstart=", "-p", str(pid)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=_PROCESS_START_TIMEOUT_SECONDS,
+                cwd=child_cwd,
+                env=child_env_for_private_cwd(),
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
@@ -526,14 +544,54 @@ def _posix_process_start_stamp(pid: int) -> str | None:
 
 
 def _windows_process_start_stamp(pid: int) -> str | None:
+    # Prefer kernel32 GetProcessTimes (no subprocess; works on Server 2025 where WMIC.exe is removed).
     try:
-        result = subprocess.run(
-            ["wmic", "process", "where", f"ProcessId={pid}", "get", "CreationDate", "/value"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=_PROCESS_START_TIMEOUT_SECONDS,
-        )
+        import ctypes
+        from ctypes import wintypes
+
+        process_query_limited_information = 0x1000
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if handle:
+            try:
+                creation = wintypes.FILETIME()
+                exit_ft = wintypes.FILETIME()
+                kernel_ft = wintypes.FILETIME()
+                user_ft = wintypes.FILETIME()
+                if kernel32.GetProcessTimes(
+                    handle,
+                    ctypes.byref(creation),
+                    ctypes.byref(exit_ft),
+                    ctypes.byref(kernel_ft),
+                    ctypes.byref(user_ft),
+                ):
+                    stamp_val = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+                    if stamp_val > 0:
+                        return f"win-filetime:{stamp_val}"
+            finally:
+                kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - fall back to WMIC when GetProcessTimes is unavailable
+        pass
+
+    sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
+    wmic_bin: str | None = None
+    if sys_root:
+        candidate = Path(sys_root) / "System32" / "wbem" / "WMIC.exe"
+        if candidate.is_file():
+            wmic_bin = str(candidate)
+    if not wmic_bin:
+        return None
+    try:
+        with private_child_cwd() as child_cwd:
+            result = subprocess.run(
+                [wmic_bin, "process", "where", f"ProcessId={pid}", "get", "CreationDate", "/value"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=_PROCESS_START_TIMEOUT_SECONDS,
+                cwd=child_cwd,
+                env=child_env_for_private_cwd(),
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:

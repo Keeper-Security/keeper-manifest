@@ -17,6 +17,7 @@ import copy
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from keeper_manifest.core._diff_fields import _vault_merge_fields_for_update
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import _DIFF_IGNORED_FIELDS
 from keeper_manifest.core.field_names import norm_field_name
@@ -52,6 +53,12 @@ def _detect_unsupported_capabilities(
     return _cli_m._detect_unsupported_capabilities(
         manifest, allow_nested_rotation=allow_nested_rotation
     )  # type: ignore[no-any-return]
+
+
+def _generate_vault_password() -> str:
+    from keepercommander.generator import KeeperPasswordGenerator  # noqa: PLC0415
+
+    return str(KeeperPasswordGenerator(length=20).generate())
 
 
 class _VaultMixin:
@@ -538,6 +545,10 @@ class _VaultMixin:
                 out["custom"] = _VaultMixin._vault_merge_custom_for_update(
                     out.get("custom") or [],
                     val,
+                )
+            elif key == "fields" and isinstance(val, list):
+                out["fields"] = _vault_merge_fields_for_update(
+                    out.get("fields") or [], val, new_password=_generate_vault_password
                 )
             else:
                 out[key] = copy.deepcopy(val)

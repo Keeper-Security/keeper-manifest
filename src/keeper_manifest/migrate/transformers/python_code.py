@@ -14,7 +14,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from keeper_manifest.migrate.transformers._base import BaseTransformer
+from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan
@@ -38,7 +38,7 @@ class PythonTransformer(BaseTransformer):
             LineRewrite,
         )
 
-        lines = file_path.read_text(encoding="utf-8").splitlines()
+        lines = _read_lines_limited(file_path, label="python source file")
         rewrites: list[LineRewrite] = []
         by_line: dict[int, list[CredentialCandidate]] = defaultdict(list)
         for c in candidates:

@@ -135,7 +135,18 @@ def test_federated_shim_encrypts_token_re_reads_file_and_skips_private_key(
         captured.append({"url": url, "headers": headers, "data": data, "kwargs": kwargs})
         return type("Resp", (), {"status_code": 200, "content": b"ok", "text": "ok"})()
 
-    monkeypatch.setattr(shim.requests, "post", fake_post)
+    class _FakeSession:
+        trust_env = True
+
+        def post(self, url: str, headers: dict[str, str], data: bytes, **kwargs: Any) -> Any:
+            assert self.trust_env is False
+            assert kwargs.get("allow_redirects") is False
+            return fake_post(url, headers=headers, data=data, **kwargs)
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(shim.requests, "Session", _FakeSession)
 
     # First request encrypts _JWT_ONE; rotate file before second request.
     tx_key = TransmissionKey("10", b"\x11" * 32, b"\x22" * 32)

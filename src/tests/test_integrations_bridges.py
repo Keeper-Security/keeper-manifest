@@ -127,7 +127,18 @@ def test_slack_post_and_poll_paths(monkeypatch: pytest.MonkeyPatch) -> None:
             }
         )
 
-    monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(post=post, get=get))
+    class _FakeSession:
+        trust_env = True
+
+        def post(self, url: str, **kwargs: Any) -> Response:
+            assert kwargs.get("allow_redirects") is False
+            return post(url, **kwargs)
+
+        def get(self, url: str, **kwargs: Any) -> Response:
+            assert kwargs.get("allow_redirects") is False
+            return get(url, **kwargs)
+
+    monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(Session=_FakeSession))
     monkeypatch.setattr(slack_gate.time, "sleep", lambda seconds: None)
 
     ts = slack_gate._post_approval_request("C1", "manifest", "gate", "xoxb-token")
@@ -150,15 +161,21 @@ def test_slack_failure_reject_and_timeout_paths(monkeypatch: pytest.MonkeyPatch)
         def json(self) -> dict[str, Any]:
             return self._payload
 
+    class _FakeSession:
+        trust_env = True
+
+        def post(self, *a: Any, **kw: Any) -> Response:
+            assert kw.get("allow_redirects") is False
+            return Response({"ok": False, "error": "bad_auth"})
+
+        def get(self, *a: Any, **kw: Any) -> Response:
+            assert kw.get("allow_redirects") is False
+            return Response({"ok": True, "message": {"reactions": [{"name": "x", "count": 1}]}})
+
     monkeypatch.setitem(
         sys.modules,
         "requests",
-        SimpleNamespace(
-            post=lambda *a, **kw: Response({"ok": False, "error": "bad_auth"}),
-            get=lambda *a, **kw: Response(
-                {"ok": True, "message": {"reactions": [{"name": "x", "count": 1}]}}
-            ),
-        ),
+        SimpleNamespace(Session=_FakeSession),
     )
 
     with pytest.raises(slack_gate.SlackGateError, match="bad_auth"):

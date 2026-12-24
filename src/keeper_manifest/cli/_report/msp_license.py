@@ -38,6 +38,20 @@ def _parse_msp_info_rows(raw: str) -> list[dict[str, Any]]:
     return []
 
 
+_UNLIMITED_SEATS_THRESHOLD = 1_000_000_000
+
+
+def _normalize_seats(raw: Any) -> tuple[int, bool]:
+    """Normalize seat count, mapping negative or sentinel values to ``(-1, True)``."""
+    try:
+        seats = int(raw) if raw is not None else 0
+    except (TypeError, ValueError):
+        return 0, False
+    if seats < 0 or seats >= _UNLIMITED_SEATS_THRESHOLD:
+        return -1, True
+    return seats, False
+
+
 def _normalize_mc_row(row: Mapping[str, Any]) -> dict[str, Any]:
     mc_id = row.get("mc_enterprise_id") or row.get("company_id") or row.get("id")
     name = str(
@@ -52,10 +66,7 @@ def _normalize_mc_row(row: Mapping[str, Any]) -> dict[str, Any]:
         seats_raw = row.get("seats")
     if seats_raw is None:
         seats_raw = row.get("allocated_seats")
-    try:
-        seats = int(seats_raw) if seats_raw is not None else 0
-    except (TypeError, ValueError):
-        seats = 0
+    seats, seats_unlimited = _normalize_seats(seats_raw)
     active_raw = row.get("number_of_users")
     if active_raw is None:
         active_raw = row.get("active_users")
@@ -79,6 +90,7 @@ def _normalize_mc_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "name": name,
         "plan": plan,
         "seats": seats,
+        "seats_unlimited": seats_unlimited,
         "active_users": active_users,
         "file_plan": file_plan,
         "add_ons": sorted(set(addons)),
@@ -118,7 +130,10 @@ def run_msp_license_report(
         quiet=quiet,
         fingerprint_keys=("mc_enterprise_id",),
     )
-    total_seats = sum(r["seats"] for r in normalized)
+    total_seats = sum(
+        r["seats"] for r in normalized if not r["seats_unlimited"] and r["seats"] >= 0
+    )
+    unlimited_mc_count = sum(1 for r in normalized if r["seats_unlimited"] or r["seats"] < 0)
     total_active_users = sum(r["active_users"] for r in normalized)
     return build_envelope(
         command="msp-license",
@@ -127,6 +142,7 @@ def run_msp_license_report(
             "source": source,
             "managed_company_count": len(normalized),
             "total_allocated_seats": total_seats,
+            "unlimited_company_count": unlimited_mc_count,
             "total_active_users": total_active_users,
             "quiet": quiet,
             "sanitize_uids": sanitize_uids,

@@ -20,6 +20,7 @@ from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import redact_command_output
+from keeper_manifest.core.safe_text import safe_text
 
 # ---------------------------------------------------------------------------
 # Module-level constants
@@ -313,9 +314,63 @@ def _identifier_candidates(*identifiers: str) -> list[str]:
 
 
 def _share_result_success(result: Any) -> bool:
-    if isinstance(result, Mapping):
-        return bool(result.get("success", True))
-    return True
+    if isinstance(result, Mapping) and "success" in result:
+        return result.get("success") is True
+    return False
+
+
+def _assert_remove_confirmed(
+    result: Any,
+    *,
+    command: str,
+    target_uid: str,
+    uid_ref: str,
+    resource_type: str,
+    label: str,
+) -> None:
+    if not isinstance(result, Mapping) or result.get("confirmed") is not True:
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=f"keeper-drive.v1 {label} delete for {target_uid!r} was not confirmed by Commander",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action=f"inspect Keeper Drive {label} removal preview status before retrying",
+        )
+    if "preview_results" in result:
+        previews = result["preview_results"]
+        if not isinstance(previews, list) or not previews:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command=command,
+                reason=(
+                    f"keeper-drive.v1 {label} delete for {target_uid!r} returned empty "
+                    "or invalid preview_results"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action=f"inspect Keeper Drive {label} removal preview status before retrying",
+            )
+        for entry in previews:
+            status = entry.get("status") if isinstance(entry, Mapping) else None
+            if status != "REMOVE_STATUS_SUCCESS":
+                safe_status = safe_text(
+                    redact_command_output(None, str(status or "unknown")),
+                    mode="plain",
+                )
+                raise CapabilityError.from_command(
+                    family=_KEEPER_DRIVE_FAMILY,
+                    command=command,
+                    reason=(
+                        f"keeper-drive.v1 {label} delete for {target_uid!r} failed "
+                        f"with status {safe_status!r}"
+                    ),
+                    uid_ref=uid_ref,
+                    resource_type=resource_type,
+                    next_action=(
+                        f"verify ownership and Keeper Drive permissions before retrying {label} delete"
+                    ),
+                )
 
 
 def _share_result_message(result: Any) -> str:
@@ -420,16 +475,17 @@ def _sync_after_folder_create(
     try:
         commander_api.sync_down(params)
     except Exception as exc:
+        safe_exc = safe_text(redact_command_output(None, str(exc)), mode="plain")
         raise CapabilityError.from_command(
             family=_KEEPER_DRIVE_FAMILY,
             command="sync_down",
             reason=(
-                f"keeper-drive.v1 sync after folder create failed: {type(exc).__name__}: {exc}"
+                f"keeper-drive.v1 sync after folder create failed: {type(exc).__name__}: {safe_exc}"
             ),
             uid_ref=uid_ref,
             resource_type=resource_type,
             next_action="run Commander sync-down before creating Keeper Drive file records",
-        ) from exc
+        ) from None
 
 
 def _is_folder_key_missing_error(exc: Exception) -> bool:
@@ -487,11 +543,42 @@ class KeeperDriveHandler:
                 reason="nsf-convert requires at least one record UID",
                 next_action="supply one or more Classic record UIDs to convert",
             )
+        for uid in uids:
+            if not _is_canonical_drive_uid(uid):
+                raise CapabilityError.from_command(
+                    family=_KEEPER_DRIVE_FAMILY,
+                    command="nsf-convert",
+                    reason="nsf-convert requires canonical 22-character Keeper record UIDs",
+                    next_action="supply canonical 22-character Classic record UIDs",
+                )
+        if folder_uid is not None and not _is_canonical_drive_uid(str(folder_uid)):
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nsf-convert",
+                reason="nsf-convert --folder destination must be a canonical 22-character Keeper UID",
+                next_action="supply a canonical 22-character destination NSF folder UID",
+            )
+        params = self._get_keeper_params() if callable(self._get_keeper_params) else None
+        if params is None:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nsf-convert",
+                reason="nsf-convert requires an authenticated session to verify record ownership",
+                next_action="authenticate with Keeper before converting records",
+            )
+        for uid in uids:
+            _verify_drive_record_owned(
+                params,
+                uid,
+                command="nsf-convert",
+                uid_ref=uid,
+                resource_type=_FILE_TYPE,
+            )
         if self._run_cmd is not None:
             cmd = ["nsf-convert", "--force"]
             if folder_uid:
                 cmd += ["--folder", str(folder_uid)]
-            cmd += uids
+            cmd += ["--", *uids]
             return self._run_cmd(cmd)
         try:
             from keepercommander.commands.nested_share_folder import (  # noqa: PLC0415
@@ -507,7 +594,6 @@ class KeeperDriveHandler:
                     NestedShareConvertCommand,
                 )
 
-        params = self._get_keeper_params()
         kwargs: dict[str, Any] = {"records": uids, "force": True}
         if folder_uid:
             kwargs["folder_uid"] = str(folder_uid)
@@ -823,10 +909,14 @@ class KeeperDriveHandler:
                             next_action="verify the share exists in Keeper Drive",
                         ) from None
                     if not _share_result_success(result):
+                        safe_msg = safe_text(
+                            redact_command_output(None, _share_result_message(result)),
+                            mode="plain",
+                        )
                         raise CapabilityError.from_command(
                             family=_KEEPER_DRIVE_FAMILY,
                             command="unshare_record_v3",
-                            reason=f"keeper-drive.v1 share delete failed: {_share_result_message(result)}",
+                            reason=f"keeper-drive.v1 share delete failed: {safe_msg}",
                             uid_ref=change.uid_ref or "",
                             resource_type=rt,
                             next_action="inspect Commander Keeper Drive share status for the grantee",
@@ -901,18 +991,14 @@ class KeeperDriveHandler:
                             resource_type=rt,
                             next_action="verify Commander session has KeeperDrive delete access",
                         ) from None
-                    if (
-                        not isinstance(del_rec_res, Mapping)
-                        or del_rec_res.get("confirmed") is not True
-                    ):
-                        raise CapabilityError.from_command(
-                            family=_KEEPER_DRIVE_FAMILY,
-                            command="remove_record_v3",
-                            reason=f"keeper-drive.v1 file delete for {file_uid!r} was not confirmed by Commander",
-                            uid_ref=change.uid_ref or "",
-                            resource_type=rt,
-                            next_action="inspect Keeper Drive removal preview status before retrying",
-                        )
+                    _assert_remove_confirmed(
+                        del_rec_res,
+                        command="remove_record_v3",
+                        target_uid=file_uid,
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        label="file",
+                    )
                     outcomes.append(
                         outcome(
                             change,
@@ -982,18 +1068,14 @@ class KeeperDriveHandler:
                             resource_type=rt,
                             next_action="verify Commander session has KeeperDrive delete access",
                         ) from None
-                    if (
-                        not isinstance(del_fld_res, Mapping)
-                        or del_fld_res.get("confirmed") is not True
-                    ):
-                        raise CapabilityError.from_command(
-                            family=_KEEPER_DRIVE_FAMILY,
-                            command="remove_folder_v3",
-                            reason=f"keeper-drive.v1 folder delete for {del_folder_uid!r} was not confirmed by Commander",
-                            uid_ref=change.uid_ref or "",
-                            resource_type=rt,
-                            next_action="inspect Keeper Drive folder removal preview status before retrying",
-                        )
+                    _assert_remove_confirmed(
+                        del_fld_res,
+                        command="remove_folder_v3",
+                        target_uid=del_folder_uid,
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        label="folder",
+                    )
                     outcomes.append(
                         outcome(
                             change,
@@ -1075,7 +1157,7 @@ class KeeperDriveHandler:
                         resource_type=rt,
                         next_action="create the file record first or reference a canonical 22-character Keeper UID",
                     )
-                if role_type == 6 and not created_in_run:
+                if not created_in_run:
                     _verify_drive_record_owned(
                         params,
                         file_uid,
@@ -1101,20 +1183,25 @@ class KeeperDriveHandler:
                         access_role_type=role_type,
                     )
                 except Exception as exc:
+                    safe_exc = safe_text(redact_command_output(None, str(exc)), mode="plain")
                     raise CapabilityError.from_command(
                         family=_KEEPER_DRIVE_FAMILY,
                         command=command_name,
-                        reason=(f"keeper-drive.v1 share apply failed: {type(exc).__name__}: {exc}"),
+                        reason=f"keeper-drive.v1 share apply failed: {type(exc).__name__}: {safe_exc}",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
                         next_action="verify the grantee exists and Keeper Drive sharing is enabled",
-                    ) from exc
+                    ) from None
 
                 if not _share_result_success(result):
+                    safe_msg = safe_text(
+                        redact_command_output(None, _share_result_message(result)),
+                        mode="plain",
+                    )
                     raise CapabilityError.from_command(
                         family=_KEEPER_DRIVE_FAMILY,
                         command=command_name,
-                        reason=f"keeper-drive.v1 share apply failed: {_share_result_message(result)}",
+                        reason=f"keeper-drive.v1 share apply failed: {safe_msg}",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
                         next_action="inspect Commander Keeper Drive share status for the grantee",
@@ -1148,6 +1235,20 @@ class KeeperDriveHandler:
                     if parent_uid is None:
                         leaf = str(parent_ref).rsplit(":", 1)[-1]
                         parent_uid = uid_to_keeper_uid.get(leaf)
+                    if parent_uid is None and _is_canonical_drive_uid(str(parent_ref)):
+                        parent_uid = str(parent_ref)
+                    if parent_uid is None:
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="create_folder_v3",
+                            reason=(
+                                f"keeper-drive.v1 parent_folder_uid_ref {parent_ref!r} could not be "
+                                "resolved; refusing to fall back to vault root"
+                            ),
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="ensure the parent folder is created or resolved before this folder",
+                        )
 
                 if dry_run:
                     outcomes.append(
@@ -1172,14 +1273,15 @@ class KeeperDriveHandler:
                         parent_uid=parent_uid,
                     )
                 except Exception as exc:
+                    safe_exc = safe_text(redact_command_output(None, str(exc)), mode="plain")
                     raise CapabilityError.from_command(
                         family=_KEEPER_DRIVE_FAMILY,
                         command="create_folder_v3",
-                        reason=f"keeper-drive.v1 folder create failed: {type(exc).__name__}: {exc}",
+                        reason=f"keeper-drive.v1 folder create failed: {type(exc).__name__}: {safe_exc}",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
                         next_action="verify Commander session has KeeperDrive write access",
-                    ) from exc
+                    ) from None
 
                 # The result object carries the new folder UID.
                 new_uid: str = ""
@@ -1224,6 +1326,20 @@ class KeeperDriveHandler:
                     if folder_uid is None:
                         leaf = str(folder_ref).rsplit(":", 1)[-1]
                         folder_uid = uid_to_keeper_uid.get(leaf)
+                    if folder_uid is None and _is_canonical_drive_uid(str(folder_ref)):
+                        folder_uid = str(folder_ref)
+                    if folder_uid is None:
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="create_record_v3",
+                            reason=(
+                                f"keeper-drive.v1 folder_uid_ref {folder_ref!r} could not be "
+                                "resolved; refusing to fall back to vault root"
+                            ),
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="ensure the destination folder is created or resolved before this file",
+                        )
 
                 if dry_run:
                     outcomes.append(
@@ -1325,12 +1441,13 @@ class KeeperDriveHandler:
         try:
             _api.sync_down(params)
         except Exception as exc:
+            safe_exc = safe_text(redact_command_output(None, str(exc)), mode="plain")
             raise CapabilityError.from_command(
                 family=_KEEPER_DRIVE_FAMILY,
                 command="sync_down",
-                reason=f"keeper-drive.v1 discover sync failed: {type(exc).__name__}: {exc}",
+                reason=f"keeper-drive.v1 discover sync failed: {type(exc).__name__}: {safe_exc}",
                 next_action="verify Commander session before keeper-drive.v1 plan",
-            ) from exc
+            ) from None
 
         live_folders: list[dict[str, Any]] = []
         live_files: list[dict[str, Any]] = []

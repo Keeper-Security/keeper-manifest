@@ -179,10 +179,13 @@ def test_read_bytes_limited_checks_actual_read_size_after_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import stat
+
     path = tmp_path / "payload.bin"
     path.write_bytes(b"abcd")
     monkeypatch.setattr(
-        "keeper_manifest.core.resource_limits.os.fstat", lambda _fd: SimpleNamespace(st_size=1)
+        "keeper_manifest.core.resource_limits.os.fstat",
+        lambda _fd: SimpleNamespace(st_size=1, st_mode=stat.S_IFREG | 0o600),
     )
 
     with pytest.raises(ResourceLimitError, match="TEST_MAX_BYTES=3"):

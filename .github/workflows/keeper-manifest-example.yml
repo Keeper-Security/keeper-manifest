@@ -55,6 +55,18 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/keeper-manifest-plan-comment
 
+  # A skipped job looks healthy. Fail visibly when drift is enabled but cannot run.
+  keeper-manifest-drift-blocked:
+    name: keeper-manifest drift cannot run
+    if: ${{ github.event_name == 'schedule' && vars.KEEPER_MANIFEST_DRIFT_ENABLED == 'true' && !(github.ref_protected && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error::Drift checks are enabled but did not run: protect the main branch"
+          exit 1
+
   keeper-manifest-drift:
     name: keeper-manifest scheduled drift
     if: ${{ github.event_name == 'schedule' && github.ref_protected && github.ref == 'refs/heads/main' && vars.KEEPER_MANIFEST_DRIFT_ENABLED == 'true' }}

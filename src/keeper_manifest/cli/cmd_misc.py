@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -184,6 +185,11 @@ def _find_keeper_ss_binary() -> str | None:
     """Locate Keeper Secrets Scanner without misidentifying Linux iproute2 ``ss``."""
     import subprocess as _subprocess  # noqa: PLC0415
 
+    from keeper_manifest.core.child_cwd import (  # noqa: PLC0415
+        child_env_for_private_cwd,
+        private_child_cwd,
+    )
+
     keeper_ss = shutil.which("keeper-ss")
     if keeper_ss:
         return keeper_ss
@@ -193,15 +199,21 @@ def _find_keeper_ss_binary() -> str | None:
     if cand in _IPROUTE2_SS_PATHS:
         return None
     try:
-        if os.path.realpath(cand) in _IPROUTE2_SS_PATHS:
+        resolved = os.path.realpath(cand)
+        if resolved in _IPROUTE2_SS_PATHS:
             return None
-        proc = _subprocess.run(
-            [cand, "--help"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
+        if Path(resolved).is_relative_to(Path.cwd().resolve()):
+            return None
+        with private_child_cwd() as child_cwd:
+            proc = _subprocess.run(
+                [cand, "--help"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+                cwd=child_cwd,
+                env=child_env_for_private_cwd(),
+            )
     except (OSError, _subprocess.SubprocessError):
         return None
     combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".lower()
@@ -393,18 +405,27 @@ def export_cmd(
     """
     import copy as _copy
 
-    from keeper_manifest.core.sealed import SEALED_WARNING_HEADER
+    from keeper_manifest.core.sealed import SEALED_WARNING_HEADER, find_credential_values
 
     data = json.loads(commander_json.read_text(encoding="utf-8"))
     manifest_dict = from_pam_import_json(data, name=name or commander_json.stem)
 
     # Build a sanitised (commit-safe) copy that replaces credentials with generate: true
     safe_dict = _redact_export_credentials(manifest_dict)
+    leftovers = find_credential_values(safe_dict)
+    if leftovers:
+        paths = ", ".join(finding.path for finding in leftovers[:5])
+        raise click.ClickException(f"export refused: credentials remain at {paths}")
 
     from keeper_manifest.core.manifest import load_manifest_string
 
     safe_manifest = load_manifest_string(json.dumps(safe_dict), suffix=".json")
     safe_rendered = dump_manifest(safe_manifest, fmt="yaml")
+
+    if '"notes"' in json.dumps(safe_dict):
+        click.echo(
+            "warning: notes are exported as written; review them before committing", err=True
+        )
 
     if split_sealed:
         # The sealed companion keeps raw credential values and adds sealed: true
@@ -414,8 +435,7 @@ def export_cmd(
         # Write sealed companion alongside the safe file
         base = output or Path(f"{name or commander_json.stem}.yaml")
         seed_path = base.with_name(base.stem + "-seed" + base.suffix)
-        seed_path.write_text(sealed_comment + "\n" + _raw_yaml_dump(sealed_dict), encoding="utf-8")
-        os.chmod(seed_path, 0o600)
+        _write_export_file(seed_path, sealed_comment + "\n" + _raw_yaml_dump(sealed_dict))
         click.echo(
             f"\n\u26a0\ufe0f  Sealed seed written to: {seed_path}\n"
             "   This file contains plain-text credentials. NEVER commit it to git.\n"
@@ -425,10 +445,19 @@ def export_cmd(
         )
 
     if output:
-        output.write_text(safe_rendered, encoding="utf-8")
+        _write_export_file(output, safe_rendered)
         click.echo(f"wrote {output}")
     else:
         click.echo(safe_rendered)
+
+
+def _write_export_file(path: Path, content: str) -> None:
+    """Write an export with owner-only permissions, never following a link."""
+    from keeper_manifest.core.path_guard import atomic_write_text, is_symlink_or_junction
+
+    if is_symlink_or_junction(path) or (path.exists() and not path.is_file()):
+        raise click.ClickException(f"refusing to write export to non-regular path: {path}")
+    atomic_write_text(path, content, mode=0o600)
 
 
 def _raw_yaml_dump(data: dict) -> str:
@@ -440,6 +469,7 @@ def _raw_yaml_dump(data: dict) -> str:
 def _redact_export_credentials(manifest_dict: dict) -> dict:
     """Return a deep copy of *manifest_dict* with credential fields sanitised.
 
+    Scalar credentials on any other row (connections, configurations) are removed.
     PAM user records with rotation_settings have their password removed entirely.
     All other credential fields (password, private_pem_key, otp on pamUser/login
     type records) are replaced with ``generate: true``.
@@ -460,29 +490,43 @@ def _sanitise_node(node: object) -> None:
             _sanitise_node(item)
 
 
+_INLINE_CREDENTIAL_ARG_RE = re.compile(
+    r"(?i)(--?(?:password|passphrase|token|secret|api[-_]?key)[= ]+)(?:'[^']*'|\"[^\"]*\"|\S+)"
+)
+
+
 def _sanitise_dict(d: dict) -> None:
-    from keeper_manifest.core.sealed import _PAM_CREDENTIAL_KEYS, _SAFE_VAULT_FIELD_TYPES
+    from keeper_manifest.core.redact import redact
+    from keeper_manifest.core.sealed import (
+        _PAM_CREDENTIAL_KEYS,
+        _SAFE_VAULT_FIELD_TYPES,
+        is_scalar_credential,
+        is_secret_label,
+    )
 
-    node_type = str(d.get("type") or "").lower()
-
-    # PAM user / login records
-    if node_type in ("pamuser", "login"):
-        has_rotation = bool(d.get("rotation_settings"))
-        for key in _PAM_CREDENTIAL_KEYS:
-            if key in d:
-                if has_rotation:
-                    del d[key]  # rotation handles it; omit entirely
-                else:
-                    del d[key]
-                    d["generate"] = True
-        return
-
-    # Keeper vault record field: {"type": "...", "value": [...]}
-    if "type" in d and "value" in d:
+    # Keeper vault record field {"type": ..., "value": [...]} or custom {"key", "value"}.
+    if "value" in d and ("type" in d or "key" in d):
+        label = str(d.get("label") or d.get("key") or "")
         ft = str(d.get("type") or "").lower().replace("_", "").replace("-", "")
-        if ft not in _SAFE_VAULT_FIELD_TYPES and d["value"]:
-            d["value"] = []  # empty the value; operator fills post-apply
+        unsafe_type = "type" in d and ft not in _SAFE_VAULT_FIELD_TYPES
+        if d["value"] and not isinstance(d["value"], bool):
+            if unsafe_type or is_secret_label(label):
+                # Empty the value; the operator fills it after apply.
+                d["value"] = [] if isinstance(d["value"], list) else ""
         return
+
+    # PAM user / login records regenerate their credentials unless rotation owns them.
+    if str(d.get("type") or "").lower() in ("pamuser", "login"):
+        for key in _PAM_CREDENTIAL_KEYS & d.keys():
+            del d[key]
+            if not d.get("rotation_settings"):
+                d["generate"] = True
+
+    for key in [k for k, v in d.items() if is_scalar_credential(str(k), v)]:
+        del d[key]
+    for key in ("notes", "script_command"):
+        if isinstance(d.get(key), str):
+            d[key] = _INLINE_CREDENTIAL_ARG_RE.sub(r"\1***", redact(d[key]))
 
     for v in d.values():
         _sanitise_node(v)

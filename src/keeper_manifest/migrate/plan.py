@@ -35,6 +35,7 @@ from typing import Any
 
 import yaml
 
+from keeper_manifest.core.resource_limits import read_bytes_limited
 from keeper_manifest.migrate.output import publish_migration_bundle, reject_symlink_path
 from keeper_manifest.migrate.scanner import CredentialCandidate, deduplicate, group_by_file
 
@@ -500,7 +501,12 @@ def _build_file_plan(
     transformer = get_transformer(file_type)
     fp = transformer.build_file_plan(file_path, candidates, uid_map, env_var_map, source_root)
     if file_path.is_file() and not file_path.is_symlink():
-        raw_bytes = file_path.read_bytes()
+        raw_bytes = read_bytes_limited(
+            file_path,
+            max_bytes=10 * 1024 * 1024,
+            label="migration source file",
+            limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+        )
         fp.source_sha256 = hashlib.sha256(raw_bytes).hexdigest()
         raw_lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
         for rw in fp.line_rewrites:

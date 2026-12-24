@@ -450,15 +450,18 @@ def test_t1_f9_kc1442_nsf_convert_records_to_v3(monkeypatch: pytest.MonkeyPatch)
         lambda: True,
         raising=False,
     )
-    _invoke_nsf_convert(handler, ["REC_UID_1", "REC_UID_2"], folder_uid="FOLDER_UID_1")
+    rec1 = "ClassicRecordUid000001"
+    rec2 = "ClassicRecordUid000002"
+    fld1 = "NsfFolderUid0000000001"
+    _invoke_nsf_convert(handler, [rec1, rec2], folder_uid=fld1)
     assert len(calls) == 1
     argv = calls[0]
     assert argv[0] == "nsf-convert"
     assert "--force" in argv or "-f" in argv
-    assert "REC_UID_1" in argv
-    assert "REC_UID_2" in argv
+    assert rec1 in argv
+    assert rec2 in argv
     assert "--folder" in argv
-    assert "FOLDER_UID_1" in argv
+    assert fld1 in argv
 
 
 def test_t1_f10_outbound_url_validation_and_safe_urlopen(
@@ -1669,14 +1672,16 @@ def test_t3_f9_f14_vault_nsf_convert_through_transport_helpers(
 
     recorded_cmd: list[str] = []
 
+    uid1 = "ClassicRecordUid000001"
+
     def run_and_check(args: list[str]) -> str:
         recorded_cmd.extend(args)
-        assert not transport_helpers._is_silent_failure(args, '{"converted": ["UID1"]}', "")
-        return '{"converted": ["UID1"]}'
+        assert not transport_helpers._is_silent_failure(args, f'{{"converted": ["{uid1}"]}}', "")
+        return f'{{"converted": ["{uid1}"]}}'
 
     handler = object.__new__(VaultHandler)
     handler._run_cmd = run_and_check  # type: ignore[method-assign]
-    _invoke_nsf_convert(handler, ["UID1"])
+    _invoke_nsf_convert(handler, [uid1])
     assert "nsf-convert" in recorded_cmd
     assert "--force" in recorded_cmd or "-f" in recorded_cmd
 

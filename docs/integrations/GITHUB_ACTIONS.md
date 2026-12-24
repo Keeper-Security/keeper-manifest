@@ -49,6 +49,13 @@ Point `uses:` at your fork or pinned SHA instead of `@main` when you need determ
 - Example workflow `.github/workflows/keeper-manifest-example.yml` shows scheduling behind a repo variable so copied repos do not open issues until wired.
 - The reusable PR-plan composite is mock-only and rejects inherited Keeper credentials. The credentialed Commander drift example uses only scoped KSM (`KSM_CONFIG`, `KEEPER_MANIFEST_KSM_CREDS_RECORD_UID`, `KEEPER_DECLARATIVE_FOLDER`, `KEEPER_MANIFEST_LOGIN_HELPER=ksm`) and a reviewed hash-locked requirements file on a protected scheduled default-branch run. Do not pass long-lived `KEEPER_PASSWORD`/TOTP secrets to PR or manually selectable workflows.
 
+## Reading the pull request result
+
+- The mock provider starts empty, so its create/update/delete counts describe the whole manifest. The line "Compared with the base branch" shows what the pull request adds, removes, or changes. It is a count only; open the manifest diff to see which rows.
+- Manifests with plain-text credentials fail the check. Set `allow_plaintext_credentials: "true"` only for a reviewed exception.
+- Counts are produced by the pull request's own job. The comment warns when the pull request also changes CI or package code, but a workflow edit can remove that warning. Protect `.github/` and the requirements lock with `CODEOWNERS` and required reviews.
+- Scheduled drift needs a protected `main` branch. When drift is enabled on an unprotected branch, a job fails instead of being skipped.
+
 ## OIDC authentication (GitHub Actions)
 
 Two passwordless patterns work with GitHub Actions (`permissions: id-token: write`, audience `https://<keeper host>`, and a federated KSM client created with `secrets-manager client add --federated --oidc-issuer https://token.actions.githubusercontent.com --oidc-subject repo:<org>/<repo>:environment:<env>`):

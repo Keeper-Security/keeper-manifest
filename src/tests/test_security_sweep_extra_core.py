@@ -616,8 +616,13 @@ def test_slack_gate_post_calls_raise_for_status(monkeypatch: pytest.MonkeyPatch)
         def json(self) -> dict[str, Any]:
             raise AssertionError("json() must not be called after HTTP error")
 
-    monkeypatch.setitem(
-        sys.modules, "requests", types.SimpleNamespace(post=lambda *_a, **_kw: _HttpErrResp())
-    )
+    class _FakeSession:
+        trust_env = True
+
+        def post(self, *_a: Any, **_kw: Any) -> _HttpErrResp:
+            assert _kw.get("allow_redirects") is False
+            return _HttpErrResp()
+
+    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(Session=_FakeSession))
     with pytest.raises(RuntimeError, match="HTTP 500"):
         slack_gate._post_approval_request("C1", "m", "g", "tok")

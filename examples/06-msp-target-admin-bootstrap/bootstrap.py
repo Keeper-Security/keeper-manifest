@@ -257,14 +257,31 @@ def main() -> int:
         mc_params = api.login_and_get_mc_params_login_v3(msp_params, mc_id)
         record_uid, one_time_password = _create_user_and_password(mc_params, args.new_email)
         _promote_to_admin(mc_params, args.new_email, _target_root_node_id(mc_params))
+        # Ensure mc_params holds a registered device token/key for in-memory password rotation.
+        # These device keys are never persisted to the generated target-admin config file.
+        if (
+            hasattr(mc_params, "device_token")
+            and hasattr(loginv3, "LoginV3API")
+            and hasattr(loginv3.LoginV3API, "get_device_id")
+        ):
+            loginv3.LoginV3API.get_device_id(mc_params)
+        bound_device: dict[str, Any] | None = None
+        if getattr(mc_params, "device_token", None) and getattr(
+            mc_params, "device_private_key", None
+        ):
+            bound_device = {
+                "device_token": mc_params.device_token,
+                "private_key": mc_params.device_private_key,
+            }
         server = getattr(msp_params, "server", "") or "keepersecurity.com"
         _rotate_expired_password_if_needed(
             mc_params,
             email=args.new_email,
             one_time_password=one_time_password,
             server=server,
-            bound_device=None,
+            bound_device=bound_device,
         )
+        # Note: if enrolling 2FA right after rotation, re-authenticate first to refresh session_token.
         # Never persist plaintext master password or clone parent MSP device keys.
         # Authenticate once interactively or approve a freshly registered device for
         # this target-admin account instead.
@@ -273,7 +290,7 @@ def main() -> int:
             "server": server,
         }
         sidecar = {
-            "created_by": "keeper-manifest example 05 target-admin bootstrap",
+            "created_by": "keeper-manifest example 06 target-admin bootstrap",
             "target_mc_uid": str(mc_id),
             "target_msp_node_id": str(msp_node_id),
             "credential_record_uid": record_uid,

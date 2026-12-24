@@ -6,9 +6,41 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from keeper_manifest.core.resource_limits import read_text_limited
+
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite
     from keeper_manifest.migrate.scanner import CredentialCandidate
+
+DEFAULT_MIGRATE_MAX_FILE_BYTES = 10 * 1024 * 1024
+
+
+def _read_text_limited(
+    file_path: Path,
+    *,
+    max_bytes: int = DEFAULT_MIGRATE_MAX_FILE_BYTES,
+    label: str = "migration source file",
+) -> str:
+    """Read a regular non-symlink migration source file under a byte cap."""
+    is_junction = getattr(file_path, "is_junction", None)
+    if file_path.is_symlink() or (callable(is_junction) and is_junction()):
+        raise ValueError(f"Refusing symlink or junction {label}: {file_path}")
+    return read_text_limited(
+        file_path,
+        max_bytes=max_bytes,
+        label=label,
+        limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+    )
+
+
+def _read_lines_limited(
+    file_path: Path,
+    *,
+    max_bytes: int = DEFAULT_MIGRATE_MAX_FILE_BYTES,
+    label: str = "migration source file",
+) -> list[str]:
+    """Read lines from a regular non-symlink migration source file under a byte cap."""
+    return _read_text_limited(file_path, max_bytes=max_bytes, label=label).splitlines()
 
 
 class BaseTransformer(ABC):

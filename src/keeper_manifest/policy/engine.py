@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -185,64 +186,82 @@ _OPA_POLICY_EXTENSIONS = frozenset({".rego", ".json"})
 _CEDAR_POLICY_EXTENSIONS = frozenset({".cedar"})
 
 
+def _is_symlink_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(is_junction()) if callable(is_junction) else False
+
+
+def _validate_regular_non_symlink(raw_path: str, *, label: str, extensions: frozenset[str]) -> Path:
+    """Validate that *raw_path* is an existing regular file, not a symlink/junction, with an allowed suffix."""
+    if not raw_path or not raw_path.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    candidate = Path(raw_path)
+    if _is_symlink_or_junction(candidate):
+        raise ValueError(f"{label} must not be a symlink or junction: {candidate}")
+    try:
+        st = os.lstat(candidate)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"{label} not found: {candidate}") from exc
+    except OSError as exc:
+        raise ValueError(f"{label} is inaccessible: {candidate}") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{label} must be a regular file: {candidate}")
+    resolved = candidate.resolve()
+    if resolved.suffix.lower() not in extensions:
+        allowed = " or ".join(sorted(extensions))
+        raise ValueError(
+            f"{label} must have a {allowed} extension; got {resolved.suffix!r}. "
+            "Passing arbitrary file paths to policy engines is blocked (path-disclosure guard)."
+        )
+    return resolved
+
+
+def _strip_none_for_cedar(value: Any) -> Any:
+    """Recursively omit ``None`` entries because Cedar JSON entities reject ``null``."""
+    if isinstance(value, dict):
+        return {k: _strip_none_for_cedar(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_strip_none_for_cedar(item) for item in value if item is not None]
+    return value
+
+
 def _validate_opa_policy_path(policy_path: str) -> Path:
     """Reject policy_path values that would let OPA read arbitrary files.
 
     Gates:
     - Must be a non-empty string
-    - Must resolve to an existing regular file
+    - Must not be a symlink or junction
+    - Must be an existing regular file
     - Extension must be .rego or .json (OPA's own formats)
 
     Returning the resolved absolute Path ensures the caller always passes a
     canonical path to the subprocess and avoids TOCTOU races on the name.
     """
-    if not policy_path or not policy_path.strip():
-        raise ValueError("policy_path must be a non-empty string")
-    resolved = Path(policy_path).resolve()
-    if resolved.suffix.lower() not in _OPA_POLICY_EXTENSIONS:
-        raise ValueError(
-            f"OPA policy_path must have a .rego or .json extension; got {resolved.suffix!r}. "
-            "Passing arbitrary file paths to OPA is blocked (path-disclosure guard)."
-        )
-    if not resolved.exists():
-        raise FileNotFoundError(f"OPA policy not found: {resolved}")
-    if not resolved.is_file():
-        raise ValueError(f"OPA policy_path must be a regular file: {resolved}")
-    return resolved
+    return _validate_regular_non_symlink(
+        policy_path,
+        label="OPA policy_path",
+        extensions=_OPA_POLICY_EXTENSIONS,
+    )
 
 
 def _validate_cedar_policy_path(policy_path: str) -> Path:
     """Reject policy_path values that would let Cedar read arbitrary files."""
-    if not policy_path or not policy_path.strip():
-        raise ValueError("policy_path must be a non-empty string")
-    resolved = Path(policy_path).resolve()
-    if resolved.suffix.lower() not in _CEDAR_POLICY_EXTENSIONS:
-        raise ValueError(
-            f"Cedar policy_path must have a .cedar extension; got {resolved.suffix!r}. "
-            "Passing arbitrary file paths to Cedar is blocked (path-disclosure guard)."
-        )
-    if not resolved.exists():
-        raise FileNotFoundError(f"Cedar policy not found: {resolved}")
-    if not resolved.is_file():
-        raise ValueError(f"Cedar policy_path must be a regular file: {resolved}")
-    return resolved
+    return _validate_regular_non_symlink(
+        policy_path,
+        label="Cedar policy_path",
+        extensions=_CEDAR_POLICY_EXTENSIONS,
+    )
 
 
 def _validate_cedar_entities_path(entities_path: str | Path) -> Path:
     """Reject entities_path values that would let Cedar read arbitrary files."""
-    raw = str(entities_path)
-    if not raw or not raw.strip():
-        raise ValueError("entities_path must be a non-empty string")
-    resolved = Path(raw).resolve()
-    if resolved.suffix.lower() != ".json":
-        raise ValueError(
-            f"Cedar entities_path must have a .json extension; got {resolved.suffix!r}."
-        )
-    if not resolved.exists():
-        raise FileNotFoundError(f"Cedar entities file not found: {resolved}")
-    if not resolved.is_file():
-        raise ValueError(f"Cedar entities_path must be a regular file: {resolved}")
-    return resolved
+    return _validate_regular_non_symlink(
+        str(entities_path),
+        label="Cedar entities_path",
+        extensions=frozenset({".json"}),
+    )
 
 
 def _parse_opa_output(
@@ -587,12 +606,13 @@ def validate_with_cedar(
 
     manifest_entity = {
         "uid": {"type": "Manifest", "id": "manifest"},
-        "attrs": {"document": manifest_data},
+        "attrs": {"document": _strip_none_for_cedar(manifest_data)},
+        "parents": [],
     }
     request = {
-        "principal": {"type": "Manifest", "id": "manifest"},
-        "action": {"type": "Action", "id": "apply"},
-        "resource": {"type": "Manifest", "id": "manifest"},
+        "principal": 'Manifest::"manifest"',
+        "action": 'Action::"apply"',
+        "resource": 'Manifest::"manifest"',
         "context": {},
     }
 
@@ -606,7 +626,7 @@ def validate_with_cedar(
                 mode="w", suffix=".json", delete=False, dir=work_dir
             ) as f:
                 entities_file = f.name
-                json.dump({"entities": [manifest_entity]}, f)
+                json.dump([manifest_entity], f)
             entities_arg = entities_file
         else:
             entities_arg = str(safe_entities_override)
@@ -623,9 +643,9 @@ def validate_with_cedar(
                 str(safe_policy),
                 "--entities",
                 entities_arg,
-                "--request",
+                "--request-json",
                 request_file,
-                "--format",
+                "--error-format",
                 "json",
             ],
             capture_output=True,
@@ -635,8 +655,10 @@ def validate_with_cedar(
             env=_policy_child_env(),
             cwd=work_dir,
         )
-        if result.returncode != 0:
-            scrubbed_stderr = _scrub_text(result.stderr or "", extra_secrets)[:200]
+        # Cedar CLI 4.x exits 0 for ALLOW, 2 for DENY, and other non-zero codes on error.
+        if result.returncode not in (0, 2):
+            raw_error = (result.stderr or "").strip() or (result.stdout or "").strip()
+            scrubbed_stderr = _scrub_text(raw_error, extra_secrets)[:200]
             return PolicyResult(
                 passed=False,
                 evaluated=False,
@@ -652,13 +674,13 @@ def validate_with_cedar(
         cedar_verdict, engine_version, deny_messages = _parse_cedar_output(
             result.stdout, extra_secrets
         )
-        if cedar_verdict is None:
+        if cedar_verdict is None or (result.returncode == 2 and cedar_verdict != "DENY"):
             return PolicyResult(
                 passed=False,
                 evaluated=False,
                 decision="error",
                 engine=PolicyEngine.CEDAR,
-                error="Cedar output parse failed (no decision found)",
+                error="Cedar output parse failed (no valid decision found)",
                 provenance=_build_provenance(
                     PolicyEngine.CEDAR,
                     policy_sha256=policy_sha,

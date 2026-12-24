@@ -8,7 +8,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from keeper_manifest.migrate.transformers._base import BaseTransformer
+from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_text_limited
 
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan
@@ -28,7 +28,7 @@ class JsonTransformer(BaseTransformer):
     ) -> FileMigrationPlan:
         from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite
 
-        text = file_path.read_text(encoding="utf-8")
+        text = _read_text_limited(file_path, label="json source file")
         json.loads(text)  # Refuse to rewrite already malformed JSON.
         lines = text.splitlines()
         by_line: dict[int, list[CredentialCandidate]] = defaultdict(list)

@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from keeper_manifest.migrate.transformers._base import BaseTransformer
+from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan
@@ -28,8 +28,8 @@ class DotenvTransformer(BaseTransformer):
         from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite  # noqa: PLC0415
 
         source_lines = (
-            file_path.read_text(encoding="utf-8").splitlines()
-            if file_path.is_file() and not file_path.is_symlink()
+            _read_lines_limited(file_path, label="dotenv source file")
+            if file_path.is_symlink() or file_path.exists()
             else None
         )
         by_line: dict[int, list[CredentialCandidate]] = defaultdict(list)

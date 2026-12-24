@@ -27,6 +27,7 @@ from keeper_manifest.core.resource_limits import (
     check_yaml_alias_budget,
     expanded_node_count,
     serialized_nesting_depth,
+    yaml_safe_load_unique,
 )
 from keeper_manifest.core.schema import validate_manifest
 
@@ -376,7 +377,7 @@ def _parse_yaml_bounded(raw: str, yaml: Any) -> Any:
     try:
         _check_alias_bomb(raw)
         check_yaml_alias_budget(raw, max_depth=limit)
-        return _normalize_yaml11_interop(yaml.safe_load(raw))
+        return _normalize_yaml11_interop(yaml_safe_load_unique(raw))
     except ResourceLimitError as exc:
         msg = str(exc)
         if "cyclic" in msg.lower():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,6 +22,40 @@ from keeper_manifest.core.planner import Plan, build_plan
 
 GENERATED_TF = "keeper_pam_generated.tf"
 _TERRAFORM_TIMEOUT_SECONDS = 300
+
+
+def _terraform_child_env() -> dict[str, str]:
+    """Copy the current environment without ``KEEPER_*`` or ``TF_CLI_ARGS*`` variables."""
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith("KEEPER_") and not k.upper().startswith("TF_CLI_ARGS")
+    }
+
+
+def _resolve_terraform_bin(workdir: Path) -> str:
+    """Resolve ``terraform`` from absolute non-CWD/non-workdir ``PATH`` entries."""
+    raw_path = os.environ.get("PATH", "")
+    blocked_dirs = {
+        os.path.realpath(os.getcwd()),
+        os.path.realpath(str(workdir)),
+    }
+    safe_entries: list[str] = []
+    for entry in raw_path.split(os.pathsep):
+        if not entry or entry == "." or not os.path.isabs(entry):
+            continue
+        if os.path.realpath(entry) in blocked_dirs:
+            continue
+        safe_entries.append(entry)
+    if safe_entries:
+        resolved = shutil.which("terraform", path=os.pathsep.join(safe_entries))
+        if resolved:
+            return resolved
+    raise CapabilityError(
+        reason="terraform not found",
+        next_action="install terraform on a trusted PATH directory (not the workspace or CWD)",
+        resource_type=TERRAFORM_FAMILY,
+    )
 
 
 class TerraformProvider(Provider):
@@ -98,10 +133,12 @@ class TerraformProvider(Provider):
         file_missing = not target.is_file()
         hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
 
+        terraform_bin = _resolve_terraform_bin(self.workdir)
         try:
             result = subprocess.run(
-                ["terraform", "plan", "-json"],
+                [terraform_bin, "plan", "-json"],
                 cwd=self.workdir,
+                env=_terraform_child_env(),
                 check=False,
                 capture_output=True,
                 text=True,
@@ -183,14 +220,15 @@ class TerraformProvider(Provider):
                 resource_type=TERRAFORM_FAMILY,
             )
         _write_generated_hcl(target, render_terraform_hcl(manifest))
-        commands = [["terraform", "plan"]]
-        commands.append(["terraform", "apply", "-auto-approve"])
+        terraform_bin = _resolve_terraform_bin(self.workdir)
+        commands = [[terraform_bin, "plan"], [terraform_bin, "apply", "-auto-approve"]]
 
         try:
             for command in commands:
                 subprocess.run(
                     command,
                     cwd=self.workdir,
+                    env=_terraform_child_env(),
                     check=True,
                     text=True,
                     timeout=_TERRAFORM_TIMEOUT_SECONDS,

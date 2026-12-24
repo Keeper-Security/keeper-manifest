@@ -45,17 +45,28 @@ runs:
 
         src = Path(sys.argv[1])
         dst = Path(sys.argv[2])
-        if src.is_symlink() or not src.is_file() or src.stat().st_size > 4096:
-            sys.exit(1)
-        try:
-            data = json.loads(src.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            sys.exit(1)
+        base_src = src.with_name("keeper-manifest-base-counts.json")
+
+        def read(path):
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 4096:
+                sys.exit(1)
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                sys.exit(1)
+
+        data = read(src)
         expected_keys = {"create", "update", "delete", "conflict", "plan_exit"}
         if not isinstance(data, dict) or set(data.keys()) != expected_keys:
             sys.exit(1)
-        for key in ("create", "update", "delete", "conflict"):
-            val = data[key]
+        # Absent when an older plan action produced the artifact.
+        base = read(base_src) if base_src.exists() or base_src.is_symlink() else None
+        if base is not None and (
+            not isinstance(base, dict) or set(base.keys()) != {"added", "removed", "changed"}
+        ):
+            sys.exit(1)
+        counts = [data[key] for key in ("create", "update", "delete", "conflict")]
+        for val in (*counts, *(base or {}).values()):
             if type(val) is not int or not 0 <= val <= 1_000_000_000:
                 sys.exit(1)
         if type(data["plan_exit"]) is not int or data["plan_exit"] not in (0, 2, 4):
@@ -67,6 +78,11 @@ runs:
             "|---:|---:|---:|---:|\n"
             f"| {data['create']} | {data['update']} | {data['delete']} | {data['conflict']} |\n"
         )
+        if base is not None:
+            body += (
+                f"\nCompared with the base branch: {base['added']} added, "
+                f"{base['removed']} removed, {base['changed']} changed.\n"
+            )
         dst.write_text(body, encoding="utf-8")
         PYRENDER
         echo "plan_markdown=$plan_md" >> "$GITHUB_OUTPUT"
@@ -92,7 +108,15 @@ runs:
           echo "::error::Invalid comment response; details suppressed"; exit 1
         fi
         comment_id="$(jq -er '[.[] | select(.user.login == "github-actions[bot]") | select((.body // "") | contains("<!-- keeper-manifest-plan -->")) | .id] | last // empty' "$comments_json" 2>/dev/null || true)"
-        if ! jq -n --rawfile body "$PLAN_MARKDOWN" '{body: $body}' > "$payload" 2>/dev/null; then
+        # Counts come from the pull request's own job, so a change to CI or package
+        # code can alter them. Say so in the one place reviewers look.
+        note=""
+        if ! changed_files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null)"; then
+          note="**Warning:** could not check whether this pull request changes CI or package code, so do not rely on these counts."
+        elif grep -qE '^\.github/|(^|/)(pyproject\.toml|uv\.lock|[^/]*requirements[^/]*)$|\.(py|sh|pth)$' <<< "$changed_files"; then
+          note="**Warning:** this pull request also changes CI or package code, which can alter these counts. Review those files first."
+        fi
+        if ! jq -n --rawfile body "$PLAN_MARKDOWN" --arg note "$note" '{body: (if $note == "" then $body else $body + "\n" + $note + "\n" end)}' > "$payload" 2>/dev/null; then
           echo "::error::Safe report unavailable"; exit 1
         fi
         if [[ "$comment_id" =~ ^[1-9][0-9]*$ ]]; then

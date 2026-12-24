@@ -1,7 +1,2 @@
 # Default reviewers for any change.
-#
-# Replace the placeholder team with a real Keeper-Security GitHub team
-# (for example `@Keeper-Security/keeper-manifest-maintainers`) once the
-# team is provisioned in the org. Until then GitHub silently ignores the
-# rule.
 * @Keeper-Security/keeper-manifest-maintainers

@@ -25,6 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2 # the merge commit's first parent is the PR base
 
       # The composite action under .github/actions/keeper-manifest is shipped
       # for downstream consumers; it pip-installs from a hash-locked file.
@@ -72,6 +73,33 @@ jobs:
             exit 0
           fi
           exit "$EXIT_CODE"
+
+      # examples/** is validated recursively by ci.yml; manifests/** only here.
+      - name: Validate and plan changed manifests
+        run: |
+          set -euo pipefail
+          git rev-parse --verify --quiet 'HEAD^1' >/dev/null || { echo "::error::Pull request base commit unavailable"; exit 1; }
+          specs=(':(glob)manifests/**/*.yaml' ':(glob)manifests/**/*.yml')
+          git diff -z --name-only --no-renames --diff-filter=d 'HEAD^1' HEAD -- "${specs[@]}" > "$RUNNER_TEMP/changed"
+          git diff -z --name-only --no-renames --diff-filter=D 'HEAD^1' HEAD -- "${specs[@]}" > "$RUNNER_TEMP/deleted"
+          checked=0; failed=0
+          while IFS= read -r -d '' file; do
+            checked=$((checked + 1))
+            rc=0
+            uv run keeper-manifest validate "$file" >/dev/null 2>&1 </dev/null || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              uv run keeper-manifest --provider mock plan "$file" --json >/dev/null 2>&1 </dev/null || rc=$?
+              if [ "$rc" -eq 2 ]; then rc=0; fi
+            fi
+            if [ "$rc" -ne 0 ]; then
+              failed=$((failed + 1))
+              printf '::error::Changed manifest %q failed validation or planning (exit %s)\n' "$file" "$rc"
+            fi
+          done < "$RUNNER_TEMP/changed"
+          removed="$(tr -cd '\0' < "$RUNNER_TEMP/deleted" | wc -c | tr -d ' ')"
+          printf 'Changed manifests: %s checked, %s failed, %s deleted\n' "$checked" "$failed" "$removed" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$removed" -ne 0 ]; then echo "::warning::This pull request deletes $removed manifest file(s)"; fi
+          [ "$failed" -eq 0 ]
 
       # PR source runs with a read-only token. Do not combine untrusted code
       # execution with PR-comment write credentials (including same-repo PRs).

@@ -1087,7 +1087,11 @@ def test_sbom_pipeline_detects_tag_move_toctou_across_checkouts(tmp_path: Path) 
         subprocess.run(
             ["bash", "-c", verify_gen_run],
             cwd=source_parent,
-            env={"PATH": os.environ["PATH"], "AUTHORIZED_VERSION": "v1.2.3-0000000"},
+            env={
+                "PATH": os.environ["PATH"],
+                "AUTHORIZED_VERSION": "v1.2.3-0000000",
+                "AUTHORIZED_SHA": "0" * 40,
+            },
             capture_output=True,
             text=True,
         ).returncode
@@ -1097,7 +1101,11 @@ def test_sbom_pipeline_detects_tag_move_toctou_across_checkouts(tmp_path: Path) 
         subprocess.run(
             ["bash", "-c", verify_gen_run],
             cwd=source_parent,
-            env={"PATH": os.environ["PATH"], "AUTHORIZED_VERSION": f"v1.2.3-{actual_sha[:7]}"},
+            env={
+                "PATH": os.environ["PATH"],
+                "AUTHORIZED_VERSION": f"v1.2.3-{actual_sha[:7]}",
+                "AUTHORIZED_SHA": actual_sha,
+            },
             capture_output=True,
             text=True,
         ).returncode

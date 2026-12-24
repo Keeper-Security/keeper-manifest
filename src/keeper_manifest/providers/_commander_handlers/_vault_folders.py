@@ -253,11 +253,24 @@ class _VaultFoldersMixin:
     def move_folder(self, *, source: str, destination: str, is_shared: bool = False) -> None:
         from keeper_manifest.providers.commander_version import supports_nsf_move
 
+        for label, value in (("source", source), ("destination", destination)):
+            if (
+                not value
+                or value.startswith("-")
+                or ".." in value.split("/")
+                or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+            ):
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="mv",
+                    reason=f"invalid folder {label}: empty, option-like, traversal, or control characters refused",
+                    next_action="supply a clean folder path or canonical UID",
+                )
         if supports_nsf_move():
             self._run_cmd(["nsf-move", "--src", source, "--dst", destination])
         else:
             folder_flag = "--shared-folder" if is_shared else "--user-folder"
-            self._run_cmd(["mv", folder_flag, source, destination])
+            self._run_cmd(["mv", folder_flag, "--", source, destination])
 
     def convert_records_to_v3(
         self,
@@ -284,10 +297,25 @@ class _VaultFoldersMixin:
                 reason="nsf-convert requires at least one record UID",
                 next_action="supply one or more Classic record UIDs to convert",
             )
+        for uid in uids:
+            if not _CANONICAL_FOLDER_UID_RE.fullmatch(uid):
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="nsf-convert",
+                    reason="nsf-convert requires canonical 22-character Keeper record UIDs",
+                    next_action="supply canonical 22-character Classic record UIDs",
+                )
+        if folder_uid is not None and not _CANONICAL_FOLDER_UID_RE.fullmatch(str(folder_uid)):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert",
+                reason="nsf-convert --folder destination must be a canonical 22-character Keeper UID",
+                next_action="supply a canonical 22-character destination NSF folder UID",
+            )
         cmd = ["nsf-convert", "--force"]
         if folder_uid:
             cmd += ["--folder", str(folder_uid)]
-        cmd += uids
+        cmd += ["--", *uids]
         return self._run_cmd(cmd)
 
     def nsf_convert(

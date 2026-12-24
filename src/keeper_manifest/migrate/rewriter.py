@@ -238,8 +238,13 @@ def apply_plan(
         for mutated_src, bak_path, fallback_text, orig_mode in reversed(mutated_files):
             try:
                 restore_body = (
-                    bak_path.read_text(encoding="utf-8")
-                    if (bak_path is not None and bak_path.is_file())
+                    read_text_limited(
+                        bak_path,
+                        max_bytes=10 * 1024 * 1024,
+                        label="migration backup file",
+                        limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+                    )
+                    if (bak_path is not None and not bak_path.is_symlink() and bak_path.is_file())
                     else fallback_text
                 )
                 atomic_write_text(mutated_src, restore_body, mode=orig_mode)
@@ -408,7 +413,16 @@ def _apply_file_rewrites(
     backup: bool,
     source_text: str | None = None,
 ) -> None:
-    current_text = source_text if source_text is not None else source.read_text(encoding="utf-8")
+    current_text = (
+        source_text
+        if source_text is not None
+        else read_text_limited(
+            source,
+            max_bytes=10 * 1024 * 1024,
+            label="migration source file",
+            limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+        )
+    )
     created_backup: Path | None = None
     if backup:
         backup_path = source.with_name(source.name + ".ksm-backup")
