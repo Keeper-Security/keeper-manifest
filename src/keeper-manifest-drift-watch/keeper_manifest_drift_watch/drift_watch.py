@@ -435,12 +435,58 @@ def _validate_manifest_path_arg(manifest_path: str) -> str:
 
 
 _GIT_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
+_GIT_GH_ALLOWED_ENV_VARS: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "SSH_AUTH_SOCK",
+        "SSH_AGENT_PID",
+        "SYSTEMROOT",
+        "WINDIR",
+        "PATHEXT",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "GH_CONFIG_DIR",
+        "GH_HOST",
+    }
+)
+
+
+def _minimal_git_gh_env(
+    env: dict[str, str] | None = None, *, allow_tokens: bool = False
+) -> dict[str, str]:
+    """Build a minimal allowlisted env for git/gh so Keeper/ServiceNow secrets never leak."""
+    source = os.environ if env is None else env
+    allowed = (
+        _GIT_GH_ALLOWED_ENV_VARS | _GIT_CREDENTIAL_ENV_VARS
+        if allow_tokens
+        else _GIT_GH_ALLOWED_ENV_VARS
+    )
+    return {k: v for k, v in source.items() if k in allowed or k.upper() in allowed}
 
 
 def _strip_git_credential_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """Return a copy of *env* (or ``os.environ``) without GitHub credential variables."""
-    source = os.environ if env is None else env
-    return {k: v for k, v in source.items() if k.upper() not in _GIT_CREDENTIAL_ENV_VARS}
+    """Return a minimal env without GitHub credential variables."""
+    return _minimal_git_gh_env(env, allow_tokens=False)
 
 
 @contextmanager
@@ -464,6 +510,10 @@ def _safe_git_argv(
         f"core.hooksPath={empty_hooks_dir}",
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "credential.helper=",
         *git_args,
     ]
 
@@ -478,11 +528,7 @@ def _run_safe_git(
     timeout: float = _GIT_STEP_TIMEOUT_SECONDS,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git`` with hooks and fsmonitor disabled and scoped credential env."""
-    child_env = (
-        (os.environ.copy() if env is None else dict(env))
-        if allow_tokens
-        else _strip_git_credential_env(env)
-    )
+    child_env = _minimal_git_gh_env(env, allow_tokens=allow_tokens)
     run_kwargs: _RunKwargs = {
         "capture_output": True,
         "text": True,
@@ -644,7 +690,14 @@ def _format_pr_body(drift: DriftResult) -> str:
     """Format a GitHub PR body for a drift fix proposal."""
     summary = drift.plan_summary
     safe_manifest_md = safe_text(drift.manifest_path, mode="markdown")
-    safe_manifest_cli = safe_manifest_md
+    safe_manifest_cli = (
+        safe_text(drift.manifest_path, mode="plain")
+        .replace("`", "")
+        .replace("<", "")
+        .replace(">", "")
+        .replace("[", "")
+        .replace("]", "")
+    )
     lines = [
         "## 🔄 Keeper Manifest Drift Detected - Auto-generated Fix Proposal",
         "",
@@ -852,8 +905,10 @@ def _create_and_push_branch(
     """Create local branch, empty drift-marker commit, push to origin, then restore base branch."""
     manifest_stem = Path(manifest_path).stem
     commit_msg = f"chore(drift-watch): drift detected in {manifest_stem}"
-    merged_env = os.environ.copy()
-    merged_env.update(env)
+    merged_env = _minimal_git_gh_env(allow_tokens=True)
+    merged_env.update(
+        {k: v for k, v in env.items() if k in _GIT_GH_ALLOWED_ENV_VARS | _GIT_CREDENTIAL_ENV_VARS}
+    )
     extra_git_secrets = (
         str(merged_env.get("GITHUB_TOKEN") or "") or None,
         str(merged_env.get("GH_TOKEN") or "") or None,
@@ -902,7 +957,11 @@ def _create_and_push_branch(
                             (result.stderr or result.stdout or "").strip(),
                             extra_secrets=extra_git_secrets,
                         )
-                        logger.error("git step failed (%s): %s", ["git", *step_args], detail[:500])
+                        logger.error(
+                            "git step failed (%s): %s",
+                            ["git", *step_args],
+                            safe_text(detail[:500], mode="log"),
+                        )
                         return False
                     if step_args[0] == "push":
                         restore = _run_safe_git(
@@ -921,7 +980,7 @@ def _create_and_push_branch(
                             logger.error(
                                 "git step failed (%s): %s",
                                 ["git", "checkout", base_branch],
-                                detail[:500],
+                                safe_text(detail[:500], mode="log"),
                             )
                             return False
                 return True
@@ -949,13 +1008,15 @@ def _create_and_push_branch(
                             logger.error(
                                 "git step failed (%s): %s",
                                 ["git", "checkout", base_branch],
-                                detail[:500],
+                                safe_text(detail[:500], mode="log"),
                             )
                     except (OSError, subprocess.TimeoutExpired) as exc:
                         logger.error(
                             "git checkout restore failed (%s): %s",
                             base_branch,
-                            _scrub_drift_text(exc, extra_secrets=extra_git_secrets),
+                            safe_text(
+                                _scrub_drift_text(exc, extra_secrets=extra_git_secrets), mode="log"
+                            ),
                         )
     except OSError as exc:
         logger.error(
@@ -978,8 +1039,14 @@ def _open_github_pr(
     if not github_repo or not github_token:
         logger.warning("GitHub repo/token not configured - skipping PR creation")
         return None
+    if str(github_repo).startswith("-"):
+        logger.error(
+            "Invalid GitHub repo argument (leading '-'): %s",
+            safe_text(_scrub_drift_text(github_repo), mode="log"),
+        )
+        return None
 
-    env = os.environ.copy()
+    env = _minimal_git_gh_env(allow_tokens=True)
     env["GITHUB_TOKEN"] = github_token
 
     pr_body = _format_pr_body(drift)
@@ -1032,11 +1099,14 @@ def _open_github_pr(
         return None
     if result.returncode == 0:
         pr_url = result.stdout.strip()
-        logger.info("Opened drift PR: %s", pr_url)
+        logger.info("Opened drift PR: %s", safe_text(pr_url, mode="log"))
         return pr_url
     logger.error(
         "Failed to open PR: %s",
-        _scrub_drift_text((result.stderr or "")[:200], extra_secrets=(github_token,)),
+        safe_text(
+            _scrub_drift_text((result.stderr or "")[:200], extra_secrets=(github_token,)),
+            mode="log",
+        ),
     )
     return None
 
@@ -1180,7 +1250,10 @@ def _load_watch_state(
         parsed = json.loads(raw_bytes.decode("utf-8"))
         _check_json_depth(parsed, max_depth=32)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
-        reason = f"corrupt drift-watch state JSON: {_scrub_drift_text(exc, extra_secrets=extra_secrets)[:300]}"
+        reason = (
+            "corrupt drift-watch state JSON: "
+            f"{safe_text(_scrub_drift_text(exc, extra_secrets=extra_secrets)[:300], mode='log')}"
+        )
         logger.error(reason)
         return _empty_watch_state(healthy=False, error=reason), _StateLoadError(
             reason=reason, can_overwrite=True
@@ -1193,7 +1266,10 @@ def _load_watch_state(
             reason=reason, can_overwrite=True
         )
     if parsed.get("schema") != DRIFT_WATCH_STATE_SCHEMA:
-        reason = f"unsupported drift-watch state schema: {_scrub_drift_text(parsed.get('schema'), extra_secrets=extra_secrets)[:120]}"
+        reason = (
+            "unsupported drift-watch state schema: "
+            f"{safe_text(_scrub_drift_text(parsed.get('schema'), extra_secrets=extra_secrets)[:120], mode='log')}"
+        )
         logger.error(reason)
         return _empty_watch_state(healthy=False, error=reason), _StateLoadError(
             reason=reason, can_overwrite=True

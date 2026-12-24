@@ -23,6 +23,17 @@ class SlackGateError(Exception):
     """Raised when Slack gate cannot be completed."""
 
 
+def _escape_slack_mrkdwn(value: str) -> str:
+    from keeper_manifest.core.safe_text import safe_text  # noqa: PLC0415
+
+    return (
+        safe_text(value, mode="plain", allow_newlines=False)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
 def _post_approval_request(
     channel: str,
     manifest_name: str,
@@ -36,20 +47,38 @@ def _post_approval_request(
     except ImportError as exc:
         raise SlackGateError("requests not installed") from exc
 
+    from keeper_manifest.core.url_guard import require_safe_url  # noqa: PLC0415
+
+    endpoint = require_safe_url(
+        "https://slack.com/api/chat.postMessage",
+        context="Slack chat.postMessage",
+        allow_http=False,
+        allow_localhost=False,
+        allow_private_targets=False,
+    )
+    safe_manifest = _escape_slack_mrkdwn(manifest_name)
+    safe_gate = _escape_slack_mrkdwn(gate_name)
     text = message_template or (
         f":lock: *Keeper Manifest apply approval needed*\n"
-        f"Manifest: `{manifest_name}` · Gate: `{gate_name}`\n"
+        f"Manifest: `{safe_manifest}` · Gate: `{safe_gate}`\n"
         f"Reply :white_check_mark: to approve, :x: to reject."
     )
-    resp = requests.post(
-        "https://slack.com/api/chat.postMessage",
-        headers={
-            "Authorization": f"Bearer {bot_token}",
-            "Content-Type": "application/json",
-        },
-        json={"channel": channel, "text": text, "mrkdwn": True},
-        timeout=SLACK_API_TIMEOUT_SECONDS,
-    )
+    session = requests.Session()
+    session.trust_env = False
+    try:
+        resp = session.post(
+            endpoint,
+            headers={
+                "Authorization": f"Bearer {bot_token}",
+                "Content-Type": "application/json",
+            },
+            json={"channel": channel, "text": text, "mrkdwn": True},
+            allow_redirects=False,
+            timeout=SLACK_API_TIMEOUT_SECONDS,
+        )
+    finally:
+        if hasattr(session, "close"):
+            session.close()
     resp.raise_for_status()
     data = resp.json()
     if not data.get("ok"):
@@ -72,50 +101,68 @@ def _poll_reactions(
     except ImportError as exc:
         raise SlackGateError("requests not installed") from exc
 
+    from keeper_manifest.core.url_guard import require_safe_url  # noqa: PLC0415
+
+    endpoint = require_safe_url(
+        "https://slack.com/api/reactions.get",
+        context="Slack reactions.get",
+        allow_http=False,
+        allow_localhost=False,
+        allow_private_targets=False,
+    )
     deadline = time.time() + timeout_minutes * 60
-    while time.time() < deadline:
-        resp = requests.get(
-            "https://slack.com/api/reactions.get",
-            headers={"Authorization": f"Bearer {bot_token}"},
-            params={"channel": channel, "timestamp": message_ts},
-            timeout=SLACK_API_TIMEOUT_SECONDS,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if data.get("ok"):
-            reactions = data.get("message", {}).get("reactions", [])
-            approvals = 0
-            rejected = False
-            for reaction in reactions:
-                users = {str(user) for user in reaction.get("users", [])}
-                if approver_ids is not None:
-                    users &= approver_ids
-                if reaction.get("name") == "white_check_mark":
-                    approvals += (
-                        len(users) if approver_ids is not None else int(reaction.get("count", 0))
+    session = requests.Session()
+    session.trust_env = False
+    try:
+        while time.time() < deadline:
+            resp = session.get(
+                endpoint,
+                headers={"Authorization": f"Bearer {bot_token}"},
+                params={"channel": channel, "timestamp": message_ts},
+                allow_redirects=False,
+                timeout=SLACK_API_TIMEOUT_SECONDS,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("ok"):
+                reactions = data.get("message", {}).get("reactions", [])
+                approvals = 0
+                rejected = False
+                for reaction in reactions:
+                    users = {str(user) for user in reaction.get("users", [])}
+                    if approver_ids is not None:
+                        users &= approver_ids
+                    if reaction.get("name") == "white_check_mark":
+                        approvals += (
+                            len(users)
+                            if approver_ids is not None
+                            else int(reaction.get("count", 0))
+                        )
+                    if reaction.get("name") == "x" and (
+                        users or (approver_ids is None and int(reaction.get("count", 0)) > 0)
+                    ):
+                        rejected = True
+                if rejected:
+                    return False
+                if approvals >= max(1, quorum):
+                    return True
+            else:
+                error = str(data.get("error") or "unknown")
+                if error == "ratelimited":
+                    retry_after_raw = getattr(resp, "headers", {}).get(
+                        "Retry-After", SLACK_POLL_INTERVAL_SECONDS
                     )
-                if reaction.get("name") == "x" and (
-                    users or (approver_ids is None and int(reaction.get("count", 0)) > 0)
-                ):
-                    rejected = True
-            if rejected:
-                return False
-            if approvals >= max(1, quorum):
-                return True
-        else:
-            error = str(data.get("error") or "unknown")
-            if error == "ratelimited":
-                retry_after_raw = getattr(resp, "headers", {}).get(
-                    "Retry-After", SLACK_POLL_INTERVAL_SECONDS
-                )
-                try:
-                    retry_after = float(retry_after_raw)
-                except (TypeError, ValueError):
-                    retry_after = float(SLACK_POLL_INTERVAL_SECONDS)
-                time.sleep(min(max(1.0, retry_after), 60.0))
-                continue
-            raise SlackGateError(f"Slack reactions.get failed: {error}")
-        time.sleep(SLACK_POLL_INTERVAL_SECONDS)
+                    try:
+                        retry_after = float(retry_after_raw)
+                    except (TypeError, ValueError):
+                        retry_after = float(SLACK_POLL_INTERVAL_SECONDS)
+                    time.sleep(min(max(1.0, retry_after), 60.0))
+                    continue
+                raise SlackGateError(f"Slack reactions.get failed: {error}")
+            time.sleep(SLACK_POLL_INTERVAL_SECONDS)
+    finally:
+        if hasattr(session, "close"):
+            session.close()
 
     # Timeout reached
     if on_timeout == "auto_approve":

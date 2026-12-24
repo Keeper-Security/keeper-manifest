@@ -13,6 +13,7 @@ import click
 from keeper_manifest.core import CapabilityError, ManifestError, RefError, SchemaError, redact
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.safe_text import safe_text
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -152,4 +153,4 @@ def _emit_error(detail: str, *, as_json: bool, message: bool) -> None:
         click.echo(json.dumps({"status": "error", "changes": [], "error": redacted}, indent=2))
     else:
         prefix = "Keeper Manifest CI check: error; " if message else "ci-check error: "
-        click.echo(f"{prefix}{redacted}", err=True)
+        click.echo(f"{prefix}{safe_text(redacted, mode='plain')}", err=True)

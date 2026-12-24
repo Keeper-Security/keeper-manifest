@@ -215,12 +215,26 @@ def _validate_notify_webhook_url(url: str) -> None:
         ) from exc
 
 
+def _safe_webhook_display_url(url: str) -> str:
+    import urllib.parse  # noqa: PLC0415
+
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    if parsed.port is not None:
+        host = f"{host}:{parsed.port}"
+    display = urllib.parse.urlunsplit((parsed.scheme, host, parsed.path, "", ""))
+    return safe_text(redact(display), mode="plain")
+
+
 def _maybe_notify_webhook(plan_dict: dict[str, Any], url: str) -> None:
     """POST *plan_dict* as JSON to *url*. Log a stderr warning on errors."""
     try:
         _validate_notify_webhook_url(url)
     except CapabilityError as exc:
-        click.echo(f"WARNING: drift webhook URL rejected: {redact(str(exc))}", err=True)
+        click.echo(
+            f"WARNING: drift webhook URL rejected: {safe_text(redact(str(exc)), mode='plain')}",
+            err=True,
+        )
         return
     try:
         km_version = metadata.version("keeper-manifest")
@@ -237,12 +251,15 @@ def _maybe_notify_webhook(plan_dict: dict[str, Any], url: str) -> None:
         },
         method="POST",
     )
+    display_url = _safe_webhook_display_url(url)
     try:
         # URL is validated by _validate_notify_webhook_url before request construction.
         with safe_urlopen(req, timeout=10, allow_localhost=True):
             pass
-        log_event(_LOG, "drift_webhook.sent", url=url)
+        log_event(_LOG, "drift_webhook.sent", url=display_url)
     except urllib.error.URLError as exc:
-        click.echo(f"WARNING: drift webhook POST to {url!r} failed: {exc.reason}", err=True)
+        reason = safe_text(redact(str(exc.reason)), mode="plain")
+        click.echo(f"WARNING: drift webhook POST to {display_url!r} failed: {reason}", err=True)
     except Exception as exc:  # noqa: BLE001 - webhook warning path
-        click.echo(f"WARNING: drift webhook POST to {url!r} failed: {exc}", err=True)
+        detail = safe_text(redact(str(exc)), mode="plain")
+        click.echo(f"WARNING: drift webhook POST to {display_url!r} failed: {detail}", err=True)

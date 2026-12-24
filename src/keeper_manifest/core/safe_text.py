@@ -149,6 +149,23 @@ def _safe_key(key: Any, *, mode: SafeTextMode) -> Any:
     return safe_text(key, mode=mode, allow_newlines=False)
 
 
+_CSV_FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+
+
+def safe_csv_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula injection and control chars for CSV cells.
+
+    Numeric, boolean, and ``None`` values are returned unchanged so typed columns
+    stay numeric without leading apostrophes.
+    """
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    cleaned = safe_text(value, mode="plain", allow_newlines=False)
+    if cleaned.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + cleaned
+    return cleaned
+
+
 def safe_value(
     value: Any,
     *,
@@ -178,6 +195,7 @@ def safe_value(
 
 __all__ = [
     "SafeTextMode",
+    "safe_csv_cell",
     "safe_rich_text",
     "safe_text",
     "safe_value",

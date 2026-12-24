@@ -231,7 +231,9 @@ def verified_artifact_operation(func: Callable[..., Any]) -> Callable[..., Any]:
             ):
                 return func(*args, **kwargs)
         except ImportError as exc:
-            Console().print(f"[red]error:[/] {exc}", soft_wrap=True)
+            from keeper_manifest.core.safe_text import safe_rich_text  # noqa: PLC0415
+
+            Console().print(f"[red]error:[/] {safe_rich_text(exc)}", soft_wrap=True)
             raise SystemExit(EXIT_CAPABILITY) from exc
 
     return wrapped

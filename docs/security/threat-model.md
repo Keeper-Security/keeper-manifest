@@ -95,6 +95,13 @@ Boundary G: Legacy Migration to Keeper Manifest.
 - Live adoption requires a detached signature over the migration output; unsigned
   run-directories are suitable only for explicit dry-run or test workflows.
 
+Boundary H: outbound HTTP, migration sources, and external integrations.
+
+- Outbound HTTP requests handled by `keeper_manifest.core.url_guard.safe_urlopen()` block non-HTTP(S) schemes, cloud metadata / link-local endpoints, redirects, and ambient proxy variables, and pin resolved addresses at connect time.
+- Migration inputs and archives (including 1Password `.1pux` exports and Secrets Scanner SARIF/JSON reports) are treated as untrusted data and validated against schema contracts before generating manifests.
+- Optional policy and execution integrations (OPA, Cedar, Terraform workspaces, kubeconfig `exec` plugins, custom login helpers) should remain opt-in, run with minimal environments in private temporary directories, and source executables and configuration only from operator-controlled paths.
+- Approval gates (Slack, ticketing) require explicit authorized approver lists and quorum configuration; avoid configuring unattended timeout auto-approval for production applies.
+
 ## STRIDE Matrix: Vault Data
 
 | STRIDE | Threat | Impact | Current mitigation | Residual risk |
@@ -110,8 +117,8 @@ Boundary G: Legacy Migration to Keeper Manifest.
 
 | STRIDE | Threat | Impact | Current mitigation | Residual risk |
 |---|---|---|---|---|
-| Spoofing | Manifest declares a misleading resource identity. | Operator reviews the wrong target. | Typed schema, uid_ref validation, graph checks. | Human review still required for names and business context. |
-| Tampering | Manifest changes after review. | Apply differs from approved plan. | Git workflow, PR review, CI validation. | Local ad hoc applies can bypass PR process. |
+| Spoofing | Manifest or tenant text contains terminal control sequences, bidirectional formatting, or markup that misleads human reviewers. | Operator approves a misleading plan or PR summary. | Shared text sanitization (`keeper_manifest.core.safe_text`) strips control/escape/bidi sequences and escapes Markdown/HTML delimiters across terminal, log, drift-watch, and MCP redaction paths. | Human review remains necessary for semantic intent and business context. |
+| Tampering | Manifest, state, or live tenant state changes between review and apply. | Applied mutations diverge from the reviewed plan. | Git workflow, PR review, CI validation, and `.gitignore` coverage for local state sidecars (`*.keeper-manifest-state`). The Python API supports prebuilt plan execution; operators running unattended applies should enforce immutable review-to-apply pipelines. | Local ad hoc applies can still bypass PR controls unless gated in CI. |
 | Repudiation | No record of who approved a manifest. | Audit trail gap. | Git commits, PR review history. | Human approval outside Git must be captured manually. |
 | Information disclosure | Manifest contains secrets directly. | Secret leakage through Git. | Docs direct secrets to KSM; scanner guidance. | Not all manifest families can prevent opaque string secrets. |
 | Denial of service | Huge manifest causes slow parse. | CI slowdown or memory pressure. | Manifest size guard. | Family-specific loaders need more granular limits where schemas require deeper validation. |
@@ -220,6 +227,13 @@ Implemented controls:
 - A local validation harness reproduces the CI gate without remote runners.
 - SBOM generation exists for Keeper Manifest and keeper-manifest-mcp-server releases.
 - `keeper-manifest audit explain` prints line-level audit-chain failures.
+- Shared text sanitization (`keeper_manifest.core.safe_text`) neutralizes terminal escape sequences, bidirectional override/isolate characters, control characters, and Markdown/HTML breakout characters in wired display and notification paths.
+- Local apply-state sidecars (`*.keeper-manifest-state`) are excluded from Git by default via `.gitignore` and persisted with `O_NOFOLLOW`, single-link verification, `0o600` permissions, and atomic rename.
+- Apply locks enforce `O_NOFOLLOW`, single-link regular-file checks, `0o600` permissions, and inode verification after lock acquisition; v2 apply journals bind operations to full SHA-256 source digests with bounded event budgets.
+- Vault attachment uploads confine relative paths to the manifest directory, reject symlinks and directory traversal, enforce canonical 22-character UIDs, reject ambiguous lookups, and verify native record ownership before upload.
+- Legacy migration `SHA256SUMS.txt` verification supports pure-Python Ed25519 minisign signatures with strict length, key-ID, and trusted-comment signature verification.
+- The External Secrets bridge binds to loopback (`127.0.0.1`) by default, requires a minimum 32-character bearer token, and refuses non-loopback binds without explicit opt-in.
+- Release workflows pin GitHub Actions to exact commit SHAs, verify workspace version lockstep against `.commander-pin`, and publish to PyPI via OIDC Trusted Publishers using protected GitHub Environments.
 
 Cross-links:
 
@@ -258,6 +272,8 @@ Out of scope for this document:
 - Social engineering outside repository and MCP workflows.
 - Browser UI threat modeling beyond CLI-generated artifacts.
 - Long-term cryptographic key ceremony for OUTPUT_CONTRACT v1.2.
+- Compliance evidence bundles generated by `keeper-manifest bundle` and governance proposal receipts (`signed_by_server: false`) are currently unsigned integrity records, not cryptographically attested signatures.
+- Availability and behavior of third-party binaries (`opa`, `cedar`, `kubectl`, `terraform`, Windows system utilities) outside Keeper Manifest's pinned test matrix.
 
 ## Security Review Process
 
@@ -425,3 +441,7 @@ Library-provider accidental promotion:
 - Confirm docs do not call Library-provider the production default.
 - Confirm any promotion proposal links an operator approval.
 - Confirm CI/local checks include the provider interface tests.
+- [ ] Confirm untrusted tenant, manifest, and error text passes through `safe_text()` for the target surface (terminal, Markdown, HTML, CSV, log, or MCP).
+- [ ] Confirm outbound HTTP calls use `url_guard.safe_urlopen()` (with DNS pinning, redirects disabled, and explicit localhost/private opt-in policy).
+- [ ] Confirm local state, lock, and checkpoint writes remain atomic, symlink-safe (`O_NOFOLLOW`), and excluded from Git where local-only.
+- [ ] Confirm release pipeline changes preserve SHA-pinned Actions, version lockstep, and protected environment gates.

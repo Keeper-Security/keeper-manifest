@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import click
@@ -19,6 +20,7 @@ from keeper_manifest.core.resource_limits import (
     positive_int_env,
     read_yaml_file_limited,
 )
+from keeper_manifest.core.safe_text import safe_text
 
 KEEPER_PAM_LIST_TIMEOUT_SECONDS = 30
 DEFAULT_DISCOVER_COMMANDER_STDOUT_MAX_BYTES = 5 * 1024 * 1024
@@ -220,7 +222,9 @@ def cmd_discover(
     managed_uids: set[str] = set()
     if manifest_path:
         managed_uids = _extract_managed_uids(manifest_path)
-        click.echo(f"Manifest: {manifest_path} ({len(managed_uids)} managed UIDs)")
+        click.echo(
+            f"Manifest: {safe_text(manifest_path, mode='plain')} ({len(managed_uids)} managed UIDs)"
+        )
 
     types = _resource_type_list(resource_types)
     all_discovered, unmanaged_stubs = _discover_unmanaged_stubs(
@@ -238,9 +242,27 @@ def cmd_discover(
     serialized = _serialize_discovery_output(output_manifest, emit_json=emit_json)
 
     if output:
-        with open(output, "w") as f:
-            f.write(serialized)
-        click.echo(f"\nStubs written to: {output}")
+        out_path = Path(output)
+        if out_path.is_symlink():
+            raise click.ClickException(f"refusing to overwrite symlink output path: {out_path}")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{out_path.name}.", suffix=".tmp", dir=out_path.parent
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(serialized)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if not hasattr(os, "fchmod"):
+                os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, out_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        click.echo(f"\nStubs written to: {safe_text(out_path, mode='plain')}")
     else:
         click.echo("\n--- Discovered manifest stubs ---")
         click.echo(serialized)
