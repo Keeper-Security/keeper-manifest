@@ -38,7 +38,7 @@ Use it for real applies from your desktop. Start with [Authentication](../start/
 
 ### Advanced: Service Mode
 
-`service` talks to a running Commander Service Mode daemon over HTTP. It supports a narrower, verified subset of basic record CRUD in an explicit folder. Credentials, PAM configuration/gateway lifecycle, relationships and advanced settings require `commander`. See [Service Mode limits](../capabilities/COMMANDER_SERVICE_MODE.md).
+`service` talks to a running Commander Service Mode daemon over HTTP. It handles basic records in one folder, written as a `pam-environment.v1` manifest. Other families are refused. Credentials, PAM configuration/gateway lifecycle, relationships and advanced settings require `commander`. See [Service Mode limits](../capabilities/COMMANDER_SERVICE_MODE.md).
 
 ```bash
 export KEEPER_MANIFEST_PROVIDER=service
