@@ -20,6 +20,9 @@ from keeper_manifest.core.vault_models import load_vault_manifest
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 from tests.sharing_native_fixtures import install_owner_reader, own_shared_folder
 
+# The part after "#" opens the record, so the link is as secret as a password.
+SHARE_KEY = "Zk3vQw8LpT5nXy2BdR7mHc4JsF6gUa9E"  # pragma: allowlist secret
+SHARE_LINK = f"https://keepersecurity.com/vault/share/#{SHARE_KEY}"
 SECRET = "correct-horse-battery"  # pragma: allowlist secret
 
 
@@ -153,6 +156,8 @@ def tenant(monkeypatch: pytest.MonkeyPatch) -> Tenant:
             {"type": "text", "label": "Owner", "value": ["platform"]},
             {"type": "text", "label": "API key", "value": [SECRET]},
             {"type": "secret", "label": "Recovery", "value": [SECRET]},
+            {"type": "url", "label": "One-Time Share", "value": [SHARE_LINK]},
+            {"type": "url", "label": "Hook", "value": [f"https://svc:{SECRET}@h.example.com"]},
         ],
     )
     made.record(_uid("rec2"), LOGINS, title="Same name", fields=[{"type": "login", "value": ["a"]}])
@@ -335,6 +340,7 @@ def test_export_covers_every_family_and_writes_no_secret(tenant: Tenant, tmp_pat
     }
     text = "".join(path.read_text() for path in out.iterdir())
     assert SECRET not in text
+    assert SHARE_KEY not in text
     assert "4111" not in text
     assert tenant.updates == []
     reasons = {row["title"]: row["reason"] for row in index["not_exported"]}
@@ -495,3 +501,17 @@ def test_keeper_uid_picks_one_of_two_records_with_the_same_title(tenant: Tenant)
     live = [r for r in cached_records(tenant.params) if r.title == "Same name"]
     claimed = {c.uid_ref: c.keeper_uid for c in compute_vault_diff(manifest, live, adopt=True)}
     assert claimed == {"rec.b": _uid("rec3"), "rec.a": _uid("rec2")}
+
+
+def test_a_share_link_named_without_a_value_keeps_the_live_link() -> None:
+    from keeper_manifest.core._diff_fields import _vault_keep_live_custom_secrets
+    from keeper_manifest.core.redact import holds_secret, redact
+
+    live = [{"type": "url", "label": "One-Time Share", "value": [SHARE_LINK]}]
+    named = [{"type": "url", "label": "One-Time Share", "value": []}]
+    assert _vault_keep_live_custom_secrets(named, live) == live
+    # An ordinary link named without a value still means "make it empty".
+    plain = [{"type": "url", "label": "One-Time Share", "value": ["https://example.com/a#top"]}]
+    assert _vault_keep_live_custom_secrets(named, plain) == named
+    assert SHARE_KEY not in redact(f"see {SHARE_LINK}")
+    assert not holds_secret(["AAAAAAAAAAAAAAAAAAAAAA", "https://example.com/#/route/settings"])

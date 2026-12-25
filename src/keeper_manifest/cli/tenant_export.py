@@ -21,6 +21,7 @@ from keeper_manifest.core.models_enterprise import load_enterprise_manifest
 from keeper_manifest.core.models_ksm import load_ksm_manifest
 from keeper_manifest.core.msp_diff import compute_msp_diff
 from keeper_manifest.core.msp_models import load_msp_manifest
+from keeper_manifest.core.redact import holds_secret
 from keeper_manifest.core.sealed import find_credential_values, is_secret_label
 from keeper_manifest.core.sharing_models import load_sharing_manifest
 from keeper_manifest.core.vault_diff import compute_vault_diff
@@ -112,7 +113,7 @@ def _export_fields(entries: Iterable[Any]) -> list[dict[str, Any]] | None:
         kind, label = _norm_type(entry.get("type")), str(entry.get("label") or "")
         if kind in _KEPT_FIELD_TYPES:
             continue
-        if kind not in _PLAIN_FIELD_TYPES or is_secret_label(label):
+        if kind not in _PLAIN_FIELD_TYPES or is_secret_label(label) or holds_secret(entry["value"]):
             return None
         out.append(
             {"type": entry["type"], **({"label": label} if label else {}), "value": entry["value"]}
@@ -131,7 +132,9 @@ def _export_custom(entries: Iterable[Any]) -> list[dict[str, Any]]:
             continue
         name = {"label": label} if label else {}
         if kind in _PLAIN_FIELD_TYPES:
-            value = [] if is_secret_label(label) else entry.get("value") or []
+            value = entry.get("value") or []
+            if is_secret_label(label) or holds_secret(value):
+                value = []
             out.append({"type": entry["type"], **name, "value": value})
         elif kind in _CUSTOM_SECRET_TYPES:
             out.append({"type": _CUSTOM_SECRET_TYPES[kind], **name, "value": []})
@@ -286,6 +289,9 @@ def _pam_item(row: LiveRecord, name: str) -> tuple[dict[str, Any] | None, list[s
     if item is None:
         return None, []
     item.pop("uid", None)
+    hidden = [key for key, value in item.items() if key != "title" and holds_secret(value)]
+    for key in hidden:
+        del item[key]
     user = row.resource_type == "pamUser"
     item["uid_ref"] = _ref("usr" if user else "res", row.title, row.keeper_uid)
     live = _claimed([row], {row.keeper_uid: item["uid_ref"]}, name)
@@ -301,17 +307,18 @@ def _pam_item(row: LiveRecord, name: str) -> tuple[dict[str, Any] | None, list[s
             return False
 
     if fits(item):
-        return item, []
+        return item, hidden
     # Drop as little as possible: one setting first, then build up from the minimum.
     for key in optional:
         candidate = {k: v for k, v in item.items() if k != key}
         if fits(candidate):
-            return candidate, [key]
+            return candidate, [*hidden, key]
     kept = {k: v for k, v in item.items() if k not in optional}
     for key in optional:
         if fits({**kept, key: item[key]}):
             kept[key] = item[key]
-    return (kept, [k for k in optional if k not in kept]) if fits(kept) else (None, [])
+    dropped = [*hidden, *(k for k in optional if k not in kept)]
+    return (kept, dropped) if fits(kept) else (None, [])
 
 
 def _records(

@@ -701,6 +701,7 @@ def _vault_keep_live_custom_secrets(desired: list[Any], live: list[Any]) -> list
     Such a row means "this secret exists and is not kept in Git", so the live
     value stands. A plain field without a value still means an empty field.
     """
+    from keeper_manifest.core.redact import holds_secret  # noqa: PLC0415
     from keeper_manifest.core.sealed import is_secret_label  # noqa: PLC0415
 
     def key(entry: Mapping[str, Any]) -> tuple[str, str]:
@@ -721,6 +722,7 @@ def _vault_keep_live_custom_secrets(desired: list[Any], live: list[Any]) -> list
             and (
                 _vault_normalized_field_type(entry["type"]) not in _VAULT_PLAIN_CUSTOM_TYPES
                 or is_secret_label(str(entry.get("label") or ""))
+                or holds_secret(live_by_key.get(key(entry), {}).get("value"))
             )
             and key(entry) in live_by_key
         ):
