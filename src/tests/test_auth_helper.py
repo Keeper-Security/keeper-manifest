@@ -391,3 +391,50 @@ def test_env_login_helper_falls_back_to_keeper_directory_config(
         "server": "keepersecurity.com",
         "config_path": str(config_file),
     }
+
+
+def test_a_login_saved_in_protected_storage_is_used(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Commander leaves only a ``config_storage`` URL in the file when it uses the keychain."""
+    loader = pytest.importorskip("keepercommander.config_storage.loader")
+
+    class Store:
+        def load_configuration(self, url: str, encrypted_data: Any = None) -> dict[str, str]:
+            assert url == "os-keychain://synthetic"
+            return {
+                "user": "operator@example.test",
+                "server": "keepersecurity.eu",
+                "device_token": "synthetic-device",
+                "private_key": "synthetic-key",  # pragma: allowlist secret
+            }
+
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"config_storage": "os-keychain://synthetic"}))
+    monkeypatch.setattr(loader, "_get_plugin", lambda _url: Store())
+    for name in ("KEEPER_EMAIL", "KEEPER_PASSWORD", "KEEPER_TOTP_SECRET", "KEEPER_SERVER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("KEEPER_COMMANDER_CONFIG", raising=False)
+    monkeypatch.setenv("KEEPER_CONFIG", str(config))
+
+    creds = EnvLoginHelper().load_keeper_creds()
+
+    assert creds["email"] == "operator@example.test"
+    assert creds["server"] == "keepersecurity.eu"
+    assert json.loads(config.read_text()) == {"config_storage": "os-keychain://synthetic"}
+
+
+def test_an_ended_saved_login_never_sends_an_empty_password() -> None:
+    class Step:
+        def verify_password(self, _value: str) -> None:
+            raise AssertionError("an empty password was sent")
+
+    ui = _AutoLoginUi(
+        password="",
+        totp_secret="",
+        login_ui_base=object,
+        device_approval_channel=None,
+        two_factor_duration=None,
+    )
+    with pytest.raises(CapabilityError, match="saved login"):
+        ui.on_password(Step())
