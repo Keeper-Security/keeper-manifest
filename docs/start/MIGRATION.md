@@ -1,8 +1,10 @@
 # Migrating an existing codebase to KSM
 
-Goal: take a project that has hardcoded secrets in `.env`, `*.sh`, `*.py`, `docker-compose.yml`, or similar - and move every credential into Keeper Secrets Manager with one command per step, no manual editing.
+Goal: take a project that has hardcoded secrets in `.env`, shell scripts, `docker-compose.yml`, or similar, and move those credentials into Keeper Secrets Manager (KSM).
 
-This walkthrough takes a 3-credential example from "secrets live in git" to "secrets live in KSM, source files are commit-safe, app still runs". Expect five to ten minutes end-to-end.
+This walkthrough uses three example credentials. Most steps are one command. One step is manual: you put the real values into Keeper yourself.
+
+> **Read this first.** `migrate plan` does not copy your existing secret values. The records it creates get **new random passwords**. If you skip [step 4](#step-4-put-the-real-values-in-keeper), your app will read passwords that no other system recognizes.
 
 ---
 
@@ -12,9 +14,10 @@ You need:
 
 - `keeper-manifest` installed (see [`INSTALLATION.md`](INSTALLATION.md)).
 - An existing project with hardcoded credentials. The example below uses a `.env` file with three values, but the same loop works on a tree of mixed file types.
-- A Keeper account with KSM enabled (live apply) - or any account at all for the offline mock provider.
+- For the live steps, a Keeper account with KSM enabled and a working login (see [`LOGIN.md`](LOGIN.md)). The offline steps need no account.
+- For the last step, a KSM application that can read the new records, and its client configuration.
 
-The migration tool is **dry-run by default** and writes `.ksm-backup` files on every mutation. You can throw away every step and re-run.
+The migration tool is **dry-run by default** and writes `.ksm-backup` files on every mutation. Until step 3, nothing outside the output folder changes.
 
 ---
 
@@ -35,7 +38,7 @@ Five lines: three credentials, two benign config keys. The tool detects exactly 
 
 ---
 
-## Step 1 - Scan
+## Step 1: Scan
 
 ```bash
 keeper-manifest migrate scan .
@@ -59,13 +62,13 @@ Summary: 3 credential(s) in 1 file(s) - 1 CRITICAL  2 HIGH
 Next step: keeper-manifest migrate plan . --output ./ksm-migration/
 ```
 
-The `--json` mode is available for CI. `migrate scan` exits 2 when any CRITICAL findings are present, 0 otherwise.
+The `--json` mode is available for CI. `migrate scan` exits `2` when it finds anything CRITICAL, as it does here, and `0` otherwise.
 
 The value preview is always `value[:4] + "***"`. The scanner never reads, logs, or transmits a full value.
 
 ---
 
-## Step 2 - Plan
+## Step 2: Plan
 
 ```bash
 keeper-manifest migrate plan . --output ./ksm-migration/ --app-name acme
@@ -82,16 +85,11 @@ Migration plan written to: /Users/.../my-legacy-app/ksm-migration
   ┌─────────────┬────────┬─────────────┬───────────────┐
   │ File        │ Type   │ Credentials │ Manual steps  │
   ├─────────────┼────────┼─────────────┼───────────────┤
-  │ .env        │ dotenv │ 3           │ 0             │
+  │ .env        │ dotenv │ 3           │ 4             │
   └─────────────┴────────┴─────────────┴───────────────┘
-
-Next steps:
-  1. Review ./ksm-migration/vault-import.yaml
-  2. keeper-manifest apply ./ksm-migration/vault-import.yaml
-  2b. keeper-manifest apply ./ksm-migration/vault-folders.yaml  (optional: create folder, see MIGRATION-GUIDE.md)
-  3. keeper-manifest migrate apply ./ksm-migration/ --uid-map ./ksm-migration/uid-map.yaml
-  4. See ./ksm-migration/MIGRATION-GUIDE.md for the full walkthrough
 ```
+
+The command also prints next steps. Follow this page instead: the printed `apply` commands leave out `--provider commander`, so on their own they only change the offline mock.
 
 The output directory now contains:
 
@@ -99,15 +97,16 @@ The output directory now contains:
 |---|---|
 | `vault-import.yaml` | A commit-safe `keeper-vault.v1` manifest. Each record uses `generate: true` so no values appear in YAML. |
 | `rewrite-plan.json` | Machine-readable plan: per-file line rewrites with uid_ref and env-var mappings. |
-| `uid-map.yaml` | Starts with `PASTE_UID_HERE` markers. After step 3 you'll paste the real KSM UIDs in here; this same file is what `migrate apply --uid-map` consumes. |
+| `uid-map.yaml` | Starts with `PASTE_UID_HERE` markers. You fill in the real record UIDs after step 3. |
 | `MIGRATION-GUIDE.md` | Step-by-step guide tailored to this project's findings. |
-| `ksm-env.sh`, `ksm_init.py` | Universal SDK bootstraps for the developer to wire up later. |
+| `vault-folders.yaml` | Optional. Creates a folder and places the new records in it. |
+| `ksm-env.sh` | Reads the records from KSM and prints them as shell exports. Used in step 6. |
+| `migration-receipt.json` | Counts and file hashes for this run. No secret values. |
 
 Open `vault-import.yaml` and confirm this structure:
 
 ```yaml
 schema: keeper-vault.v1
-folder: ksm-migrated
 records:
   - uid_ref: vault.migrated.database-password
     type: login
@@ -133,23 +132,22 @@ No real values. Safe to commit.
 
 ---
 
-## Step 3 - Create the KSM records
+## Step 3: Create the Keeper records
 
-This is a regular `keeper-manifest apply` against the generated vault import. Use the mock provider to rehearse, then the Commander provider to land it for real.
-
-**Rehearse offline (no Keeper credentials needed):**
+Rehearse offline first. This needs no Keeper login and changes nothing:
 
 ```bash
 keeper-manifest --provider mock apply ./ksm-migration/vault-import.yaml --auto-approve
 ```
 
-**Apply for real:**
+Then create the records for real. **Include `--provider commander`.** Without it, `apply` uses the mock provider and reports success without creating anything.
 
 ```bash
-keeper-manifest apply ./ksm-migration/vault-import.yaml --auto-approve
+keeper-manifest --provider commander plan ./ksm-migration/vault-import.yaml
+keeper-manifest --provider commander apply ./ksm-migration/vault-import.yaml
 ```
 
-The apply step produces the actual KSM record UIDs. Paste them into `./ksm-migration/uid-map.yaml`:
+The apply output lists the UID of each new record. Copy them into `./ksm-migration/uid-map.yaml`:
 
 ```yaml
 vault.migrated.database-password: AbCdEf1234567890123456
@@ -157,77 +155,82 @@ vault.migrated.stripe-secret-key: XyZaBc9876543210987654
 vault.migrated.jwt-secret:        QrSt12345678901234567890
 ```
 
-Auto-resolve the UID map with `keeper-manifest ksm-ref list --json | jq` - see `docs/reference/MIGRATE.md`.
+Once the records are shared with your KSM application, `keeper-manifest ksm-ref list` also shows the UIDs.
 
 ---
 
-## Step 4 - Rewrite the source files
+## Step 4: Put the real values in Keeper
+
+Each new record holds a random password that nothing else knows yet. For each one, choose:
+
+- **Rotate (recommended).** Change the credential at its source, such as the database or Stripe, and save the new value in the Keeper record. The old value was in a file, and perhaps in Git history, so treat it as exposed.
+- **Keep the old value for now.** Paste the existing value into the Keeper record, then rotate it later.
+
+Share the records with the KSM application your app will use.
+
+Do not go on until every record holds a value that works. The next step removes the originals from your files.
+
+---
+
+## Step 5: Rewrite the source files
+
+Preview the change. Dry-run is the default:
 
 ```bash
 keeper-manifest migrate apply ./ksm-migration/
 ```
 
-Output (dry-run, the default):
-
-```text
-DRY-RUN mode - no files will be modified.
-Add --no-dry-run to apply changes.
-
-[DRY] .env:1  DATABASE_PASSWORD=hunt*** → DATABASE_PASSWORD=${DATABASE_PASSWORD}
-[DRY] .env:2  STRIPE_SECRET_KEY=sk_t*** → STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY}
-[DRY] .env:3  JWT_SECRET=top-***       → JWT_SECRET=${JWT_SECRET}
-```
-
-When the diff looks right, apply:
+When it looks right, apply it:
 
 ```bash
 keeper-manifest migrate apply ./ksm-migration/ --no-dry-run
 ```
 
-Output:
+The values are gone from `.env`, and a comment names each record:
 
 ```text
-[DONE] .env:1  DATABASE_PASSWORD → ${DATABASE_PASSWORD}
-[DONE] .env:2  STRIPE_SECRET_KEY → ${STRIPE_SECRET_KEY}
-[DONE] .env:3  JWT_SECRET        → ${JWT_SECRET}
-
-Rewrites applied. Original files backed up as <file>.ksm-backup
-Run your app via: keeper-manifest run -- <your-command> to inject KSM credentials.
-```
-
-Now `.env` is commit-safe:
-
-```text
-DATABASE_PASSWORD=${DATABASE_PASSWORD}
-STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY}
-JWT_SECRET=${JWT_SECRET}
+DATABASE_PASSWORD=  # KSM-managed: vault.migrated.database-password
+STRIPE_SECRET_KEY=  # KSM-managed: vault.migrated.stripe-secret-key
+JWT_SECRET=  # KSM-managed: vault.migrated.jwt-secret
 HOST=localhost
 PORT=8080
 ```
 
-`.env.ksm-backup` holds the originals. Audit, then delete (or move out of the working tree).
+The originals are in `.env.ksm-backup`. Keep that file out of Git, and delete it once the app works.
 
-To rewrite with KSM notation strings instead of env-var references, pass `--mode notation --uid-map ./ksm-migration/uid-map.yaml --no-dry-run`. The `mode=env` form is the recommended default - it works with any secret manager, not just KSM, and is interchangeable with CI secret-store injection.
+If your app loads `.env` itself, remove these three lines. Some loaders let an empty value in `.env` override the environment.
+
+To write `keeper://` references instead, pass `--mode notation --uid-map ./ksm-migration/uid-map.yaml --no-dry-run`. Your app must know how to resolve them.
 
 ---
 
-## Step 5 - Inject the KSM SDK bootstrap
+## Step 6: Run the app with secrets from KSM
+
+`ksm-env.sh` reads the records and exports them. Run it from the environment where `keeper-manifest[ksm]` is installed:
 
 ```bash
-keeper-manifest migrate inject-sdk . --language python
+export KSM_CONFIG=/path/to/ksm-config.json
+export KEEPER_MANIFEST_UID_MAP="$PWD/ksm-migration/uid-map.yaml"
+exports="$(./ksm-env.sh)" && eval "$exports"
+python app.py
 ```
 
-Writes `ksm_init.py` next to the source. For other languages: `--language node` / `java` / `go` / `shell` / `ruby` / `dotnet`.
+If it reports `KSM credential loading failed`, check that the UID map is complete and that the KSM application can read the records.
 
-The generated bootstrap only **detects** missing env vars at startup and points the developer at `keeper-manifest run --`. It does **not** embed a live KSM SDK call or any credentials - the operator decides which injection method to wire up (CI secret store, `keeper-manifest run`, KSM agent, etc.).
+In CI or production, use the KSM integration for your platform instead. See [Which Tool When](../integrations/WHICH_TOOL_WHEN.md).
 
-Run the app via the broker:
+`keeper-manifest migrate inject-sdk . --language python` can also write a small startup check that reports missing variables. It does not fetch secrets.
 
-```bash
-keeper-manifest run --identity my-app -- python app.py
-```
+> `keeper-manifest run` is not a substitute yet. It needs an `ai-token.v1` manifest, and it stops because KSM cannot mint credentials scoped to a single run. See [`keeper-manifest run`](../families/KEEPER_MANIFEST_RUN.md).
 
-The broker resolves the KSM records by uid_ref, injects them as env vars, audits the access, then `exec()`s your command.
+---
+
+## Step 7: Clean up
+
+1. Check the app works with the values from KSM.
+2. Rotate any credential you did not rotate in step 4.
+3. Delete the `.ksm-backup` files.
+4. Search Git history for the old values: `git log --all -S "OLD_VALUE" -- .` Rewriting files does not remove them from history.
 
 ---
 
@@ -237,13 +240,13 @@ The scanner and transformers cover:
 
 | File type | Detection | Transformer |
 |---|---|---|
-| `.env`, `.env.*`, `.envrc` | name pattern | rewrite values to `${VAR}` or `ksm://uid:field` |
+| `.env`, `.env.*`, `.envrc` | name pattern | remove the value and name the record in a comment, or write a `keeper://` reference |
 | `*.sh`, `*.bash`, `*.zsh`, `*.fish` | extension | rewrite `export KEY="value"` |
 | `*.py` | extension | add comment + generate companion `ksm_init.py` (no AST rewrite) |
 | `*.js`, `*.ts`, `*.mjs`, `*.cjs` | extension | comment-and-guide + companion bootstrap |
 | `docker-compose.{yml,yaml}` | name pattern | move to `environment:` block with `${VAR}` references |
 | `.github/workflows/*.{yml,yaml}` | path pattern | rewrite to `${{ secrets.NAME }}` + emit manual GitHub Secrets step |
-| `*.tf`, `*.tfvars` | extension | rewrite to `var.<name>` + recommend Keeper Terraform provider |
+| `*.tf`, `*.tfvars` | extension | rewrite to `var.<name>` + recommend the `Keeper-Security/secretsmanager` provider |
 | `*.yaml`, `*.yml` (generic) | extension | rewrite scalar to `${VAR}` |
 | `*.json`, `*.toml`, `*.ini`, `*.cfg`, `*.conf`, `*.properties` | extension | scanner only, manual rewrite |
 | Kubernetes `Secret` manifests | first-512-byte heuristic | replace inline `data:` / `stringData:` |
@@ -256,7 +259,7 @@ Files in `node_modules`, `.git`, `__pycache__`, `dist`, `build`, virtualenvs, lo
 ## What `migrate` does not do
 
 - **It does not call out to KSM.** All KSM interaction happens through the normal `keeper-manifest apply` of the generated `vault-import.yaml`. This keeps `migrate` itself purely a code-transformation tool.
-- **It does not rewrite Python / TypeScript / Go AST.** Those languages get a comment + a companion `ksm_init.*` bootstrap. The operator removes the follow-up item when the migration is verified.
+- **It does not rewrite Python / TypeScript / Go AST.** Those languages get a comment and a companion bootstrap file. Python literals stay in place until you replace them with environment reads.
 - **It does not commit anything.** All git operations are yours. Recommended workflow: `migrate apply`, review with `git diff`, run tests, `git add`, commit, then delete `.ksm-backup` files.
 
 ---
@@ -266,9 +269,11 @@ Files in `node_modules`, `.git`, `__pycache__`, `dist`, `build`, virtualenvs, lo
 | Problem | Resolution |
 |---|---|
 | Scanner reports example values | Add `--min-confidence 0.8`. Benign examples matching `${ENV_VAR}`, `ksm://`, `vault.migrated.*`, and known safe strings are already filtered. |
-| Scanner missed something | Either the value is below `_MIN_VALUE_LENGTH=8` (raise it in `scanner.py`), or the key name is on the safe-keys list (extend `SENSITIVE_KEY_RE`). |
+| Scanner missed something | Values shorter than eight characters and known-safe key names are skipped. Move those by hand. |
 | `apply` rewrote a line I didn't want | Restore from `<file>.ksm-backup`. Re-run plan with a narrower `--type` filter. |
-| `apply` says "uid-map is empty" | Step 3 hasn't happened yet - apply `vault-import.yaml` first, then paste the real UIDs into `uid-map.yaml`. |
+| `apply` says "uid-map is empty" | Finish step 3, then paste the real UIDs into `uid-map.yaml`. |
+| Apply reported success but the records are not in Keeper | You ran it without `--provider commander`. |
+| The app rejects a password after the migration | The Keeper record still holds the generated value. Finish step 4. |
 | I want to skip a directory entirely | `keeper-manifest migrate scan . --ignore "legacy/**" --ignore "vendor/**"`. |
 
 ---
@@ -278,4 +283,3 @@ Files in `node_modules`, `.git`, `__pycache__`, `dist`, `build`, virtualenvs, lo
 - [`docs/security/credential-handling.md`](../security/credential-handling.md) - the three-tier model that `migrate` participates in.
 - [`docs/reference/MIGRATE.md`](../reference/MIGRATE.md) - full command reference for `migrate` and `ksm-ref`.
 - [`docs/families/KSM_INTEGRATION.md`](../families/KSM_INTEGRATION.md) - how `password_ksm_ref` / `value_ksm_ref` are resolved at apply time.
-- Migration implementation maps live in contributor-only scaffold files and are intentionally excluded from public documentation.

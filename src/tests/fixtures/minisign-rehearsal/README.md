@@ -14,7 +14,7 @@ not be committed. The public key and detached signature are safe to commit:
 Regenerate after editing any run-dir artifact:
 
 ```bash
-python3 tests/fixtures/minisign-rehearsal/build_fixture.py
+python3 src/tests/fixtures/minisign-rehearsal/build_fixture.py
 ```
 
 The script refreshes `manifest.csv.sha256`, rebuilds `SHA256SUMS.txt` from the

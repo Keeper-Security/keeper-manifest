@@ -172,8 +172,6 @@ def _build_envelope_plans(
 
 if not hasattr(MockProvider, "adopt_managed_companies"):
     setattr(MockProvider, "adopt_managed_companies", _mock_adopt_managed_companies)
-if not hasattr(CommanderCliProvider, "adopt_managed_companies"):
-    setattr(CommanderCliProvider, "adopt_managed_companies", _commander_adopt_managed_companies)
 
 
 PlanLoadBundle = _plan_context.PlanLoadBundle

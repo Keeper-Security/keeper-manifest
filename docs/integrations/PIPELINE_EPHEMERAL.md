@@ -43,7 +43,7 @@ environments:
 
 ## What's still upstream
 
-Commander primitives proving automatic rotation fences, ephemeral resource GC when pipelines abort abruptly, audited correlation IDs tying CI jobs to Keeper sessions (`CapabilityStatus` gate).
+Commander primitives proving automatic rotation fences, ephemeral resource GC when pipelines abort abruptly, audited correlation IDs tying CI jobs to Keeper sessions (tracked in Capability status).
 
 Hosted integrations with proprietary CI secret stores.
 
@@ -56,7 +56,7 @@ Hosted integrations with proprietary CI secret stores.
 
 ```bash
 keeper-manifest --provider mock validate manifests/acme-ci-ephemeral.yaml   # substitute your scaffold file
-keeper-manifest --provider mock plan manifests/acme-ci-ephemeral.yaml --json | jq '.summary[:6]'
+keeper-manifest --provider mock plan manifests/acme-ci-ephemeral.yaml --json | jq '.summary'
 ```
 
 ## Where to go next
@@ -67,4 +67,4 @@ keeper-manifest --provider mock plan manifests/acme-ci-ephemeral.yaml --json | j
 
 ## Design notes
 
-Design calls for tying `destroy_on_completion` semantics to authoritative CI webhook signals - not only job exit statuses (timeouts, orphaned runners). Document rotation responsibilities when **`rotate_on_destroy` fails midway (sessions still active). Maintain separate credential scopes for ephemeral vs baseline `pam-environment` stanzas.
+Design calls for tying `destroy_on_completion` semantics to authoritative CI webhook signals - not only job exit statuses (timeouts, orphaned runners). Document rotation responsibilities when `rotate_on_destroy` fails midway (sessions still active). Maintain separate credential scopes for ephemeral vs baseline `pam-environment` stanzas.

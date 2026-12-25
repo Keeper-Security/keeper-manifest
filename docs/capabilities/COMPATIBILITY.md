@@ -68,7 +68,7 @@ full capability breakdown and `P3.1` readback bucket definitions.
 |-----|--------|-----------|
 | ~~pam rotation info --format=json~~ | **Resolved** - ships in Keeper Commander (PR #2003); runtime probe supports_rotation_info_json() enables JSON readback automatically | - |
 | Standalone JIT edit | No dedicated `pam jit edit` in Commander | Use manifest import/extend lifecycle for supported PAM resources |
-| MSP apply (MC create/update/delete) | Requires tenant `msp_permits.allowed_mc_products` | Run `keeper-manifest plan --json`; apply via Keeper admin console |
+| MSP apply (MC create/update) | Requires tenant `msp_permits.allowed_mc_products` | Ask Keeper to enable the products, or make the change in the Admin Console. Live delete is effectively off; see Capability status |
 | KSM config-output redemption | Console-owned by design; token add (probe-gated, PR #2004), app create/update/delete, and share update are wired and probe-gated | Use Secrets Manager console for config-output redemption |
 
 See `docs/capabilities/COMMANDER.md` for the complete gap table and Commander pin-churn policy.
@@ -87,11 +87,11 @@ See `docs/capabilities/COMMANDER.md` for the complete gap table and Commander pi
 
 ## 4. MCP server compatibility
 
-`keeper-manifest-mcp-server` (`keeper_manifest_mcp_server.server:main`, also launched via `keeper-manifest mcp serve`) exposes the single Keeper Manifest MCP stdio server (17 read-only and propose-only tools, `APPLY_BLOCKED = True`).
+`keeper-manifest-mcp-server` (`keeper_manifest_mcp_server.server:main`) exposes the single Keeper Manifest MCP stdio server (read-only and propose-only tools, `APPLY_BLOCKED = True`).
 
 | Dimension | Details |
 |-----------|---------|
-| Transport | `stdio` (default for `keeper-manifest-mcp-server` and `keeper-manifest mcp serve`) |
+| Transport | `stdio` (default) |
 | Protocol | MCP (Model Context Protocol) |
 | Safety boundary | `APPLY_BLOCKED = True`; `assert_no_apply()` blocks `keepercommander` imports in the MCP parent process |
 | Compatible clients | Any MCP-compliant client: Claude Desktop, Cursor, AI assistants, custom MCP harnesses |
@@ -139,5 +139,5 @@ authoritative table with workarounds.
 
 - Standalone JIT policy lifecycle - no Commander writer/readback contract
 - `pam connection edit` flag for `allow_supply_user`; RBI protocol tunability - no Commander flags
-- `pam config list` drops seconds from 6-part Quartz CRON (upstream bug KC-1342) - SDK normalizes before diff (see CMP-103)
+- `pam config list` drops seconds from 6-part Quartz CRON - SDK normalizes before diff (see CMP-103)
 - `pam cnapp` command tree is probe-detected; Keeper Manifest treats it as a candidate future CSPM/CNAPP bridge until schema/readback ownership is designed

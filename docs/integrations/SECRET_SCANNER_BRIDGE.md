@@ -31,14 +31,14 @@ version: "1"
 name: acme-ghas-rotation
 manager: keeper-manifest
 
+source: github
 repos:
-  - full_name: acme-corp/billing-service
-    default_rotation_policy_uid_ref: pol.acme.credential-hygiene
+  - acme-corp/billing-service
 
 mappings:
-  - secret_type: github_pat
+  - secret_type: github_personal_access_token
     keeper_uid_ref: vault.rec.acme.ci.github.pat.infra-bot
-    min_severity: high
+    severity: high
     auto_rotate: false
 
 webhook:

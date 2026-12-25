@@ -9,14 +9,14 @@ Security architects rarely own a single family - they supervise **every** row in
 Operator workflows that ship today:
 
 - `keeper-manifest refusal` - offline policy refusal checks with strict exit semantics.
-- `KEEPER_MANIFEST_PREVIEW=drift-watch keeper-manifest drift-watch manifests/*.yaml` - preview daemon for unattended drift signalling (polling + optional PR integrations).
+- `KEEPER_MANIFEST_PREVIEW=drift-watch keeper-manifest --provider commander drift-watch manifests/*.yaml` - preview daemon for unattended drift signalling (polling + optional PR integrations).
 - `keeper-manifest audit explain <run-dir>/audit.log` - legacy migration audit-chain forensics (`audit` subgroup).
-- `keeper-manifest panic-revoke --manifest path/to/stack.yaml --reason "incident-4412" res.db-prod-mysql` - annotates manifests with emergency intents (`--manifest` plus `--reason` are required flags).
+- `keeper-manifest panic-revoke --manifest path/to/stack.yaml --reason "incident-4412" res.db-prod-mysql` - marks a resource in the manifest as an emergency. It does not revoke anything by itself (`--manifest` plus `--reason` are required flags).
 
 MCP layering:
 
-- The in-repo [`../mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md) documents lifecycle tools surfaced through `python3 -P -m keeper_manifest.cli mcp serve`.
-- The companion `keeper-manifest-mcp-server` package README enumerates broader governance verbs (for example `keeper-manifest.blast_radius`, `keeper-manifest.policy_check`, `keeper-manifest.propose_revoke`, `keeper-manifest.propose_offboard`) with explicit read versus propose classifications - cite that README when onboarding security reviewers.
+- The in-repo [`../mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md) describes the MCP server, its tools, and why it cannot apply.
+- The `keeper-manifest-mcp-server` package README lists the governance tools (for example `keeper-manifest.blast_radius`, `keeper-manifest.policy_check`, `keeper-manifest.propose_revoke`, `keeper-manifest.propose_offboard`) with explicit read versus propose classifications - cite that README when onboarding security reviewers.
 
 Use `python3 -P -m keeper_manifest.cli audit explain <path-to-audit.log> --summary` alongside `refusal` whenever investigating migration-collected evidence, and `python3 -P -m keeper_manifest.cli orient` when you need an operator digest before opening incident bridges.
 
@@ -33,7 +33,7 @@ python3 -P -m keeper_manifest.cli scan nhi-drift --manifests ./manifests --live
 python3 -P -m keeper_manifest.cli report security-audit-report --sanitize-uids --quiet
 ```
 
-Treat PAM baselines lifted from Commander JSON (`keeper-manifest export`) as the authoritative graph for IAM adjacency discussions.
+To review who can reach what, take a [read-only snapshot of the tenant](../start/snapshot-existing-tenant.md).
 
 ## A first apply
 

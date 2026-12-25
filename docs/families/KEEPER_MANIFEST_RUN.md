@@ -5,7 +5,9 @@
 
 ## What this gives you
 
-Declare an AI or automation identity (`ai-token.v1`), then run any command with `keeper-manifest run --identity ... -- ...` so scope and TTL intent live in Git-reviewed YAML instead of ad hoc environment variables. Dry-run mode prints resolved metadata without acquiring secrets or executing the child.
+Declare an AI or automation identity (`ai-token.v1`), then start a command with `keeper-manifest run --identity ... -- ...` so scope and TTL intent live in Git-reviewed YAML instead of ad hoc environment variables. Dry-run mode prints resolved metadata without acquiring secrets or executing the child.
+
+> **Limit today:** credentials cannot be scoped to one run yet, so a normal run stops with exit code `2`. The only way past that is to forward your existing KSM configuration with `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1`. Scope and time limits are then not enforced.
 
 ## When you'd reach for it
 
@@ -83,4 +85,3 @@ Pair with secret scanning rules so `ai-token.v1` files never land in private for
 
 If child processes require additional env injection, document ordering - `keeper-manifest run` wins on credential collisions by design.
 
-Escape hatch: when `run` blocks debugging, fall back to `validate` + manual `keeper login` only in non-prod - never disable auditing to get builds green.

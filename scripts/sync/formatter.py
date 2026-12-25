@@ -4,7 +4,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 # `keeper-vault` / `keeper-vault-sharing` / integrations-adjacent CLI
-# surfaces (explicit registry; see docs/integrations/SYNC_UPSTREAM_EXTRACTOR.md).
+# surfaces (explicit registry; see scripts/sync_upstream.py).
 _VAULT_FAMILY_COMMAND_LABELS: frozenset[str] = frozenset(
     {"get", "search", "record-add", "record-update", "list-sf", "ls"}
 )
@@ -126,7 +126,7 @@ def render_markdown(snapshot: dict[str, Any], warnings: Sequence[str]) -> str:
         lines.append("")
         lines.append(
             "_Record + shared-folder + folder listing commands for `keeper-vault.v1` / "
-            "`keeper-vault-sharing.v1` - see `docs/integrations/SYNC_UPSTREAM_EXTRACTOR.md`._"
+            "`keeper-vault-sharing.v1` - see `scripts/sync_upstream.py`._"
         )
         lines.append("")
         for cmd in sorted(vault_cmds, key=lambda c: c["group_command"]):
@@ -137,7 +137,7 @@ def render_markdown(snapshot: dict[str, Any], warnings: Sequence[str]) -> str:
         lines.append("")
         lines.append(
             "_Explicit `sync_upstream.py` registry rows for `keeper-enterprise.v1` "
-            " - see `docs/integrations/SYNC_UPSTREAM_EXTRACTOR.md`._"
+            " - see `scripts/sync_upstream.py`._"
         )
         lines.append("")
         for cmd in ent_cmds:

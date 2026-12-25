@@ -2,6 +2,8 @@
 
 Per-family technical reference for `validate`, `plan`, and `apply` staging. **58** registered families (58 with packaged schemas). For a narrative overview see [`TOUR.md`](./TOUR.md); for the support contract see [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md). *Last offline reconciliation: 2026-11-10 against exact pinned Commander source; no new live-tenant proof.*
 
+> Looking for what is supported? Use [Capability status](./CAPABILITY_STATUS.md). The counts on this page say which code paths exist. They are not support claims.
+
 **Structural wiring snapshot:** 44 Commander-backed write-method rows / 8 specialized-or-CLI-shim rows / 6 upstream-gap rows. These counts do not establish live proof or native readback; per-operation limitations below take precedence.
 
 ## Release Summary
@@ -41,7 +43,7 @@ Every row follows the same rule:
 3. **Upstream gap** means validation and mock planning work, but current Commander probes or the Keeper product surface expose no live ownership verb. The row names the missing surface and arrival path.
 4. **Counts** come from canonical `SCHEMA_RESOURCE_BY_FAMILY` entries only; deprecated duplicate schema files do not add rows.
 
-**Verification evidence:** 2026-07-24 reconciliation used `SCHEMA_RESOURCE_BY_FAMILY`, `_APPLY_DISPATCH` in `src/keeper_manifest/cli/main.py`, and `CommanderCliProvider` mixins against the pinned Commander dependency in `pyproject.toml`. The check confirms 58 canonical rows and matching summary counts across this matrix and `GAP_ANALYSIS.md`. Row-level Commander claims align to provider methods such as `_SiemMixin.apply_siem_plan`, `_GatewayHaMixin.apply_gateway_ha_plan`, `_WorkflowEpmMixin.apply_policy_plan`, `_KeeperDriveMixin.apply_keeper_drive_m_plan`, `_TunnelMixin.apply_tunnel_m_plan`, `_AutomatorMixin.apply_automator_plan`, and `_ComplianceMixin.apply_compliance_m_plan`. Live smoke evidence for PAM came from Keeper Commander on lab infrastructure: 7/7 create -> verify -> NOOP re-plan -> destroy scenarios. Phase G evidence added live KSM helper lifecycle/usage proof, `epm-policy.v1` add/list/delete proof, workflow create/readback/delete proof, enterprise online validate with 20 objects, and two MSP plan-level rows.
+**Verification evidence:** 2026-07-24 reconciliation used `SCHEMA_RESOURCE_BY_FAMILY`, `_APPLY_DISPATCH` in `src/keeper_manifest/cli/main.py`, and `CommanderCliProvider` mixins against the pinned Commander dependency in `pyproject.toml`. The check confirms 58 canonical rows and matching summary counts across this matrix and `CAPABILITY_STATUS.md`. Row-level Commander claims align to provider methods such as `_SiemMixin.apply_siem_plan`, `_GatewayHaMixin.apply_gateway_ha_plan`, `_WorkflowEpmMixin.apply_policy_plan`, `_KeeperDriveMixin.apply_keeper_drive_m_plan`, `_TunnelMixin.apply_tunnel_m_plan`, `_AutomatorMixin.apply_automator_plan`, and `_ComplianceMixin.apply_compliance_m_plan`. Live smoke evidence for PAM came from Keeper Commander on lab infrastructure: 7/7 create -> verify -> NOOP re-plan -> destroy scenarios. Phase G evidence added live KSM helper lifecycle/usage proof, `epm-policy.v1` add/list/delete proof, workflow create/readback/delete proof, enterprise online validate with 20 objects, and two MSP plan-level rows.
 
 ### Discover Reconciliation
 
@@ -96,7 +98,7 @@ Rows are grouped by capability area. Columns: `validate` and `plan` describe off
 
 | Family | validate | plan | diff | apply(mock) | apply(commander) | discover | import | export | Notes |
 |--------|----------|------|------|-------------|------------------|----------|--------|--------|-------|
-| keeper-enterprise.v1 | yes | yes | yes | yes | yes | partial | - | - | Phase E `discover_enterprise_for_target_mc`; live CREATE apply confirmed (5/5 invites). **UPDATE live-proven** (role enforcement, visible_below, user role-attach, node CREATE). Diff fixes: `node_uid_ref` numeric↔symbolic normalization (`_build_node_ref_remap`), default-false boolean fields (`manage_nodes`, `visible_below`, `new_user_inherit`). **Enforcement readback gap (known):** enforcements are written via `--enforcement` but Commander's `/enterprise` API does not return them in the plan readback, causing perpetual UPDATE until a future Commander release exposes enforcement readback. Workaround: use `--plan-ignore-fields enforcements` or re-apply to ignore. See [`PAM_PARITY_PROGRAM.md`](CAPABILITY_STATUS.md). |
+| keeper-enterprise.v1 | yes | yes | yes | yes | yes | partial | - | - | Phase E `discover_enterprise_for_target_mc`; live CREATE apply confirmed (5/5 invites). **UPDATE live-proven** (role enforcement, visible_below, user role-attach, node CREATE). Diff fixes: `node_uid_ref` numeric↔symbolic normalization (`_build_node_ref_remap`), default-false boolean fields (`manage_nodes`, `visible_below`, `new_user_inherit`). **Enforcement readback gap (known):** enforcements are written via `--enforcement` but Commander's `/enterprise` API does not return them in the plan readback, causing perpetual UPDATE until a future Commander release exposes enforcement readback. Workaround: use `--plan-ignore-fields enforcements` or re-apply to ignore. See [Capability status](CAPABILITY_STATUS.md). |
 | keeper-enterprise-api-key.v1 | yes | yes | yes | yes | yes | partial | - | - | Enterprise API key lifecycle wired via `ApiKeyGenerateCommand` / `ApiKeyRevokeCommand`; generated token material redacted from outcomes. |
 | device-approval.v1 | yes | yes | yes | yes | yes | yes | - | - | Wired to Commander 18.1.9 Notification Center approvals (`KA-7597`) and `EnterpriseApproveDeviceCommand` (`device-approve`). |
 | keeper-automator.v1 | yes | yes | yes | yes | yes | yes | - | - | Automator lifecycle wired via `AutomatorCreateCommand` / `AutomatorEditCommand` / `AutomatorDeleteCommand` / `AutomatorActionCommand`; readback via `AutomatorListCommand`. |
@@ -175,7 +177,7 @@ Cells use short tokens for each stage:
 | **no** | Stage is not wired. |
 | ** - ** | Column not applicable for that family (e.g. `import` / `export` for non-vault families). |
 
-`validate` / `plan` describe offline or preflight posture. `diff` runs the same provider infrastructure as `plan` and produces field-level comparison output. `apply(mock)` exercises the in-memory mock provider. `apply(commander)` requires a live Keeper Commander session. When Capability Status and a matrix Note disagree, follow Capability Status first, then reconcile with [`PAM_PARITY_PROGRAM.md`](CAPABILITY_STATUS.md).
+`validate` / `plan` describe offline or preflight posture. `diff` runs the same provider infrastructure as `plan` and produces field-level comparison output. `apply(mock)` exercises the in-memory mock provider. `apply(commander)` requires a live Keeper Commander session. When Capability Status and a matrix Note disagree, follow Capability Status first, then reconcile with [Capability status](CAPABILITY_STATUS.md).
 
 `discover=yes` means live readback can reconcile the manifest-owned state for that family. `discover=partial` means readback exists for the wired subset or has documented field gaps. `discover=no` means no stable readback path exists today.
 
@@ -215,4 +217,4 @@ Top items where work would have highest operator impact:
 
 ## Operator CLI
 
-Operator commands present in the CLI: `keeper-manifest discover`, `keeper-manifest drift-watch`, `keeper-manifest doctor`, `keeper-manifest orient`, `keeper-manifest run`, `keeper-manifest live-smoke`, `keeper-manifest bundle`. Reporting: `keeper-manifest report` with the subcommands listed in [`AGENTS.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/AGENTS.md). MCP: `keeper-manifest mcp serve` (`keeper-manifest-mcp-server`, 17 read/propose tools, `APPLY_BLOCKED = True`).
+Operator commands present in the CLI: `keeper-manifest discover`, `keeper-manifest drift-watch`, `keeper-manifest doctor`, `keeper-manifest orient`, `keeper-manifest run`, `keeper-manifest live-smoke`, `keeper-manifest bundle`. Reporting: run `keeper-manifest report --help` for the subcommands. MCP: `keeper-manifest-mcp-server` (read and propose tools, `APPLY_BLOCKED = True`).

@@ -20,7 +20,7 @@ audited, or compliant with any framework.
 
 | Control area | SOC 2 alignment | NIST 800-53 alignment | Status |
 |---|---|---|---|
-| Access control | CC6.1, CC6.2 | AC, IA | Implemented for MCP tokens; Keeper live access depends on Commander/KSM. |
+| Access control | CC6.1, CC6.2 | AC, IA | Live access depends on Commander and KSM. The MCP server is limited to its workspace and cannot apply. |
 | Change management | CC8.1 | CM, SI | Implemented through Git, tests, ADRs, and CI gates. |
 | Auditability | CC7.2, CC7.4 | AU | Implemented for run-dir chain checks; detached signatures pending. |
 | Confidentiality | CC6.6, CC6.7 | SC, AC | Implemented through redaction and KSM guidance; scanner enforcement can improve. |
@@ -31,8 +31,8 @@ audited, or compliant with any framework.
 
 | Control | Framework reference | Keeper Manifest implementation | Evidence | Gaps |
 |---|---|---|---|---|
-| Per-agent MCP authentication | SOC 2 CC6.1; NIST IA-2, AC-2 | Keeper Manifest MCP servers use per-agent bearer tokens instead of one shared token. | ADR-0006. | OAuth integration tracks the MCP auth roadmap. |
-| Secret storage outside Git | SOC 2 CC6.1, CC6.7; NIST AC-6, SC-28 | KSM holds Keeper credentials, MCP tokens, and GitHub tokens; AGENTS forbids committing secrets. | `AGENTS.md`; [Threat model](../security/threat-model.md). | Scanner enforcement is not universal across all local workflows. |
+| MCP trust boundary | SOC 2 CC6.1; NIST AC-3 | The MCP server runs over local stdio with the access of the user who starts it, reads manifests only inside its workspace, and cannot apply. | [MCP server](../mcp/MCP_SERVER.md). | There is no per-agent authentication over stdio. |
+| Secret storage outside Git | SOC 2 CC6.1, CC6.7; NIST AC-6, SC-28 | KSM holds Keeper credentials and automation tokens; contributor rules forbid committing secrets. | `CONTRIBUTING.md`; [Threat model](../security/threat-model.md). | Scanner enforcement is not universal across all local workflows. |
 | Manifest schema validation | SOC 2 CC7.1; NIST SI-10 | Pydantic models and JSON Schema validate desired state before plan/apply. | ADR-0001; `src/tests/test_vault_models.py`; `src/tests/test_manifest_schema_errors.py`. | Reviewer must inspect family-specific apply maturity. |
 | Provider capability boundaries | SOC 2 CC6.3, CC8.1; NIST AC-3, CM-3 | Providers return capability errors for unsupported live operations. | `src/keeper_manifest/providers/`; `src/tests/test_commander_capability_probes.py`. | New providers need the same pattern. |
 | Commander subprocess hardening | SOC 2 CC7.1; NIST SI-10, SC-7 | Structured argv, timeouts, no shell=True, and redacted outputs for subprocess paths. | ADR-0002; `src/tests/test_security_hardening.py`. | Pentest baseline found remaining resource-limit review items. |
@@ -44,7 +44,7 @@ audited, or compliant with any framework.
 | Artifact size guards | SOC 2 CC7.3; NIST SI-10, SC-5 | Importer bounds reads with `KEEPER_MANIFEST_MAX_ARTIFACT_BYTES`. | `src/keeper_manifest/cli/cmd_adopt.py`; `src/tests/integration/test_e2e_synthetic.py`. | Broader resource-limit pass remains open for legacy readers. |
 | Path traversal prevention | SOC 2 CC7.1; NIST SI-10 | Source UID validation constrains record export filenames. | `src/keeper_manifest/cli/cmd_adopt.py`; `src/tests/test_adopt.py`. | New artifact conventions need explicit validation. |
 | Redaction of sensitive output | SOC 2 CC6.6; NIST SC-28 | CLI/report/MCP outputs redact secrets before display or agent return. | `src/keeper_manifest/core/redact.py`; `src/tests/test_redact.py`; keeper-manifest-mcp-server tool tests. | Each new output surface needs regression tests. |
-| Mock-provider CI | SOC 2 CC8.1; NIST CM-3, SI-2 | Offline provider lets CI validate plans without Keeper credentials. | `tests/`; [Testing](../operations/testing.md). | Mock tests do not prove Keeper backend behavior. |
+| Mock-provider CI | SOC 2 CC8.1; NIST CM-3, SI-2 | Offline provider lets CI validate plans without Keeper credentials. | `src/tests/`; [Testing](../operations/testing.md). | Mock tests do not prove Keeper backend behavior. |
 | SBOM generation | SOC 2 CC8.1; NIST SI-7, SA-10 | CycloneDX SBOM generation exists for release artifacts. | `Taskfile.yml`; release workflows; README supply-chain sections. | SBOM snapshots are generated per environment, not committed. |
 | ADR documentation | SOC 2 CC8.1; NIST CM-3 | Architectural choices are documented in ADRs. | ADR index. | ADRs need superseding records when decisions change. |
 | Threat model | SOC 2 CC7.1; NIST RA-3, SI-4 | STRIDE model documents assets, boundaries, threats, mitigations. | [Threat model](../security/threat-model.md). | Draft should be reviewed after signature backend lands. |

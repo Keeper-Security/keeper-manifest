@@ -32,8 +32,8 @@ clearer impact analysis, and cleaner adoption of new Keeper capabilities.
   of implying perpetual drift.
 - **Adoption after external imports.** For migrations such as CyberArk or
   password-manager imports done in Commander first, the supported path is:
-  import in Commander → `discover` / `import` with Keeper Manifest so ownership
-  is explicit and reviewable. See
+  import in Commander → `export --tenant` / `import` with Keeper Manifest, so
+  ownership is explicit and reviewable. See
   [`safer-change-and-migrations.md`](../operations/safer-change-and-migrations.md).
 
 ## Broader platform coverage (as Keeper ships APIs)
@@ -46,20 +46,11 @@ clearer impact analysis, and cleaner adoption of new Keeper capabilities.
 - Multi-tenant service-mode scoping for MSPs - when Commander can separate
   credentials per managed company / persona.
 
-## Quality and packaging
+## Quality
 
-- Current Commander pin and recent capability wiring packaged for release.
-- Fresh live-lab proofs against the current Commander line.
+- Fresh live-tenant proofs against the current Commander release.
 - Optional machine-readable output envelope for CI and automation, without
   breaking existing scripts.
-
-## Platform alignment (maintainer)
-
-Track Commander tags vs `upstream/release`, NSF/MCP/Terraform readiness, and
-dogfood attach points in
-`ALIGNMENT_REGISTRY.md`. Post-tag
-Commander commits that are not yet on the published pin live in
-`COMMANDER_RELEASE_BRANCH_DELTA.md`.
 
 ## Recommended near-term focus
 

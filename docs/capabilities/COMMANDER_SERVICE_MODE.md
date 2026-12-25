@@ -5,16 +5,20 @@ record-management lane. It is not a replacement for the full `commander` provide
 
 ## Setup
 
-Configure Commander with its supported service commands and enable the async queue:
+Start the service from a Commander session that is signed in to the right account:
 
 ```bash
-keeper service-create -q y
-keeper service-start
+keeper service-create -p 4020 -q y -c 'ls,get,record-add,record-update,rm' -aip '127.0.0.1,::1' -rl 1000/minute
 ```
 
-Complete the service configuration prompts and retain the generated API key securely.
-Queue mode is required for the `/api/v2/` endpoints. Keeper Manifest uses the
-`api-key` request header; the daemon owns the Keeper login session.
+| Setting | Why |
+|---|---|
+| `-q y` | Turns on the request queue. Keeper Manifest needs it for the `/api/v2/` endpoints. |
+| `-c` | The only commands Keeper Manifest sends. Leave out `rm` if you never delete. |
+| `-aip` | Who may connect. Without it, any address can reach the service. |
+| `-rl` | The default is 60 requests a minute. Each record read takes about four requests, so larger folders need more. |
+
+`service-create` saves its settings in your vault, in a record called "Commander Service Mode Config". If that record already exists, it is overwritten. Keep the generated API key safe. The daemon owns the Keeper sign-in; Keeper Manifest only sends the key.
 
 ```bash
 export KEEPER_SERVICE_URL='http://localhost:4020'
@@ -23,6 +27,26 @@ export KEEPER_SERVICE_TIMEOUT=300
 
 keeper-manifest --provider service --folder-uid FOLDER_UID plan basic-records.yaml
 keeper-manifest --provider service --folder-uid FOLDER_UID apply basic-records.yaml --auto-approve
+```
+
+`basic-records.yaml` must be a `pam-environment.v1` manifest. Every other family is refused, including `keeper-vault.v1`:
+
+```yaml
+schema: pam-environment.v1
+version: "1"
+name: basic-records
+resources:
+  - uid_ref: res.app-db
+    type: pamDatabase
+    title: app-db
+    host: db.example.com
+    port: "5432"
+    database_type: postgresql
+users:
+  - uid_ref: usr.app
+    type: login
+    title: app-login
+    login: app
 ```
 
 An explicit `--folder-uid` (or `KEEPER_DECLARATIVE_FOLDER`) is required. Discovery
@@ -65,7 +89,7 @@ URL, host/port and the flat database type/ID, directory type/ID and operating-sy
 metadata fields. Record type changes are not supported.
 Notes containing a literal backslash followed by `n`, or a NUL character, and
 updates whose notes begin with `+`, are rejected before any mutation because
-Commander transforms those values. Ordinary notes and actual newlines remain supported.
+Commander transforms those values. Notes with several lines work. Titles must be one line.
 
 Creates use `record-add` once per planned record. Updates use incremental
 `record-update` field assignments, preserving undeclared fields. Removal uses
@@ -120,7 +144,6 @@ calls retry on HTTP 429 only when the daemon explicitly reports pre-acceptance q
 throttling (`result_code == "rate_limited"` with no `request_id`), preventing duplicate
 mutation submission after ambiguous or post-submit timeouts.
 
-Validation is offline: pinned Commander parser, service command-policy and real
-typed-field-assignment contracts, simulated daemon round trips, readback failures,
-and fail-closed preflight tests. A live daemon/tenant smoke remains outstanding;
-these tests do not establish live tenant compatibility.
+Tested in 2026-12 against a live lab tenant on Commander 18.2.1: create, clean
+re-plan, update, delete, and the refusals above. Offline tests also check the
+pinned Commander parser, the service command policy, and readback failures.

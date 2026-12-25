@@ -684,6 +684,54 @@ _VAULT_PRESERVED_FIELD_TYPES = frozenset(
 )
 
 
+# Custom field types whose value may appear in a manifest as plain text.
+_VAULT_PLAIN_CUSTOM_TYPES = frozenset({"login", "url", "email", "phone", "text", "name", "host"})
+# Every field type a manifest can express. Keeper has more, such as one-time codes and dates.
+_VAULT_MANIFEST_FIELD_TYPES = (
+    _VAULT_PLAIN_CUSTOM_TYPES
+    | _VAULT_FILE_REF_FIELD_TYPES
+    | {"password", "address", "secretquestion", "securityquestion", "multiline", "secret"}
+    | {"pincode", "paymentcard", "bankaccount", "keypair"}
+)
+
+
+def _vault_keep_live_custom_secrets(desired: list[Any], live: list[Any]) -> list[Any]:
+    """Fill each secret custom field that the manifest names without a value.
+
+    Such a row means "this secret exists and is not kept in Git", so the live
+    value stands. A plain field without a value still means an empty field.
+    """
+    from keeper_manifest.core.redact import holds_secret  # noqa: PLC0415
+    from keeper_manifest.core.sealed import is_secret_label  # noqa: PLC0415
+
+    def key(entry: Mapping[str, Any]) -> tuple[str, str]:
+        return _vault_normalized_field_type(entry.get("type")), _vault_norm_field_label(entry)
+
+    live_by_key: dict[tuple[str, str], Any] = {}
+    for entry in live:
+        if isinstance(entry, Mapping):
+            live_by_key.setdefault(key(entry), entry)
+    out: list[Any] = []
+    for entry in desired:
+        if (
+            isinstance(entry, Mapping)
+            and "type" in entry
+            and not _vault_field_has_value(entry)
+            and not entry.get("value_ksm_ref")
+            and not entry.get("value_env_ref")
+            and (
+                _vault_normalized_field_type(entry["type"]) not in _VAULT_PLAIN_CUSTOM_TYPES
+                or is_secret_label(str(entry.get("label") or ""))
+                or holds_secret(live_by_key.get(key(entry), {}).get("value"))
+            )
+            and key(entry) in live_by_key
+        ):
+            out.append(copy.deepcopy(live_by_key[key(entry)]))
+        else:
+            out.append(entry)
+    return out
+
+
 def _vault_is_preserved_field(entry: Any) -> bool:
     return (
         isinstance(entry, Mapping)
@@ -1001,6 +1049,13 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
             e.get("key") or e.get("label") or e.get("name"), MARKER_FIELD_LABEL
         )
     ]
+    # A type that no manifest can express is kept by updates, so it is not drift.
+    l_list = [
+        e
+        for e in l_list
+        if "type" not in e or _vault_normalized_field_type(e["type"]) in _VAULT_MANIFEST_FIELD_TYPES
+    ]
+    d_list = _vault_keep_live_custom_secrets(d_list, l_list)
     if _vault_sorted_custom_json(l_list) != _vault_sorted_custom_json(d_list):
         changed.append("custom")
 

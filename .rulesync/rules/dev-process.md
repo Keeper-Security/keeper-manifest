@@ -35,9 +35,9 @@ task gates
 ```
 
 Ruff (lint + format) -> mypy -> full root pytest config (all sibling
-suites, not just `tests/`) -> capability drift audit -> strict mkdocs
+suites, not just `src/tests/`) -> capability drift audit -> strict mkdocs
 build. All four must exit 0. Narrow selectors
-(`pytest tests/ -k "not live"`, running only one suite) are fine while
+(`pytest src/tests/ -k "not live"`, running only one suite) are fine while
 iterating but never constitute a landing decision - a narrower selector hid
 two regressions on 2026-06-11.
 

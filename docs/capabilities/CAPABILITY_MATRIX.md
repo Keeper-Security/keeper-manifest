@@ -147,7 +147,7 @@ _Class: `keepercommander.commands.tunnel_and_connections.PAMRbiEditCommand`_
 
 ## Vault / folder CLI flags (extracted)
 
-_Record + shared-folder + folder listing commands for `keeper-vault.v1` / `keeper-vault-sharing.v1` - see `docs/integrations/SYNC_UPSTREAM_EXTRACTOR.md`._
+_Record + shared-folder + folder listing commands for `keeper-vault.v1` / `keeper-vault-sharing.v1` - see `scripts/sync_upstream.py`._
 
 ### get
 
@@ -240,7 +240,7 @@ _Class: `keepercommander.commands.record.SearchCommand`_
 
 ## Enterprise commands (extracted)
 
-_Explicit `sync_upstream.py` registry rows for `keeper-enterprise.v1`  - see `docs/integrations/SYNC_UPSTREAM_EXTRACTOR.md`._
+_Explicit `sync_upstream.py` registry rows for `keeper-enterprise.v1`  - see `scripts/sync_upstream.py`._
 
 ### enterprise-down
 

@@ -264,11 +264,6 @@ _MSP_CREATE_ONLY_UNSUPPORTED_REASON = (
     "CommanderCliProvider MSP apply only supports managed-company create/update/delete via "
     "`msp-add`, `msp-update`, and `msp-remove`; import marker writes remain unsupported"
 )
-_MSP_MARKER_UNSUPPORTED_REASON = (
-    "MSP managed-company marker writes are not implemented on CommanderCliProvider "
-    "(Commander 18.0.0 exposes `msp-add` / `msp-update` / `msp-remove`, but no "
-    "managed-company metadata field or marker writer)"
-)
 _MSP_MANAGED_COMPANY_RESOURCE_TYPES = {"managed_company", "managedCompany"}
 _ENTERPRISE_CONFIG_RESOURCE_TYPES = {
     "enterprise_config",
@@ -736,6 +731,9 @@ from keeper_manifest.providers._commander_mixins import (  # noqa: E402
     _VaultMixin,
     _WorkflowEpmMixin,
 )
+from keeper_manifest.providers._commander_mixins.adoption import (  # noqa: E402
+    _AdoptionMixin,
+)
 
 
 class CommanderCliProvider(
@@ -758,6 +756,7 @@ class CommanderCliProvider(
     _KeeperDriveMixin,
     _TunnelMixin,
     _ComplianceMixin,
+    _AdoptionMixin,
     Provider,
 ):
     """Commander-backed provider - see module docstring."""

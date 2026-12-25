@@ -1,48 +1,37 @@
-# Keeper Manifest - AI Agent Capability Tokens (`ai-token.v1`)
+# AI agent capability tokens (`ai-token.v1`)
 
-Status: Preview design. Review support status before treating this as a committed feature.
+> **Preview.** This family validates and plans offline. Check [Capability status](../capabilities/CAPABILITY_STATUS.md) before you rely on it.
 
-## The problem
+`ai-token.v1` describes which resources an AI agent or automation job may use, and for how long. It keeps that decision in Git, where someone can review it.
 
-AI agents (LangChain, AutoGPT, CI runners, Copilots) are the fastest-growing
-NHI class. They need scoped, time-limited access to PAM resources - but most
-PAM tools only offer static API keys or standing service accounts. AI agents
-with standing access are the next major breach vector.
-
-## Keeper Manifest solution
-
-`ai-token.v1` manifests declare short-lived "capability tokens" for AI agents:
+## Example
 
 ```yaml
 schema: ai-token.v1
+name: retrieval-agent-tokens
 tokens:
-  - name: langchain-retrieval-token
-    agent_uid_ref: nhi.langchain-retrieval-agent
+  - name: retrieval-token
+    agent_uid_ref: nhi.retrieval-agent
     resources:
       - uid_ref: res.docs-vault
         scope: read
     ttl_seconds: 300
-    revocation: any   # first of: expiry, task_complete, error
+    revocation: any
 ```
 
-No standing access. No static credentials. Every automation run gets a fresh token.
+`revocation` sets when the token should end:
 
-## Revocation triggers
+| Value | Ends when |
+|---|---|
+| `expiry` | The time limit is reached |
+| `task_complete` | The agent reports it is done |
+| `error` | The agent reports an error |
+| `any` | Whichever comes first (default) |
 
-| Trigger | When | Use case |
-|---|---|---|
-| `expiry` | TTL elapsed | Always active |
-| `task_complete` | Agent signals done | Long-running tasks |
-| `error` | Agent signals error | Security-critical paths |
-| `any` | First to fire | Default (most secure) |
+## What works today
 
-## Why now
+- `validate` and offline `plan`.
+- Live apply goes to a REST endpoint that you configure with `KEEPER_MANIFEST_KEEPER_AI_TOKEN_ENDPOINT_BASE`. Without it, apply stops with a capability error.
+- [`keeper-manifest run`](../families/KEEPER_MANIFEST_RUN.md) reads these manifests, but it cannot mint credentials limited to one run yet. By default it stops instead of handing over broader access.
 
-- **BeyondTrust 26.03/04**: available dedicated "AI agent inventory" tab
-- **Gartner**: NHI governance = #1 identity priority 2026
-- **Keeper Manifest**: first declarative, GitOps-native capability token model for AI agents
-
-## Competitive moat
-
-No competitor offers a declarative capability token model for AI agents.
-BeyondTrust tracks them in a UI table. Keeper Manifest manages them as code.
+So treat scope and time limits here as **declared intent**. Keeper does not enforce them for you today.

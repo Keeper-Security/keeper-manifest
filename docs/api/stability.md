@@ -26,20 +26,14 @@ Naming rules:
 - Generated schemas under `src/keeper_manifest/core/schemas/` are public data contracts once
   documented under `docs/`.
 
-## Public API Counts
+## Public API modules
 
-Measured from `__all__` on 2026-05-10:
-
-| Module | Export Count | Stability |
-|---|---:|---|
-| `keeper_manifest` | 6 | Tier 1 stable API |
-| `keeper_manifest.core` | 163 | Tier 2 best-effort unless preview/deprecated below |
-| `keeper_manifest.providers` | 11 | Tier 3 internal / provider-specific caveats |
-| `keeper_manifest.cli` | 1 | stable console entry point |
-
-Unique exported Python names: approximately 181 before duplicate removal across
-re-export layers. The release process compares `__all__` deltas instead of
-hard-code this number.
+| Module | Stability |
+|---|---|
+| `keeper_manifest` | Tier 1 stable API |
+| `keeper_manifest.core` | Tier 2 best-effort unless preview or deprecated below |
+| `keeper_manifest.providers` | Tier 3 internal, with provider-specific caveats |
+| `keeper_manifest.cli` | Stable console entry point |
 
 ## Root Package
 
@@ -47,6 +41,7 @@ Public API surface; see `docs/reference/SEMVER.md` for stability rules.
 
 Public exports from `keeper_manifest`:
 
+- `api`
 - `shim`
 - `VaultManifestV1`
 - `SharingManifestV1`
@@ -190,7 +185,7 @@ Stable command surface:
 - `keeper-manifest mcp serve`
 - `keeper-manifest refusal`
 
-Exit codes remain as documented in `AGENTS.md` and the CLI help:
+Exit codes remain as documented in [Validation stages](../reference/VALIDATION_STAGES.md) and the CLI help:
 
 - `0` success / clean plan
 - `1` unexpected error
@@ -242,13 +237,9 @@ unless their names are re-exported above:
 - `keeper_manifest.secrets.*`
 - `keeper_manifest.integrations.*`
 - `keeper-manifest-drift-watch.*`
-- `(extras dropped from initial drop)`
 - `keeper_manifest.policy.*`
 
-Internal count baseline:
-
-- 15 public-looking implementation module families listed above.
-- All underscore-prefixed helpers/classes/constants inside them are internal by
+All underscore-prefixed helpers/classes/constants inside them are internal by
   rule even when imported by tests.
 
 ## Deprecation Policy

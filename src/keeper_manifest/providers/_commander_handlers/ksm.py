@@ -20,9 +20,6 @@ from keeper_manifest.providers._commander.ksm import (
     _ksm_change_name,
     _require_ksm_client_delete_id,
 )
-from keeper_manifest.providers._commander.msp import (
-    _msp_plan_changes,
-)
 from keeper_manifest.providers._commander_cli_helpers import (
     _load_json,
 )
@@ -56,7 +53,6 @@ from keeper_manifest.providers._commander_handlers._ksm_helpers import (
     assert_isolated_mc_ksm_session,
 )
 from keeper_manifest.providers.commander_cli import (
-    _MSP_MARKER_UNSUPPORTED_REASON,
     _ref_leaf,
 )
 
@@ -303,25 +299,6 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
             return False
         return _ksm_save_sidecar_markers(
             params, self._get_manifest_name(), markers, commander_api=_commander_api_or_none()
-        )
-
-    def adopt_managed_companies(
-        self,
-        plan: Plan,
-        *,
-        dry_run: bool = False,  # noqa: ARG002
-    ) -> list[ApplyOutcome]:
-        """Reject MSP marker adoption on Commander until a marker writer exists."""
-        first = next(iter(_msp_plan_changes(plan)), None)
-        raise CapabilityError.from_command(
-            family="keeper-ksm.v1",
-            reason=_MSP_MARKER_UNSUPPORTED_REASON,
-            uid_ref=(first.uid_ref if first else None),
-            resource_type=(first.resource_type if first else "managed_company"),
-            next_action=(
-                "use the mock provider for offline adoption tests; wait for a Commander "
-                "managed-company metadata writer before live MSP marker import"
-            ),
         )
 
     def apply_ksm_token_add(

@@ -500,7 +500,7 @@ def _enterprise_sidecar_is_shared(params: Any, uid: str, rec: Mapping[str, Any])
 
 
 def _enterprise_sidecar_record(
-    params: Any, manifest_name: str
+    params: Any, manifest_name: str, *, title: str | None = None
 ) -> tuple[str, Mapping[str, Any]] | None:
     """Select one unshared sidecar only when native sync metadata proves its ownership."""
     import json
@@ -510,7 +510,7 @@ def _enterprise_sidecar_record(
     record_cache = getattr(params, "record_cache", None)
     if not isinstance(record_cache, Mapping):
         raise CapabilityError("Enterprise sidecar requires a native vault snapshot")
-    title = _enterprise_sidecar_title(params, manifest_name)
+    title = title or _enterprise_sidecar_title(params, manifest_name)
     matches: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]] = []
     for uid, rec in record_cache.items():
         if not isinstance(rec, Mapping):
@@ -598,6 +598,11 @@ def _save_enterprise_ownership_index(
         },
         sort_keys=True,
     )
+    return _write_owned_sidecar(params, title, payload)
+
+
+def _write_owned_sidecar(params: Any, title: str, payload: str) -> bool:
+    """Create or update one private note, then read it back. False means unverified."""
     try:
         from keepercommander import api as kc_api  # type: ignore[import-not-found]
         from keepercommander import record_management, vault  # type: ignore[import-not-found]
@@ -608,7 +613,7 @@ def _save_enterprise_ownership_index(
         # Keep native ownership validation and the write on the same params, without
         # a command wrapper that could refresh/retry after the check.
         kc_api.sync_down(params)
-        selected = _enterprise_sidecar_record(params, manifest_name)
+        selected = _enterprise_sidecar_record(params, "", title=title)
         if selected is not None:
             existing_uid = selected[0]
             rec_obj = vault.KeeperRecord.load(params, existing_uid)
@@ -625,7 +630,7 @@ def _save_enterprise_ownership_index(
             record_management.add_record_to_folder(params, note_rec)
             written_uid = note_rec.record_uid
         kc_api.sync_down(params)
-        readback = _enterprise_sidecar_record(params, manifest_name)
+        readback = _enterprise_sidecar_record(params, "", title=title)
         return bool(written_uid and readback is not None and readback[0] == written_uid)
     except Exception:  # noqa: BLE001
         return False

@@ -12,10 +12,10 @@
 
 Start from [`examples/use-cases/identity-compliance/acme-enterprise.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/identity-compliance/acme-enterprise.yaml) and [`acme-scim.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/identity-compliance/acme-scim.yaml) for ACME handles, or continue anchoring from [`examples/enterprise/keeper-enterprise.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/enterprise/keeper-enterprise.yaml) when you need the smaller tutorial file. Evidence: [`examples/use-cases/identity-compliance/evidence/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/identity-compliance/evidence/).
 
-PAM JSON export solves gateways and resources, not IAM topology. Hydrate evidence with read-only envelopes once your enterprise / SCIM YAML is anchored:
+Write your nodes, roles, teams, and users as a manifest, then add read-only reports as evidence:
 
 ```
-python3 -P -m keeper_manifest.cli export pam-project.json -o infra/pam-baseline.yaml
+python3 -P -m keeper_manifest.cli --provider commander export --tenant --family keeper-enterprise.v1 -o identity-snapshot/
 python3 -P -m keeper_manifest.cli report team-roles --sanitize-uids
 python3 -P -m keeper_manifest.cli report security-audit-report --sanitize-uids --quiet
 ```
@@ -38,7 +38,7 @@ SCIM pushes follow the same pattern once `creds_record_uid` binds vault records.
 **Policy + drift signal.** Capability Status requires `KEEPER_MANIFEST_PREVIEW` to **contain substring `drift-watch`** (not merely `KEEPER_MANIFEST_PREVIEW=1`) before autonomous drift daemons activate; pair that gate with manifests under review per [`../families/DRIFT_WATCH.md`](../families/DRIFT_WATCH.md).
 
 ```
-KEEPER_MANIFEST_PREVIEW=tenant-drift-watch keeper-manifest drift-watch iam/*.yaml --dry-run
+KEEPER_MANIFEST_PREVIEW=drift-watch keeper-manifest --provider commander drift-watch iam/policy-acme.yaml --dry-run
 ```
 
 **Reporting bundle.** Compose automated evidence by pairing manifests with standardized report commands ingested downstream (JSON envelopes already redact fingerprints when `--sanitize-uids` flows).
@@ -47,6 +47,7 @@ Example SCIM tandem:
 
 ```
 schema: keeper-scim.v1
+name: acme-scim
 scim_providers:
   - uid_ref: scim.enterprise.google
     source: google

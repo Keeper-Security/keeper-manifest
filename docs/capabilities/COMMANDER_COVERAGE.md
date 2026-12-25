@@ -55,8 +55,9 @@ Before you promise a customer "we can do X in Keeper Manifest," find the Command
 | `keeper-manifest apply` (create) | `pam project import`, `pam gateway new`, `RecordAddCommand`, `mkdir`, `MSPAddCommand`, `KSMCommand.add_new_v5_app`, `WorkflowCreateCommand`, `PAMActionSaasConfigCommand`, `PedmPolicyAddCommand`, `PAMGatewayActionDiscoverRuleAddCommand`, `PAMAccessUserProvisionCommand`, `PAMSetMaxInstancesCommand`, `ApiKeyGenerateCommand`, `AuditAlertAdd` | **Yes** | Creates new resources or applies slice-scoped settings |
 | `keeper-manifest apply` (update) | `pam project update`, `pam project extend`, `pam gateway edit`, `pam connection edit`, `pam rbi edit`, `pam rotation edit`, `record_management.update_record`, `MSPUpdateCommand`, `KSMCommand.update_app_share`, `WorkflowUpdateCommand`, `PAMActionSaasUpdateCommand`, `PedmPolicyEditCommand`, `enterprise-role --enforcement`, `PAMConnectionEditCommand`, `AuditAlertEdit`, `AuditAlertRecipients` | **Yes** | Modifies existing resources |
 | `keeper-manifest apply` (delete) | `rm --force <uid>`, `pam gateway remove`, `rmdir -f`, `MSPRemoveCommand`, `KSMCommand.remove_v5_app`, `WorkflowDeleteCommand`, `PAMActionSaasRemoveCommand`, `PedmPolicyDeleteCommand`, `PAMAccessUserDeprovisionCommand`, `ApiKeyRevokeCommand`, `AuditAlertDelete` | **Yes** | Requires `--allow-delete` for PAM/vault/KSM deletes |
-| `keeper-manifest import` | `list` / `get` + marker write via `record_management.update_record` | **Yes** (marker write only) | Adopts existing records; no structural change |
-| `keeper-manifest export` | `pam project export --project-uid <uid> --format json`, else `ls --format json` + `get --format json` | No | Native when runtime-probed; synthesised on older Commander installs |
+| `keeper-manifest import` | Discovery + marker write via `record_management.update_record`, or a private ownership note | **Yes** (ownership only) | Adopts existing objects; the object itself does not change |
+| `keeper-manifest export --tenant` | In-process sync, enterprise, MSP, and `secrets-manager` reads | No | Writes a folder of manifests without secret values |
+| `keeper-manifest export` (PAM project file) | `pam project export --project-uid <uid> --format json`, else `ls --format json` + `get --format json` | No | Native when runtime-probed; synthesised on older Commander installs |
 | `keeper-manifest report password-report` | `security-audit-report` Commander command | No | Read-only; output redacted |
 | `keeper-manifest report compliance-report` | `compliance-report` Commander command | No | Read-only; output redacted |
 | `keeper-manifest report security-audit-report` | `security-audit-report` Commander command | No | Read-only; output redacted |
@@ -361,9 +362,8 @@ Keeper Manifest ships GitOps, agent, and cluster adapters that do **not** map 1:
 | LangChain tools | `keeper_manifest.integrations.langchain.get_keeper_manifest_tools` | Requires `langchain` installed in environment |
 | ESO webhook bridge | `keeper_manifest.integrations.eso_bridge` | Design: `integrations/kubernetes/README.md` |
 | Kubernetes operator (prototype) | `keeper_manifest.integrations.k8s/` | Design: `integrations/kubernetes/README.md` |
-| OPA policy gate | `keeper-manifest validate --policy` | `docs/security/POLICY_AS_CODE.md` |
+| OPA policy gate | MCP `policy_check` with `KEEPER_MANIFEST_POLICY_PATH`, or `keeper_manifest.policy` | `docs/security/POLICY_AS_CODE.md` |
 | Drift daemon (preview) | `keeper-manifest drift-watch`, `KEEPER_MANIFEST_PREVIEW=drift-watch` | `docs/families/DRIFT_WATCH.md` |
-| HCL round-trip | `keeper-manifest validate --as-hcl`, `keeper-manifest export-hcl` | Extra `[hcl]` (`python-hcl2`) |
 
 ---
 

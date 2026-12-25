@@ -19,7 +19,7 @@ Run `task gates` (equivalently `bash scripts/local_gates/run_local_gates.sh`)
 and report results precisely:
 
 1. Run the full gate, not a narrower selector. A narrower selector (e.g.
-   `pytest tests/ -k "not live"`, or only `tests/` instead of the root
+   `pytest src/tests/ -k "not live"`, or only `src/tests/` instead of the root
    config) hid two regressions on 2026-06-11 - never substitute one, even
    to save time.
 2. If it passes, say so in one line: which four checks ran (ruff, mypy,
@@ -29,9 +29,9 @@ and report results precisely:
    relevant error output, and name the file(s) and line(s) involved. Do not
    summarize a stack trace away - the calling agent needs the actual error
    to fix it.
-4. If pytest fails, note whether the failure is in the root `tests/` suite
+4. If pytest fails, note whether the failure is in the root `src/tests/` suite
    or one of the sibling suites (`src/keeper-manifest-mcp-server`,
-   full root config runs all of them, and failures outside `tests/` are
+   full root config runs all of them, and failures outside `src/tests/` are
    easy to miss.
 5. You may run individual gate stages (`task check`, `task typecheck`, `task
    test`) to isolate a failure faster, but your final verdict must be based

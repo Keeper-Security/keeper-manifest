@@ -20,8 +20,8 @@ Keeper Manifest customer-facing documentation, grouped by the same journey as th
 - [Migrating an existing codebase to KSM](start/MIGRATION.md)
 - [Keeper Manifest modes of operation](start/MODES.md)
 - [Quick Start](start/QUICK_START.md)
-- [Onboarding for Keeper Engineers](start/onboarding.md)
-- [Snapshotting an Existing Keeper Tenant](start/snapshot-existing-tenant.md)
+- [Onboarding for contributors](start/onboarding.md)
+- [Snapshot an existing tenant](start/snapshot-existing-tenant.md)
 
 ## Concepts
 
@@ -84,7 +84,7 @@ Keeper Manifest customer-facing documentation, grouped by the same journey as th
 - [Compatibility matrix](capabilities/COMPATIBILITY.md)
 - [Keeper Manifest capability matrix](capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
 - [Live Test Results](capabilities/LIVE_TEST_RESULTS.md)
-- [Keeper Manifest Next Work](capabilities/ROADMAP.md)
+- [Maintainer follow-up work](capabilities/ROADMAP.md)
 - [Keeper Manifest capability tour](capabilities/TOUR.md)
 
 ## Manifest families
@@ -123,11 +123,12 @@ Keeper Manifest customer-facing documentation, grouped by the same journey as th
 - [Terraform and OpenTofu - infra plus Keeper intent side by side](integrations/TERRAFORM_INTEGRATION.md)
 - [Ticket-gated GitOps applies - Jira and ServiceNow checks in sync.sh](integrations/TICKET_GATE.md)
 - [Which Tool When](integrations/WHICH_TOOL_WHEN.md)
+- [Tool comparison](integrations/TOOL_COMPARISON.md)
 - [PAM workflow gate (workflow-gate.v1) vs keeper-workflow.v1](integrations/WORKFLOW_GATE.md)
 - [Agent Broker (run)](integrations/agent-broker-run.md)
 - [Migration path - Keeper migration tool run-dirs into manifests](integrations/migration-from-raw-migrate.md)
 - [Pre-commit Hook](integrations/pre-commit-hook.md)
-- [Terraform interop](about/TERRAFORM_INTEROP.md)
+- [Terraform providers and Keeper Manifest](about/TERRAFORM_INTEROP.md)
 
 ## MCP and agents
 

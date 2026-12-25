@@ -27,7 +27,7 @@ when active coverage tracing is detected. To validate the RSS budget, run the
 perf test without coverage:
 
 ```bash
-uv run pytest tests/test_perf.py::test_lifecycle_under_budget_500_resources --quiet
+uv run pytest src/tests/test_perf.py::test_lifecycle_under_budget_500_resources --quiet
 ```
 
 ## Parser property tests
@@ -36,7 +36,7 @@ Parser surfaces that accept legacy migration artifacts and vault YAML have Hypot
 coverage under `src/tests/properties/`:
 
 ```bash
-uv run pytest tests/properties --quiet
+uv run pytest src/tests/properties --quiet
 ```
 
 These tests generate well-formed `manifest.csv`, SHA256-chained `audit.log`
@@ -48,7 +48,7 @@ examples small and bounded; the goal is edge discovery, not load testing.
 Synthetic legacy migration run-dir integration tests live under `src/tests/integration/`:
 
 ```bash
-uv run pytest tests/integration --quiet
+uv run pytest src/tests/integration --quiet
 ```
 
 They derive from synthetic run-dir fixtures and create tmp-path variants for tampered audit chains, missing `SHA256SUMS.txt` rows, corrupt record exports, oversized artifacts, and symlinked inputs.
@@ -58,7 +58,7 @@ They derive from synthetic run-dir fixtures and create tmp-path variants for tam
 The performance benchmark suite lives under `src/tests/perf/`:
 
 ```bash
-uv run pytest tests/perf --benchmark-only
+uv run pytest src/tests/perf --benchmark-only
 ```
 
 Current baselines are intentionally generous: 100-record and 1000-record
@@ -75,7 +75,7 @@ The gate restores prior benchmark history from the Actions cache and,
 when a baseline is present, fails on mean runtime regressions over 10%:
 
 ```bash
-pytest tests/perf/ \
+pytest src/tests/perf/ \
   --benchmark-only \
   --benchmark-storage=file://./.benchmarks \
   --benchmark-compare \
@@ -91,5 +91,5 @@ future PR comparisons.
 
 ## See also
 
-- Coverage gap analysis for current high-value test targets.
-- Fuzz coverage for property and parser coverage notes.
+- [Contributing](https://github.com/Keeper-Security/keeper-manifest/blob/main/CONTRIBUTING.md) for the checks that must pass before a pull request.
+- [Live test results](../capabilities/LIVE_TEST_RESULTS.md) for the latest live-tenant evidence.

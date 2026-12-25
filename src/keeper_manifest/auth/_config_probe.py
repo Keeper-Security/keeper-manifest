@@ -18,6 +18,37 @@ _DEFAULT_CONFIG_NAMES = (
 )
 
 
+def has_saved_login(config: dict[str, Any]) -> bool:
+    """Whether *config* can resume a session without a password (persistent login)."""
+    return bool(
+        config.get("user")
+        and (
+            config.get("session_token")
+            or (config.get("device_token") and config.get("private_key"))
+        )
+    )
+
+
+def _with_protected_storage(config: dict[str, Any]) -> dict[str, Any]:
+    """Add the login fields that Commander keeps outside the JSON file.
+
+    Commander moves them to the operating system keychain, or to another protected
+    store, and leaves only a ``config_storage`` URL behind. The result stays in memory.
+    """
+    if config.get("config_storage", "file") == "file" or has_saved_login(config):
+        return config
+    try:
+        from keepercommander.config_storage.loader import load_config_properties
+        from keepercommander.params import KeeperParams
+
+        params = KeeperParams(config=dict(config))
+        load_config_properties(params)
+    except Exception as exc:  # noqa: BLE001 - other sign-in methods may still work
+        logger.warning("cannot read Commander's protected login storage: %s", type(exc).__name__)
+        return config
+    return params.config if isinstance(params.config, dict) else config
+
+
 def resolve_commander_config_env(explicit_config: str | None = None) -> str | None:
     """Resolve Commander config path from explicit arg, KEEPER_COMMANDER_CONFIG, or KEEPER_CONFIG."""
     return (
@@ -58,4 +89,4 @@ def discover_commander_config(
                         break
                 except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
                     logger.warning("skipping unreadable Commander config %s: %s", default_file, exc)
-    return config_path, config_dict
+    return config_path, _with_protected_storage(config_dict)

@@ -8,8 +8,6 @@ description: Inspect apply audit logs and verify migration run directories.
 
 Two forensic helpers: `audit` explains past apply logs, and `verify` checks the integrity of a migration run directory.
 
-> For how audited changes tie into secret safety, see Security.
-
 ### `audit` - explain the apply log
 
 Every apply writes a hash-chained audit log. `audit explain` walks it line by line and verifies the SHA256 chain.
@@ -39,11 +37,11 @@ Optional strict flags:
 | Option                   | Meaning                                   |
 | ------------------------ | ----------------------------------------- |
 | `--strict`    | Require all migration integrity artifacts |
-| `--require-signed`       | Require `SHA256SUMS.txt.minisig`          |
-| `--minisign-pubkey FILE` | Public key used to verify the signature   |
+| `--require-output-signature` | Require `SHA256SUMS.txt.minisig`      |
+| `--signature-pubkey FILE` | Public key used to verify the signature  |
 
 ```bash
-keeper-manifest verify ./migration-run-dir --require-signed --minisign-pubkey keeper.pub
+keeper-manifest verify ./migration-run-dir --require-output-signature --signature-pubkey keeper.pub
 ```
 
 ### Gotchas

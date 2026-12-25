@@ -13,10 +13,10 @@ All files under `examples/**/*.yaml` are checked in CI: every one must pass **JS
 | Verify a legacy migration run-dir in 5 minutes | [`examples/01-verify-existing-rundir/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/01-verify-existing-rundir/) | `keeper-manifest adopt ... --dry-run --verbose` |
 | Convert legacy migration output to a Keeper Manifest manifest | [`examples/02-adopt-manifest/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/02-adopt-manifest/) | `keeper-manifest adopt ... --output /tmp/adopt-imported.yaml --dry-run` |
 | Compare rehearsal, dry-run, and apply boundaries | [`examples/03-rehearse-vs-apply/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/03-rehearse-vs-apply/) | `keeper-manifest --provider mock plan /tmp/rehearsed-vault.yaml --json` |
-| Smallest PAM stack (gateway + config) | [`QUICK_START.md`](../start/QUICK_START.md) - same YAML as README | `keeper-manifest --provider mock validate pam-minimal.yaml` |
+| Smallest PAM stack | [`examples/templates/minimal-lab.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/templates/minimal-lab.yaml) | `keeper-manifest --provider mock validate examples/templates/minimal-lab.yaml` |
 | One vault login record | [`examples/vault/login-record.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/vault/login-record.yaml) | `keeper-manifest --provider mock validate examples/vault/login-record.yaml` |
 | Full PAM lab shape | [`examples/pam/pam-environment.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/pam/pam-environment.yaml) | `keeper-manifest validate ...` then `keeper-manifest --provider mock plan ... --json` |
-| MSP managed companies (schema / planning) | [`examples/msp/02-with-modules.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/msp/02-with-modules.yaml) | Validate + plan; live apply has tenant caveats - see [`MSP_FAMILY_DESIGN.md`](../msp/target-admin-provisioning.md) |
+| MSP managed companies (schema / planning) | [`examples/msp/02-with-modules.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/msp/02-with-modules.yaml) | Validate + plan; live apply has tenant caveats - see [Capability status](../capabilities/CAPABILITY_STATUS.md) |
 
 ---
 
@@ -62,4 +62,4 @@ Keeper Manifest is **not** the Terraform Provider for Commander. It complements 
 
 ## Automated testing
 
-Example YAML files are part of the regression suite (see `src/tests/test_examples_validate.py` and CI jobs `examples` / `examples-validate`). Feature-level behaviour is covered by thousands of **offline unit tests** under `tests/`; live tenant checks use the harness in `scripts/smoke/` when credentials are available ([`LIVE_TEST_RUNBOOK.md`](../operations/testing.md)).
+Example YAML files are part of the regression suite (see `src/tests/test_examples_validate.py` and CI jobs `examples` / `examples-validate`). Feature-level behaviour is covered by thousands of **offline unit tests** under `src/tests/`; live tenant checks use the harness in `scripts/smoke/` when credentials are available ([Testing notes](../operations/testing.md)).

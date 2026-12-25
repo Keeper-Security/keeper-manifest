@@ -414,6 +414,11 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
         re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]*:)([^/\s@?#]+)(@)"),
         lambda match: f"{match.group(1)}{_INLINE_REDACTED}{match.group(3)}",
     ),
+    # The part after "#" in a Keeper share link is the key that opens the record.
+    (
+        re.compile(r"(?i)(https?://[^/\s]*keepersecurity\.[^\s#]*#)[A-Za-z0-9_=-]{16,}"),
+        lambda match: f"{match.group(1)}{_INLINE_REDACTED}",
+    ),
     (
         re.compile(r"(?i)\b(otpauth://[^\s;]*?[?&]secret=)([A-Z2-7]+)(?=(&|[\s;]|$))"),
         _redact_otpauth_secret,
@@ -958,3 +963,16 @@ def redact_lines(lines: Iterable[str]) -> Iterator[str]:
     """Yield redacted text lines without materializing the full input."""
     for line in lines:
         yield _redact_string(line)
+
+
+_KEEPER_UID_RE = re.compile(r"[A-Za-z0-9_-]{22}")
+
+
+def holds_secret(value: Any) -> bool:
+    """Whether any text in *value* carries a secret, such as a share link or a URL password."""
+    if isinstance(value, Mapping):
+        return any(holds_secret(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(holds_secret(item) for item in value)
+    # A Keeper UID looks like a random token, but it opens nothing on its own.
+    return isinstance(value, str) and not _KEEPER_UID_RE.fullmatch(value) and redact(value) != value

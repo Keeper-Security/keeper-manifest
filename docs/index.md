@@ -29,9 +29,9 @@ Declare gateways, PAM configurations, machines, databases, rotation, and workflo
 
 ### 2. Safe adoption
 
-Export what you already have, tighten the YAML in Git, then `import` to write ownership markers - without rebuilding the tenant from scratch.
+Export the tenant you already have, review the YAML in Git, then `import` it. You do not have to rebuild anything. This covers records, PAM, folders and shares, KSM applications, the enterprise, and managed companies.
 
-**Start here:** [Adopt an existing tenant](operations/adopt-existing-tenant.md), [`export` / `discover` / `import` in the command reference](reference/CLI_REFERENCE.md)
+**Start here:** [Adopt an existing tenant](operations/adopt-existing-tenant.md), [`export` and `import` in the command reference](reference/CLI_REFERENCE.md)
 
 ### 3. AI-safe planning
 
@@ -47,30 +47,30 @@ Connect an MCP-compatible assistant for **validate** and **plan** only. `apply` 
 - Need the model first? [Mental model](concepts/mental-model.md)
 - Pick a role? [Use cases](use-cases/README.md)
 
-## Family maturity (what works today)
+## What works today
 
-Do not guess from schema count alone. Every manifest family is labelled **Supported**, **Preview**, or **Schema-only** in the capability contract.
+Support varies by manifest family, so check yours before a live apply.
 
-| Tier | Count | Meaning |
-| --- | ---: | --- |
-| **Supported** | 44 | Commander-backed apply is live-proven for the documented slice. |
-| **Preview** | 14 | Wired and test-covered; external system dependency or readback gaps noted per row. |
-| **Schema-only / gap** | 0 | Validates and mock-plans; no Commander apply yet, or delivery via REST/CLI shim only. |
-
-**58** families are registered in the schema registry (including compatibility aliases excluded from support counts). See [Capability status](capabilities/CAPABILITY_STATUS.md) for the authoritative per-family table - not a marketing total.
-
-## How it fits with other Keeper tools
-
-Keeper Manifest is a declarative control plane backed by Keeper Commander. It complements Keeper's other IaC, CLI, and SDK tools rather than replacing them:
-
-| Tool | What it does |
+| Tier | What it means |
 | --- | --- |
-| Keeper Commander (CLI & Service Mode) | Imperative CLI, automation toolkit, and optional REST API middleware (`service-create -q y`) |
-| Keeper Terraform Providers (`secretsmanager`, `keeper`, `commander`) | HCL-native secret injection (`ephemeral` resources via KSM) and Terraform-managed enterprise, PAM, KEPM, and MSP resources |
-| Keeper SDKs (KSM Developer SDKs, Commander SDK, PowerCommander) | Programmatic secret retrieval in app code/CI (KSM) and custom enterprise/vault automation in Python, .NET, and PowerShell |
-| **Keeper Manifest** | Declarative GitOps layer over Commander: YAML manifests, reviewable plans, Vault-backed ownership markers, and zero plaintext `.tfstate` |
+| **Supported** | Live apply is available for the documented fields. |
+| **Preview** | It works, with known limits. Test it in a non-production tenant. |
+| **Roadmap** | It validates and plans offline. Live apply is refused. |
 
-See [Which Tool When](integrations/WHICH_TOOL_WHEN.md) for the complete IaC decision matrix, and [Terraform vs. Keeper Manifest](about/TERRAFORM_INTEROP.md) for side-by-side HCL handoff patterns.
+Most families are Supported. The rest are in preview or on the roadmap. [Capability status](capabilities/CAPABILITY_STATUS.md) lists every family and its limits.
+
+## Is this the right tool?
+
+Use Keeper Manifest to manage the Keeper tenant itself from Git, with a plan to review before anything changes. Records it did not create or adopt are left alone, so people can keep editing the rest of the vault by hand.
+
+| You want to... | Use |
+| --- | --- |
+| Change one thing now | Admin Console or Keeper Commander |
+| Give an app or pipeline a secret | Keeper Secrets Manager |
+| Build cloud infrastructure | Terraform, with a Keeper provider |
+| Manage the Keeper tenant from Git | **Keeper Manifest** |
+
+[Which Tool When](integrations/WHICH_TOOL_WHEN.md) covers the rest, including when not to use Keeper Manifest.
 
 ## Features
 
@@ -84,7 +84,7 @@ See [Which Tool When](integrations/WHICH_TOOL_WHEN.md) for the complete IaC deci
 
 - Python 3.11 or later
 - A Keeper Enterprise account with admin privileges for live apply
-- Keeper Commander (installed automatically as a dependency; version pinned in `pyproject.toml`)
+- Keeper Commander (installed automatically as a dependency; at the version this release supports)
 
 ## Get started
 
@@ -110,6 +110,6 @@ See [Which Tool When](integrations/WHICH_TOOL_WHEN.md) for the complete IaC deci
 | Complete command reference | [`reference/CLI_REFERENCE.md`](reference/CLI_REFERENCE.md) |
 | Capability matrix | [`capabilities/CAPABILITY_STATUS.md`](capabilities/CAPABILITY_STATUS.md) |
 | Threat model | [`security/threat-model.md`](security/threat-model.md) |
-| Agent / maintainer contract | [`AGENTS.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/AGENTS.md) |
+| Contributor guide | [`CONTRIBUTING.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/CONTRIBUTING.md) |
 
-Customer-facing pages above are aligned with [docs.keeper.io Keeper Manifest](https://docs.keeper.io/keeperpam/keeper-manifest/). Internal evidence, ADRs, and live-proof notes remain repo-native.
+Customer-facing pages above are aligned with [docs.keeper.io Keeper Manifest](https://docs.keeper.io/keeperpam/keeper-manifest/). 

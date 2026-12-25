@@ -1,7 +1,7 @@
 # AI and automation hosts - MCP, LangChain, and bus patterns
 
 **Integration target:** Model Context Protocol (MCP) clients, LangChain-style agents, and optional KSM inter-agent messaging  
-**Support classification:** **mixed** - **MCP server** + **inter-agent bus** behaviours are `supported` per [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md); dedicated AI policy/token families (`keeper-ai-policy.v1`, `ai-token.v1`) remain **REST/env driven / upstream-gap** (`Siem`-class pattern summarized as not Commander-backed). Treat agent-facing flows as `validate → plan → apply(dry-run)` by default unless live apply is explicitly approved.
+**Support classification:** the MCP server is Supported. The AI policy and token families (`keeper-ai-policy.v1`, `ai-token.v1`) are Preview and use REST endpoints. See [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).
 
 ## What this gives you
 
@@ -9,7 +9,7 @@ Expose the Keeper Manifest toolchain to MCP-capable assistants over stdio JSON-R
 
 Pair with Keeper Secrets Manager tooling when agents coordinate privileged operations outside MCP; anything that touches production tenants converges through audited CLI/GitOps approvals.
 
-[`docs/mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md) documents the `keeper-manifest-mcp` in-process integration for operators who intentionally wire lifecycle tooling (including guarded apply behaviours) aligned with Hosted service / `CommanderServiceProvider` notes there.
+There is one MCP server, `keeper-manifest-mcp-server`, and it cannot apply. [`docs/mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md) is its reference.
 
 LangChain adapters wrap `get_keeper_manifest_tools()` for bespoke automation hosts running beside your tenancy.
 
@@ -37,7 +37,7 @@ Minimal MCP host excerpt mirrors [`src/keeper-manifest-mcp-server/examples/claud
 }
 ```
 
-Install the MCP extra (`keeper-manifest[mcp]` or the `keeper-manifest-mcp-server` package) so the `keeper-manifest-mcp-server` console script resolves on `PATH`.
+Install the `keeper-manifest-mcp-server` package so the `keeper-manifest-mcp-server` console script resolves on `PATH`.
 
 Python integration hook:
 
@@ -50,7 +50,7 @@ tools = get_keeper_manifest_tools()
 
 ## What's supported today
 
-- **MCP transports:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) lists the **supported** MCP stdio surfaces (lifecycle subsets, reporting, KSM bus) - consume [`docs/mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md) for `keeper-manifest-mcp`, vs [`keeper-manifest-mcp-server`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/) for the companion subprocess server that asserts `assert_no_apply` yet still shells out `keeper-manifest apply --dry-run` when wired.
+- **MCP transports:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) lists the **supported** MCP stdio surfaces (validate, plan, dry-run, and proposals) through [`keeper-manifest-mcp-server`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/).
 - **KSM inter-agent bus primitives:** `supported` CAS helpers for offline/agent coordination workloads.
 - **LangChain-compatible tool getters** bridging manifest validators/planners inside Python agent loops (`keeper_manifest.integrations.langchain`).
 
@@ -67,7 +67,7 @@ Agent-assisted **high-impact deletes** remain protected by CLI guards (`--allow-
 ## How it combines
 
 - Pair with `PRE_COMMIT_INTERCEPT.md` so agents modifying repo sandboxes hit the same leakage gates as humans.
-- Route approvals through `SLACK_APPROVAL_GATE.md` / `ITSM_APPROVAL_GATE.md` before MCP-triggered `apply` in automated loops.
+- Route approvals through `SLACK_APPROVAL_GATE.md` / `ITSM_APPROVAL_GATE.md` before any automated `apply`. MCP cannot trigger one.
 - Read persona guidance in [`docs/use-cases/ai-agent-platform.md`](../use-cases/ai-agent-platform.md).
 
 ## Try it
@@ -76,7 +76,7 @@ Agent-assisted **high-impact deletes** remain protected by CLI guards (`--allow-
 keeper-manifest --provider mock plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml --json \
   | jq '.summary'
 
-keeper-manifest-mcp-server --help
+keeper-manifest-mcp-server --test-list-tools
 ```
 
 ## Where to go next

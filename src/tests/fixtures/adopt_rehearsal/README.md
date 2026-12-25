@@ -1,7 +1,7 @@
 # `tests/fixtures/adopt_rehearsal/` - smoke fixture
 
 This directory contains a minimal legacy migration run-dir fixture for the **Tier 1
-offline smoke harness** (`tests/test_adopt_import_smoke.py`).
+offline smoke harness** (`src/tests/test_adopt_import_smoke.py`).
 
 **Status:** scaffold present; awaiting the real D1 fixture from upstream.
 When D1 arrives, replace the stub files here with real anonymized rehearsal-16 data.

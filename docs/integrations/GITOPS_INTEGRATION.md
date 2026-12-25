@@ -1,7 +1,7 @@
 # GitOps convergence - Argo CD, Flux, and scripted sync
 
 **Integration target:** [Argo CD](https://argo-cd.readthedocs.io/) **`PreSync` hooks**, [Flux](https://fluxcd.io/) `CronJobs`, and repository [`scripts/gitops/sync.sh`](https://github.com/Keeper-Security/keeper-manifest/blob/main/scripts/gitops/sync.sh) wrappers
-**Support classification:** **tooling overlay** - GitOps artefacts ship in-repo (`kubernetes/argocd/`, `kubernetes/flux/`) while families applied remain subject to `CAPABILITY_STATUS.md`.
+**Support classification:** **tooling overlay** - GitOps artefacts ship in-repo (`integrations/kubernetes/argocd/`, `integrations/kubernetes/flux/`) while families applied remain subject to `CAPABILITY_STATUS.md`.
 
 ## What this gives you
 
@@ -43,11 +43,11 @@ spec:
                   mountPath: /config
 ```
 
-Argo equivalents live under `kubernetes/argocd/` referencing hook pods with secrets mounted for Commander/KSM.
+Argo equivalents live under `integrations/kubernetes/argocd/` referencing hook pods with secrets mounted for Commander/KSM.
 
 ## What's supported today
 
-- Reference YAML + shell glue under `kubernetes/` and `scripts/gitops/sync.sh` (supports dry-run previews, ticketing gate flags mirrored in ticketing integration docs [`TICKET_GATE.md`](./TICKET_GATE.md)).
+- Reference YAML + shell glue under `integrations/kubernetes/` and `scripts/gitops/sync.sh` (supports dry-run previews, ticketing gate flags mirrored in ticketing integration docs [`TICKET_GATE.md`](./TICKET_GATE.md)).
 - **Drift awareness:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) documents `keeper-manifest drift-watch` as **preview** (`KEEPER_MANIFEST_PREVIEW` substring gate in env) - complementary with scheduled `plan` issues from `GITHUB_ACTIONS.md` when you adopt repository automation.
 
 Families actually applied continue to obey Commander capability contracts per manifest selection.

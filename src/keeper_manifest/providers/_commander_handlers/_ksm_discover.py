@@ -95,6 +95,7 @@ class _KsmDiscoverMixin:
                     raise CapabilityError(reason="ambiguous KSM application name")
                 seen_names[key] = app_uid
 
+        details = self._bulk_app_details(sorted(seen_uids))
         for row in app_rows:
             app_uid = str(row.get("app_uid") or "")
             app_name = str(row.get("app_title") or row.get("app_name") or "").strip()
@@ -124,7 +125,7 @@ class _KsmDiscoverMixin:
                 app_markers_by_ref[app_uid_ref] = dict(marker)
             state["apps"].append(app_entry)
 
-            detail = self.ksm_app_detail(app_uid)
+            detail = details.get(app_uid) or self.ksm_app_detail(app_uid)
             if detail:
                 client_rows, share_rows, summary_rows = self._ksm_rows_from_app_detail(
                     detail,
@@ -161,6 +162,51 @@ class _KsmDiscoverMixin:
             if app_mk:
                 client_row["marker"] = dict(app_mk)
         return state
+
+    def _bulk_app_details(self, app_uids: list[str]) -> dict[str, dict[str, Any]]:
+        """Read every application in one request, in the shape of ``app get``.
+
+        One request per application trips Keeper's per-admin rate limit on tenants
+        with many of them. Returns ``{}`` when the bulk call is not available, and
+        the caller then reads applications one by one.
+        """
+        from keeper_manifest.providers._commander_mixins._shared import (
+            _is_live_commander_params,
+        )
+
+        try:
+            params = self._get_keeper_params()
+            read = getattr(_ksm_command(), "get_app_info_bulk", None)
+            if not app_uids or not _is_live_commander_params(params) or not callable(read):
+                return {}
+            encode = keeper_utils_module().base64_url_encode
+            infos = read(params, app_uids)
+        except Exception:  # noqa: BLE001 - the one-by-one path reports its own errors
+            return {}
+        return {
+            str(encode(info.appRecordUid)): {
+                "app_uid": str(encode(info.appRecordUid)),
+                "client_devices": [
+                    {
+                        "device_name": client.id,
+                        "client_id": str(encode(client.clientId)),
+                        "ip_lock_enabled": client.lockIp,
+                        "ip_address": client.ipAddress or None,
+                    }
+                    for client in info.clients
+                    if client.appClientType == 1  # GENERAL; gateways are not KSM devices
+                ],
+                "shares": [
+                    {
+                        "share_type": "SHARED_FOLDER" if share.shareType == 1 else "RECORD",
+                        "uid": str(encode(share.secretUid)),
+                        "editable": share.editable,
+                    }
+                    for share in info.shares
+                ],
+            }
+            for info in infos
+        }
 
     def _ksm_desired_indexes(self) -> dict[str, Any]:
         from keeper_manifest.providers._commander_handlers._ksm_helpers import (
@@ -309,8 +355,28 @@ class _KsmDiscoverMixin:
             desired=desired,
         )
 
+    def _is_application_record(self, app_uid: str) -> bool:
+        from keeper_manifest.providers._commander_mixins._shared import (
+            _ensure_vault_session_synced,
+        )
+
+        try:
+            params = self._get_keeper_params()
+            # A fresh session has no records yet. Without them every application needs a
+            # `get`, which fails for this record type and makes Commander log in again.
+            _ensure_vault_session_synced(params)
+        except Exception:  # noqa: BLE001 - no in-process session, so use the command instead
+            return False
+        cache = getattr(params, "record_cache", None)
+        cached = cache.get(app_uid) if isinstance(cache, Mapping) else None
+        return isinstance(cached, Mapping) and cached.get("version") == 5
+
     def ksm_app_marker(self, app_uid: str) -> dict[str, Any] | None:
         """Best-effort read of the SDK ownership marker from a KSM app record or sidecar."""
+        if self._is_application_record(app_uid):
+            # An application record has no custom fields, so only the note can hold a marker.
+            marker = self._load_ksm_sidecar_markers().get(app_uid)
+            return dict(marker) if isinstance(marker, dict) else None
         return _ksm_read_app_marker(
             app_uid,
             run_cmd=self._run_cmd,

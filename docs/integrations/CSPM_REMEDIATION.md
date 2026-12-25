@@ -1,7 +1,7 @@
 # CSPM remediation bridge - findings into manifest intents
 
 **Integration target:** Cloud security posture scanners (Webhook-style ingress) emitting remediations modeled as Keeper Manifest families  
-**Support classification:** **preview / upstream-gap** - `cspm-remediation.v1` row in [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) shows mocks with `warning` `apply(commander)`; **`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) lacks a Supported bullet for CSPM bridging.
+**Support classification:** **preview / upstream-gap** - `cspm-remediation.v1` row in [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) shows mocks with `warning` `apply(commander)`; [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) lists this family as Mixed: storing the webhook configuration does not run any remediation.
 
 ## What this gives you
 
@@ -25,16 +25,15 @@ version: "1"
 name: acme-cspm-bridge
 manager: keeper-manifest
 
-rules:
-  - finding_type: EXPOSED_VM_PUBLIC_EXAMPLE_NORMALIZED_TO_VENDOR
-    min_severity: high
-    action: add_pam_gateway
-    create_pr: true
-
-webhooks:
-  - path: /cspm/vendor-acme-ingest
-    hmac_secret_env: ACME_CSPM_BRIDGE_HMAC
-    port_env: CSPM_BRIDGE_PORT
+webhook:
+  source: generic
+  listen_port: 8443
+  secret_env_var: CSPM_WEBHOOK_SECRET
+  finding_rules:
+    - finding_type: EXPOSED_VM_PUBLIC
+      min_severity: high
+      action: add_pam_gateway
+      create_pr: true
 ```
 
 Tune `finding_type` strings to CSPM payloads you normalize.
@@ -58,9 +57,8 @@ Vendor-certified connectors, sanitized live transcripts, deterministic mapping t
 ## Try it
 
 ```bash
-keeper-manifest --provider mock validate manifests/acme-cspm-rules.yaml \
-  || echo "supply a conforming scaffold first"
-keeper-manifest --provider mock plan manifests/acme-cspm-rules.yaml --json | jq '.summary[:5]'
+keeper-manifest --provider mock validate manifests/acme-cspm-rules.yaml
+keeper-manifest --provider mock plan manifests/acme-cspm-rules.yaml --json | jq '.summary'
 ```
 
 ## Where to go next

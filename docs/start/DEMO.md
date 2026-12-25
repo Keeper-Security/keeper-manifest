@@ -1,17 +1,18 @@
 # Keeper Manifest demo, hands-on walkthrough
 
 > Estimated time: 10 minutes.
-> Prerequisites: Python 3.11+, pip.
+> Prerequisites: Python 3.11+, Git, and uv.
 > Optional live steps: a non-production Keeper enterprise test account.
 
 Shortest path from a clean machine to useful `keeper-manifest plan` output. The first path uses the mock provider and does not need Keeper credentials. Optional live steps require a test tenant you control. Stop if actual output materially differs from the examples.
 
 ## 5-minute review path
 
-Use this path when the goal is a quick review rather than a full live apply.
+Use this path when the goal is a quick review rather than a full live apply. Run it from a clone of the repository.
 
 ```bash
-uv sync --extra dev
+uv sync --all-packages --extra dev
+source .venv/bin/activate
 keeper-manifest doctor
 keeper-manifest --provider mock validate examples/use-cases/pam-administrator/acme-pam-baseline.yaml
 keeper-manifest --provider mock plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml --json
@@ -27,8 +28,8 @@ What this proves:
 Optional reviewer checks:
 
 ```bash
-python3 -m mkdocs build --strict
-uv run pytest -q tests/ -k 'not live'
+uv run mkdocs build --strict
+uv run pytest -q
 ```
 
 Only operators with a disposable test tenant should run live smoke:
@@ -42,8 +43,8 @@ The sanitized latest live result is [`LIVE_TEST_RESULTS.md`](../capabilities/LIV
 
 ## Prerequisites
 
-- Python 3.11 or newer and `pip`.
-- Git.
+- Python 3.11 or newer.
+- Git and [uv](https://docs.astral.sh/uv/).
 - Optional: a Keeper enterprise test account for live steps.
 - Keeper Commander supported by the dependency window in `pyproject.toml`, installed automatically as a Keeper Manifest dependency.
 - Optional: KSM config and SSH tunnel config if your PAM test path needs them.
@@ -63,15 +64,16 @@ If your organization uses a Commander config file, point Commander/Keeper Manife
 
 ## 1. Install (2 min)
 
-PyPI publication is the release step. Until then, install from source:
+The steps below use example files, so work from a clone:
 
 ```bash
 git clone https://github.com/Keeper-Security/keeper-manifest
 cd keeper-manifest
-uv sync --extra dev  # from git clone
+uv sync --all-packages --extra dev
+source .venv/bin/activate
 ```
 
-Expected output: `Successfully installed keeper-manifest-1.0.0`
+To install only the CLI, see [Installation](INSTALLATION.md).
 
 Verify the CLI:
 
@@ -112,6 +114,8 @@ Expected output: no terminal output, and three non-empty JSON files. A typical s
 {"status": "ok", "summary": {"records": 1247, "shared_folders": 204, "teams": 7, "roles": 18}}
 ```
 
+To capture the configuration itself, see [Snapshot an existing tenant](snapshot-existing-tenant.md).
+
 ## 4. Make a declarative change and plan it (3 min)
 
 Use an existing test node `uid_ref` from your tenant. The value follows the `node.123456789` pattern.
@@ -140,7 +144,7 @@ keeper-manifest --provider commander validate test-team.yaml --online
 keeper-manifest --provider commander plan test-team.yaml
 ```
 
-`plan` performs read-only reconciliation against Commander. Against large tenants or MSP graphs the provider still walks the same Enforcement API quotas as apply; Keeper Manifest batches read traffic where Commander allows aggregation so **live plan latency stays proportional to modeled change surface**, not to naive per-record SDK chatter.
+`plan` performs read-only reconciliation against Commander. Large tenants take longer, because Keeper limits how fast requests can be made.
 
 Expected output:
 
@@ -165,7 +169,7 @@ Only apply if the plan shows the new team and no conflicts:
 keeper-manifest --provider commander apply test-team.yaml --auto-approve
 ```
 
-`apply` routes mutations through Keeper Manifest's Commander execution layer (not loose shell loops): compatible sharing/removal verbs are **coalesced into a single `keeper --batch-mode` stream**, **paced at ~1.1s boundaries** against the platform's **10 mutations / 10 s** burst budget, with **Managed Company session contexts cached** across consecutive operations targeting the same MC. Large manifests therefore scale on **steady-state throughput** instead of spawning **N** independent subprocess-auth cycles.
+`apply` paces its changes to stay within Keeper's request limits, so a large manifest can take a while. Let it finish.
 
 Expected output:
 
@@ -177,8 +181,6 @@ Apply results
 Action  uid_ref              Keeper UID  Details
 create  team.demo-delete-me  -           team_name=Keeper Manifest Demo Team
 ```
-
-> **Performance note:** On multi-share or multi-folder applies that stay inside the compatible batch verbs, sustained work after initial authentication commonly sits in **sub-second per-batch in-process** timing on warmed MC context paths - interactive demos should not regress to **multi-second per-row** pacing unless incompatible commands force non-batch fallbacks.
 
 Idempotency check:
 
@@ -239,7 +241,7 @@ keeper-manifest bundle compliance-bundle.yaml --output-dir evidence/
 
 ```bash
 keeper-manifest audit explain ./run-dir/audit.log
-KEEPER_MANIFEST_PREVIEW=drift-watch keeper-manifest --provider commander drift-watch manifests/*.yaml --dry-run
+KEEPER_MANIFEST_PREVIEW=drift-watch keeper-manifest --provider commander drift-watch manifests/prod-pam.yaml --dry-run
 ```
 
 ## 8. MSP path (optional)
@@ -255,7 +257,6 @@ Expected output includes managed-company create/update/delete rows and exits **2
 
 ## 9. Boundaries and next surfaces
 
-- PyPI publication is the GA release step. If install fails with "No matching distribution found", use the GitHub fallback above.
 - Authentication uses Commander-compatible environment variables or config files in the current release line.
 - Enterprise team cleanup/idempotency depends on Commander returning stable team identifiers. If the re-plan is not clean, stop and clean up through your approved admin process.
 - PAM surfaces with preview-gated or Commander-only paths remain plan-only until Capability Status marks their live path green.
@@ -264,3 +265,4 @@ Expected output includes managed-company create/update/delete rows and exits **2
 
 - [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md), coverage matrix.
 - [`COMMANDER.md`](../capabilities/COMMANDER.md), Commander support and gaps.
+- [Which Tool When](../integrations/WHICH_TOOL_WHEN.md), if you are still deciding.

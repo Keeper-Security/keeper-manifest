@@ -2,7 +2,7 @@
 
 A persona-driven tour of the **18-Managed-Company MSP universe** in
 [`examples/showcase/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/showcase/),
-the sanitized manifest set that exercises **all 58 Keeper Manifest families**
+the sanitized manifest set that exercises **every Keeper Manifest family**
 against a fictional MSP (`acme-demo`).
 
 > **Everything below is offline and reproducible.** Every command in this guide
@@ -24,7 +24,7 @@ Retail, SaaS, Manufacturing, and Legal (3 MCs each). The layers:
 | 0, Universe | `00-msp-universe.yaml` | MSP-admin | The 18 MCs, plans, seats, add-ons. |
 | 1, Bootstrap | `bootstrap/<mc>.yaml` (18) | MSP-admin | One target-admin per MC. |
 | 2, Shared infra | `shared/*.yaml` | MSP-admin | Shared PAM gateways + platform KSM apps. |
-| 3, Per-MC stacks | `per-mc/<vertical>/*.yaml` | MC-admin | One representative MC per vertical drives 35 families. |
+| 3, Per-MC stacks | `per-mc/<vertical>/*.yaml` | MC-admin | One representative MC per vertical drives most of the other families. |
 | 4, Personas | `personas/*.yaml` | mixed | The "who runs what" slices - the spine of this guide. |
 | 5, Non-MSP MC | `non-msp-mc/<company>/*.yaml` | MC-admin | Standalone customers, no MSP parent. |
 | 6, Roadmap-gap | `roadmap-gap/*.yaml` (20) | n/a | `# STATUS: ROADMAP` slices - validate + mock plan only. |
@@ -561,7 +561,7 @@ showcase transcript.
 
 ---
 
-## Non-MSP / single-enterprise
+## Non-MSP single enterprise
 
 **You don't need to be an MSP to benefit from Keeper Manifest.**
 

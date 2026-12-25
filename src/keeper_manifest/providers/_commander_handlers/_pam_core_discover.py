@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 from collections import deque
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from typing import Any
 
 from keeper_manifest.core.errors import (
@@ -48,6 +49,15 @@ from keeper_manifest.providers.commander_cli import (
     _manifest_source_is_vault,
     _nested_rotation_user_targets,
 )
+
+
+def _known_vault_types(source: Mapping[str, Any]) -> set[str]:
+    """Built-in vault types, plus any custom type that the manifest declares."""
+    return set(VAULT_SUPPORTED_RECORD_TYPES) | {
+        normalize_vault_record_type(row.get("type"))
+        for row in source.get("records") or []
+        if isinstance(row, Mapping)
+    }
 
 
 class _PamCoreDiscoverMixin:
@@ -119,6 +129,8 @@ class _PamCoreDiscoverMixin:
                 )
 
             source = _manifest_source_dict(self._get_manifest_source())
+            if folder_uids == ["/"] and _manifest_source_is_vault(source):
+                return self._discover_vault_root(source)
             pam_scope = (
                 self.validate_pam_discovery_folders(folder_uids)
                 if source and not _manifest_source_is_vault(source)
@@ -281,8 +293,6 @@ class _PamCoreDiscoverMixin:
                                     else None
                                 )
                                 if isinstance(owners_map, Mapping):
-                                    from dataclasses import replace  # noqa: PLC0415
-
                                     owner_verified = (
                                         getattr(owners_map.get(keeper_uid), "owner", None) is True
                                     )
@@ -296,17 +306,16 @@ class _PamCoreDiscoverMixin:
                                         },
                                     )
                                 elif cached_revision is not None:
-                                    from dataclasses import replace  # noqa: PLC0415
-
                                     record = replace(record, revision=cached_revision)
                                 records.append(record)
                     finally:
                         self._set_provider_attr("_active_prebatched_share_uids", frozenset())
             if _manifest_source_is_vault(self._get_manifest_source()):
+                known_types = _known_vault_types(source)
                 records = [
                     r
                     for r in records
-                    if normalize_vault_record_type(r.resource_type) in VAULT_SUPPORTED_RECORD_TYPES
+                    if normalize_vault_record_type(r.resource_type) in known_types
                 ]
             elif (config_record := self._synthetic_reference_configuration_record()) is not None:
                 existing_idx = next(
@@ -320,8 +329,6 @@ class _PamCoreDiscoverMixin:
                 if existing_idx is None:
                     records.append(config_record)
                 else:
-                    from dataclasses import replace  # noqa: PLC0415
-
                     existing = records[existing_idx]
                     merged_payload = dict(config_record.payload)
                     if "_vault_owner_verified" in existing.payload:
@@ -366,6 +373,22 @@ class _PamCoreDiscoverMixin:
             self._enrich_pam_user_rotation_settings(records)
             return records
 
+    def _discover_vault_root(self, source: Mapping[str, Any]) -> list[LiveRecord]:
+        """Records in no folder. Folders below the root have their own scope."""
+        from keeper_manifest.providers._commander_mixins.adoption import root_records
+
+        def read() -> list[LiveRecord]:
+            params = self._get_keeper_params()
+            keeper_api_module().sync_down(params)
+            return root_records(params)
+
+        known_types = _known_vault_types(source)
+        return [
+            replace(row, payload={**row.payload, "_vault_owner_verified": row.owned})
+            for row in self._with_keeper_session_refresh(read)
+            if normalize_vault_record_type(row.resource_type) in known_types
+        ]
+
     def discover_managed_companies(self) -> list[dict[str, Any]]:
         """Load managed companies via in-process ``api.query_enterprise`` (MSP admin)."""
         try:
@@ -398,7 +421,12 @@ class _PamCoreDiscoverMixin:
                 except (KeyError, TypeError, ValueError):
                     continue
             rows.sort(key=lambda r: str(r["name"]).casefold())
-            return rows
+            from keeper_manifest.providers._commander.msp_ownership import apply_msp_markers
+
+            if not getattr(params, "record_cache", None) and getattr(params, "session_token", None):
+                # Ownership notes live in the vault, which an enterprise query does not load.
+                api.sync_down(params)
+            return apply_msp_markers(rows, params)
 
         @translates_commander_errors(
             action_name="MSP managed-company discover",

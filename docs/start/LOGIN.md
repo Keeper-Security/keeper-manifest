@@ -1,15 +1,24 @@
 # Login helper contract
 
-`keeper-manifest` needs a logged-in Commander `KeeperParams` for the two
-subcommands that refuse to run cleanly in a subprocess: `pam project
-import` and `pam project extend`. Everything else routes through
-`keeper --batch-mode`.
+Live commands (`--provider commander`) need a Keeper login. On a workstation,
+the simplest way is to log in once with `keeper shell` and turn on persistent
+login, as in the [Quick Start](QUICK_START.md). Keeper Manifest then reuses that
+login, with no password in the environment. It works whether Commander keeps the
+login in its config file, in the operating system keychain, or in another
+protected store. This page covers automation and custom login code.
+
+A saved login ends after the logout timer your organization sets. Keeper Manifest
+then stops and asks you to sign in with `keeper shell` again. It never sends an
+empty password.
+
+For CI and other headless jobs, the recommended path is a KSM-stored admin
+record. See [Headless authentication](../security/credential-handling.md#headless-authentication-via-ksm-stashed-admin-record).
 
 ## Two options
 
-### 1. Built-in `EnvLoginHelper` (recommended for quickstarts + CI)
+### 1. Built-in `EnvLoginHelper` (environment variables)
 
-No code required. Set:
+No code required. If a saved login exists, nothing else is needed. Otherwise set:
 
 | Env var                  | Required | Notes                                          |
 |--------------------------|----------|------------------------------------------------|
@@ -33,11 +42,10 @@ keeper-manifest --provider commander validate env.yaml --online
 keeper-manifest --provider commander plan env.yaml
 ```
 
-The built-in helper is release-candidate proven for validate, plan, and
-sandbox provisioning. Apply has a bounded in-process retry for Commander
+Apply has a bounded in-process retry for Commander
 `session_token_expired`: the provider discards cached `KeeperParams`,
 logs in once, then retries the current `pam project import` / `extend`
-or marker write. GA support tracks tenant proof for full live apply.
+or marker write.
 
 Under the hood `EnvLoginHelper`:
 
@@ -77,7 +85,7 @@ from typing import Any
 def load_keeper_creds() -> dict[str, str]:
     # Pull from wherever you trust: KSM, Vault, HSM, Boundary, etc.
     # Return the three required keys + any extras your keeper_login()
-    # knows how to consume (the SDK passes the dict through as kwargs).
+    # knows how to consume (Keeper Manifest passes the dict through as kwargs).
     return {
         "email": "...",
         "password": "...",

@@ -1,4 +1,4 @@
-"""KeeperSDK provider spike - see docs/design/KEEPERSDK_PROVIDER_SPIKE.md."""
+"""KeeperSDK provider spike."""
 
 from __future__ import annotations
 
@@ -6,5 +6,5 @@ from __future__ import annotations
 class KeeperSdkProvider:
     def __init__(self, *args: object, **kwargs: object) -> None:
         raise NotImplementedError(
-            "KeeperSdkProvider spike; see docs/design/KEEPERSDK_PROVIDER_SPIKE.md"
+            "KeeperSdkProvider is a spike and is not implemented; use the commander provider"
         )

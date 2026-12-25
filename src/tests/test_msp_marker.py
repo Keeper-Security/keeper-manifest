@@ -6,14 +6,12 @@ import pytest
 from pydantic import ValidationError
 
 from keeper_manifest.core.diff import ChangeKind
-from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.models_msp import MSP_MARKER_RESOURCE_TYPE, ManagedCompanyMarker
 from keeper_manifest.core.msp_diff import compute_msp_diff
 from keeper_manifest.core.msp_graph import msp_apply_order
 from keeper_manifest.core.msp_models import load_msp_manifest
 from keeper_manifest.core.planner import build_plan
 from keeper_manifest.providers import MockProvider
-from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
 
 def _manifest(*rows: dict):
@@ -76,19 +74,6 @@ def test_mock_msp_adoption_conflicts_with_other_manager() -> None:
 
     assert [change.kind for change in changes] == [ChangeKind.CONFLICT]
     assert "other-manager" in (changes[0].reason or "")
-
-
-def test_commander_msp_marker_adoption_is_upstream_gap() -> None:
-    provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    manifest = _manifest(_mc("Acme"))
-    mock = MockProvider()
-    mock.seed_managed_companies([_mc("Acme")])
-    plan = _plan(manifest, mock, adopt=True)
-
-    with pytest.raises(CapabilityError) as exc_info:
-        provider.adopt_managed_companies(plan)
-
-    assert "no managed-company metadata field" in exc_info.value.reason
 
 
 def test_msp_marker_factory_minimal_defaults() -> None:

@@ -4,7 +4,6 @@ Universal Secrets Sync (USS) declarative configs. Each entry attaches a
 ``universal_sync`` configuration to a PAM cloud configuration record (the
 "network": ``pamAwsConfiguration`` / ``pamAzureConfiguration`` /
 ``pamGcpConfiguration``) and drives Commander ``pam universal-sync-config``.
-See ``docs/capabilities/UNIVERSAL_SECRETS_SYNC_FINDINGS.md``.
 """
 
 from __future__ import annotations

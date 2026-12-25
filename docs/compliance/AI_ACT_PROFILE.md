@@ -17,8 +17,8 @@ The manifest declares how **Keeper Manifest governance families** line up with t
 
 **Oversight (`oversight_gates`):** Targets Art. 14. Declare gates that tie an AI system `uid_ref` to `slack-approval-gate.v1` or `itsm-approval-gate.v1` via `approval_gate_ref`. The `stop_button` flag documents that operators can interrupt or stop the system.
 
-## Audience and positioning
+## Who it is for
 
-Designed for **EU enterprises** deploying AI agents where **Keeper** governs credentials and access. Declaratively binding **Art. 12** logging expectations and **Art. 14** human gates to manifests is differentiated: few PAM vendors ship a declarative, versionable mapping from infrastructure intent to AI Act obligations.
+Designed for **EU enterprises** deploying AI agents where **Keeper** governs credentials and access.
 
-See `examples/ai-act/acme-ai-act-profile.yaml` and `src/tests/test_ai_act_profile.py`.
+See `examples/ai-act/acme-ai-act-profile.yaml`.

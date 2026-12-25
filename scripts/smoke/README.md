@@ -17,7 +17,7 @@ readback. Top-level `users[].rotation_settings`, resource-level rotation, and
 
 ## Prerequisites
 
-- **Telling proof for the SDK** is this smoke and `tests/live/` with `KEEPER_LIVE_TENANT=1`; local notes are not a substitute for live tenant runs.
+- **Telling proof for the SDK** is this smoke and `src/tests/live/` with `KEEPER_LIVE_TENANT=1`; local notes are not a substitute for live tenant runs.
 - Keeper Commander >= 18.0.0 on PATH (`keeper --version`)
 - `pip` packages installed: `keepercommander`, `pyotp`, `keeper_secrets_manager_core`, `pyyaml`
 - External profile JSON at the default keeper-manifest smoke profile path or the path named by `KEEPER_MANIFEST_SMOKE_PROFILE`
@@ -54,7 +54,7 @@ Bulk matrix runners (sequential or parallel) live outside this repo; this
 repo only ships the per-scenario CLI.
 
 Registered scenarios live in `scripts/smoke/scenarios.py`. Every scenario
-is unit-tested offline (`tests/test_smoke_scenarios.py`) - schema,
+is unit-tested offline (`src/tests/test_smoke_pam_scenarios.py` and `src/tests/test_smoke_vault_scenarios.py`) - schema,
 typed-model, planner, and Commander JSON normalization all run without
 a tenant, so scenario drift is caught before you burn a tenant
 round-trip.

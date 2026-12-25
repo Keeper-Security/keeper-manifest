@@ -8,7 +8,7 @@
 
 ## Snapshot your existing tenant
 
-Use [`examples/use-cases/ksm-owner/acme-ksm-apps.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/acme-ksm-apps.yaml) as the copy-paste `keeper-ksm.v1` baseline with ACME record pointers; [`../../examples/use-cases/ksm-owner/evidence/bootstrap-help.txt`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/../../examples/use-cases/ksm-owner/evidence/bootstrap-help.txt) snapshots `bootstrap-ksm --help` without touching a tenant.
+Use [`examples/use-cases/ksm-owner/acme-ksm-apps.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/acme-ksm-apps.yaml) as the copy-paste `keeper-ksm.v1` baseline with ACME record pointers; [`../../examples/use-cases/ksm-owner/evidence/bootstrap-help.txt`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/evidence/bootstrap-help.txt) snapshots `bootstrap-ksm --help` without touching a tenant.
 
 Run `bootstrap-ksm` whenever you bootstrap a lab or production app envelope:
 
@@ -19,7 +19,13 @@ python3 -P -m keeper_manifest.cli bootstrap-ksm \
   --config-out ~/.keeper/platform-manifest-ci-ksm-config.json
 ```
 
-After Keeper Commander exports PAM envelopes for edge connectivity, flatten them declaratively (`keeper-manifest export pam-project.json -o infra/pam.yaml`) so infra + secret planes live beside each other under Git governance.
+Already have KSM applications? Write them, and the records and folders they can read, as a manifest:
+
+```
+keeper-manifest --provider commander export --tenant --family keeper-ksm.v1 -o ksm-snapshot/
+```
+
+Client devices are not exported, and only the account that owns an application can adopt it. Next: [Adopt an existing tenant](../operations/adopt-existing-tenant.md).
 
 Steady-state automation typically exports:
 
@@ -53,6 +59,7 @@ schema: keeper-vault.v1
 records:
   - uid_ref: rec.vault.agent.control-plane
     type: login
+    title: "Agent control plane"
 ```
 
 ```yaml

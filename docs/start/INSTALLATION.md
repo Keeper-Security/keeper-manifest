@@ -1,42 +1,29 @@
 # Installation
 
-Keeper Manifest uses `uv` for every supported install and contributor workflow. Install `uv` first, then run `keeper-manifest doctor`. If that prints a clean health summary, you're ready for the [Quick Start](QUICK_START.md).
+Install with `uv` or `pip`, then run `keeper-manifest doctor`. If the Python, `keepercommander`, and version rows say **ok**, you're ready for the [Quick Start](QUICK_START.md).
 
 ## Requirements
 
 - **Python** 3.11 or newer (3.12 and 3.13 are routinely tested).
-- **uv** for environment management, editable installs, and tool installs.
-- **keepercommander** from the dependency window in `pyproject.toml` when using the live `commander` provider; install time wins over older docs.
+- **uv** or **pip**. The examples use `uv`.
+- **Keeper Commander** is installed for you, at the version this release supports.
 
 Optional extras (defined in `pyproject.toml`): `[dev]` (contributor tooling), `[hcl]` (HCL validation / export), `[ksm]` (KSM client libraries for bridges), `[spiffe]`, `[slack]`, `[langchain]`, `[service]` (HTTPS service-provider client), `[integrations]`, `[mcp]`, and `[full]` (everything). The MCP server and drift-watch ship as sibling distributions.
 
 ---
 
-## Source checkout
+## Install the CLI
 
-From a clone of this repository:
+As an isolated tool, including the `keeper` command you need to log in:
 
 ```bash
-cd keeper-manifest
-uv sync --extra dev
+uv tool install --with-executables-from keepercommander keeper-manifest
 ```
 
-Use this for contributor work and local validation before the public package is published.
-
----
-
-## Consumer install
-
-Once published, install the standalone CLI as a uv tool:
+Or into an existing virtual environment:
 
 ```bash
-uv tool install keeper-manifest
-```
-
-For an existing project environment, install into that environment instead:
-
-```bash
-uv pip install keeper-manifest
+pip install keeper-manifest
 ```
 
 With optional extras:
@@ -46,6 +33,31 @@ uv pip install "keeper-manifest[hcl]"
 uv pip install "keeper-manifest[ksm]"
 uv pip install "keeper-manifest[full]"
 ```
+
+### Companion packages
+
+The MCP server and drift watch are separate packages. Install them into the same environment as the CLI:
+
+```bash
+uv tool install --with-executables-from keepercommander \
+  --with keeper-manifest-mcp-server \
+  --with keeper-manifest-drift-watch \
+  keeper-manifest
+```
+
+---
+
+## Source checkout
+
+For contributors, from a clone of this repository:
+
+```bash
+cd keeper-manifest
+uv sync --all-packages --extra dev
+uv run keeper-manifest doctor
+```
+
+`uv sync` installs into `.venv`. Prefix commands with `uv run`, or activate the environment with `source .venv/bin/activate`.
 
 ---
 

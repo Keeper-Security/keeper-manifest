@@ -39,7 +39,7 @@ records:
 
 Keep this file in Git.
 
-You get code review, history, and rollback for free.
+You get code review and history, and you can go back to an earlier version.
 
 ### 2. A plan is the delta
 
@@ -52,13 +52,15 @@ keeper-manifest plan my-first-setup.yaml --provider mock
 ```
 
 ```
-+ create  record  rec.db-admin  "Database Admin"
-summary: create 1, update 0, delete 0, conflict 0
+Action  Type   uid_ref       Title
+create  login  rec.db-admin  Database Admin
+
++1 create, ~0 update, -0 delete, !0 conflict, ·0 noop
 ```
 
 With `mock`, the comparison is against a simulated in-memory tenant, not your live tenant.
 
-If plan says `no changes`, the live tenant already matches the file.
+If every count except `noop` is zero, the live tenant already matches the file.
 
 ### 3. Apply executes the plan
 
@@ -78,7 +80,7 @@ In automation, pass `--auto-approve`.
 
 ### 4. Ownership markers are the safety rule
 
-An [ownership marker](../glossary.md) is a hidden field Keeper Manifest stamps on records it creates or adopts.
+An [ownership marker](../glossary.md) records which manifest owns an object. It is a custom field on records, and a private note for objects that have no fields of their own.
 
 > **No marker means no edit.**
 
@@ -86,7 +88,7 @@ Keeper Manifest never modifies or deletes a record it does not own.
 
 You can point a manifest at an account full of hand-made records.
 
-It will only manage the ones you explicitly bring under management with `import`.
+It only manages what it creates, plus the objects you bring under management with `import`.
 
 Everything else stays untouched.
 
@@ -115,8 +117,8 @@ manifest ─────► YAML ──────────────► d
 
 Extra verbs plug into the same flow:
 
-* `import` adopts live records that already match your manifest.
-* `export` and `discover` turn an existing tenant into manifests.
+* `export --tenant` writes a live tenant as manifests.
+* `import` records ownership of live objects that match your manifests. It changes nothing else.
 * `drift-watch` alerts when the live tenant stops matching Git.
 
 ### Exit codes for scripts and CI

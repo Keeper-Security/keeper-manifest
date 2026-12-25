@@ -1,61 +1,64 @@
-# Keeper Terraform Providers vs. Keeper Manifest
+# Terraform providers and Keeper Manifest
 
-Keeper's official Terraform Providers and Keeper Manifest serve complementary layers in enterprise GitOps architectures rather than acting as mutually exclusive alternatives. Terraform excels at provisioning cloud infrastructure and injecting secrets into CI/CD or HCL-native workflows, while Keeper Manifest provides a declarative, Zero-Knowledge Infrastructure-as-Code engine for governing the entire Keeper platform, starting with Enterprise Password Manager and Vault governance, and extending across Secrets Manager, KeeperPAM, Endpoint Privilege Management, and MSP tenants.
+Terraform builds infrastructure. Keeper Manifest manages the Keeper tenant. They work well side by side as long as each Keeper object has one owner.
 
-## Architectural comparison
+To choose between them, start with [Which Tool When](../integrations/WHICH_TOOL_WHEN.md). This page covers how the two approaches differ and how to combine them.
 
-| Dimension | Keeper Terraform Providers (`keeper`, `secretsmanager`, & `commander`) | Keeper Manifest |
+## The three Keeper providers
+
+Keeper publishes three Terraform providers. They are not interchangeable.
+
+| Provider | Use it for | Signs in with |
 |---|---|---|
-| **Primary domain** | Cloud infrastructure, compute, CI/CD secret injection, and HCL-managed enterprise objects | Full-platform declarative Keeper tenant governance across Password Manager, Vault, KSM, PAM, EPM, and MSP |
-| **Execution engine** | Terraform / OpenTofu CLI reconciling against `.tfstate` (plus `ephemeral` resources in `secretsmanager` v1.4.0) | Declarative YAML engine (`validate` -> `plan` -> `diff` -> `apply`) backed by Keeper Commander, `kpr`, or Commander Service Mode |
-| **State storage** | Standard Terraform state files (local or remote S3/GCS/Terraform Cloud backend); `ephemeral` resources omit secrets from `.tfstate` | Zero-Knowledge Vault-backed state and cryptographic record ownership markers (`no marker, no edit`) |
-| **Drift detection** | `terraform plan` against `.tfstate` | Native `plan`, `diff`, and `drift-watch` reconciling directly against the live Keeper tenant |
-| **Platform scope** | `Keeper-Security/secretsmanager` v1.4.0 (KSM secret injection, 25 `ephemeral` resources, vault/PAM record CRUD), `Keeper-Security/keeper` (enterprise nodes, roles, teams, privileges, enforcements), and `Keeper-Security/commander` v1.4.0 (Commander Service Mode `-q y`: 60 resources & 58 data sources incl. `commander_managed_company`) | Unified multi-family YAML across **Enterprise Password Manager** (Vault records, Shared Folders, nested permissions, roles, enforcements, nodes, teams, users, SSO/SCIM, BreachWatch, Audit/SIEM, Compliance), **KSM**, **KeeperPAM**, **Endpoint Privilege Management (KEPM)**, **MSP**, and **JIT** |
-| **AI & automation** | Scripted CI/CD runs using service credentials | Read-only / propose-only MCP server (`keeper-manifest mcp serve`) for AI assistants, plus zero-`.env` runtime secret injection (`keeper-manifest run`) |
+| `Keeper-Security/secretsmanager` | Reading secrets into Terraform runs, and managing records that a KSM application can see | A KSM application |
+| `Keeper-Security/commander` | Managing the tenant in HCL: enterprise, folders, records, PAM, endpoint privilege, and MSP (for example `commander_managed_company`) | A Commander Service Mode URL and API key |
+| `Keeper-Security/keeper` | Nodes, teams, and roles. This is the older provider; start new work with `commander`. | A Commander config file |
 
-## Official Keeper Terraform Providers (2026)
+### Notes for `Keeper-Security/commander`
 
-### `Keeper-Security/commander` (`v1.4.0`)
+- You host the Commander Service Mode endpoint it connects to. The provider's own setup command, `terraform-app-setup`, prepares one.
+- If you start Service Mode yourself, enable queue mode (`keeper service-create -q y`) so parallel Terraform requests run one at a time.
+- Most resources support `terraform import`.
 
-The official `Keeper-Security/commander` provider fronts **Keeper Commander Service Mode** over HTTP(S) and exposes **60 resources and 58 data sources** (including `commander_managed_company`, `commander_secrets_manager`, enterprise roles/teams/nodes, shared folders, and PAM helpers).
+### Notes for `Keeper-Security/secretsmanager`
 
-- **Queue mode requirement (`-q y`)**: Commander Service Mode **must** be started with queue mode enabled (`keeper service-create -q y` / `-q y`) so concurrent Terraform plan/apply requests serialize cleanly instead of colliding on Commander session state.
-- **Complementary fit**: Use `Keeper-Security/commander` when your team standardizes on HCL and already runs a managed Commander Service Mode daemon; use Keeper Manifest when you want local/CI Zero-Knowledge Vault-backed state, ownership markers (`no marker, no edit`), cross-family dependency ordering, and no `.tfstate` exposure.
+- `ephemeral` resources read a secret during a run without writing it to state. They need provider 1.4.0 or later, and Terraform or OpenTofu 1.10 or later.
+- Ordinary `resource` blocks still write their attributes to state.
+- After `terraform import`, read the plan before you apply. If the resource also declares password generation, the next apply can replace a working password.
 
-### `Keeper-Security/secretsmanager` (`v1.4.0`) & `ephemeral` resources
+## How the approaches differ
 
-Starting in `v1.4.0`, `Keeper-Security/secretsmanager` adds **25 `ephemeral` resources** (Terraform >= 1.10 / OpenTofu >= 1.10) so short-lived secret lookups (logins, database credentials, PAM machines, SSH keys, certificates) are resolved at plan/apply time **without persisting plaintext secret values in `.tfstate`**.
+| | Terraform providers | Keeper Manifest |
+|---|---|---|
+| **Taking over what already exists** | Import resources into state, for any type that supports it | PAM environments only: `export` to YAML, review, then `import` to write ownership markers |
+| **Records people edit by hand** | Terraform changes whatever is in its state | Records without a marker are left alone |
+| **State** | A state file that you store and protect | Markers in the vault and a local apply journal |
+| **Drift** | `terraform plan` refreshes state and compares it with your configuration | `plan` and `diff` compare YAML with the live tenant; preview `drift-watch` does so on a schedule |
+| **Language** | HCL, in the same graph as your infrastructure | YAML, one schema family per file |
+| **What has to run** | Terraform, plus Service Mode for the `commander` provider | The `keeper-manifest` CLI |
+| **AI assistants** | Not part of the providers | A read-only and propose-only MCP server |
 
-- **Write-managed resources still touch `.tfstate`**: Managed `resource "secretsmanager_*"` blocks (and `terraform import` of existing records) still store non-ephemeral attributes in Terraform state.
-- **`terraform import` rotation caveat**: Importing an existing Keeper record into a `secretsmanager_*` resource (especially PAM or rotated records) can trigger unintended password regeneration or drift if `generate_password` / rotation blocks are declared on the resource—always inspect `terraform plan` after `terraform import` and keep rotated secrets governed by a single writer.
+Neither approach removes the need to protect credentials. Use an encrypted backend with tight access for Terraform state. Keep sealed seed files and the Commander session away from untrusted CI jobs.
 
-## Key technical distinctions
+## Combine them
 
-### 1. Zero-Knowledge provenance vs. `.tfstate` exposure
+1. **Terraform** creates networks, servers, databases, and gateway hosts.
+2. Export only non-secret values, such as hostnames, with `terraform output -json`.
+3. **Keeper Manifest** uses those values to manage folders, access, PAM resources, and policy.
+4. Applications read their secrets through KSM.
 
-- **Terraform Providers**: Follow standard Terraform lifecycle semantics. Unless external state encryption is configured and tightly controlled, `.tfstate` stores plaintext representations of managed attributes, making it risky to manage broad password manager permissions, Vault folder hierarchies, and sensitive credential graphs inside shared infrastructure state files.
-- **Keeper Manifest**: Avoids external plaintext state files. It tracks managed objects using encrypted Keeper Vault state and per-object ownership markers (`no marker, no edit`), verifying desired YAML directly against the live tenant while preserving end-to-end Zero-Knowledge isolation and leaving hand-made records untouched.
+### Hand an object from Terraform to Keeper Manifest
 
-### 2. Full Keeper platform coverage (Password Manager first)
+This works for every family that [adoption covers](../operations/adopt-existing-tenant.md#what-is-covered).
 
-Terraform's official Keeper providers fit teams that already standardize on HCL for specific slices (`secretsmanager` for application secret injection and basic record CRUD; `commander` / `keeper` for core enterprise org primitives). Keeper Manifest models the entire Keeper tenant in one reviewable YAML workflow:
+1. Agree on the change with whoever owns the Terraform stack.
+2. Run `terraform state rm`, then remove the resource block, so Terraform forgets the resource without deleting it.
+3. Describe the object in a manifest, or use `export --tenant`, and check the result with `keeper-manifest --provider commander import <file> --dry-run`.
+4. Run the import without `--dry-run`, then confirm that `plan` is clean.
 
-- **Enterprise Password Manager & Vault (core)**:
-  - Organization nodes, teams, users, invitations, and role assignments (`keeper-enterprise.v1`).
-  - Granular role enforcements, MFA, master password complexity, clipboard/session controls, account transfer, IP allowlists, IP Gold List, country restrictions, and AI Agent Access (`keeper-policy.v1`).
-  - Identity lifecycle and directory sync (`keeper-scim.v1`, SSO Cloud governance).
-  - Vault records, custom record types, password generation (`generate: true`), and zero-plaintext Git workflows (`keeper-vault.v1`).
-  - Shared Folders, nested folder hierarchies, folder- and record-level permissions, user/team grants, and admin inheritance (`keeper-vault-sharing.v1`).
-  - BreachWatch, Audit/SIEM forwarding, compliance snapshots, and reporting (`keeper-audit-siem.v1`, `keeper-compliance.v1`).
-- **Keeper Secrets Manager (KSM)**: Applications, client devices, shared-folder access grants, one-time shares, and rotation (`keeper-ksm.v1`).
-- **KeeperPAM**: Gateways, PAM configurations, machines, databases, directories, Remote Browser Isolation (RBI), connections, tunnels, discovery, rotation, and JIT access (`pam-environment.v1`, `keeper-jit.v1`).
-- **Endpoint Privilege Management (KEPM)**: Elevated `sudo` and UAC privilege policies (`keeper-epm.v1`).
-- **Multi-Tenant MSP**: Automated Managed Company provisioning, add-on/license allocation, and target-admin bootstrapping (`msp-environment.v1`).
-- **Non-Human Identity & Governance**: Pre-commit secret blocking, hardcoded-secret migration pipelines, NHI audits, and read-only/propose-only AI planning via MCP.
+## Record who owns what
 
-### 3. Native coordination via `keeper-terraform.v1`
-
-When Terraform and Keeper Manifest run side by side, `keeper-terraform.v1` documents directional authority and generates HCL (`keeper_pam_generated.tf`) without rewriting or corrupting Terraform state:
+`keeper-terraform.v1` writes the agreement down and can generate matching HCL. It never edits Terraform state.
 
 ```yaml
 schema: keeper-terraform.v1
@@ -71,20 +74,11 @@ resource_mappings:
     direction: tf_source
 ```
 
-- **Intent-out HCL generation**: Keeper Manifest renders HCL for a target Terraform workspace and delegates execution to the `terraform` CLI; it never edits `.tfstate` directly.
-- **Directional ownership**: Each mapping explicitly names authority (`tf_source`, `keeper_manifest_source`, or `bidirectional`) so teams agree on a single authoritative writer per resource class.
-- **Overlapping ownership guard**: Managing the same Keeper record UID concurrently from both Terraform and Keeper Manifest is an operational defect, pick one writer per lifecycle domain.
-
-## Recommended deployment pattern
-
-1. **Provision cloud infrastructure with Terraform / OpenTofu**: Deploy VPCs, compute clusters, databases, PAM Gateway VMs, DNS records, and cloud IAM boundaries using standard HCL modules.
-2. **Export non-secret identifiers**: Emit non-secret outputs (hostnames, database endpoints, gateway FQDNs, VPC IDs, environment tags) via `terraform output -json`.
-3. **Declare the Keeper tenant in Keeper Manifest**: Consume those identifiers in YAML to govern Enterprise Password Manager foundations (nodes, roles, enforcements, teams, Shared Folders, Vault records) alongside KSM apps, PAM environments, rotation policies, KEPM policies, and MSP tenants.
-4. **Enforce strict state separation**: When handing existing Keeper resources from Terraform to Keeper Manifest, run `terraform state rm` after stakeholder review, adopt them with `keeper-manifest import` to apply ownership markers, and keep raw Keeper record UIDs out of `.tfstate` going forward.
+`direction` is `tf_source`, `keeper_manifest_source`, or `bidirectional`. Avoid `bidirectional` for anything that both tools could write.
 
 ## See also
 
 - [Which Tool When](../integrations/WHICH_TOOL_WHEN.md)
-- [Terraform and OpenTofu Integration](../integrations/TERRAFORM_INTEGRATION.md)
-- [GitOps Integration](../integrations/GITOPS_INTEGRATION.md)
-- [Capability Matrix](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
+- [Tool comparison](../integrations/TOOL_COMPARISON.md)
+- [Terraform and OpenTofu integration](../integrations/TERRAFORM_INTEGRATION.md)
+- [Adopt an existing tenant](../operations/adopt-existing-tenant.md)

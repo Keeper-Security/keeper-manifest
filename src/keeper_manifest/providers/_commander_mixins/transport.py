@@ -271,6 +271,8 @@ class _TransportMixin(_ServiceModeTransportMixin):
         last_resolved_folder_uid: str | None
         last_resolved_users_folder_uid: str | None
 
+        def _run_ksm_mc_command(self, args: list[str], params: Any) -> str: ...
+
     def _run_enterprise_info_cmd(
         self,
         args: list[str],
@@ -684,6 +686,19 @@ class _TransportMixin(_ServiceModeTransportMixin):
                 return self._record_in_process_call(
                     lambda: self._run_secrets_manager_app_list_in_process(args)
                 )
+            # A child process logs in again for every application. That trips the login
+            # rate limit on tenants with more than a few of them.
+            if (
+                args[:3]
+                in (["secrets-manager", "app", "get"], ["secrets-manager", "client", "list"])
+                and args[-2:] == ["--format", "json"]
+                and self._can_attempt_in_process_login()
+            ):
+                return self._record_in_process_call(
+                    lambda: self._with_keeper_session_refresh(
+                        lambda: self._run_ksm_mc_command(args, self._get_keeper_params())
+                    )
+                )
             # ``secrets-manager share add/remove/update`` - subprocess invocation
             # hits the same ``User(Email):`` prompt as ``app list`` on KSM-helper
             # sessions.  Route in-process so folder → KSM app shares land during
@@ -878,22 +893,13 @@ class _TransportMixin(_ServiceModeTransportMixin):
             return True
 
         # Check if we have a valid pre-authorized config json available
-        from keeper_manifest.auth._config_probe import discover_commander_config
+        from keeper_manifest.auth._config_probe import discover_commander_config, has_saved_login
 
         _config_path, config_dict = discover_commander_config(
             self._config or os.environ.get("KEEPER_CONFIG")
         )
 
-        if (
-            isinstance(config_dict, dict)
-            and config_dict.get("user")
-            and (
-                config_dict.get("session_token")
-                or (config_dict.get("device_token") and config_dict.get("private_key"))
-            )
-        ):
-            return True
-        return False
+        return has_saved_login(config_dict)
 
     def _with_keeper_session_refresh(self, operation: Callable[[], Any]) -> Any:
         """Run an in-process Commander operation, re-login once on session expiry."""
@@ -1137,7 +1143,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
             raise CapabilityError(
                 reason=f"in-process Commander login failed: {type(exc).__name__}: {exc}",
                 next_action=(
-                    "verify credentials are reachable; see docs/LOGIN.md for the "
+                    "verify credentials are reachable; see docs/start/LOGIN.md for the "
                     "helper contract + a 30-line skeleton"
                 ),
             ) from exc

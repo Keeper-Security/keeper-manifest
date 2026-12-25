@@ -17,6 +17,7 @@ Treat `tokens[]` and `config_outputs[]` blocks as bounded automation: Commander-
 
 ## When you'd reach for it
 
+Reach for this when CI jobs or scheduled automation need to sign in to Keeper without passwords in environment variables, or when you want KSM apps and shares reviewed in Git.
 
 ## Shape
 
@@ -48,6 +49,10 @@ write; inspect Commander capability and re-plan rather than retrying an
 uncertain create. [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
 records the broader **`apply(commander)` yes / discover partial** classification,
 not a guarantee for every verb.
+
+## Existing applications
+
+Export and adopt them with [`export --tenant` and `import`](../operations/adopt-existing-tenant.md). Only the account that owns an application can adopt it. Client devices are not exported.
 
 ## What's still upstream
 
@@ -96,17 +101,21 @@ Tier-2 credential references let any manifest cite a KSM record by UID without e
 
 ```yaml
 schema: pam-environment.v1
+version: "1"
+name: acme-db
 resources:
-  - type: pamMachine
+  - uid_ref: res.db-primary
+    type: pamMachine
     title: db-primary
     users:
       - uid_ref: pamuser.db-admin
         type: pamUser
+        title: db-admin
         login: db_admin
         password_ksm_ref: "AbCdEf1234567890123456:password"
 ```
 
-`validate`, `plan`, `diff`, and `export` emit the notation strings unchanged. `apply` resolves them in-memory immediately before submitting to Commander, writes a tmpfile, and shreds it post-apply. The original manifest is never mutated.
+`validate`, `plan`, `diff`, and `export` emit the notation strings unchanged. `apply` resolves them in memory immediately before calling Commander. No resolved values are written to disk. The original manifest is never mutated.
 
 To go from "I have these KSM records" to "my manifest cites them", use the `ksm-ref` workflow:
 

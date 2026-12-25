@@ -567,8 +567,13 @@ class CommanderServiceProvider(Provider):
             source, allow_nested_rotation=_rotation_apply_is_enabled()
         )
         if isinstance(source, dict):
+            family = source.get("schema") or source.get("vault_schema")
+            if family not in (None, "pam-environment.v1"):
+                gaps.append(f"service does not implement {family}; use --provider commander")
             for key, value in source.items():
                 if key in {
+                    "schema",
+                    "vault_schema",
                     "version",
                     "name",
                     "resources",
@@ -672,6 +677,10 @@ def _validate_change(change: Change) -> None:
             raise _service_error("notes cannot be represented literally by Commander --notes")
         if change.kind is ChangeKind.UPDATE and notes.startswith("+"):
             raise _service_error("notes beginning with '+' would append rather than replace")
+    # Other fields are sent as JSON, which escapes these characters.
+    title = str(change.after.get("title", change.title))
+    if any(ch in title for ch in "\r\n") or "\r" in (notes or ""):
+        raise _service_error("Commander does not accept line breaks in a title, or \\r in notes")
     for key, value in change.after.items():
         if key not in _RECORD_KEYS and value not in (None, [], {}):
             raise _service_error(f"unsupported field or relationship {key!r}")
@@ -714,7 +723,8 @@ def _record_command(
         if "title" in change.after:
             argv.append("--title=" + str(change.after["title"]))
     if "notes" in change.after:
-        argv.append("--notes=" + str(change.after["notes"] or ""))
+        # Commander refuses control characters in a command and reads a typed \n as a new line.
+        argv.append("--notes=" + str(change.after["notes"] or "").replace("\n", "\\n"))
     if {"host", "port"} & change.after.keys():
         merged = {**before, **change.after}
         host = {

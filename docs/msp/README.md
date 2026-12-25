@@ -8,4 +8,4 @@ Keeper Manifest CLI surfaces.
 ## Contents
 
 - [Target-admin provisioning](target-admin-provisioning.md) - public operator runbook for child-MC admin bootstrap
-- Target-admin design - design rationale for create-once bootstrap, no UPDATE, and remediation
+- [MSP use case](../use-cases/msp-managed-companies.md) - manage a fleet of companies from Git

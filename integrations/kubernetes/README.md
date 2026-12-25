@@ -1,7 +1,6 @@
 # Keeper Manifest Kubernetes Integration
 
-> **Versioning:** This Kubernetes adapter follows the keeper-manifest release tag. v0.1.0 of this adapter
-> is compatible with keeper-manifest v0.1.0.
+> **Versioning:** This Kubernetes adapter is versioned with keeper-manifest. Use both from the same release.
 
 Kubernetes operator, ESO, Flux, and ArgoCD prototype assets for Keeper Manifest.
 

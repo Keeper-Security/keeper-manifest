@@ -24,9 +24,9 @@ You see, at a glance:
 | ---------- | ----------------------------------------- | ----------------------------------------------- |
 | `validate` | Schema, graph, and optional online checks | `keeper-manifest validate env.yaml`             |
 | `plan`     | Delta vs the provider                     | `keeper-manifest --provider mock plan env.yaml` |
-| `apply`    | Run the plan                              | `keeper-manifest apply env.yaml --auto-approve` |
+| `apply`    | Run the plan                              | `keeper-manifest --provider commander apply env.yaml` |
 | `diff`     | Field-level view                          | `keeper-manifest diff env.yaml`                 |
-| `import`   | Adopt unmanaged records                   | `keeper-manifest import env.yaml --dry-run`     |
+| `import`   | Take ownership of existing objects        | `keeper-manifest import env.yaml --dry-run`     |
 | `doctor`   | Dependency and env snapshot               | `keeper-manifest doctor`                        |
 
 ### Pair it with `doctor`
@@ -37,7 +37,7 @@ You see, at a glance:
 keeper-manifest doctor
 ```
 
-Every row should read **ok** before a live apply.
+The Python, `keepercommander`, and version rows should read **ok**. Rows marked `unset`, `off`, or `optional` are fine.
 
 ### When to use it
 

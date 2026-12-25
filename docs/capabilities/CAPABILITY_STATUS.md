@@ -19,8 +19,9 @@ Declarative `apply` through **the Keeper Commander dependency window in `pyproje
 | `keeper-policy.v1` - non-audit role enforcements | Supported | `enterprise-role --enforcement` | `discover_policies` readback wired for non-audit rows; audit-policy rows remain upstream-gap |
 | `workflow-gate.v1` - declarative workflow approver configs | Supported | `WorkflowCreate/Update/Delete/ReadCommand` | Live readback via `WorkflowReadCommand`; a Commander release that exposes the required command surface |
 | `keeper-tunnel.v1` - durable tunnel config | Supported | `PAMTunnelEditCommand` / `PAMConnectionEditCommand` | Config applies; active tunnel sessions remain runtime-owned |
+| Existing tenants - `export --tenant`, `import` | Supported | Read-only inventory; marker field or private ownership note | Covers `keeper-vault.v1`, `pam-environment.v1`, `keeper-vault-sharing.v1`, `keeper-ksm.v1`, `keeper-enterprise.v1`, and `msp-environment.v1`. Lab run 2026-12: export, import, and clean re-plan, including managed companies. Claiming records outside folders, record shares, and team grants is covered by offline tests only. Not exported: PAM configurations, KSM client devices, record types without typed fields, and settings families |
 | Reports - password, compliance, audit, KSM, NHI | Supported | `password-report` / `compliance-report` / `security-audit-report` / `secrets-manager usage` / `nhi-report` | Redacted envelopes; `report nhi-audit` & `audit nhi` unify PAM + KSM + AI/MCP + SCIM NHIs with tier compliance & license optimization |
-| MCP server - stdio JSON-RPC tools | Supported | - | Single server (`keeper-manifest-mcp-server` / `keeper-manifest mcp serve`) with 17 read/propose tools (`APPLY_BLOCKED = True`): manifest inspection, policy/refusal, validate/plan/dry-run, family discovery, NHI audit, and SS & CyberArk import proposals |
+| MCP server - stdio JSON-RPC tools | Supported | - | Single server (`keeper-manifest-mcp-server`) with read and propose tools (`APPLY_BLOCKED = True`): manifest inspection, policy/refusal, validate/plan/dry-run, family discovery, NHI audit, and SS & CyberArk import proposals |
 | Locked manifests, credential tiers (Tier 0/1/2) | Supported | - | `lock.mode=enforce` → exit 5 before any Commander call |
 | `pam-connection-profile.v1` - SSH/RDP/DB profiles | Supported | `PAMConnectionEditCommand` | Apply live-proven; manifest-scoped protocol/port readback; DELETE absent |
 | `keeper-drive.v1` - folders, file records, shares | Supported | `nested_share_folder.create_folder_v3` / `remove_folder_v3`; `create_record_v3` / `remove_record_v3`; `share_record_v3` / `unshare_record_v3` | Full folder/file/share CRUD + manifest-scoped readback (`discover_keeper_drive`) |
@@ -45,6 +46,8 @@ Declarative `apply` through **the Keeper Commander dependency window in `pyproje
 | `gateway-ha.v1` | Supported | `pam gateway set-max-instances`; `pam/get_controllers` | `max_instances` applies via `PAMSetMaxInstancesCommand` and reads back via `discover_gateway_ha` (`PAMController.maxInstanceCount`); controller `DELETE` and cluster topology remain unsupported (`CapabilityError`) |
 | `compliance-bundle.v1`, `continuous-evidence-stream.v1`, `cmmc-profile.v1`, `dora-profile.v1` | Preview | `security-audit-report`; `compliance-report`; `password-report`; `risk-report` | Evidence generation and mapping reports work; tenant policy apply remains manual |
 
+## What the labels mean
+
 ![Live](../assets/badges/badge-live-light.svg#only-light)![Live](../assets/badges/badge-live-dark.svg#only-dark) **Supported** - a concrete Commander write path exists; only explicitly dated evidence establishes live proof. Row notes state readback limits.
 ![Preview](../assets/badges/badge-preview-light.svg#only-light)![Preview](../assets/badges/badge-preview-dark.svg#only-dark) **Preview** - wired and verified offline; live-tenant proof or Commander verb completion is the promotion gate.
 ![Coming soon](../assets/badges/badge-coming-soon-light.svg#only-light)![Coming soon](../assets/badges/badge-coming-soon-dark.svg#only-dark) **Roadmap** - validates and mock-applies; no Commander `apply` today; row names the recheck trigger.
@@ -56,7 +59,7 @@ Support-count automation uses only canonical paths from `SCHEMA_RESOURCE_BY_FAMI
 
 **Support posture is code-derived.** A **Supported** or **Preview** claim requires provider dispatch plus a concrete apply method. A **Commander-backed** claim additionally requires a named Commander verb or module import. A **Gap** claim names the missing product or Commander surface and stays mock-only until that surface ships.
 
-**Latest offline audit:** 2026-12-02. Family registration and packaging counts come from the canonical matrix and audit output. The exact pinned Commander source (`d765a1b4afeb495f3ca03a0283d354b62de22703`) was inspected offline; the installed editable checkout has a different HEAD. These checks establish no new live-tenant proof. Verification reads `SCHEMA_RESOURCE_BY_FAMILY`, this file, `KEEPER_MANIFEST_CAPABILITY_MATRIX.md`, and `GAP_ANALYSIS.md`; drift fails the check.
+**Latest offline audit:** 2026-12-02. Family registration and packaging counts come from the canonical matrix and audit output. The exact pinned Commander source (`d765a1b4afeb495f3ca03a0283d354b62de22703`) was inspected offline; the installed editable checkout has a different HEAD. These checks establish no new live-tenant proof. Verification reads `SCHEMA_RESOURCE_BY_FAMILY`, this file, and `KEEPER_MANIFEST_CAPABILITY_MATRIX.md`; drift fails the check.
 
 **Discover/readback reconciliation:** Families with explicit discover posture name their bounded readback path. Real Commander readbacks are wired for `gateway-ha.v1` (`discover_gateway_ha` bounded `max_instances` readback via `PAMController.maxInstanceCount`), `keeper-policy.v1` (`discover_policies`), `keeper-saas-rotation.v1` (`discover_saas_rotation`), `keeper-scim.v1` (`discover_scim_endpoints`), `rotation-policy.v1` (`discover_rotation_policies`), and `epm-policy.v1` list verification through PEDM policy listing. Declaration-only rows stay **upstream-gap** and return `CapabilityError` until the named Commander/product API ships. Compliance/governance declaration families keep **Preview** or **upstream-gap** status according to their apply path; declaration readback alone never promotes a family.
 
@@ -107,9 +110,9 @@ The slices below describe their individual Commander limits. Native readback ref
 
 - **Locked manifests**: `lock:` envelope on any manifest or resource item; planner refuses UPDATE/DELETE on `lock.mode=enforce` before any Commander call (exit 5). `gitops` and `env_flag` unlock paths.
 
-- **Credential tiers**: `generate: true` (Tier 0), `sealed: true` + `--ack-sealed` (Tier 1), KSM/env refs (Tier 2). Plaintext credential scan is fail-closed. `keeper-manifest seal` and `--allow-plaintext-credentials` provide explicit operator override paths. Manifests, CLI output, and MCP responses never expose live values.
+- **Credential tiers**: `generate: true` (Tier 0), `sealed: true` + `--ack-sealed` (Tier 1), KSM/env refs (Tier 2). `apply` refuses unsealed plaintext credentials. `--allow-plaintext-credentials` is the explicit override. Manifests, CLI output, and MCP responses never expose live values.
 
-- **MCP server** (stdio JSON-RPC): `keeper-manifest-mcp-server` (`keeper-manifest mcp serve`) exposes 17 read-only and propose-only tools across manifest inspection, policy/refusal checks, child-CLI `validate` / `plan` / `apply --dry-run`, family discovery (`58` registered families), NHI audit (`keeper-manifest.nhi_audit`), Keeper Secrets Scanner SARIF proposal (`keeper-manifest.propose_keeper_ss_migration`), and CyberArk PAM import proposal (`keeper-manifest.propose_cyberark_import`). `apply` through MCP is structurally unavailable (`APPLY_BLOCKED = True`) - humans or CI run `keeper-manifest apply`.
+- **MCP server** (stdio JSON-RPC): `keeper-manifest-mcp-server` exposes read-only and propose-only tools across manifest inspection, policy/refusal checks, child-CLI `validate` / `plan` / `apply --dry-run`, family discovery, NHI audit (`keeper-manifest.nhi_audit`), Keeper Secrets Scanner SARIF proposal (`keeper-manifest.propose_keeper_ss_migration`), and CyberArk PAM import proposal (`keeper-manifest.propose_cyberark_import`). `apply` through MCP is structurally unavailable (`APPLY_BLOCKED = True`) - humans or CI run `keeper-manifest apply`.
 
 - **Tunnel config** (`keeper-tunnel.v1`): durable tunnel config and connection profiles via `PAMTunnelEditCommand` / `PAMConnectionEditCommand` (requires the named Commander command/API). Active tunnel session lifecycle (start/stop) is runtime-only and not declarative apply scope.
 
@@ -169,7 +172,7 @@ Native lifecycle ownership follows the named upstream surfaces; documented worka
 - **`--provider` default** is `mock`.
 - Live writes require `--provider commander`.
 
-The full upstream-gap register is maintained in [`GAP_ANALYSIS.md`](CAPABILITY_STATUS.md). Rows with no published Keeper or Commander release window are explicitly marked there; they do not borrow dates from adjacent roadmap work.
+The full upstream-gap register is maintained in [capability matrix](KEEPER_MANIFEST_CAPABILITY_MATRIX.md). Rows with no published Keeper or Commander release window are explicitly marked there; they do not borrow dates from adjacent roadmap work.
 
 ---
 

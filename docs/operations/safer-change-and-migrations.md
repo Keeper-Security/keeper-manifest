@@ -47,7 +47,7 @@ Manifest-scope blast radius covers declared dependencies and grants. Live
 consumer hints (when available) add share / app linkages that still point at a
 Keeper UID.
 
-## Transactional migration publication and receipts (`KM-38`)
+## Transactional migration publication and receipts
 
 All `keeper-manifest migrate plan` and `keeper-manifest migrate from-*` converters
 (`from-1password`, `from-aws`, `from-azure`, `from-gcp`, `from-vault`,
@@ -77,7 +77,7 @@ artifacts through a single staged transaction:
    verify `source_sha256` and `line_sha256` across the whole plan before editing
    and automatically restore mutated files from `.ksm-backup` copies on mid-batch
    I/O failure.
-6. **Scanner triage sanitization (`S3C-CT-03`)**: `from-keeper-ss` constrains
+6. **Scanner triage sanitization**: `from-keeper-ss` constrains
    `ai_triage_verdict` to an allowlist of safe classification tokens (mapping
    untrusted free-text to `unknown`) and rejects path traversal, control
    characters, or credential tokens inside `findings_file`.
@@ -90,8 +90,8 @@ artifacts through a single staged transaction:
    schema-validated `pam-environment.v1` stub with `version: "1"` and a `0600`
    `migration-receipt.json`, while keeping `keepercommander` imports lazy for MCP
    isolation), or run Commander `pam project cyberark-import` directly.
-2. `keeper-manifest discover` / `import` to adopt unmanaged rows and write
-   ownership markers.
+2. `keeper-manifest export --tenant`, then `import`, to bring the new objects
+   under management.
 3. Manage ongoing drift with `plan` / `apply`.
 
 Keeper Manifest does not replace the CyberArk import itself; it owns
@@ -101,8 +101,10 @@ declarative lifecycle after objects exist in Keeper.
 
 1. Commander `import` (consider `--no-shortcuts` when folder paths must stay
    literal).
-2. Discover / import with Keeper Manifest for ownership.
-3. Continue with manifests for day-2 changes.
+2. Export them with `keeper-manifest export --tenant --family keeper-vault.v1`
+   and review the result.
+3. Run `keeper-manifest import` on the ones you want managed, then continue with
+   `plan` / `apply`. See [Adopt an existing tenant](adopt-existing-tenant.md).
 
 ### Nested shared folders (NSF)
 

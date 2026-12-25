@@ -14,11 +14,11 @@ description: Let assistants read and plan safely, without apply access.
 
 > The MCP server can look and propose. It cannot change your tenant.
 
-The server exposes stdio JSON-RPC tools for validate, plan, dry-run, and KSM bus operations. There is no `apply` tool.
+The server has tools for validate, plan, dry-run, and proposals. There is no `apply` tool.
 
 An assistant can:
 
-* Read your manifests and live state.
+* Read your manifests. Live state needs an [explicit opt-in](../ai-assistant/setup.md#plan-against-a-live-tenant).
 * Validate a manifest you are drafting.
 * Run a `plan` and explain the diff.
 
@@ -27,8 +27,11 @@ The actual `keeper-manifest apply` stays in human or CI hands.
 ### Start the server
 
 ```bash
-keeper-manifest mcp serve
+uv tool install keeper-manifest-mcp-server
+keeper-manifest-mcp-server
 ```
+
+Your MCP client normally starts it for you. Running it by hand only checks that it is installed.
 
 ### Wire it into an assistant
 
@@ -38,8 +41,10 @@ Add it to your MCP client config:
 {
   "mcpServers": {
     "keeper-manifest": {
-      "command": "keeper-manifest",
-      "args": ["mcp", "serve"]
+      "command": "keeper-manifest-mcp-server",
+      "env": {
+        "KEEPER_MANIFEST_WORKSPACE_ROOT": "/path/to/your/manifests"
+      }
     }
   }
 }
@@ -55,7 +60,7 @@ Add it to your MCP client config:
 ### Gotchas
 
 * No apply over MCP by design.
-* For agents that need runtime secrets, combine this with [Agent Broker (`run`)](../integrations/agent-broker-run.md).
+* Agents that need secrets at runtime should use KSM. See [Which Tool When](../integrations/WHICH_TOOL_WHEN.md).
 * MCP responses return redacted output. Live credential values are never exposed.
 
 ### See also

@@ -626,8 +626,9 @@ def _ksm_extract_share_rows_from_app_infos(
     rows: list[dict[str, Any]] = []
     for app_info in app_infos or []:
         for share in getattr(app_info, "shares", None) or []:
-            share_type = getattr(share, "shareType", None)
-            if str(share_type) not in {"0", "SHARE_TYPE_RECORD"}:
+            share_type = str(getattr(share, "shareType", None))
+            is_folder = share_type in {"1", "SHARE_TYPE_FOLDER"}
+            if not is_folder and share_type not in {"0", "SHARE_TYPE_RECORD"}:
                 continue
             secret_uid_raw = getattr(share, "secretUid", None)
             if isinstance(secret_uid_raw, bytes):
@@ -636,9 +637,14 @@ def _ksm_extract_share_rows_from_app_infos(
                 secret_uid = str(secret_uid_raw or "")
             if not secret_uid:
                 continue
+            secret_ref = (
+                {"shared_folder_uid_ref": f"keeper-vault:shared_folders:{secret_uid}"}
+                if is_folder
+                else {"record_uid_ref": vault_record_ref_for_uid(secret_uid)}
+            )
             rows.append(
                 {
-                    "record_uid_ref": vault_record_ref_for_uid(secret_uid),
+                    **secret_ref,
                     "app_uid_ref": f"keeper-ksm:apps:{app_uid_ref}",
                     "editable": bool(getattr(share, "editable", False)),
                     "keeper_uid": f"{app_uid}|{secret_uid}",

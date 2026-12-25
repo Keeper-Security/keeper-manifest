@@ -8,7 +8,7 @@ flowchart LR
     operator[Operator / Keeper engineer]
     agent[AI agent / MCP client]
     keeper_manifest[Keeper Manifest CLI]
-    mcpSafe[keeper-manifest-mcp-server<br/>17 read/propose tools, APPLY_BLOCKED]
+    mcpSafe[keeper-manifest-mcp-server<br/>read/propose tools, APPLY_BLOCKED]
     commander[Keeper Commander CLI / Service Mode]
     backend[Keeper backend]
     ksm[Keeper Secrets Manager]
@@ -26,8 +26,8 @@ flowchart LR
 
 Keeper Manifest intentionally separates operator intent from live mutation. Manifests are
 reviewable YAML; plans are explicit deltas; applies require the selected
-provider and approval flags. The single MCP server (`keeper-manifest-mcp-server`, also launched via
-`keeper-manifest mcp serve`) preserves that boundary by exposing 17 read-only and propose-only tools
+provider and approval flags. The single MCP server (`keeper-manifest-mcp-server`)
+preserves that boundary by exposing read-only and propose-only tools
 with `APPLY_BLOCKED = True`, keeping `keepercommander` out of the MCP parent process, and delegating
 `validate`, `plan`, and `apply --dry-run` to a child `keeper-manifest` CLI process.
 

@@ -333,14 +333,6 @@ class _KsmMixin:
 
         return self._ksm_handler().apply_ksm_plan(plan, dry_run=dry_run, manifest=manifest)
 
-    def adopt_managed_companies(
-        self,
-        plan: Plan,
-        *,
-        dry_run: bool = False,
-    ) -> list[ApplyOutcome]:
-        return self._ksm_handler().adopt_managed_companies(plan, dry_run=dry_run)
-
     def _apply_ksm_token_add(
         self,
         change: Change,

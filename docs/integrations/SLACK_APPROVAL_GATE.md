@@ -37,10 +37,8 @@ gates:
   - name: breakglass-pam
     channel: C0123456789ACME
     approvers:
-      slack_user_ids:
-        - U0ACMEREL1
-      slack_group_ids:
-        - S01234ACMETEAM
+      - slack_user_id: U0ACMEREL1
+      - slack_group_id: S01234ACMETEAM
     mode: majority
     timeout_minutes: 45
     on_timeout: block

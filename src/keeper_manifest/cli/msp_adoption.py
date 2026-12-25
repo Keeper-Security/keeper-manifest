@@ -4,18 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from keeper_manifest.core import CapabilityError, Change, ChangeKind
+from keeper_manifest.core import Change, ChangeKind
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
 
-_MSP_COMMANDER_UNSUPPORTED_REASON = (
-    "MSP import and adoption are not implemented on commander provider "
-    "(no declarative ownership marker writer for managed companies; see docs/MSP_FAMILY_DESIGN.md)"
-)
-_ENTERPRISE_IMPORT_UNSUPPORTED_REASON = (
-    "keeper-enterprise.v1 import is supported for the mock provider only "
-    "(Commander enterprise ownership marker writes are not implemented)"
-)
 _MSP_MANAGED_COMPANY_RESOURCE = "managed_company"
 _ENTERPRISE_COLLECTIONS = ("nodes", "users", "roles", "teams", "enforcements", "aliases")
 
@@ -96,20 +88,6 @@ def _mock_adopt_managed_companies(self: Any, plan: Plan) -> list[ApplyOutcome]:
     if changed:
         self.seed_managed_companies(list(current.values()))
     return outcomes
-
-
-def _commander_adopt_managed_companies(
-    self: Any,
-    plan: Plan,
-) -> list[ApplyOutcome]:
-    raise CapabilityError(
-        reason=_MSP_COMMANDER_UNSUPPORTED_REASON,
-        next_action=(
-            "use --provider mock for offline round-trips, or wait for Commander to expose "
-            "a declarative ownership-marker writer for managed companies; "
-            "see docs/MSP_FAMILY_DESIGN.md"
-        ),
-    )
 
 
 def _msp_change_name(change: Change) -> str:

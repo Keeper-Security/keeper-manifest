@@ -51,7 +51,7 @@ Productization (default-on operator UX, managed service packaging, vendor-neutra
 
 ```
 export KEEPER_MANIFEST_PREVIEW=drift-watch
-keeper-manifest drift-watch examples/use-cases/security-architect/acme-refusal-pack.yaml --interval 300
+keeper-manifest --provider mock drift-watch examples/use-cases/security-architect/acme-refusal-pack.yaml --interval 300 --dry-run
 ```
 
 ## Where to go next

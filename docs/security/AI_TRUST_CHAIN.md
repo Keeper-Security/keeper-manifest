@@ -1,36 +1,26 @@
-# Keeper Manifest - AI Agent Trust Chain (`ai-agent-trust-chain.v1`)
+# AI agent trust chain (`ai-agent-trust-chain.v1`)
 
-Status: Preview design. Review support status before treating this as a committed feature.
+> **Roadmap.** This family validates and plans offline. Live apply is refused, and nothing on this page is enforced by Keeper today. See [Capability status](../capabilities/CAPABILITY_STATUS.md).
 
-## The problem
+When one agent starts others, the helpers should not inherit everything the first one can reach. `ai-agent-trust-chain.v1` describes what may be passed on.
 
-When an AI coordinator (LangChain supervisor, AutoGPT coordinator) spawns delegated agents,
-those delegated agents need credentials - but the coordinator can't safely share its own.
-Gartner 2026: "inter-agent credential delegation" is the #1 unsolved identity problem.
-
-## Keeper Manifest solution
-
-`ai-agent-trust-chain.v1` declares delegation policies as code:
+## Example
 
 ```yaml
 schema: ai-agent-trust-chain.v1
+name: supervisor-delegation
 rules:
   - name: supervisor-to-workers
-    orchestrator_uid_ref: nhi.langchain-supervisor
+    orchestrator_uid_ref: nhi.supervisor
     sub_agent_uid_refs: [nhi.worker-retrieval, nhi.worker-analysis]
-    mode: attenuation        # workers get subset of supervisor's access
-    attestation: signed_jwt  # workers prove identity with signed JWT
+    mode: attenuation
+    attestation: signed_jwt
     scope:
       uid_refs: [res.docs-vault]
       max_ttl_seconds: 900
       allow_re_delegation: false
 ```
 
-- **Attenuation**: delegated agent gets strict subset of parent permissions
-- **Attestation**: cryptographic proof of agent identity (JWT, SPIFFE, KSM token)
-- **Auto-revoke**: all delegations revoked when parent session ends
-
-## Competitive moat
-
-No PAM vendor has a declarative inter-agent delegation model.
-Keeper Manifest addresses Gartner's named 2026 gap first.
+- `mode: attenuation` means a helper gets only part of the supervisor's access.
+- `attestation` names how a helper should prove who it is.
+- `allow_re_delegation: false` means a helper cannot pass its access on.

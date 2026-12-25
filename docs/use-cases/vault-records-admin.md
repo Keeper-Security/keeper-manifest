@@ -1,6 +1,8 @@
 # Vault / Records Administrator - folders, ACLs, and sharing graphs
 
 
+**Who this is for:** administrators who manage shared folders, records, and access.
+
 ## Current operating surface
 
 `keeper-vault.v1` and `keeper-vault-sharing.v1` validate, plan, and apply under Commander (`apply(commander)` = yes) in [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md). **Edge cases**: certain live comparisons remain best-effort when Commander returns lossy payloads (called out broadly in onboarding - treat diffs cautiously).
@@ -9,23 +11,28 @@
 
 Copy [`examples/use-cases/vault-records-admin/acme-vault-sharing.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/vault-records-admin/acme-vault-sharing.yaml) with [`acme-vault-records.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/vault-records-admin/acme-vault-records.yaml) for a matched ACME folder + record graph (evidence under [`evidence/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/vault-records-admin/evidence/)). You can still pair with the older templates (`examples/templates/vault-records-basic.yaml`, `examples/vault/keeper-vault-sharing.yaml`) when comparing layout styles.
 
-Vault payloads are distinct from Commander-shaped PAM JSON. Converge live reality through iterative `keeper-manifest import --dry-run` adoption plus read-only reports:
+Export the records, folders, and shares you already have:
+
+```
+keeper-manifest --provider commander export --tenant --family keeper-vault.v1 --family keeper-vault-sharing.v1 -o vault-snapshot/
+```
+
+Secret values are never written. To manage what you exported, follow [Adopt an existing tenant](../operations/adopt-existing-tenant.md).
+
+Use the read-only reports to see what you have:
 
 ```
 python3 -P -m keeper_manifest.cli report vault-health --sanitize-uids
 python3 -P -m keeper_manifest.cli report personal-shared-candidates --min-score 2.5
 ```
 
-Staging import for net-new sharing graphs:
+To manage new folders from Git, write the manifest and review the plan:
 
 ```
-python3 -P -m keeper_manifest.cli import manifests/vault-sharing.yaml --dry-run
-python3 -P -m keeper_manifest.cli import manifests/vault-sharing.yaml
+keeper-manifest --provider commander plan manifests/vault-sharing.yaml
 ```
 
-Only add `--auto-approve` when CAB policy requires non-interactive pipelines.
-
-For PAM-adjacent assets, still export PAM JSON and lift with `keeper-manifest export pam-project.json -o pam/baseline.yaml` so rotation metadata lines up with vault rows.
+For PAM resources, add `--family pam-environment.v1` to the export.
 
 ## A first apply
 
@@ -48,8 +55,9 @@ Minimal sharing-plane reminder (paired folder + ACL rows typically live in a ded
 schema: keeper-vault-sharing.v1
 shared_folders:
   - uid_ref: sf.devsecops.credentials
-    name: DevSecOps - Automation
-    manage_users: true
+    path: /Shared/DevSecOps
+    defaults:
+      manage_users: true
 ```
 
 Vault records (`keeper-vault.v1`) consume `folder_ref` pointers referencing those `uid_ref` handles (`examples/templates/vault-records-basic.yaml`).

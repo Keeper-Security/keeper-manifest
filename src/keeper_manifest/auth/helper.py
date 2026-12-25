@@ -15,7 +15,7 @@ from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
-from keeper_manifest.auth._config_probe import discover_commander_config
+from keeper_manifest.auth._config_probe import discover_commander_config, has_saved_login
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.resource_limits import positive_int_env, read_json_file_limited
 from keeper_manifest.secrets import KSM_CONFIG_ENV, load_keeper_login_from_ksm
@@ -312,6 +312,8 @@ def _perform_commander_login(
             two_factor_duration=TwoFactorDuration.Forever,
         )
         api.login(params, login_ui=ui)
+    except CapabilityError:
+        raise
     except Exception as exc:
         raise CapabilityError(
             reason=f"Commander login failed: {type(exc).__name__}: {exc}",
@@ -407,16 +409,9 @@ class EnvLoginHelper:
     def load_keeper_creds(self) -> dict[str, str]:
         config_path, config_dict = discover_commander_config()
 
-        has_pre_auth = (
-            isinstance(config_dict, dict)
-            and config_dict.get("user")
-            and (
-                config_dict.get("session_token")
-                or (config_dict.get("device_token") and config_dict.get("private_key"))
-            )
-        )
+        has_pre_auth = has_saved_login(config_dict)
 
-        if config_dict.get("password"):
+        if config_dict.get("password") and config_dict.get("config_storage", "file") == "file":
             logger.warning(
                 "Commander config %s contains a plaintext password; prefer KEEPER_PASSWORD or a KSM record",
                 config_path,
@@ -459,6 +454,8 @@ class EnvLoginHelper:
             raise CapabilityError(
                 reason=f"EnvLoginHelper missing env vars: {', '.join(missing)}",
                 next_action=(
+                    "sign in once with `keeper shell`, then run `this-device register` and "
+                    "`this-device persistent-login on`; or "
                     "export KEEPER_EMAIL / KEEPER_PASSWORD / KEEPER_TOTP_SECRET "
                     "(base32 secret, not a 6-digit code), or point "
                     "KEEPER_MANIFEST_LOGIN_HELPER at a custom helper"
@@ -649,6 +646,16 @@ class KsmLoginHelper:
         )
 
 
+def _saved_login_ended(needed: str) -> CapabilityError:
+    return CapabilityError(
+        reason=f"Commander asks for {needed}, so the saved login cannot be used on its own",
+        next_action=(
+            "sign in again with `keeper shell` and run `this-device persistent-login on`, "
+            "or set KEEPER_PASSWORD and KEEPER_TOTP_SECRET"
+        ),
+    )
+
+
 class _AutoLoginUi:
     """Answers Commander's full ``LoginUi`` protocol headlessly.
 
@@ -688,6 +695,8 @@ class _AutoLoginUi:
         self.__class__ = bound
 
     def _fresh_totp(self) -> str:
+        if not self._totp_secret:
+            raise _saved_login_ended("a two-factor code")
         import pyotp
 
         now = time.time()
@@ -708,6 +717,9 @@ class _AutoLoginUi:
         return pyotp.TOTP(self._totp_secret).now()
 
     def on_password(self, step: Any) -> None:
+        # An empty password would count as a failed sign-in attempt on the account.
+        if not self._password:
+            raise _saved_login_ended("the master password")
         step.verify_password(self._password)
 
     def on_two_factor(self, step: Any) -> None:

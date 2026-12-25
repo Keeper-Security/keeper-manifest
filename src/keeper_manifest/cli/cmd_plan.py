@@ -10,8 +10,6 @@ from keeper_manifest.cli.apply_envelope import parse_context_overrides
 from keeper_manifest.cli.main import *  # noqa: F403
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
-_ENTERPRISE_IMPORT_UNSUPPORTED_REASON = cli_main._ENTERPRISE_IMPORT_UNSUPPORTED_REASON
-_MSP_COMMANDER_UNSUPPORTED_REASON = cli_main._MSP_COMMANDER_UNSUPPORTED_REASON
 _warn_credential_leakage = cli_main._warn_credential_leakage
 _prepare_manifest_source = cli_main._prepare_manifest_source
 
@@ -251,7 +249,7 @@ def diff(
     "--cyberark-json",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
-    help="CyberArk PVWA accounts JSON export to convert into pam-environment.v1 YAML.",
+    help="CyberArk PVWA accounts JSON export to convert into keeper-vault.v1 YAML.",
 )
 @click.option(
     "--pvwa-host",
@@ -316,9 +314,10 @@ def import_(
     output_path: Path | None = None,
     allow_plaintext_output: bool = False,
 ) -> None:
-    """Adopt unmanaged live records matching the manifest (writes ownership markers).
+    """Claim existing live objects for a manifest, without changing them.
 
-    Shows the adoption plan first, then writes markers only after confirmation.
+    MANIFEST_PATH is one manifest, or a folder written by ``export --tenant``.
+    Shows what would be claimed first, then records ownership after confirmation.
     Pass ``--from-cyberark``, ``--from-aws``, ``--from-azure``, or ``--from-gcp``
     to delegate cloud/PAM secret hydration to Commander 18.1.9 native importers.
     """
@@ -478,152 +477,6 @@ def import_(
 
     if manifest_path is None:
         raise click.UsageError("Missing argument 'MANIFEST_PATH' (or pass --from-cyberark).")
-    try:
-        document = read_manifest_document(manifest_path)
-        fam = validate_manifest(document)
-    except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
-        sys.exit(EXIT_SCHEMA)
-    except UnsupportedFamilyError as exc:
-        click.echo(f"capability error: {redact(str(exc))}", err=True)
-        sys.exit(EXIT_CAPABILITY)
-    except ManifestError as exc:
-        click.echo(f"manifest error: {exc}", err=True)
-        sys.exit(EXIT_GENERIC)
-    if fam != PAM_FAMILY:
-        if fam == ENTERPRISE_FAMILY:
-            if ctx.obj.get("provider") != "mock":
-                click.echo(f"provider error: {_ENTERPRISE_IMPORT_UNSUPPORTED_REASON}", err=True)
-                sys.exit(EXIT_CAPABILITY)
-            try:
-                enterprise_manifest = load_enterprise_manifest(document)
-                build_enterprise_graph(enterprise_manifest)
-                order = enterprise_apply_order(enterprise_manifest)
-            except SchemaError as exc:
-                click.echo(f"validation failed: {exc}", err=True)
-                sys.exit(EXIT_SCHEMA)
-            except RefError as exc:
-                click.echo(f"reference error: {exc}", err=True)
-                sys.exit(EXIT_REF)
+    from keeper_manifest.cli.family_import import run_import  # noqa: PLC0415
 
-            provider = _make_provider(ctx, manifest_path, enterprise=enterprise_manifest)
-            try:
-                live_enterprise = provider.discover_enterprise()
-            except CapabilityError as exc:
-                click.echo(f"discovery failed: {redact(str(exc))}", err=True)
-                sys.exit(EXIT_CAPABILITY)
-
-            changes = compute_enterprise_diff(
-                enterprise_manifest,
-                live_enterprise,
-                manifest_name=manifest_path.stem,
-                adopt=True,
-            )
-            import_changes = [
-                change
-                for change in changes
-                if (change.kind is ChangeKind.UPDATE and "adoption" in (change.reason or ""))
-                or change.kind is ChangeKind.CONFLICT
-            ]
-            plan_obj = core_build_plan(manifest_path.stem, import_changes, order)
-
-            click.echo(ctx.obj["renderer"].render_plan(plan_obj))
-            for change in plan_obj.updates:
-                if change.reason:
-                    click.echo(f"adoption: {change.uid_ref or change.title}: {change.reason}")
-            if plan_obj.conflicts:
-                for conflict in plan_obj.conflicts:
-                    click.echo(
-                        f"conflict: {conflict.uid_ref or conflict.title}: "
-                        f"{conflict.reason or 'blocked'}",
-                        err=True,
-                    )
-                sys.exit(EXIT_CONFLICT)
-            if plan_obj.is_clean:
-                click.echo("no records to adopt.")
-                sys.exit(EXIT_OK)
-            if dry_run:
-                sys.exit(EXIT_OK)
-            if not auto_approve:
-                click.confirm("Proceed?", abort=True)
-
-            try:
-                outcomes = provider.adopt_enterprise_plan(plan_obj)
-            except CapabilityError as exc:
-                click.echo(f"provider error: {redact(str(exc))}", err=True)
-                sys.exit(EXIT_CAPABILITY)
-
-            click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
-            sys.exit(EXIT_OK)
-        if fam == MSP_FAMILY:
-            if ctx.obj.get("provider") == "commander":
-                click.echo(f"provider error: {_MSP_COMMANDER_UNSUPPORTED_REASON}", err=True)
-                sys.exit(EXIT_CAPABILITY)
-            bundle = _load_plan_context(ctx, manifest_path)
-            msp_manifest = bundle.msp
-            assert msp_manifest is not None
-            changes = compute_msp_diff(msp_manifest, bundle.live_msp, adopt=True)
-            adopt_changes = [
-                change
-                for change in changes
-                if change.kind is ChangeKind.UPDATE and "adoption" in (change.reason or "")
-            ]
-            plan_obj = core_build_plan(bundle.manifest_name, adopt_changes, bundle.order)
-
-            click.echo(ctx.obj["renderer"].render_plan(plan_obj))
-            if plan_obj.is_clean:
-                click.echo("no records to adopt.")
-                sys.exit(EXIT_OK)
-            if dry_run:
-                sys.exit(EXIT_OK)
-            if not auto_approve:
-                click.confirm("Proceed?", abort=True)
-
-            try:
-                outcomes = bundle.provider.adopt_managed_companies(plan_obj)
-            except CapabilityError as exc:
-                click.echo(f"provider error: {redact(str(exc))}", err=True)
-                sys.exit(EXIT_CAPABILITY)
-
-            click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
-            sys.exit(EXIT_OK)
-        click.echo(
-            "capability error: keeper-manifest import applies to pam-environment.v1 only.", err=True
-        )
-        sys.exit(EXIT_CAPABILITY)
-
-    bundle = _load_plan_context(ctx, manifest_path)
-    pam_manifest = bundle.pam
-    assert pam_manifest is not None
-    order, live = bundle.order, bundle.live
-    try:
-        changes = compute_diff(pam_manifest, live, adopt=True)
-    except OwnershipError as exc:
-        click.echo(f"ownership error: {exc}", err=True)
-        sys.exit(EXIT_CAPABILITY)
-
-    adopt_changes = [
-        change
-        for change in changes
-        if change.kind is ChangeKind.UPDATE and "adoption" in (change.reason or "")
-    ]
-    plan_obj = core_build_plan(pam_manifest.name, adopt_changes, order)
-
-    click.echo(ctx.obj["renderer"].render_plan(plan_obj))
-    if plan_obj.is_clean:
-        click.echo("no records to adopt.")
-        sys.exit(EXIT_OK)
-    if dry_run:
-        sys.exit(EXIT_OK)
-    if not auto_approve:
-        click.confirm("Proceed?", abort=True)
-
-    provider = bundle.provider
-    try:
-        outcomes = provider.apply_plan(plan_obj, dry_run=False)
-    except CapabilityError as exc:
-        click.echo(f"provider error: {redact(str(exc))}", err=True)
-        sys.exit(EXIT_CAPABILITY)
-
-    click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
-    sys.exit(EXIT_OK)
+    run_import(ctx, manifest_path, auto_approve=auto_approve, dry_run=dry_run)

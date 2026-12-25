@@ -2,7 +2,11 @@
 
 ### About Keeper Manifest
 
-Keeper Manifest is a declarative, zero-knowledge `validate` / `plan` / `diff` / `apply` control plane for the full Keeper platform, backed by Keeper Commander. Use reviewable YAML manifests to manage **Enterprise Password Manager & Vault** (nodes, roles, enforcements, teams, users, SSO/SCIM, Vault records, Shared Folders, BreachWatch, and Audit/SIEM), **Keeper Secrets Manager (KSM)**, **KeeperPAM**, **Endpoint Privilege Management (KEPM)**, and **MSP** tenants, with Vault-backed ownership markers (`no marker, no edit`), live drift detection, and a read-only / propose-only MCP server. It complements Keeper's official Terraform Providers (`Keeper-Security/keeper` and `Keeper-Security/secretsmanager`) rather than replacing Terraform ([Terraform & OpenTofu](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/terraform-and-opentofu)).
+Keeper Manifest is a declarative, zero-knowledge `validate` / `plan` / `diff` / `apply` control plane for the full Keeper platform, backed by Keeper Commander. Use reviewable YAML manifests to manage **Enterprise Password Manager & Vault** (nodes, roles, enforcements, teams, users, SSO/SCIM, Vault records, Shared Folders, BreachWatch, and Audit/SIEM), **Keeper Secrets Manager (KSM)**, **KeeperPAM**, **Endpoint Privilege Management (KEPM)**, and **MSP** tenants, with Vault-backed ownership markers (`no marker, no edit`), live drift detection, and a read-only / propose-only MCP server. It complements Keeper's Terraform providers (`Keeper-Security/secretsmanager` and `Keeper-Security/commander`) rather than replacing Terraform.
+
+**Is it the right tool?** Use Keeper Manifest when you want to manage the Keeper tenant itself from Git, with a plan to review before anything changes. For one-off changes use Commander or the Admin Console, for application secrets use Keeper Secrets Manager, and for cloud infrastructure use Terraform. See [Which Tool When](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/integrations/WHICH_TOOL_WHEN.md).
+
+Support varies by manifest family. Check [Capability Status](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/capabilities/CAPABILITY_STATUS.md) before a live apply.
 
 ### Installation
 
@@ -47,7 +51,9 @@ keeper-manifest --provider mock validate examples/use-cases/pam-administrator/ac
 keeper-manifest doctor
 ```
 
-Switch `--provider mock` to `--provider commander` to reconcile against a live Keeper tenant.
+`plan` and `apply --dry-run` exit with code `2` when there are changes to make. That is expected here, because the mock tenant starts empty.
+
+Switch `--provider mock` to `--provider commander` to reconcile against a live Keeper tenant. Without `--provider commander`, `apply` only changes the in-memory mock.
 
 ### Documentation
 

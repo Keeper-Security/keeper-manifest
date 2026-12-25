@@ -5,7 +5,7 @@
 
 ## What this gives you
 
-Use Terraform/OpenTofu for cloud infrastructure primitives (and, where teams standardize on HCL, `Keeper-Security/secretsmanager` or `Keeper-Security/keeper`), and use Keeper Manifest for full-platform Keeper tenant governance, starting with **Enterprise Password Manager** (`keeper-enterprise.v1`, `keeper-policy.v1`, `keeper-vault.v1`, `keeper-vault-sharing.v1`) and extending to `keeper-ksm.v1`, `pam-environment.v1`, `keeper-epm.v1`, and `msp-environment.v1` with clear ownership markers. See [Keeper Terraform Providers vs. Keeper Manifest](../about/TERRAFORM_INTEROP.md) for the full architectural comparison.
+Use Terraform/OpenTofu for cloud infrastructure primitives (and, where teams standardize on HCL, `Keeper-Security/secretsmanager` or `Keeper-Security/commander`), and use Keeper Manifest for full-platform Keeper tenant governance, starting with **Enterprise Password Manager** (`keeper-enterprise.v1`, `keeper-policy.v1`, `keeper-vault.v1`, `keeper-vault-sharing.v1`) and extending to `keeper-ksm.v1`, `pam-environment.v1`, `keeper-epm.v1`, and `msp-environment.v1` with clear ownership markers. See [Terraform providers and Keeper Manifest](../about/TERRAFORM_INTEROP.md) for the full architectural comparison.
 
 `keeper-terraform.v1` documents directional mappings (`tf_source`, `keeper_manifest_source`, or `bidirectional`) while delegating execution to Terraform's **`plan`/`apply`**.
 
@@ -23,6 +23,8 @@ trust. Without them, planning stays offline.
 Flows are **intent out** toward Terraform artifacts (generated HCL) without Keeper Manifest rewriting Terraform state.
 
 ## When you'd reach for it
+
+See [Which Tool When](WHICH_TOOL_WHEN.md) if you are still choosing.
 
 Reach for pairing when infra facts (VPC IDs, DNS names, autoscaling identifiers) originate in Terraform but governance over Keeper-hosted Password Manager vaults, shared folders, role enforcements, KSM apps, and PAM resources belongs in Keeper Manifest YAML under Git review.
 
@@ -88,4 +90,4 @@ keeper-manifest --provider mock plan integrations/terraform/examples/acme-lab/ma
 
 ## Design notes
 
-Migration recipe when Terraform owns Keeper-shaped resources: **`terraform state list` → `terraform state rm`** only post-stakeholder sign-off → adopt manifests via `keeper-manifest import` / marker flows → converge with **`plan`/`apply`**. Never mix marker ownership concurrently. Outputs handed to Keeper Manifest YAML omit secret payloads; prefer vault references or KSM references. Maintain architecture diagrams aligning pipeline stages (`terraform apply` precedes deterministic manifest hydration) where ordering affects availability of machine registration data.
+Migration recipe when Terraform owns Keeper objects: **`terraform state list` → `terraform state rm`** only post-stakeholder sign-off → adopt manifests via `keeper-manifest import` / marker flows → converge with **`plan`/`apply`**. Never mix marker ownership concurrently. Outputs handed to Keeper Manifest YAML omit secret payloads; prefer vault references or KSM references. Maintain architecture diagrams aligning pipeline stages (`terraform apply` precedes deterministic manifest hydration) where ordering affects availability of machine registration data.

@@ -24,8 +24,9 @@ Copy, customize, validate, apply.
 cp examples/templates/minimal-lab.yaml my-environment.yaml
 # Edit uid_refs, titles, and gateway/config settings
 keeper-manifest validate my-environment.yaml
-keeper-manifest plan my-environment.yaml
-keeper-manifest apply my-environment.yaml --auto-approve
+keeper-manifest --provider mock plan my-environment.yaml        # offline rehearsal
+keeper-manifest --provider commander plan my-environment.yaml   # compare with your tenant
+keeper-manifest --provider commander apply my-environment.yaml
 ```
 
 ## Offline validation note

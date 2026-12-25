@@ -27,10 +27,13 @@ class RecordService:
         self.malformed_listing = False
 
     def _post_async(self, command: str, filedata: Any = None) -> str:
+        from keepercommander.cli import _DISALLOWED_COMMAND_CHARS
         from keepercommander.service.util.verified_command import Verifycommand
 
         assert filedata is None, "basic CRUD must not replay a project import"
         assert Verifycommand.validate_service_mode_double_dash(shlex.split(command)) is None
+        # The real daemon drops a command that holds a control character.
+        assert not any(ch in command for ch in _DISALLOWED_COMMAND_CHARS)
         self.commands.append(command)
         return str(len(self.commands))
 
@@ -62,7 +65,11 @@ class RecordService:
     def _get_result(self, request_id: str) -> dict[str, Any]:
         from keepercommander.commands.folder import ls_parser
         from keepercommander.commands.record import rm_parser
-        from keepercommander.commands.record_edit import record_add_parser, record_update_parser
+        from keepercommander.commands.record_edit import (
+            RecordEditMixin,
+            record_add_parser,
+            record_update_parser,
+        )
 
         argv = shlex.split(self.commands[int(request_id) - 1])
         if argv[0] == "ls":
@@ -86,7 +93,7 @@ class RecordService:
             record = {"record_uid": uid, "type": parsed.record_type, "title": parsed.title}
             self._fields(record, parsed.fields)
             if parsed.notes is not None:
-                record["notes"] = parsed.notes
+                record["notes"] = RecordEditMixin.validate_notes(parsed.notes)
             self.records[uid] = record
             data = {"record_uid": uid}
         elif argv[0] == "record-update":
@@ -96,7 +103,7 @@ class RecordService:
                 if parsed.title is not None:
                     record["title"] = parsed.title
                 if parsed.notes is not None:
-                    record["notes"] = parsed.notes
+                    record["notes"] = RecordEditMixin.validate_notes(parsed.notes)
                 self._fields(record, parsed.fields)
             data = {}
         elif argv[0] == "rm":
@@ -471,6 +478,23 @@ def test_ordinary_notes_with_actual_newlines_remain_supported() -> None:
     service = provider(client)
     service.apply_plan(Plan("m", [change], ["a"]))
     assert service.discover()[0].payload["notes"] == notes
+
+
+def test_a_manifest_loaded_from_yaml_is_accepted_and_other_families_are_refused() -> None:
+    # The loaded document always carries its schema line, which once blocked every plan.
+    pam = {"schema": "pam-environment.v1", "version": "1", "name": "m", "users": []}
+    service = provider(RecordService(), manifest_source=pam)
+    assert service.unsupported_capabilities() == []
+    vault = {"vault_schema": "keeper-vault.v1", "records": [{"uid_ref": "a"}]}
+    assert any("keeper-vault.v1" in gap for gap in service.unsupported_capabilities(vault))
+
+
+@pytest.mark.parametrize("title", ["two\nlines", "carriage\rreturn"])
+def test_titles_with_line_breaks_are_refused_before_any_write(title: str) -> None:
+    client = RecordService()
+    with pytest.raises(CapabilityError, match="line breaks"):
+        provider(client).apply_plan(Plan("m", [create("a", title)], ["a"]))
+    assert not any(c.startswith("record-add ") for c in client.commands)
 
 
 @pytest.mark.parametrize("adopt", [True, False])

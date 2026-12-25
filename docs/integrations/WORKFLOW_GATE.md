@@ -33,16 +33,13 @@ manager: keeper-manifest
 workflows:
   - name: prod-db-access
     trigger:
-      pam_config_uid_ref: cfg.acme.aws.prod.database
+      pam_configuration_uid_ref: cfg.acme.aws.prod.database
       require_justification: true
     steps:
       - name: engineering-lead-approval
         approvers:
           - email: engineeringlead@acme.com
-            notify: both
         approval_type: majority
-        timeout_minutes: 30
-        auto_deny_on_timeout: false
 ```
 
 For `workflow_settings` embedded on PAM resources, use `keeper-workflow.v1` fragments colocated on `pam-environment` nodes (supported Commander path per `CAPABILITY_STATUS.md`).
@@ -60,7 +57,7 @@ Audited reconciliation when workflows mutate outside manifests; interplay tests 
 ## How it combines
 
 - Pair **`workflow-gate` experiments** with `SLACK_APPROVAL_GATE.md` / `ITSM_APPROVAL_GATE.md` when enterprises stack chat + CAB + Keeper approvals.
-- Use `pam-environment` manifests tying `pam_config_uid_ref` references to audited resources (`uid_ref` graph discipline).
+- Use `pam-environment` manifests tying `pam_configuration_uid_ref` references to audited resources (`uid_ref` graph discipline).
 
 ## Try it
 

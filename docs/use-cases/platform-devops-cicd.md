@@ -62,7 +62,7 @@ There are also `generate-compose` and `generate-k8s-externalsecret` helpers for 
 ### Keep secrets out of the pipeline
 
 * Authenticate with KSM login.
-* Use `run` to inject `ksm://` references into job environments.
+* Fetch job secrets with a KSM integration for your CI platform.
 * Add the pre-commit hook so hardcoded secrets never reach the repo.
 
 See [Authentication](../start/LOGIN.md) and [Pre-commit Hook](../integrations/pre-commit-hook.md).

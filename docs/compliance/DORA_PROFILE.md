@@ -24,4 +24,4 @@ Operational evidence (logs, rotations, snapshots) is collected per `reporting` s
 
 ## Why declarative matters
 
-Declarative PAM/IaC lets you version the **same manifest** used for enforcement as the **compliance posture statement** - a practical differentiator for EU financial-sector buyers who must show **design intent**, **scope**, and **traceability from regulation to deployed resources**.
+Keeping the profile in Git beside your other manifests gives reviewers a dated record of what you intended, what it covers, and which resources it refers to.

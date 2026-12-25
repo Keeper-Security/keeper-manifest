@@ -30,6 +30,7 @@ policies:
     aws:
       account_id: "123456789012"
       permission_set_arn: arn:aws:sso:::permissionSet/ssoins-aaaaaaaa/ssopss-awsprod
+      identity_store_id: "d-1234567890"
       duration_hours: 2
 ```
 

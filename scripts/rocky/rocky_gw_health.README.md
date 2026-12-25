@@ -11,13 +11,13 @@ Checks and optionally repairs the Keeper gateway running on the Rocky EC2 instan
 
 ```bash
 # Check only (no changes)
-bash scripts/rocky_gw_health.sh
+bash scripts/rocky/rocky_gw_health.sh
 
 # Check + auto-fix all issues
-bash scripts/rocky_gw_health.sh --fix
+bash scripts/rocky/rocky_gw_health.sh --fix
 
 # Custom host/user
-bash scripts/rocky_gw_health.sh --fix --ssh-host REPLACE_WITH_ROCKY_HOST --ssh-user ec2-user
+bash scripts/rocky/rocky_gw_health.sh --fix --ssh-host REPLACE_WITH_ROCKY_HOST --ssh-user ec2-user
 ```
 
 ## What it checks

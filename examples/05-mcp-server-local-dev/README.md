@@ -13,26 +13,23 @@ two records. Secret values are intentionally absent.
 ## Step 1: install the server from this repository
 
 ```bash
-cd keeper-manifest-mcp-server
-uv sync --extra dev --extra test
+uv sync --all-packages --extra dev
+source .venv/bin/activate
 keeper-manifest-mcp-server --test-list-tools
 ```
 
-Expected result: the tool list includes `keeper_manifest.list_records`,
-`keeper_manifest.inspect_record`, and the `keeper.migrate_*` dry-run helpers.
+Expected result: the tool list includes `keeper-manifest.list_records`
+and `keeper-manifest.inspect_record`, and no apply tool.
 
 ## Step 2: point the server at this fixture
 
 ```bash
-export KEEPER_MANIFEST_MCP_MANIFEST=/var/lib/keeper-manifest/examples/05-mcp-server-local-dev/fixtures/mcp-manifest.yml
-export KEEPER_MANIFEST_MCP_JSON_LOGS=1
-export KEEPER_MANIFEST_MCP_CORRELATION_ID=local-dev-example
-keeper-manifest-mcp-server --test-list-tools 2>/tmp/keeper-manifest-mcp-events.jsonl
-tail -20 /tmp/keeper-manifest-mcp-events.jsonl
+export KEEPER_MANIFEST_MCP_MANIFEST="$PWD/examples/05-mcp-server-local-dev/fixtures/mcp-manifest.yml"
 ```
 
-Tool metadata goes to stdout. Structured logs go to stderr and include the
-correlation ID.
+The server reads manifests only from its working directory, or from
+`KEEPER_MANIFEST_WORKSPACE_ROOT` if you set it. Run these steps from the
+repository root.
 
 ## Step 3: run a read-only operation without an MCP client
 
@@ -59,15 +56,14 @@ For Claude Desktop or another MCP client, use a config entry like:
       "command": "keeper-manifest-mcp-server",
       "args": [],
       "env": {
-        "KEEPER_MANIFEST_MCP_MANIFEST": "/var/lib/keeper-manifest/examples/05-mcp-server-local-dev/fixtures/mcp-manifest.yml",
-        "KEEPER_MANIFEST_MCP_JSON_LOGS": "1",
-        "KEEPER_MANIFEST_MCP_CORRELATION_ID": "agent-local-dev"
+        "KEEPER_MANIFEST_WORKSPACE_ROOT": "/path/to/keeper-manifest",
+        "KEEPER_MANIFEST_MCP_MANIFEST": "/path/to/keeper-manifest/examples/05-mcp-server-local-dev/fixtures/mcp-manifest.yml"
       }
     }
   }
 }
 ```
 
-Ask the agent to call `keeper_manifest.list_records` or `keeper_manifest.inspect_record`. Do not expose
+Ask the agent to call `keeper-manifest.list_records` or `keeper-manifest.inspect_record`. Do not expose
 this untrusted tier to live apply operations; live mutation remains in the
 trusted Keeper Manifest CLI path.
