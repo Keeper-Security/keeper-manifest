@@ -1,19 +1,11 @@
-# Keeper Manifest Next Work
+# Maintainer follow-up work
 
-This document lists practical follow-up work for maintainers after the initial Keeper Manifest review.
+This is a planning list for maintainers. It is not a support statement or a delivery commitment. For what works now, see [Capability status](CAPABILITY_STATUS.md). For product direction, see [What's next](../about/WHATS_NEXT.md).
 
-## Priority Queue
-
-| Priority | Work item | Status |
-|---|---|---|
-| P0 | Assign Keeper owners for preview-gated families. | Needed before support claims expand. |
-| P0 | Regenerate live tenant evidence against a Keeper-owned sandbox. | Needed before enabling live-proof tests. |
-| P0 | Confirm PyPI namespace ownership for all three distributions. | Needed before release. |
-| P1 | Confirm Commander hooks for JIT rotation-on-release and audit-policy writes. | Blocks support lift for those rows. |
-| P1 | Add live-smoke CI secrets in the Keeper organization. | Enables ongoing regression evidence. |
-| P2 | Harden Kubernetes operator prototype. | Needed before production deployment guidance. |
-| P2 | Add Cedar policy-engine integration when a supported CLI/API is available. | Extends policy-as-code coverage. |
-
-## Source Of Truth
-
-Capability claims come from [`docs/capabilities/CAPABILITY_MATRIX.md`](./CAPABILITY_MATRIX.md) and [`docs/capabilities/CAPABILITY_STATUS.md`](CAPABILITY_STATUS.md). This file is a planning aid, not a support matrix.
+| Work item | Why it matters |
+|---|---|
+| Export for settings families | Policies, workflows, and similar families are not part of `export --tenant` yet. |
+| Fresh live-tenant evidence for the current Commander release | Needed before support claims grow. |
+| Owners for preview families | Someone has to decide when each one is promoted. |
+| JIT rotation on release, and audit-policy writes | Both wait on Commander support. |
+| Kubernetes operator hardening | Needed before any production guidance. |

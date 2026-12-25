@@ -16,7 +16,7 @@ keeper-manifest pre-commit install
 
 * Scans staged changes for hardcoded secrets on `git commit`.
 * Blocks the commit with exit code `1` if it finds one.
-* Can emit a `precommit-secret-policy.v1` policy.
+* Can draft a `keeper-vault.v1` manifest for a secret it finds, with `pre-commit emit-manifest`.
 
 ### Typical flow
 

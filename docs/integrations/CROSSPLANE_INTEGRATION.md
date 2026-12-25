@@ -21,14 +21,13 @@ Architectural skeleton:
 
 ```yaml
 schema: keeper-vault.v1
-version: "1"
 records:
   - uid_ref: vault.rec.acme.api
     type: login
     title: acme-public-api-write
 ```
 
-Crossplane XRD manifests map similar parameters under [`crossplane/xrds/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/preview/crossplane/xrds/); Composition pipelines declare `function-keeper-manifest-cli` resources in [`crossplane/compositions/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/preview/crossplane/compositions/).
+Crossplane XRD manifests map similar parameters under [`integrations/crossplane/xrds/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/crossplane/xrds/); Composition pipelines declare `function-keeper-manifest-cli` resources in [`integrations/crossplane/compositions/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/crossplane/compositions/).
 
 ## Current surface
 
@@ -40,7 +39,7 @@ Crossplane XRD manifests map similar parameters under [`crossplane/xrds/`](https
 
 ## Upstream surface
 
-Packaged **`Function`/controller container**, stable input contract replacing provisional `KeeperManifestCliReconcile`, credential ergonomics eliminating secret echoes in etcd events/logs, deterministic delete semantics honoring Keeper Manifest markers, sanitized live smoke proofs under `docs/live-proof/`.
+Packaged **`Function`/controller container**, stable input contract replacing provisional `KeeperManifestCliReconcile`, credential ergonomics eliminating secret echoes in etcd events/logs, deterministic delete semantics honoring Keeper Manifest markers, and live tests against a lab tenant.
 
 Comparison with Upjet (<https://github.com/crossplane/upjet>) generators remains conceptual. The planned approach favors a manifest wrapper over Terraform-schema regeneration because Keeper-first lifecycle commitments drive the ownership model.
 
@@ -52,7 +51,7 @@ Comparison with Upjet (<https://github.com/crossplane/upjet>) generators remains
 ## Try it
 
 ```bash
-kubectl apply --dry-run=client -k crossplane/xrds/   # illustrative - requires Crossplane CRDs installed
+kubectl apply --dry-run=client -k integrations/crossplane/xrds/   # illustrative - requires Crossplane CRDs installed
 python3 -c "from keeper_manifest.crossplane import CrossplaneProvider"
 # Lifecycle calls raise CapabilityError until integration lifts gate.
 ```
@@ -60,12 +59,12 @@ python3 -c "from keeper_manifest.crossplane import CrossplaneProvider"
 ## Where to go next
 
 - **Persona walkthrough:** [`docs/use-cases/ksm-owner.md`](../use-cases/ksm-owner.md), [`docs/use-cases/pam-administrator.md`](../use-cases/pam-administrator.md)
-- **Upstream code:** [`crossplane/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/preview/crossplane/), Python provider facade under `keeper_manifest.crossplane`
+- **Upstream code:** [`integrations/crossplane/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/crossplane/), Python provider facade under `keeper_manifest.crossplane`
 - **Capability status:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)
 - **Matrix:** [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
 
 ## Design notes
 
-XRD and Composition YAML under [`crossplane/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/preview/crossplane/) are explicitly `preview-gated` in their `metadata.annotations`; pipeline steps name `function-keeper-manifest-cli` as the reconciler until a packaged function exists. See Crossplane Composition documentation at <https://docs.crossplane.io/latest/composition/compositions/).
+XRD and Composition YAML under [`integrations/crossplane/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/crossplane/) are explicitly `preview-gated` in their `metadata.annotations`; pipeline steps name `function-keeper-manifest-cli` as the reconciler until a packaged function exists. See Crossplane Composition documentation at <https://docs.crossplane.io/latest/composition/compositions/).
 
 Observe → plan JSON mapping: clean plan ⇒ Ready condition True; drift ⇒ Pending with structured reasons referencing manifest diff IDs. Deletes must funnel through Keeper Manifest guarded delete semantics (`--allow-delete`) mirrored in Composition policies. Maintain offline manifest-rendering checks before exposing live clusters.

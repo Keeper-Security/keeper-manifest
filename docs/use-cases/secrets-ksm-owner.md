@@ -8,7 +8,7 @@ description: Provision KSM apps, migrate hardcoded or cloud secrets, and audit N
 
 **Who this is for:** the person who owns Keeper Secrets Manager (KSM) and non-human secret delivery.
 
-**What you get:** KSM apps as code, secrets referenced instead of copied, automated migration from codebases and external secret stores, process-scoped secret injection, and NHI tier compliance auditing.
+**What you get:** KSM apps as code, secrets referenced instead of copied, assisted migration from codebases and external secret stores, and NHI tier compliance auditing.
 
 Start at [Credential Handling](../security/credential-handling.md) for the three-tier credential security model.
 
@@ -72,7 +72,10 @@ keeper-manifest ksm-ref inject acme-pam.yaml --interactive
 
 ### 3. Migrate hardcoded secrets and external stores to KSM
 
-Scan a codebase, generate a `keeper-vault.v1` import manifest and rewrite plan in `./ksm-migration/`, apply the records to Keeper, rewrite the source files, and generate language-specific SDK bootstrap code:
+Scan a codebase, generate a `keeper-vault.v1` import manifest and rewrite plan in `./ksm-migration/`, apply the records to Keeper, rewrite the source files, and generate a startup check.
+
+> The new records hold **random passwords, not your existing values**. Put the real values in Keeper before you rewrite any files. [Migration](../start/MIGRATION.md) has the full steps.
+
 
 ```bash
 keeper-manifest migrate scan ./my-app
@@ -106,7 +109,7 @@ keeper-manifest migrate from-aws --region us-east-1 --path-prefix /prod/app --ou
 keeper-manifest migrate from-azure --vault-url https://myvault.vault.azure.net/ --output ./ksm-migration --allow-plaintext-output
 keeper-manifest migrate from-gcp --project acme-prod --output ./ksm-migration --allow-plaintext-output
 keeper-manifest migrate from-vault --address https://vault.example.com --path secret/app --output ./ksm-migration --allow-plaintext-output
-keeper-manifest migrate from-1password --input ./export.1pux --output ./ksm-migration
+keeper-manifest migrate from-1password --input ./export.1pux --output ./ksm-migration --allow-plaintext-output
 keeper-manifest migrate from-kubernetes ./clusters/prod --namespace production --output ./ksm-migration --allow-plaintext-output
 keeper-manifest import --cyberark-json ./cyberark-accounts.json --output ./cyberark-vault.yaml --allow-plaintext-output
 keeper-manifest migrate from-env ./.env --output ./ksm-migration --allow-plaintext-output
@@ -114,19 +117,20 @@ keeper-manifest migrate from-env ./.env --output ./ksm-migration --allow-plainte
 
 ### 4. Inject secrets into a running process
 
-For CI jobs, scripts, or AI agents, inject secrets into a child process environment without writing `.env` files to disk.
+For CI jobs, scripts, or AI agents, use a KSM SDK, the `ksm` CLI, or your platform's KSM integration.
 
-Use `run` for manifest-governed workload identities (`ai-token.v1` / `keeper-ai-policy.v1`):
+`keeper-manifest run` is a preview that starts a command under a declared identity (`ai-token.v1`). It cannot mint credentials scoped to one run yet, so rehearse it with `--dry-run`:
 
 ```bash
 keeper-manifest run \
   --identity ci-deployer \
   --manifest acme-ai-tokens.yaml \
   --max-seconds 300 \
+  --dry-run \
   -- ./deploy.sh
 ```
 
-`keeper-run` passes arguments directly to Commander; it does not map Keeper notations into a child environment. Use the manifest-governed `run` example above for that workflow.
+`keeper-run` passes arguments directly to Commander; it does not map Keeper notations into a child environment.
 
 ### 5. Audit KSM usage and NHI tier compliance
 

@@ -20,7 +20,7 @@ manually selected refs. Configure scoped `KSM_CONFIG`,
 
 Before enabling the job, commit `keeper-manifest-requirements.lock` containing
 an exact Keeper Manifest release **and all transitive dependencies with hashes**.
-For example, write `keeper-manifest==1.0.0` to `keeper-manifest.in`, then run
+For example, write `keeper-manifest==X.Y.Z` to `keeper-manifest.in`, then run
 `uv pip compile --python-version 3.11 --generate-hashes keeper-manifest.in -o keeper-manifest-requirements.lock`.
 Review and refresh the lock when upgrading; the generated job fails closed if
 the lock is absent or incomplete. Keep PR validation on the mock provider in a
@@ -40,6 +40,8 @@ keeper-manifest generate-workflow --platform gitlab \
 | Code | Meaning | CI action |
 |------|---------|-----------|
 | 0 | Clean - no drift | Pass |
-| 1 | Validation error | Fail |
-| 2 | Drift detected | Fail or notify |
-| 3 | Apply required | Requires approval |
+| 1 | Unexpected error | Fail |
+| 2 | Changes or drift found (`plan`, `diff`, `ci-check`); schema error (`validate`) | Fail or notify |
+| 3 | Broken reference in the manifest | Fail |
+| 4 | Conflict with something Keeper Manifest does not own | Fail |
+| 5 | Provider or capability error | Fail |

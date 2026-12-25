@@ -48,7 +48,7 @@ policies:
 ## How it combines
 
 - [`examples/use-cases/pam-administrator/acme-rotation-policy.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/pam-administrator/acme-rotation-policy.yaml) references `res.acme.bastion` from [`acme-pam-baseline.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/pam-administrator/acme-pam-baseline.yaml).
-- Optional JIT linkage via `JIT_ROTATION_LINK.md`.
+- Optional link to JIT: see [`jit-access-with-rotation-link.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/jit/jit-access-with-rotation-link.yaml).
 
 ## Try it
 

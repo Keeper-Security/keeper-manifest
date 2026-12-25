@@ -52,6 +52,4 @@ summary mode reports operation counts, time span, and suspicious patterns.
 ## See also
 
 - [Data flow](data-flow.md) for how audit verification fits into run-dir import and MCP wrappers.
-- [I3 audit-chain extension](audit-chain.md) for `keeper_tenant_migrate` verbs and the `audit.undo.log` sidecar walk.
-- [ADR-0007](audit-chain.md) for the accepted audit-chain decision.
 - [Require output signature](../security/require-output-signature.md) for the external trust-anchor implementation.

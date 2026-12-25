@@ -8,10 +8,10 @@ description: Install and configure the Keeper Manifest MCP server.
 ## Install
 
 ```bash
-uv pip install keeper-manifest-mcp-server
+uv tool install keeper-manifest-mcp-server
 ```
 
-The MCP server can run through `keeper-manifest mcp serve` or the standalone `keeper-manifest-mcp-server` package. Both expose the same read and plan tools.
+This installs the `keeper-manifest-mcp-server` command and the Keeper Manifest package it needs.
 
 ## Configure your MCP host
 
@@ -23,7 +23,7 @@ Add a server entry to your MCP host configuration file (location depends on the 
     "keeper-manifest": {
       "command": "keeper-manifest-mcp-server",
       "env": {
-        "KEEPER_MANIFEST_WORKSPACE": "/path/to/your/manifests"
+        "KEEPER_MANIFEST_WORKSPACE_ROOT": "/path/to/your/manifests"
       }
     }
   }
@@ -34,7 +34,7 @@ Restart the host application. The Keeper Manifest tools should appear in the too
 
 ## Remote server (SSH)
 
-If your manifests and Keeper session live on a remote machine:
+If your manifests live on a remote machine, set the variable in the remote command. SSH does not pass on variables from the `env` block.
 
 ```json
 {
@@ -45,11 +45,8 @@ If your manifests and Keeper session live on a remote machine:
         "-i", "/path/to/key",
         "-p", "22",
         "user@hostname",
-        "keeper-manifest-mcp-server"
-      ],
-      "env": {
-        "KEEPER_MANIFEST_WORKSPACE": "/home/user/manifests"
-      }
+        "KEEPER_MANIFEST_WORKSPACE_ROOT=/home/user/manifests keeper-manifest-mcp-server"
+      ]
     }
   }
 }
@@ -59,8 +56,13 @@ If your manifests and Keeper session live on a remote machine:
 
 | Variable | Purpose |
 | --- | --- |
-| `KEEPER_MANIFEST_WORKSPACE` | Directory the server scans for manifest files |
-| `KEEPER_CONFIG` | Path to Commander config (for live plan operations) |
+| `KEEPER_MANIFEST_WORKSPACE_ROOT` | The only directory the server may read manifests from. Defaults to the directory it starts in. |
+| `KEEPER_MANIFEST_MCP_MANIFEST` | Manifest to use when a tool call does not name one |
+| `KEEPER_MANIFEST_MCP_ALLOW_LIVE_PROVIDERS` | Set to `1` to allow read-only planning against your live tenant. Off by default. |
+
+## Plan against a live tenant
+
+By default the server plans against the offline mock, so it cannot see your tenant. To compare with live state, set `KEEPER_MANIFEST_MCP_ALLOW_LIVE_PROVIDERS=1` and give the server process a Keeper login (see [Authentication](../start/LOGIN.md)). It still cannot apply. Turn this on only for assistants you trust with details of your tenant.
 
 ## See also
 

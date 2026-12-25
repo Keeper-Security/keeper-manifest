@@ -1,24 +1,20 @@
-# Keeper Manifest - SPIFFE Workload Identity Binding (`spiffe-binding.v1`)
+# SPIFFE workload identity binding (`spiffe-binding.v1`)
 
-Status: Preview design. Review support status before treating this as a committed feature.
+> **Preview.** This family validates and plans offline. Check [Capability status](../capabilities/CAPABILITY_STATUS.md) before you rely on it.
 
-## The problem
+SPIFFE gives a workload, such as a CI runner or a pod, an identity it can prove without a stored password. `spiffe-binding.v1` describes which Keeper resources each identity may use.
 
-Static credentials for workloads (CI runners, microservices, K8s pods) are a
-top breach vector. SPIFFE/SVID gives workloads cryptographic identities.
-But no PAM tool declaratively maps SPIFFE IDs to PAM resource access.
-
-## Keeper Manifest solution
-
-`spiffe-binding.v1` manifests bind SPIFFE workload identities to Keeper PAM
-resources declaratively:
+## Example
 
 ```yaml
 schema: spiffe-binding.v1
 name: acme-spiffe
 trust_domain: acme.com
+allowed_audiences:
+  - keeper-manifest
 rules:
   - spiffe_id: "spiffe://acme.com/ns/prod/sa/ci-runner"
+    trust_domain: acme.com
     match: exact
     resources:
       - uid_ref: res.ci-secrets
@@ -26,26 +22,11 @@ rules:
         ttl_seconds: 900
 ```
 
-A workload presents its SVID → Keeper Manifest verifies SPIFFE ID → grants scoped,
-time-limited Keeper access. No static credentials. No shared secrets.
+`allowed_audiences` is required. A token issued for any other audience is rejected.
 
-## Why now
+## What works today
 
-- **Vault 2.0** (April 2026): standardized SPIFFE as the identity primitive
-- **Idira** (formerly CyberArk): available SPIFFE/SVID in April 2026
-- **Keeper Manifest**: first declarative, GitOps-native SPIFFE→PAM binding model
+- `validate` and offline `plan`.
+- `keeper-manifest spiffe-verify` checks a workload's token (JWT-SVID) against a manifest.
 
-## Competitive table
-
-| | SPIFFE/SVID support | Declarative binding | GitOps-native |
-|---|---|---|---|
-| **Keeper + Keeper Manifest** | yes `spiffe-binding.v1` | yes | yes |
-| Idira | yes (portal-only) | no | no |
-| HashiCorp Vault 2.0 | yes (auth method) | no (HCL role) | Partial |
-| BeyondTrust | no | no | no |
-
-## Status
-
-`preview-gated` - models registered, example validates offline. SVID
-verification runtime requires SPIRE agent sidecar. Full `apply` path
-pending `pam spiffe bind` Commander hook.
+Live apply is refused. A successful check does not grant access in Keeper.

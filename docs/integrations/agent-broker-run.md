@@ -6,7 +6,9 @@ description: Inject scoped credentials into child processes safely.
 
 ## Agent broker (`run`) - hand a process credentials, safely
 
-`keeper-manifest run` is a credential broker. It resolves a manifest-governed identity (`ai-token.v1` or `keeper-ai-policy.v1`), enforces scope and duration policy, injects the resolved environment into a child process, runs the process, and cleans up.
+> **Preview.** The broker cannot mint credentials limited to one run yet. A normal run stops with exit code `2`. To go further you must set `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1`, which gives the child process your existing KSM configuration. The manifest's scope and time limit are then **not** enforced.
+
+`keeper-manifest run` is a credential broker. It resolves a manifest-governed identity (`ai-token.v1` or `keeper-ai-policy.v1`), enforces scope and duration policy, and then replaces itself with your command.
 
 ```bash
 keeper-manifest run \
@@ -20,7 +22,7 @@ Everything after `--` is the command run under the declared identity. `keeper-ru
 ### Why use it
 
 * CI jobs and AI agents need secrets at runtime.
-* You want the secret scoped to one process and time-boxed.
+* You want a reviewed record of which identity runs what.
 * You do not want the value printed to a log or written to `.env`.
 
 ### What it does for safety
@@ -29,7 +31,7 @@ Everything after `--` is the command run under the declared identity. `keeper-ru
 * **Redacts sensitive argv.** Known secret flags are redacted in audit output.
 * **Fails closed on audit sink errors.** If `--audit-sink` fails, the run aborts.
 * **Makes passthrough opt-in.** Ambient credential passthrough requires `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1`.
-* **Supports time-boxing.** `--max-seconds N` caps runtime.
+* **Records a time limit.** `--max-seconds N` lowers the declared limit. It is not enforced in passthrough mode.
 
 ### Examples
 
@@ -47,10 +49,6 @@ keeper-manifest run \
   --dry-run \
   -- python agent_task.py
 ```
-
-### Honest limitation
-
-`run` cannot yet mint per-record KSM client tokens dynamically unless the upstream KSM scoped-client API is enabled; ambient credential passthrough is fail-closed unless `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1` is set explicitly.
 
 ### Gotchas
 

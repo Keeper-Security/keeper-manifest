@@ -24,8 +24,7 @@ export KEEPER_MANIFEST_PREVIEW=drift-watch
 export KEEPER_MANIFEST_PREVIEW=drift-watch
 export GITHUB_TOKEN=ghp_...
 
-keeper-manifest drift-watch manifests/prod-pam.yaml \
-  --provider commander \
+keeper-manifest --provider commander drift-watch manifests/prod-pam.yaml \
   --interval 300 \
   --github-repo "your-org/tenant-manifests" \
   --pr-base main
@@ -34,23 +33,24 @@ keeper-manifest drift-watch manifests/prod-pam.yaml \
 ### Alert to Slack or ServiceNow instead
 
 ```bash
-keeper-manifest drift-watch manifests/prod-pam.yaml \
-  --provider commander --interval 300 \
+keeper-manifest --provider commander drift-watch manifests/prod-pam.yaml \
+  --interval 300 \
   --slack-webhook "$SLACK_WEBHOOK" \
   --slack-channel "#pam-alerts"
 
-keeper-manifest drift-watch manifests/prod-pam.yaml \
-  --provider commander --interval 300 \
+keeper-manifest --provider commander drift-watch manifests/prod-pam.yaml \
+  --interval 300 \
   --servicenow-instance dev12345.service-now.com \
   --servicenow-api-key "user:password"
 ```
 
 ### Options
 
+`--provider commander` is a global flag, so it goes before `drift-watch`.
+
 | Option                                           | Meaning                                         |
 | ------------------------------------------------ | ----------------------------------------------- |
 | `--interval SECONDS`                             | Poll interval. Minimum 10 seconds.              |
-| `--provider`                                     | Use `commander` for a live tenant.              |
 | `--github-repo owner/repo`                       | Open drift pull requests here.                  |
 | `--github-token`                                 | GitHub token. Prefer `GITHUB_TOKEN`.            |
 | `--pr-base main`                                 | Base branch for drift pull requests.            |
@@ -86,8 +86,8 @@ Health and delivery deduplication state is written atomically (`0600`, `O_NOFOLL
 * `--dry-run` always suppresses auto-apply.
 
 ```bash
-keeper-manifest drift-watch manifests/prod-pam.yaml \
-  --provider commander --interval 300 \
+keeper-manifest --provider commander drift-watch manifests/prod-pam.yaml \
+  --interval 300 \
   --auto-apply --require-clean-git
 ```
 
@@ -99,4 +99,5 @@ Run one watcher per managed company so drift is attributed to the right customer
 
 * The preview gate is required every time.
 * Default behavior is detect and notify only.
-* Install the sibling package with `uv pip install keeper-manifest-drift-watch`.
+* Install the companion package in the same environment as the CLI. See [Installation](../start/INSTALLATION.md#companion-packages).
+* The preview gate needs the text `drift-watch`. `KEEPER_MANIFEST_PREVIEW=1` is not enough.

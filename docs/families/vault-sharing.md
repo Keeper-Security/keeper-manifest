@@ -42,6 +42,10 @@ share_folders:
   this provider cannot prove that the same owned folder is still targeted.
   Apply those changes manually until a UID-bound, same-session SDK route exists.
 
+## Existing folders and shares
+
+Export and adopt them with [`export --tenant` and `import`](../operations/adopt-existing-tenant.md). Pass `--folder-uid` with a private folder: ownership notes for folders and shares are kept there. Import never changes who has access.
+
 ## Design Notes
 
 * **One-hop sharing topology:** `keeper-vault-sharing.v1` models shared-folder and record grants as explicit edges between a declared folder/record (`shared_folder_uid_ref` / `record_uid_ref`) and a principal (`user_email`, `team_uid_ref`, or `team_name`).

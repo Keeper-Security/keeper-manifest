@@ -1,13 +1,17 @@
 # Migration Bridge Examples
 
-keeper-manifest can import secrets from external providers into Keeper Vault.
+keeper-manifest can turn secrets from other providers into manifests for Keeper Vault.
+
+These commands write **real secret values** to the output folder. That is why they need
+`--allow-plaintext-output`. Keep the folder out of Git and delete it after the import.
 
 ## From AWS SSM / Secrets Manager
 
 ```bash
 keeper-manifest migrate from-aws \
   --path-prefix /myapp/prod \
-  --output ./ksm-migration-aws
+  --output ./ksm-migration-aws \
+  --allow-plaintext-output
 ```
 
 ## From HashiCorp Vault
@@ -17,7 +21,8 @@ VAULT_TOKEN=hvs.example \
 VAULT_ADDR=https://vault.example.com \
 keeper-manifest migrate from-vault \
   --path myapp/prod \
-  --output ./ksm-migration-vault
+  --output ./ksm-migration-vault \
+  --allow-plaintext-output
 ```
 
 ## From 1Password
@@ -25,7 +30,8 @@ keeper-manifest migrate from-vault \
 ```bash
 keeper-manifest migrate from-1password \
   --input export.1pux \
-  --output vault-from-1password.yaml
+  --output ./ksm-migration-1password \
+  --allow-plaintext-output
 ```
 
 ## Scan for hardcoded credentials

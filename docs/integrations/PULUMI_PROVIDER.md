@@ -1,6 +1,6 @@
 # Pulumi dynamic provider - plan/apply through Infrastructure-as-Programs
 
-**Integration target:** [Pulumi](https://www.pulumi.com/) Python programs loading [`pulumi/keeper_pam`](https://github.com/Keeper-Security/keeper-manifest/blob/main/preview/pulumi/) wrappers
+**Integration target:** [Pulumi](https://www.pulumi.com/) Python programs loading [`integrations/pulumi/keeper_pam`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/pulumi/) wrappers
 **Support classification:** **preview / scaffolding** - matrix places provider under exploratory lane; **`CAPABILITY_STATUS.md` Supported** does not reference Pulumi. CLI-backed subprocess calls mirror workstation flows.
 
 ## What this gives you
@@ -35,7 +35,7 @@ env = PamEnvironment(
 pulumi.export("plan_summary", env.plan_summary)
 ```
 
-Install editable package roots from `preview/pulumi/`; contributor scaffold notes are intentionally excluded from public docs.
+Install editable package roots from `integrations/pulumi/`; contributor scaffold notes are intentionally excluded from public docs.
 
 ## What's supported today
 
@@ -58,9 +58,9 @@ Formal Support declaration once live transcripts exist.
 
 ```bash
 uv pip install pulumi
-uv pip install -e pulumi/
+uv pip install -e integrations/pulumi/
 
-cd pulumi/examples/acme  # illustrative - consult repo fixtures
+cd integrations/pulumi/examples/acme_lab  # illustrative - consult repo fixtures
 pulumi preview --stack acme-nonprod
 ```
 

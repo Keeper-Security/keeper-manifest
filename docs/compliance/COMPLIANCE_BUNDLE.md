@@ -7,7 +7,7 @@ Automate FedRAMP High, SOC2, and ISO27001 evidence collection from Keeper.
 Keeper compliance status changes over time. Verify the current Keeper-published
 authorization details in Keeper's trust materials before naming a FedRAMP level
 or date in customer evidence. `keeper-manifest bundle` turns approved control
-families into customer-ready evidence packages.
+families into evidence files you can review and hand to an auditor.
 
 ## Quick start
 
@@ -34,5 +34,5 @@ keeper-manifest bundle fedramp-high-bundle.yaml             # collect evidence
 
 ## Status
 
-`preview-gated` - bundle manifest validates offline; `keeper-manifest report` commands
+Preview. The bundle manifest validates offline; `keeper-manifest report` commands
 require a live Commander session. Evidence collection: requires Keeper credentials.

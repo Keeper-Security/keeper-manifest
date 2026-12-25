@@ -15,6 +15,6 @@ The `cmmc-profile.v1` manifest declares **NIST SP 800-171** practice coverage (C
 - `cage_code`: optional DoD **CAGE** code for contractor identification in assessment packages.
 - `c3pao_notes`: assessor-facing notes; use for `partially_met` and `not_met` controls so gaps and remediation are explicit.
 
-## Ecosystem placement
+## Related families
 
-Structurally parallel to `dora-profile.v1` (EU financial entities) and complementary to `compliance-bundle.v1` (e.g. FedRAMP / SOC2 style bundles). Pitch for **US defense contractors**: declarative, versioned CMMC L2 PAM mapping tied to live Keeper resources and evidence outputs (`evidence_output_dir`).
+Structurally parallel to `dora-profile.v1` (EU financial entities) and complementary to `compliance-bundle.v1` (e.g. FedRAMP / SOC2 style bundles). For US defense contractors, it gives a versioned CMMC L2 PAM mapping tied to live Keeper resources and evidence outputs (`evidence_output_dir`).

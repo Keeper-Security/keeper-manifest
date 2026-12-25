@@ -117,17 +117,13 @@ Synthetic throughput and call-budget benchmarks live in `src/tests/perf/test_pip
 - **Deterministic merge gate (`-p no:benchmark`)**: Enforces algorithmic call-count invariants independent of runner CPU jitter (for example: `discover()` `sync_down_executed <= 1`, `role-report` batched to `2` calls for `<= 200` roles, per-bundle duplicate report memoization, and zero pacing sleeps on read-only local calls).
 - **Advisory wall-clock workflow (`.github/workflows/perf_regression.yml`)**: Runs against the exact `.commander-pin` SDK checkout, records `perf-provenance.json` (`baseline_mode` = `seed_uncompared` when no prior `.benchmarks` cache exists vs `compared` when comparing against stored history, plus Python version, runner OS/arch, git SHA, and cold/warm tiers), and treats shared GitHub-hosted runner wall-clock deltas as opt-in regression telemetry rather than a noisy PR merge blocker.
 
-## MCP Server
+## MCP server
 
-`keeper-manifest-mcp-server` uses its own opt-in environment variable:
+`keeper-manifest-mcp-server` does not write structured logs of its own. Use your MCP client's log. To check that the server starts and to see its tools:
 
 ```bash
-export KEEPER_MANIFEST_MCP_JSON_LOGS=1
-export KEEPER_MANIFEST_MCP_CORRELATION_ID="local-dev-001"
-keeper-manifest-mcp-server --test-list-tools 2>/tmp/keeper-manifest-mcp-events.jsonl
+keeper-manifest-mcp-server --test-list-tools
 ```
-
-Tool wrappers log `mcp.tool.start`, `mcp.tool.complete`, and `mcp.tool.error` with `tool`, `elapsed_ms`, `status`, and `correlation_id`.
 
 ## See also
 

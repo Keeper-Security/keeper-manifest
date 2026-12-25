@@ -1,19 +1,14 @@
-# Keeper Manifest - AI Session Policy (`keeper-ai-policy.v1`)
+# AI session policy (`keeper-ai-policy.v1`)
 
-Status: Preview design. Review support status before treating this as a committed feature.
+> **Preview.** This family validates and plans offline. Check [Capability status](../capabilities/CAPABILITY_STATUS.md) before you rely on it.
 
-## The problem
+`keeper-ai-policy.v1` describes how privileged sessions should be monitored and what should happen when something looks wrong.
 
-PAM session recording generates enormous data. Security teams cannot manually
-review all sessions. AI-powered anomaly detection is the only scalable approach -
-but it must be configurable, auditable, and GitOps-native.
-
-## Keeper Manifest solution
-
-`keeper-ai-policy.v1` declares AI session monitoring rules as code:
+## Example
 
 ```yaml
 schema: keeper-ai-policy.v1
+name: prod-session-monitoring
 policies:
   - name: prod-monitoring
     applies_to_pam_config_uid_refs: [cfg.aws-prod]
@@ -25,27 +20,19 @@ policies:
         actions: [alert, terminate]
 ```
 
-Policy changes are PRs. Anomaly rules are code-reviewed. Audit trail is automatic.
-
 ## Anomaly patterns
 
-| Pattern | What it detects |
+| Pattern | What it describes |
 |---|---|
 | `unusual_hour` | Access outside normal working hours |
-| `high_command_rate` | Unusually high command execution rate |
-| `sensitive_data_access` | Access to flagged file paths or data patterns |
-| `geo_anomaly` | Login from unusual geographic location |
-| `credential_stuffing` | Rapid credential rotation attempts |
+| `high_command_rate` | An unusually high rate of commands |
+| `sensitive_data_access` | Access to flagged paths or data patterns |
+| `geo_anomaly` | Sign-in from an unusual location |
+| `credential_stuffing` | Rapid repeated credential attempts |
 
-## Actions
+Actions are `alert`, `terminate`, `record`, and `notify_approver`.
 
-`alert`, `terminate`, `record`, `notify_approver`
+## What works today
 
-## Competitive moat
-
-Idira (formerly CyberArk) EPV and BeyondTrust Smart Rules are UI-configured, not GitOps-native.
-Keeper Manifest: anomaly rules as PRs, version-controlled, CI-validated.
-
-## Status
-
-`preview-gated` - models validate offline. Apply path pending platform GA for declarative apply.
+- `validate` and offline `plan`.
+- Live apply goes to a REST endpoint that you configure with `KEEPER_MANIFEST_KEEPER_AI_POLICY_ENDPOINT_BASE`. Without it, apply stops with a capability error.

@@ -33,13 +33,13 @@ task gates
 
 Equivalent to `bash scripts/local_gates/run_local_gates.sh`. Runs, in order:
 ruff (lint + format), mypy, the **full root pytest config** (all sibling
-suites, not just `tests/`), the capability drift audit
+suites, not just `src/tests/`), the capability drift audit
 (`scripts/coverage/capability_audit.py`), and a strict `mkdocs build`.
 
 **All four must exit 0 before a change is considered safe to land.** Do not
 report a task complete on the strength of a narrower check.
 
-> Narrow selectors (`pytest tests/ -k "not live"`, running only `tests/`
+> Narrow selectors (`pytest src/tests/ -k "not live"`, running only `src/tests/`
 > instead of the root config, etc.) are for debugging only. A narrower
 > selector hid two regressions on 2026-06-11. Never use one to decide a
 > change is safe to land - always finish with `task gates`.
@@ -50,13 +50,13 @@ report a task complete on the strength of a narrower check.
 task check         # ruff check --fix . && ruff format .
 task typecheck     # mypy -p keeper_manifest
 task test          # uv run pytest -q
-uv run pytest -q tests/path/to/specific_test.py   # one file while iterating
+uv run pytest -q src/tests/path/to/specific_test.py   # one file while iterating
 ```
 
 - `uv run detect-secrets audit .secrets.baseline` - there must be no
   unaudited high-confidence findings.
-- Live tenant tests (`pytest tests/live/`) are skipped by default. Do not
-  opt in (`KEEPER_MANIFEST_LIVE_TENANT=1`) without Keeper-approved
+- Live tenant tests (`pytest src/tests/live/`) are skipped by default. Do not
+  opt in (`KEEPER_LIVE_TENANT=1`) without Keeper-approved
   credentials and a read of
   [`docs/operations/testing.md`](../../../docs/operations/testing.md).
 

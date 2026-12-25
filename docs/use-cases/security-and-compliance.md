@@ -32,9 +32,9 @@ records:
         generate: true
 ```
 
-Plaintext credential scanning is fail-closed. If you put a raw secret in a manifest, the command stops.
+If you put a raw secret in a manifest, `validate` and `plan` warn you and `apply` stops.
 
-Vault fields use `value_ksm_ref`, and PAM user/login fields use `password_ksm_ref` or `otp_ksm_ref`. For child process injection, use `keeper-manifest run --identity <ID> --manifest <PATH>` or `keeper-manifest keeper-run --map VAR=keeper://UID/field/password`.
+Vault fields use `value_ksm_ref`, and PAM user/login fields use `password_ksm_ref` or `otp_ksm_ref`. To give a running process a secret, use KSM. See [Which Tool When](../integrations/WHICH_TOOL_WHEN.md).
 
 ### 2. Every apply is audited
 
@@ -51,7 +51,7 @@ You get operation counts, a time span, and a line-by-line SHA256 chain.
 Pull redacted reports straight from Commander:
 
 ```bash
-keeper-manifest report password-report --sanitize-uids
+keeper-manifest --provider commander report password-report --sanitize-uids
 keeper-manifest report compliance-report --node "Acme Corp"
 keeper-manifest report nhi-audit --tier-limit 50 --format table
 ```

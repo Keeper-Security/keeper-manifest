@@ -3,13 +3,6 @@
 Sanitized, customer-facing manifests aligned with [`docs/use-cases/`](../../docs/use-cases/README.md).
 Every handle uses **acme.com** naming (`admin@acme.com`, `gw.acme-prod`, `mc` codes such as **ACME West** in narrative only).
 
-## Families in *this* source tree
-
-Only JSON Schemas present under `keeper_manifest/core/schemas/` validate offline. Examples for
-families **not** packaged here (for example `compliance-bundle.v1`, `continuous-evidence-stream.v1`,
-`ai-token.v1`) ship in upstream wheels; this folder stays honest about that gap - see the
-Compliance Engineer and AI Platform notes below.
-
 ## Index
 
 | Persona folder | Manifests | Supported / upstream-gap highlights |
@@ -19,9 +12,9 @@ Compliance Engineer and AI Platform notes below.
 | [`ksm-owner/`](./ksm-owner/) | KSM app graph | `keeper-ksm.v1` - Commander **`apply(commander)` = yes** |
 | [`identity-compliance/`](./identity-compliance/) | Enterprise + SCIM | `keeper-enterprise`, `keeper-scim` - **`apply(commander)` = yes** (with matrix caveats on enterprise UPDATE proofs) |
 | [`vault-records-admin/`](./vault-records-admin/) | Vault + sharing | `keeper-vault`, `keeper-vault-sharing` - **`apply(commander)` = yes** |
-| [`ai-agent-platform/`](./ai-agent-platform/) | NHI + MCP allowlist | `nhi-agent`, `mcp-server-allowlist` - **`apply(commander)` = warning** (mock rehearsal today) |
+| [`ai-agent-platform/`](./ai-agent-platform/) | NHI + MCP allowlist | `nhi-agent`, `mcp-server-allowlist` - Preview |
 | [`security-architect/`](./security-architect/) | PAM refusal pack | Offline **`refusal`** on `pam-environment` + standard `validate` / `plan` / `apply --dry-run` |
-| [`compliance-engineer/`](./compliance-engineer/) | Policy + Keeper Drive stub | `keeper-policy` Commander-backed for non-audit rows; `keeper-drive` preview / upstream on apply |
+| [`compliance-engineer/`](./compliance-engineer/) | Policy + Keeper Drive stub | `keeper-policy` Commander-backed for non-audit rows; `keeper-drive` for evidence files |
 
 ## Reproduce the lab verification loop
 

@@ -42,7 +42,7 @@ Everything is deterministic, dry-runnable, and speaks integer exit codes.
 
 ```bash
 uv sync --extra dev     # contributor install (this repo)
-uv tool install keeper-manifest # once published to PyPI
+uv tool install keeper-manifest
 ```
 
 ## Monorepo layout
@@ -186,16 +186,16 @@ bash scripts/local_gates/run_local_gates.sh
 ```
 
 This runs ruff (lint + format), mypy, the **full root pytest config** (all
-sibling suites, not just `tests/`), the capability drift audit, and a strict
+sibling suites, not just `src/tests/`), the capability drift audit, and a strict
 mkdocs build. All checks must pass before a change lands.
 
 > **Narrow selectors are for debugging only, never for landing.**
-> `pytest tests/ -k "not live"` or any other scoped selector may silently miss
+> `pytest src/tests/ -k "not live"` or any other scoped selector may silently miss
 > failures in sibling suites - a narrower selector hid two regressions on
 > 2026-06-11. Never use a narrow selector to decide a change is safe to land.
 
-Live tenant tests (`pytest tests/live/`) are skipped by default; opt in with
-`KEEPER_MANIFEST_LIVE_TENANT=1` plus the env vars in
+Live tenant tests (`pytest src/tests/live/`) are skipped by default; opt in with
+`KEEPER_LIVE_TENANT=1` plus the env vars in
 [`docs/operations/testing.md`](../../docs/operations/testing.md).
 
 ## Security defaults

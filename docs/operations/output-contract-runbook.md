@@ -178,32 +178,19 @@ Minimum fixture set:
 Add or extend a workflow step:
 
 ```bash
-uv run pytest tests/test_adopt.py -q -k "signature or output_contract"
-uv run pytest tests/test_red_team_run_dir.py -q
+uv run pytest src/tests/test_adopt.py -q -k "signature or output_contract"
+uv run pytest src/tests/test_red_team_run_dir.py -q
 ```
 
 Prefer deterministic pure-Python verifier tests for most cases. No external
 verifier binary or network-bound verification is required for minisign v1.2.
-
-## Documentation impact
-
-Update these when implementation lands:
-
-- `README.md`: strict-mode quickstart and compatibility note.
-- `docs/security/require-output-signature.md`: accepted minisign backend and operator guide.
-- `docs/start/onboarding.md`: operator key setup.
-- `docs/operations/output-contract-runbook.md`: mark phases complete.
-- `docs/operations/testing.md`: signature fixture test command.
-- `CHANGELOG.md`: Unreleased security hardening entry.
-- Upstream `OUTPUT_CONTRACT.md`: cross-link from Keeper Manifest docs after the producer publishes the v1.2 update.
 
 ## Rollback
 
 Strict mode rollback is simple because default compatibility remains:
 
 ```bash
-unset KEEPER_MANIFEST_REQUIRE_OUTPUT_SIGNATURE
-keeper-manifest adopt RUN_DIR
+keeper-manifest adopt RUN_DIR   # without --require-output-signature
 ```
 
 If a release accidentally enforces v1.2 by default:

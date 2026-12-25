@@ -2,8 +2,7 @@
 
 Public operator runbook for `msp-target-admin-bootstrap.v1`.
 
-Design rationale and Commander edge cases live in
-`target-admin-design.md`. Capability status lives in
+Capability status lives in
 [`../capabilities/CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).
 
 ## Status
@@ -21,9 +20,8 @@ Use this runbook when:
 - Later manifests should run as that child-MC admin, not through MSP context.
 - You want repeatable bootstrap without an email invite-accept loop.
 
-Do not use this family for mutable admin lifecycle management. For existing
-admins, use the remediation pattern in
-`target-admin-design.md`.
+Do not use this family to change existing admins. Use Commander or the Admin
+Console for that.
 
 ## Prerequisites
 
@@ -129,9 +127,9 @@ Use one or more of these checks after apply:
 | Symptom | Likely cause | Next action |
 |---|---|---|
 | `target_mc` not found | Name/id does not match a visible child MC | Run an MSP inventory command, then update `target_mc` to the exact name or enterprise id. |
-| Plan shows `conflict` for an existing user | Bootstrap is create-once; the existing user is not owned by this manifest row | Use a new admin identity or follow the remediation pattern in the design note. |
+| Plan shows `conflict` for an existing user | Bootstrap is create-once; the existing user is not owned by this manifest row | Use a new admin identity or change the user in Commander or the Admin Console. |
 | Stash record missing `oneTimeCode` | Existing bootstrap pre-dates TOTP-at-creation or `enrol_totp: false` was used | Remediate the stash record directly; do not expect an UPDATE plan. |
-| First login asks for device approval | Target-admin credential path was not created through the supported bootstrap flow, or the config lost its device binding | Re-run with a fresh create-only admin or follow the subprocess verification pattern in the design note. |
+| First login asks for device approval | Target-admin credential path was not created through the supported bootstrap flow, or the config lost its device binding | Re-run with a fresh create-only admin or approve the device for that admin. |
 | Re-plan emits a create after successful apply | Live readback could not match the manifest-owned row | Check `uid_ref`, target MC identity, and ownership markers; do not re-apply blindly until the mismatch is understood. |
 
 ## Example

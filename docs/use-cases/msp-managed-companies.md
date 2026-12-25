@@ -67,7 +67,7 @@ keeper-manifest --provider commander apply manifests/msp/fleet.yaml --dry-run
 keeper-manifest --provider commander apply manifests/msp/fleet.yaml --auto-approve
 ```
 
-**Delete safety:** a live company is only planned for deletion when its manager matches your manifest and you pass `--allow-delete`.
+**Delete safety:** treat live company deletion as unavailable. Commander does not store the marker that deletion needs, so remove companies with Commander or the Admin Console.
 
 #### 2. Give each customer a delegated admin
 
@@ -105,9 +105,8 @@ Point the drift daemon at each customer's manifests.
 
 ```bash
 export KEEPER_MANIFEST_PREVIEW=drift-watch
-keeper-manifest drift-watch \
+keeper-manifest --provider commander drift-watch \
   manifests/customers/acme/pam.yaml \
-  --provider commander \
   --interval 300 \
   --github-repo "your-org/acme-tenant" \
   --slack-webhook "$ACME_SLACK_WEBHOOK"
@@ -115,14 +114,17 @@ keeper-manifest drift-watch \
 
 ### Adopting a customer you already set up by hand
 
-You do not have to rebuild anything. Export the customer's existing PAM into a manifest, review it, then adopt it:
+You do not have to rebuild anything. From the MSP tenant, export and adopt the managed companies themselves:
 
 ```bash
-keeper-manifest export acme-pam/project.json -o manifests/customers/acme/pam.yaml
-keeper-manifest --provider commander validate manifests/customers/acme/pam.yaml --online
-keeper-manifest --provider commander import manifests/customers/acme/pam.yaml --dry-run
-keeper-manifest --provider commander import manifests/customers/acme/pam.yaml
+keeper-manifest --provider commander export --tenant --family msp-environment.v1 -o companies/
+keeper-manifest --provider commander import companies/msp.yaml --dry-run
+keeper-manifest --provider commander import companies/msp.yaml
 ```
+
+Importing does not change a company's plan, seats, or add-ons. A company belongs to one manifest: a second manifest that names it is refused.
+
+To adopt what is inside a company, such as records, PAM, and KSM applications, sign in to that company and run `export --tenant` without `--family`. See [Adopt an existing tenant](../operations/adopt-existing-tenant.md).
 
 ### Combining a whole customer in one apply
 

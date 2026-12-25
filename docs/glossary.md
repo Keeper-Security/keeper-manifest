@@ -8,7 +8,7 @@ description: Plain-language definitions for Keeper Manifest terms.
 * **Provider** - the backend Keeper Manifest runs against, such as `mock`, `commander`, or `service`.
 * **Plan** - a preview of the exact changes Keeper Manifest would make.
 * **Apply** - the step that executes the approved plan against a live target.
-* **Ownership marker** - a hidden field Keeper Manifest stamps on records it creates or adopts; it enforces **no marker, no edit**; `import` adds it to bring a record under management; removing management removes the marker.
+* **Ownership marker** - records which manifest owns an object: a custom field on records, or a private note for folders, shares, KSM applications, enterprise objects, and managed companies; it enforces **no marker, no edit**; `import` adds it to bring an existing object under management; removing management removes the marker.
 * `uid_ref` - a stable manifest-side identifier used to connect resources across files and families.
 * **Family / schema** - the manifest type named by `schema:`, such as `keeper-vault.v1` or `pam-environment.v1`.
 * **KSM app** - a Keeper Secrets Manager application that reads shared records at runtime.

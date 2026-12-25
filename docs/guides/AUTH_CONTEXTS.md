@@ -9,16 +9,16 @@ cannot perform every operation in the same manifest.
 
 ## Current Contract
 
-In the current release line, `keeper-manifest apply` loads one manifest document and uses one
-active session for the whole plan. It does not switch between an MSP
-administrator and a tenant user during one apply.
+`keeper-manifest apply` uses one active session for an ordinary manifest. It does
+not switch between an MSP administrator and a tenant user on its own. To run both
+in sequence, use an [apply envelope](#run-both-contexts-in-one-apply).
 
 Some single-family Commander paths support `target_mc` framing. That is still
 one MSP-admin session switching managed-company scope inside a supported
 operation; it is not multi-user authentication and it is not a multi-family
 apply envelope.
 
-Use separate manifests, or separate apply runs, when a workflow spans these
+Use separate manifests, separate apply runs, or an apply envelope when a workflow spans these
 contexts:
 
 | Context | Typical operations |
@@ -82,18 +82,19 @@ keeper-manifest --provider commander plan manifests/tenants/acme-prod-vault.yaml
 The goal is two clean plans, not one mixed plan that hides which identity changed
 what.
 
-## Future Multi-Context Apply
+## Run both contexts in one apply
 
-Multi-context apply is a future release design idea, not a current-release feature.
+`keeper-manifest-apply-envelope.v1` runs an MSP manifest and then a vault manifest, each with its own login. Name each context, then say which credentials it uses:
 
-The proposed shape is an `auth_contexts:` block in the manifest envelope, with
-each resource family declaring which context it requires. Keeper Manifest would
-then sequence operations by context and prompt or broker credentials for each
-phase.
+```bash
+keeper-manifest --provider commander apply onboarding.yaml \
+  --context msp=/path/to/msp-config.json \
+  --context vault=ksm:RECORD_UID
+```
 
-That depends on two missing primitives: a multi-family manifest envelope in the
-CLI loader and Commander exposing a safe session-multiplexing contract. Until
-then, split runs are the supported path.
+A context takes either a Commander config file or a KSM record that holds a login. See [`msp-vault-envelope.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/apply-envelope/msp-vault-envelope.yaml) for the manifest. The `service` provider does not support envelopes.
+
+Separate runs are still easier to review and to retry if one half fails.
 
 ## Related Reading
 

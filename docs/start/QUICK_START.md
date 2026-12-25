@@ -12,10 +12,10 @@ Need installation or login details first? See [Installation and Setup](INSTALLAT
 ## 1: Install
 
 ```bash
-uv tool install keeper-manifest
+uv tool install --with-executables-from keepercommander keeper-manifest
 ```
 
-If that package is not available in your environment yet, install from a source checkout - see [Installation](INSTALLATION.md).
+This installs `keeper-manifest` and the `keeper` command from Keeper Commander, which you need in the next step. If you do not use `uv`, run `pip install keeper-manifest` in a virtual environment. See [Installation](INSTALLATION.md).
 
 Verify:
 
@@ -23,17 +23,25 @@ Verify:
 keeper-manifest doctor
 ```
 
-All rows should show **ok**.
+The Python, `keepercommander`, and version rows should show **ok**. Rows marked `unset`, `off`, or `optional` are fine.
 
-### 2: Log in to your Keeper account
+## 2: Log in to your Keeper account
 
 ```bash
 keeper shell
 ```
 
-Log in with your email and master password, then type `quit`.
+Log in with your email and master password. Then register this device so later commands can reuse the login, and type `quit`:
 
-### 3: Write your first manifest
+```text
+this-device register
+this-device persistent-login on
+quit
+```
+
+If your organization blocks persistent login, set the environment variables in [Authentication](LOGIN.md) instead.
+
+## 3: Write your first manifest
 
 Create a file called `my-first-manifest.yaml`:
 
@@ -53,17 +61,19 @@ records:
 
 `generate: true` means Keeper creates a strong password at apply time. Nothing sensitive goes in the file.
 
-### 4: Preview the changes
+## 4: Preview the changes
 
 ```bash
 keeper-manifest plan my-first-manifest.yaml --provider mock
 ```
 
-You will see a table showing what would be created. Nothing has changed yet. Note: with `--provider mock` the plan runs against an empty in-memory tenant, so it always shows creates. The apply step in the next section shows the real diff against your live tenant.
+You will see a table showing what would be created. Nothing has changed yet. Note: with `--provider mock` the plan runs against an empty in-memory tenant, so it always shows creates. To see the real difference before you apply, run the same command with `--provider commander`.
+
+The command exits with code `2` when there are changes to make. That is expected.
 
 `mock` is the safe default. It validates structure without touching your tenant. See [Provider Modes](../concepts/provider-modes.md).
 
-### 5: Apply to your account
+## 5: Apply to your account
 
 ```bash
 keeper-manifest apply my-first-manifest.yaml --provider commander
@@ -71,8 +81,9 @@ keeper-manifest apply my-first-manifest.yaml --provider commander
 
 Review the plan and type `yes` to confirm. Open your Keeper Vault. "My First Secret" is now there.
 
-### Next steps
+## Next steps
 
+* Not sure this is the right tool? See [Which Tool When](../integrations/WHICH_TOOL_WHEN.md).
 * Learn the model in [Concepts](../concepts/mental-model.md).
 * Pick a path in [Use Cases](../use-cases/README.md).
 * Managing PAM instead of vault records? See [PAM administrator](../use-cases/pam-administrator.md).

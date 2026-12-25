@@ -11,7 +11,7 @@ The emitted stub preserves structural keys (`projects`, `shared_folders`, `gatew
 
 ## When you'd reach for it
 
-Reach for this after you persist a project snapshot (`pam-project.json` or export-equivalent), when you suspect console drift or pre-manifest imports. Use it when you want a managed baseline: unmanaged rows become visible in Git before anyone runs apply.
+To read a live tenant, use [`export --tenant`](../operations/adopt-existing-tenant.md) instead. Reach for `discover` after you persist a project snapshot (`pam-project.json` or export-equivalent), when you suspect console drift or pre-manifest imports. Use it when you want a managed baseline: unmanaged rows become visible in Git before anyone runs apply.
 
 This is also the bridge from "we have JSON" to "we have declarative YAML": the same snapshot flow is documented in the snapshot walkthrough; discover never opens a live Commander session by design.
 
@@ -41,12 +41,12 @@ resources:
 
 ## What's still upstream
 
-This command has no supported "live inventory without JSON" path. Operators must obtain project-shaped JSON through supported export or synthesis flows, then feed discover.
+`discover` needs a project JSON file. For live inventory, use `keeper-manifest export --tenant`.
 
 ## How it combines
 
 - Follow `export` / `python3 -P -m keeper_manifest.cli export` to normalize Commander JSON into annotated YAML when you want full parity lifts, not only unmanaged stubs.
-- Pair with `keeper-manifest import` (PAM family) after you replace `manager: discovered` with real intent and markers when adopting rows.
+- Pair with `keeper-manifest import` after you replace `manager: discovered` with real intent and markers when adopting rows.
 - Pair with persona `pam-administrator` examples when grounding `uid_ref` and gateway handles (`gw.acme-prod`, `cfg.acme-prod`).
 
 In CI, treat discover as a generator step: commit the stub to a branch, require human review, then replace `manager: discovered` with normal metadata before any `apply`. Do not pipe discover output straight into production apply pipelines without that review gate - the stub is a diagnostic snapshot, not finished desired state.

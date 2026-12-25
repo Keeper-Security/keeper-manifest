@@ -1,53 +1,34 @@
-# Keeper Manifest - MCP Secrets Binding (`mcp-secrets-binding.v1`)
+# MCP secrets binding (`mcp-secrets-binding.v1`)
 
-Status: Preview design. Review support status before treating this as a committed feature.
+> **Preview.** This family validates and plans offline. Check [Capability status](../capabilities/CAPABILITY_STATUS.md) before you rely on it.
 
-## The problem
+MCP configuration files often contain API keys in plain text. `mcp-secrets-binding.v1` records which Keeper record should supply each credential instead.
 
-GitGuardian 2026: **24,008 secrets found in MCP server configs**. 2,117 valid/active.
-MCP (Model Context Protocol) is the emerging standard for AI agent tool integration.
-MCP configs normalize hardcoding - local MCP JSON files often ship with raw API keys.
-
-This is the fastest-growing new secrets sprawl vector, with zero existing governance tooling.
-
-## Keeper Manifest solution
-
-`mcp-secrets-binding.v1` declares which Keeper KSM/vault/PAM records back each
-MCP server credential slot:
+## Example
 
 ```yaml
 schema: mcp-secrets-binding.v1
+name: desktop-mcp-bindings
 servers:
   - name: desktop-mcp-openai
     mcp_server_id: openai
     credentials:
       - slot: api_key
+        label: "OpenAI API key"
         source: ksm
         uid_ref: ksm.openai-api-key
         inject_as_env: OPENAI_API_KEY
     alert_on_hardcoded: true
 ```
 
-- No hardcoded secrets in local MCP JSON files
-- Credentials rotate automatically via `rotation_policy_uid_ref`
-- `alert_on_hardcoded: true` detects drift from Keeper governance
+## Credential sources
 
-## Why this is the top DD priority
-
-1. **Fastest-growing attack surface**: MCP ecosystem grew from 0 → 10,000+ servers in 12 months
-2. **No existing governance tooling**: Wiz, Orca, GitGuardian can detect - none can remediate declaratively
-3. **Natural Keeper extension**: extends `keeper-ksm.v1` + `rotation-policy.v1` already available
-4. **First-mover**: no PAM vendor has published a declarative MCP secrets governance model
-
-## Supported credential sources
-
-| Source | What it binds |
+| Source | What it points to |
 |---|---|
-| `ksm` | Keeper Secrets Manager record |
-| `vault_record` | keeper-vault.v1 managed record |
-| `pam_resource` | PAM machine/database credential |
+| `ksm` | A Keeper Secrets Manager record |
+| `vault_record` | A record in a `keeper-vault.v1` manifest |
+| `pam_resource` | A PAM machine or database credential |
 
-## Status
+## What works today
 
-`preview-gated` - models validate offline. Injection runtime (`inject_as_env`)
-pending MCP server process hook implementation.
+`validate` and offline `plan`. Keeper Manifest does not yet inject credentials into MCP servers, so `inject_as_env` records what you intend. To supply the secret at runtime, use the `ksm` CLI or another KSM integration when you start the server.

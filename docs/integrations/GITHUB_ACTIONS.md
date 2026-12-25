@@ -40,7 +40,7 @@ jobs:
           post_comment: "false"
 ```
 
-Point `uses:` at your fork or pinned SHA instead of `@main` when you need deterministic CI.
+`./.github/actions/...` only works inside this repository. From your own repository, use `Keeper-Security/keeper-manifest/.github/actions/keeper-manifest-plan@<commit SHA>`.
 
 ## What's supported today
 
@@ -99,7 +99,7 @@ PR validation with the mock provider instead.
 Before enabling the credentialed job, commit a reviewed
 `keeper-manifest-requirements.lock` with an exact Keeper Manifest release and
 hashes for every transitive dependency (for example, compile a
-`keeper-manifest==1.0.0` input with `uv pip compile --python-version 3.11
+`keeper-manifest==X.Y.Z` input with `uv pip compile --python-version 3.11
 --generate-hashes`). The generated workflow installs with `pip
 --require-hashes`, failing closed if the lock is missing or incomplete.
 The older reusable `.github/actions/keeper-manifest` composite is now

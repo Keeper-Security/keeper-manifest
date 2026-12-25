@@ -10,34 +10,38 @@ flowchart TB
     C[KSM apps, bootstrap helpers]
     D[Enterprise, SCIM, non-audit policy]
     E[Vault records, sharing graph]
-    F[Rotation, workflow-gated temporary access, workflows, SaaS plugins, reports]
+    F[Rotation, workflows, SaaS plugins, reports]
+    I[Connection profiles, Drive, EPM, privileged access]
   end
   subgraph Preview[Preview / wired]
-    G[Connection profiles, Drive, EPM, privileged access, compliance evidence]
+    G[Compliance evidence, cloud JIT, approval gates, AI token and AI policy, drift watch]
   end
-  subgraph Gap[Non-Commander / upstream gap]
-    H[REST-only AI policy, kubectl, Terraform, NHI, AI governance]
+  subgraph Gap[Roadmap - offline only]
+    H[AI agent, agent memory, trust chain, agent kit, PQC, AI Act profile]
   end
 ```
 
 ---
 
-YAML shapes below are fragments showing intent only. Runnable examples are in the examples/ directory.
+The YAML below validates as shown. Longer examples are in the `examples/` directory. Tiers here are a summary; [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md) has the details.
 
 ## Manage PAM declaratively
 
 `pam-environment.v1` - full PAM lifecycle via Commander `pam project import/extend`. Gateways, PAM configs, machines, databases, directories, users, and remote browsers. RBI list-shaped fields (autofill targets, URL allowlists) round-trip via argv. Set `keeper_uid` on `reference_existing` gateway entries for cross-enterprise scenarios.
 
 ```yaml
-pam_project:
-  gateways:
-    gw.acme-prod: { display_name: "ACME prod gateway" }
-  pam_configurations:
-    cfg.acme-prod: { gateway_ref: gw.acme-prod }
-  resources:
-    res.db-prod-mysql:
-      type: database
-      pam_configuration_ref: cfg.acme-prod
+schema: pam-environment.v1
+version: "1"
+name: acme-prod
+gateways:
+  - uid_ref: gw.acme-prod
+    name: "ACME prod gateway"
+    mode: reference_existing
+pam_configurations:
+  - uid_ref: cfg.acme-prod
+    environment: local
+    title: "ACME prod configuration"
+    gateway_uid_ref: gw.acme-prod
 ```
 
 **Support:** Supported - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
@@ -50,12 +54,12 @@ pam_project:
 `msp-environment.v1` - managed-company lifecycle from MSP admin session. `msp-target-admin-bootstrap.v1` - provision enterprise admins in a target MC via Commander with no invite-accept loop; TOTP seed stashed in the MSP admin vault.
 
 ```yaml
-msp:
-  mc.acme-corp:
-    display_name: "ACME Corp"
-msp_target_admin_bootstrap:
-  mc.acme-corp:
-    primary_admin_email: admin@acme.com
+schema: msp-environment.v1
+name: acme-msp-fleet
+managed_companies:
+  - name: "ACME Corp"
+    plan: business
+    seats: 25
 ```
 
 **Support:** Supported MSP topology and target-admin bootstrap - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
@@ -83,22 +87,20 @@ keeper-manifest --provider mock plan    examples/use-cases/ksm-owner/acme-ksm-ap
 
 `keeper-scim.v1` - Google and Active Directory push with vault-bound `creds_record_uid`.
 
-`keeper-policy.v1` - non-audit enforcement rows (password, sharing, 2FA, IP allowlists, session timeout) via `enterprise-role --enforcement` (a Commander release that exposes the required command surface). Wired and unit-tested; live apply/re-plan proof remains pending because Keeper Commander does not return every enforcement payload needed for clean readback. Audit rows are an upstream gap.
+`keeper-policy.v1` - non-audit enforcement rows (password, sharing, 2FA, IP allowlists, session timeout) via `enterprise-role --enforcement` (a Commander release that exposes the required command surface). Commander does not return every enforcement, so `plan` cannot confirm all of them. Audit rows are not supported.
 
 ```yaml
-enterprise:
-  target_mc: mc.acme-corp
-keeper_scim:
-  push:
-    source: google
-    creds_record_uid: "<vault-record-uid>"
-keeper_policy:
-  roles:
-    acme.standard:
-      password: { enforce: required_complexity }
+schema: keeper-enterprise.v1
+nodes:
+  - uid_ref: node.root
+    name: Root
+teams:
+  - uid_ref: team.platform
+    name: Platform Team
+    node_uid_ref: keeper-enterprise:nodes:node.root
 ```
 
-**Support:** Supported Enterprise/SCIM supported; policy Preview - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
+**Support:** Supported - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
 **Example:** [`examples/use-cases/identity-compliance/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/identity-compliance/)
 
 ---
@@ -108,14 +110,14 @@ keeper_policy:
 `keeper-vault.v1` - login record L1 create/update/diff. `keeper-vault-sharing.v1` - shared-folder and record-share lifecycle via Commander vault API.
 
 ```yaml
-keeper_vault:
-  records:
-    rec.db-admin: { type: login, title: "ACME DB admin" }
-vault_shares:
-  shared_folder.acme-infra:
-    name: ACME-INFRA
-    record_share:
-      rec.db-admin: { can_edit: true }
+schema: keeper-vault.v1
+records:
+  - uid_ref: rec.db-admin
+    type: login
+    title: "ACME DB admin"
+    fields:
+      - type: password
+        generate: true
 ```
 
 **Support:** Supported - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
@@ -128,47 +130,48 @@ vault_shares:
 `rotation-policy.v1` - rotation blocks via `PAMCreateRecordRotationCommand`. `jit-access.v1` - JIT settings via `pam project import` (rotation command support). `keeper-workflow.v1` - workflow settings via `pam workflow create/update` (requires `pam workflow create/update`). `keeper-saas-rotation.v1` - SaaS plugins via `pam saas config/set/update` (requires the named Commander command/API). Inline `rotation_settings` on PAM resources requires `KEEPER_MANIFEST_PREVIEW=1`.
 
 ```yaml
-rotation_policy:
-  res.db-prod-mysql: { interval_hours: 168 }
-jit_access:
-  res.db-prod-mysql: { enabled: true }
-pam_user:
-  pamuser.saas:
-    saas_plugins:
-      o365: { enabled: true }
+schema: rotation-policy.v1
+name: acme-weekly-rotation
+policies:
+  - name: weekly-databases
+    applies_to: [res.db-prod-mysql]
+    schedule:
+      type: interval
+      interval_hours: 168
 ```
 
-**Support:** Supported Rotation / workflows / SaaS, Preview `jit-access.v1` - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
+**Support:** Supported; `jit-access.v1` covers import-rendered settings only - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
 **Example:** [`examples/use-cases/pam-administrator/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/pam-administrator/)
 
 ---
 
 ## Govern AI agents and non-human identity
 
-`keeper-manifest mcp serve` (`keeper-manifest-mcp-server`) exposes 17 read-only and propose-only MCP tools for AI clients (manifest inspection, policy/refusal checks, unsigned governance and migration proposals, NHI audit, family discovery across 58 registered families, and child-CLI `validate`, `plan`, and `apply --dry-run` with `APPLY_BLOCKED = True`). `keeper-manifest run` brokers scoped CI and agent identities.
+`keeper-manifest-mcp-server` gives AI clients read-only and propose-only tools: manifest inspection, policy checks, proposals, `validate`, `plan`, and dry runs. It cannot apply. `keeper-manifest run` starts a command under a declared identity, but it cannot mint credentials scoped to one run yet.
 
-AI governance posture YAML (`agent-memory-policy.v1`, `agentic-skill-policy.v1`, `mcp-server-allowlist.v1`) validates and plans against the mock provider today. Keeper exposes no Commander policy-engine surface for enforcement. `nhi-agent.v1` / `ai-agent.v1` are roadmap-aligned with Keeper NHI / AI governance work; Keeper Commander has reporting primitives, but not lifecycle writers yet.
+The AI governance families record intent. Some can be stored in Keeper as policy documents, but Keeper does not enforce them on agents today.
 
 ```bash
-keeper-manifest mcp serve
-keeper-manifest run --identity ci-bot -- npm test
+keeper-manifest-mcp-server --test-list-tools
+keeper-manifest run --identity ci-pipeline-bot \
+  --manifest examples/agent-kit/keeper-manifest-run-ci-bot.yaml --dry-run -- npm test
 ```
 
-**Support:** Supported MCP tools, Transport-specific rehearsal for posture YAML - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
+**Support:** MCP tools are Supported; AI governance families are Preview or Roadmap - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
 **Example:** [`examples/use-cases/ai-agent-platform/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ai-agent-platform/)
 
 ---
 
 ## Build evidence for audit and compliance
 
-Commander-backed reports (`password-report`, `compliance-report`, `security-audit-report`, `ksm-usage`) with `--sanitize-uids` and redacted envelopes. `keeper-policy.v1` non-audit enforcement rows are wired Preview; audit-enforcement rows are an upstream gap. `keeper-drive.v1` folder CREATE is live-proven; file and share wiring are preview.
+Commander-backed reports (`password-report`, `compliance-report`, `security-audit-report`, `ksm-usage`) with `--sanitize-uids` and redacted envelopes. `keeper-policy.v1` covers non-audit enforcement rows. `keeper-drive.v1` covers folders, files, and shares.
 
 ```bash
-keeper-manifest report password-report
+keeper-manifest --provider commander report password-report
 keeper-manifest validate examples/use-cases/compliance-engineer/acme-compliance-policy.yaml
 ```
 
-**Support:** Supported Reports + non-audit policy; Preview Drive - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
+**Support:** Supported, except audit-policy rows - [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md)  
 **Example:** [`examples/use-cases/compliance-engineer/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/compliance-engineer/)
 
 ---
@@ -186,12 +189,12 @@ flowchart LR
 ```
 
 - **[GitHub Actions](../integrations/GITHUB_ACTIONS.md)** - install the CLI in CI; `validate` + `plan` run offline, `apply` requires a Commander session.
-- **[Pre-commit intercept](../integrations/PRE_COMMIT_INTERCEPT.md)** - catch manifest drift before merge.
-- **[MCP server](../mcp/MCP_SERVER.md)** - 17 read-only and propose-only stdio tools for AI assistants; apply blocked by design (`APPLY_BLOCKED = True`).
+- **[Pre-commit intercept](../integrations/PRE_COMMIT_INTERCEPT.md)** - block plaintext secrets before they are committed.
+- **[MCP server](../mcp/MCP_SERVER.md)** - read-only and propose-only stdio tools for AI assistants; apply blocked by design (`APPLY_BLOCKED = True`).
 - **drift-watch** (`keeper-manifest drift-watch`) - preview-gated; set `KEEPER_MANIFEST_PREVIEW=drift-watch`.
 - **ESO / Terraform** - `keeper-k8s-eso.v1` and `keeper-terraform.v1` are CLI-shim lanes; Kubernetes and Terraform own live state while Keeper Manifest validates intent.
 
-**Support:** Supported GitHub Actions / MCP, Preview drift-watch, Partial ESO / Terraform CLI-shim
+**Support:** GitHub Actions and MCP are Supported; drift-watch, ESO, and Terraform delivery are Preview
 
 ---
 

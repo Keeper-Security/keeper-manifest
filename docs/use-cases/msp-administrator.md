@@ -4,7 +4,7 @@
 
 ## Current operating surface
 
-`msp-environment.v1`, `msp-target-admin-bootstrap.v1`, and Commander-backed `keeper-enterprise.v1` / `keeper-scim.v1` occupy the GA-style surface per [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md). `keeper-policy.v1` non-audit rows are wired Preview until the lab role-enforcement apply/re-plan proof is rerun. Enterprise nodes, roles, users, and memberships are live-proven; enforcement readback remains the named Commander export gap.
+`msp-environment.v1`, `msp-target-admin-bootstrap.v1`, and Commander-backed `keeper-enterprise.v1` / `keeper-scim.v1` are Supported, per [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md). `keeper-policy.v1` supports non-audit rows. Enterprise nodes, roles, users, and memberships are live-proven; enforcement readback remains the named Commander export gap.
 
 Because MSP manifests almost always pair with per-customer `pam-environment.v1` stacks, carve Git paths such as:
 
@@ -21,14 +21,16 @@ This splits blast radius: MSP admins review registry merges while customer squad
 
 Start from [`examples/use-cases/msp-administrator/acme-msp-topology.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/msp-administrator/acme-msp-topology.yaml) for an ACME-named MSP registry, and [`acme-msp-admin-bootstrap.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/msp-administrator/acme-msp-admin-bootstrap.yaml) for a delegated-admin bootstrap row; [`evidence/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/msp-administrator/evidence/) holds `validate` / `plan` / `apply --dry-run` captures.
 
-MSPs reuse the **same Commander-shaped JSON ingestion** path as tenants: MSP operators export each managed customer's PAM project JSON (or synthesized snapshot) locally, lift it with `keeper-manifest export`, and diff it in CI.
+Already have managed companies? Export them from the MSP tenant:
 
 ```
-keeper-manifest export acme-pam/project.json -o manifests/mc/acme-pam/stack.yaml
-keeper-manifest --provider commander validate --online manifests/mc/acme-pam/stack.yaml
+keeper-manifest --provider commander export --tenant --family msp-environment.v1 -o companies/
+keeper-manifest --provider commander import companies/msp.yaml --dry-run
 ```
 
-`validate --online` pairs with MSP lab documentation to prove inventory bindings before mutating MSP metadata. Anchor managed-company rows using [`examples/templates/multi-domain-msp.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/templates/multi-domain-msp.yaml).
+This covers each company's name, plan, seats, and add-ons. To capture what is inside a company, sign in to that company and export again. See [Adopt an existing tenant](../operations/adopt-existing-tenant.md).
+
+For new companies, start from [`examples/templates/multi-domain-msp.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/templates/multi-domain-msp.yaml).
 
 ## A first apply
 
@@ -59,6 +61,7 @@ MSPs rehearse onboarding using committed manifests under [`../../examples/msp-de
 
 ```
 schema: keeper-scim.v1
+name: acme-corp-scim
 scim_providers:
   - uid_ref: scim.mc.acme-corp.google
     source: google

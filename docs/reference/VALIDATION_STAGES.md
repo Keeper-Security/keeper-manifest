@@ -16,7 +16,7 @@
   like drift when values agree (see ``src/tests/test_vault_diff.py``). That compare is
   **best-effort for scalar logins** - duplicate labels, non-scalar typed fields, or
   Commander shape skew can still yield misleading "clean" output; see
-**Vault - operator caveats** in [VAULT_L1_DESIGN.md](../families/vault-sharing.md#design-notes) (semantic diff limits and concurrent-edit races).
+  [Vault operator caveats](#vault-operator-caveats).
 - **Other packaged non-PAM families** complete stages 1-2 (JSON Schema + rules
   that apply) then exit success without typed PAM ``Manifest`` load, uid_ref
   graph, or tenant probes. Current per-family status lives in
@@ -62,7 +62,7 @@ as an unresolved reference and exits `3`.
   typed-model invalid" (failure). From `plan` / `diff` it means
   "changes are present" (informational, not a failure). Operators and
   CI pipelines disambiguate by the subcommand they invoked. CI depends
-  on this; see also `AGENTS.md` exit-code table.
+  on this; see also the [CLI reference](CLI_REFERENCE.md#exit-codes).
 - `3` (`EXIT_REF`) - manifest-internal reference error: cycle, dangling
   `*_uid_ref`, duplicate `uid_ref`. Fix the manifest.
 - `4` (`EXIT_CONFLICT`) - plan has `ChangeKind.CONFLICT` rows. Read
@@ -104,7 +104,7 @@ vault under test.
 ### Passing run (online)
 
 ```bash
-$ KEEPER_MANIFEST_PREVIEW=1 keeper-manifest validate manifests/prod.yaml --online
+$ keeper-manifest --provider commander validate manifests/prod.yaml --online
 stage 5: 0 create, 3 update, 0 delete-candidates, 0 conflicts
 ok: prod (17 uid_refs); online: 24 live records
 $ echo $?
@@ -114,7 +114,7 @@ $ echo $?
 ### Stage-4 failure (gateway missing)
 
 ```bash
-$ keeper-manifest validate manifests/prod.yaml --online
+$ keeper-manifest --provider commander validate manifests/prod.yaml --online
 stage 4: gateway 'acme-prod-gw' not found in tenant
 $ echo $?
 5
@@ -123,7 +123,7 @@ $ echo $?
 ### Stage-5 failure (config missing)
 
 ```bash
-$ keeper-manifest validate manifests/prod.yaml --online
+$ keeper-manifest --provider commander validate manifests/prod.yaml --online
 stage 5: 1 create, 2 update, 0 delete-candidates, 0 conflicts
 stage 5: tenant binding failures:
   - pam_configuration 'Prod AWS Config' (uid_ref=cfg-aws-prod) not found on tenant; declare a matching title or create the configuration in Keeper first
@@ -151,7 +151,7 @@ $ echo $?
 | stage 5: gateway pairing mismatch | Either edit the manifest's `gateway_uid_ref` to match the live pairing, or re-pair the configuration to the expected gateway in Keeper. |
 | stage 5: ksm_application_name mismatch | Same as pairing mismatch - declared KSM app must match the one actually bound in the tenant. |
 | vault: `validate --online` flaky / transient 5 | Session, network, or Commander hiccup - retry; for PR CI prefer `vault_offline` unless you intend an integration gate. |
-| vault: clean validate then apply surprises | Concurrent edits or semantic-diff limits - re-run plan/diff/online validate before apply; read [VAULT_L1_DESIGN.md](../families/vault-sharing.md) §4. |
+| vault: clean validate then apply surprises | Concurrent edits or semantic-diff limits - re-run plan/diff/online validate before apply. See [operator caveats](#vault-operator-caveats). |
 
 ## Why stages 4 and 5 are split
 
@@ -171,7 +171,7 @@ Both map to the same exit code (`5`) because both are "tenant side
 can't execute this manifest today." Operators get the specific cause
 from stderr; CI pipelines get a uniform blocking signal.
 
-## Vault - operator caveats (`keeper-vault.v1` L1)
+## Vault operator caveats
 
 The `compute_vault_diff` flattener used by stage-5 vault diff is **best-effort
 for scalar `login` records**. Operators need these boundaries:
@@ -187,6 +187,3 @@ for scalar `login` records**. Operators need these boundaries:
 - **`validate --online` is a point-in-time snapshot** - another client can
   mutate records between `validate` and `apply`. Re-run `plan` immediately
   before `apply` if the window is wide.
-
-For the full vault L1 design (and the L2 plan that lifts these caveats), see
-[`VAULT_L1_DESIGN.md`](../families/vault-sharing.md).

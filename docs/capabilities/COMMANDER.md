@@ -1,6 +1,6 @@
 # Commander dependency pin
 
-> Full compatibility matrix (Python / OS / tenant): [docs/COMPATIBILITY.md](COMPATIBILITY.md)
+> Full compatibility matrix (Python / OS / tenant): [Compatibility matrix](COMPATIBILITY.md)
 > For the full Commander feature coverage matrix (CRUD per resource, gap table, verb inventory), see [COMMANDER_COVERAGE.md](COMMANDER_COVERAGE.md).
 
 The SDK shells out to the **Keeper Commander** CLI (`keeper`) and imports its
@@ -176,7 +176,7 @@ before `keeper-manifest` if their local `KeeperParams` cache is stale.
 |------|-------------------|------------|
 | Discover / `validate --online` | `api.query_enterprise` → enterprise payload | **Supported** on `commander` provider (requires MSP admin login). |
 | Plan / diff (live rows) | same discover path | **Supported** when discover succeeds. |
-| `apply` (MC create/update/delete) | `msp-add`, `msp-update`, `msp-remove` via `keepercommander.commands.msp.MSPAddCommand` / `MSPUpdateCommand` / `MSPRemoveCommand` | **Supported** in `CommanderCliProvider` - `apply_msp_plan` calls `MSPAddCommand.execute(params, name, plan, seats, file_plan, addon, node)` and returns `mc_enterprise_id`. Requires MSP admin login and tenant `msp_permits`. MSP `import` (marker write) is deferred - see [`MSP_FAMILY_DESIGN.md`](../msp/target-admin-provisioning.md). |
+| `apply` (MC create/update/delete) | `msp-add`, `msp-update`, `msp-remove` via `keepercommander.commands.msp.MSPAddCommand` / `MSPUpdateCommand` / `MSPRemoveCommand` | **Supported** in `CommanderCliProvider` - `apply_msp_plan` calls `MSPAddCommand.execute(params, name, plan, seats, file_plan, addon, node)` and returns `mc_enterprise_id`. Requires MSP admin login and tenant `msp_permits`. MSP `import` (marker write) is deferred - see [Capability status](CAPABILITY_STATUS.md). |
 
 ### Post-import connection / RBI tuning field map
 

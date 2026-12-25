@@ -62,10 +62,10 @@ keeper-manifest migrate plan PATH
 
 | File | Purpose |
 |---|---|
-| `vault-import.yaml` | A `keeper-vault.v1` manifest with one record per unique credential. Every field uses `generate: true` so the file is commit-safe. |
+| `vault-import.yaml` | A `keeper-vault.v1` manifest with one record per unique credential. Every field uses `generate: true` so the file is commit-safe. **Keeper therefore creates new random passwords, not your existing values.** See [the walkthrough](../start/MIGRATION.md#step-4-put-the-real-values-in-keeper). |
 | `rewrite-plan.json` | Machine-readable per-file rewrite plan. Consumed by `migrate apply`. |
 | `uid-map.yaml` | Skeleton mapping `uid_ref → KSM UID` shipped with `PASTE_UID_HERE` markers. Fill in after applying the vault import; this is the same file `migrate apply --uid-map` consumes (no rename step). |
-| `vault-folders.yaml` | Optional `keeper-vault-sharing.v1` companion (only emitted when the plan has at least one record). Creates a named shared folder and places every migrated record into it declaratively via `share_folders[].kind=record`. Apply with `keeper-manifest apply vault-folders.yaml` after `vault-import.yaml`. The folder name comes from `--vault-folder` (default `ksm-migrated`). |
+| `vault-folders.yaml` | Optional `keeper-vault-sharing.v1` companion (only emitted when the plan has at least one record). Creates a named shared folder and places every migrated record into it declaratively via `share_folders[].kind=record`. Apply with `keeper-manifest --provider commander apply vault-folders.yaml` after `vault-import.yaml`. The folder name comes from `--vault-folder` (default `ksm-migrated`). |
 | `secret-scanner-bridge.yaml` | Emitted when `--from-keeper-ss` is used (`secret-scanner-bridge.v1`). |
 | `MIGRATION-GUIDE.md` | Step-by-step guide tailored to this project's findings. |
 | `ksm-env.sh`, `ksm_init.py` | Universal SDK bootstraps (shell + Python). |
@@ -109,7 +109,7 @@ keeper-manifest migrate apply PLAN_DIR
                                [--no-backup]
 ```
 
-**Description.** Reads `rewrite-plan.json` from `PLAN_DIR` (or generates it directly from `--from-keeper-ss`), then visits each source file and applies the recorded `LineRewrite`s. **`--dry-run` is the default** - you must pass `--no-dry-run` to mutate files. Every modified file gets a `.ksm-backup` sibling unless `--no-backup` is passed. In `--mode notation` or `--mode keeper-uri`, value references are rendered as `keeper://UID/field/password` notation strings; in the default `--mode env` they are rendered as `${ENV_VAR}` references.
+**Description.** Reads `rewrite-plan.json` from `PLAN_DIR` (or generates it directly from `--from-keeper-ss`), then visits each source file and applies the recorded `LineRewrite`s. **`--dry-run` is the default** - you must pass `--no-dry-run` to mutate files. Every modified file gets a `.ksm-backup` sibling unless `--no-backup` is passed. In `--mode notation` or `--mode keeper-uri`, value references are rendered as `keeper://UID/field/password` notation strings; in the default `--mode env` they become environment references. In `.env` files the value is removed and a comment names the record; `ksm-env.sh` supplies it at runtime.
 
 **Options.**
 
@@ -160,7 +160,7 @@ keeper-manifest migrate inject-sdk PATH
                                    [--plan DIR]
 ```
 
-**Description.** Writes a language-specific bootstrap file that detects missing KSM-managed env vars at startup and guides the developer to `keeper-manifest run --`. The generated file never embeds credential values or a live KSM SDK call.
+**Description.** Writes a language-specific bootstrap file that detects missing KSM-managed env vars at startup and tells the developer how to supply them. The generated file never embeds credential values or a live KSM SDK call.
 
 | Language | Generated file(s) |
 |---|---|

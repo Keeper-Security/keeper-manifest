@@ -55,7 +55,7 @@ task typecheck     # mypy -p keeper_manifest
 
 ```bash
 task test                                   # uv run pytest -q
-uv run pytest -q tests/path/to/test_x.py    # one file while iterating
+uv run pytest -q src/tests/path/to/test_x.py    # one file while iterating
 ```
 
 - `testpaths = ["src/tests"]`, coverage `fail_under = 81` on the
@@ -63,7 +63,7 @@ uv run pytest -q tests/path/to/test_x.py    # one file while iterating
   coverage below that floor needs new tests, not a lowered threshold.
 - Pytest markers (`[tool.pytest.ini_options].markers`):
   `integration` (cross-component; live tests are separate, under
-  `tests/live/`), `benchmark` (pytest-benchmark baselines), `property`
+  `src/tests/live/`), `benchmark` (pytest-benchmark baselines), `property`
   (Hypothesis property tests), `slow` (deselect with `-m "not slow"` for a
   fast subset - iteration only, not a landing gate), `lab` (requires live
   Keeper lab credentials, skipped unless `--lab`), `subprocess` (spawns a
@@ -71,14 +71,14 @@ uv run pytest -q tests/path/to/test_x.py    # one file while iterating
 - **Every behavior change needs a regression test** - this is enforced by
   review convention, not by tooling, so don't skip it because CI didn't
   catch the omission.
-- Live tenant tests (`pytest tests/live/`) are opt-in only:
-  `KEEPER_MANIFEST_LIVE_TENANT=1` plus the env vars in
+- Live tenant tests (`pytest src/tests/live/`) are opt-in only:
+  `KEEPER_LIVE_TENANT=1` plus the env vars in
   `docs/operations/testing.md`. Never run them without
   Keeper-approved credentials for the target tenant.
-- `task gates` runs the **full root pytest config**, not just `tests/` -
+- `task gates` runs the **full root pytest config**, not just `src/tests/` -
   this includes the sibling package suites
   (`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`). A change
-  that only runs the root `tests/` directory has not been fully validated.
+  that only runs the root `src/tests/` directory has not been fully validated.
 
 ## Documentation style
 

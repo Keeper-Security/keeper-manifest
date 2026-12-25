@@ -58,7 +58,7 @@ The gate installs all workspace packages so sibling dependencies are available. 
 exit 0 before a change is considered safe to land.
 
 > **Narrow selectors are for debugging only, never for landing.**
-> Running `pytest tests/ -k "not live"` or any other ad-hoc selector is fine
+> Running `pytest src/tests/ -k "not live"` or any other ad-hoc selector is fine
 > while iterating, but it does not constitute a gate pass - a narrower selector
 > hid two regressions on 2026-06-11.
 
@@ -67,7 +67,7 @@ While iterating you can run individual checks:
 ```bash
 task check
 task typecheck
-uv run pytest -q tests/path/to/specific_test.py
+uv run pytest -q src/tests/path/to/specific_test.py
 ```
 
 - `uv run detect-secrets audit .secrets.baseline` - no unaudited high-confidence findings

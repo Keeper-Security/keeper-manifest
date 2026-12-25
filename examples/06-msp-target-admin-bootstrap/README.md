@@ -1,4 +1,4 @@
-# Example 05 - MSP target-admin bootstrap
+# Example 06 - MSP target-admin bootstrap
 
 This example shows how to provision a child-MC admin user using the
 bind+promote+subprocess pattern, then run `keeper-manifest plan` against that MC
@@ -50,7 +50,7 @@ KEEPER_CONFIG=~/.keeper/target-admin-001.config.json \
   keeper-manifest plan --provider commander manifest.yaml
 ```
 
-The plan runs as the new target-admin. Apply with `keeper-manifest apply` when ready.
+The plan runs as the new target-admin. Add `--provider commander` to `apply` too when you are ready.
 
 ## Keeper Manifest workflow integration
 
@@ -74,5 +74,5 @@ If a production helper becomes available for this pattern, replace the `python3 
 - The MSP session must currently have an active device that's been
   approved (the binding only transfers an already-approved device to the
   new user; it doesn't approve a new one)
-  may still trigger device-approval - the pattern only guarantees the
-  programmatic Commander login works
+- Other clients may still trigger device approval. The pattern only covers
+  the programmatic Commander login

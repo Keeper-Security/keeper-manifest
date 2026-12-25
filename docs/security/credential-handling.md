@@ -75,7 +75,7 @@ records:
 
 **Apply with acknowledgement:**
 ```bash
-keeper-manifest apply --ack-sealed my-org-seed.yaml
+keeper-manifest --provider commander apply --ack-sealed my-org-seed.yaml
 ```
 
 **After apply - delete the seed file:**
@@ -122,12 +122,16 @@ Reference secrets from KSM or environment variables at apply time. The manifest 
 
 ```yaml
 schema: pam-environment.v1
+version: "1"
+name: acme-db
 resources:
-  - type: pamMachine
+  - uid_ref: res.db-primary
+    type: pamMachine
     title: db-primary
     users:
       - uid_ref: pamuser.db-admin
         type: pamUser
+        title: db-admin
         login: db_admin
         password_ksm_ref: "AbCdEf1234567890123456:password"
         # ↑ resolved from KSM at apply time - never appears in YAML or git
@@ -140,6 +144,7 @@ schema: keeper-vault.v1
 records:
   - uid_ref: rec.api-key
     type: login
+    title: "Production API"
     fields:
       - type: secret
         label: "Production API key"
@@ -161,7 +166,7 @@ records:
 
 ## Automated migration for legacy codebases - `keeper-manifest migrate`
 
-For projects that already have hardcoded credentials, the `migrate` command group performs an end-to-end migration with zero manual file editing.
+For projects that already have hardcoded credentials, the `migrate` command group does most of the work. You still put the real values into Keeper yourself: the records it creates hold new random passwords. Follow [the walkthrough](../start/MIGRATION.md).
 
 **Four subcommands:**
 
@@ -170,14 +175,14 @@ For projects that already have hardcoded credentials, the `migrate` command grou
 | `migrate scan PATH` | Detect credential patterns in any file or directory. Reports findings with severity (CRITICAL / HIGH) and confidence. Value previews are always truncated to `value[:4] + "***"`. | No |
 | `migrate plan PATH` | Generate `vault-import.yaml` (Tier 0 records with `generate: true`), `rewrite-plan.json`, `uid-map.yaml` (with `PASTE_UID_HERE` markers), and `MIGRATION-GUIDE.md` in an output directory. | No |
 | `migrate apply PLAN_DIR` | Rewrite source files using the saved plan. **Dry-run by default** - must pass `--no-dry-run` to mutate. Creates `.ksm-backup` siblings for every modified file unless `--no-backup` is passed. | Yes (gated) |
-| `migrate inject-sdk PATH` | Write a language-specific KSM bootstrap file (`ksm_init.py`, `ksm-init.js`, `KsmInit.java`, `ksm_init.go`, `ksm-env.sh`, `ksm_init.rb`, `KsmInit.cs`) that detects missing env vars at startup and guides the developer to `keeper-manifest run --`. Generated files never contain credentials or live SDK calls. | Writes new files only |
+| `migrate inject-sdk PATH` | Write a language-specific KSM bootstrap file (`ksm_init.py`, `ksm-init.js`, `KsmInit.java`, `ksm_init.go`, `ksm-env.sh`, `ksm_init.rb`, `KsmInit.cs`) that detects missing env vars at startup. Generated files never contain credentials or live SDK calls. | Writes new files only |
 
 **Safety model:**
 
 1. The vault-import manifest always emits `generate: true` records, never plaintext values. The values from the scanned files exist only in memory during `plan`; they are dropped on write.
 2. `migrate apply --dry-run` (the default) prints the diff but does not touch any file.
 3. Every rewritten file gets a `.ksm-backup` sibling. Roll back by `mv file.ksm-backup file`.
-4. Default `mode=env` rewrites values to `${ENV_VAR}` references that work with any secret manager, not just KSM. `mode=notation` rewrites to `ksm://uid:field` strings but requires `--uid-map` to be filled with real KSM UIDs first.
+4. Default `mode=env` replaces values with environment references; in `.env` files the value is removed and a comment names the record. `mode=notation` writes `keeper://UID/field/password` references but requires `--uid-map` to be filled with real KSM UIDs first.
 5. Python / TypeScript / Go transformers do not perform AST rewrites - they add comments and emit a companion `ksm_init.*` module so the operator stays in control.
 
 Full walkthrough: [`docs/start/MIGRATION.md`](../start/MIGRATION.md). Command reference: [`docs/reference/MIGRATE.md`](../reference/MIGRATE.md).
@@ -236,7 +241,9 @@ When running automation or AI workloads under [`docs/families/KEEPER_MANIFEST_RU
 
 ## Snapshot an Existing Environment
 
-When exporting an existing tenant to manifests, use `--split-sealed` to separate credential-containing content from the commit-safe skeleton:
+`export --tenant` never writes secret values. It lists secret fields by name, and the live values stay in Keeper. See [Snapshot an existing tenant](../start/snapshot-existing-tenant.md).
+
+When you convert a PAM project file instead, use `--split-sealed` to separate credentials from the commit-safe file:
 
 ```bash
 keeper-manifest export pam-export.json --split-sealed --output my-env.yaml
@@ -255,7 +262,7 @@ This produces:
 | `validate` | Warns on stderr when plain credentials found; suppressed with `--json` |
 | `plan` | Same as validate |
 | `apply` | Warns; **blocks** if `sealed: true` or sealed filename unless `--ack-sealed` is passed |
-| `export` | Redacts credentials by default; `--split-sealed` produces two-file output |
+| `export` | Redacts credentials by default; `--split-sealed` produces two-file output; `--tenant` never writes secret values |
 | `pre-commit scan` | Blocks commit if secrets detected in staged diff |
 
 ---
@@ -264,7 +271,7 @@ This produces:
 
 The MCP server is read+propose-only. All tool responses run through the redaction layer before leaving the server boundary:
 
-- `km_validate`, `km_plan`, `km_apply_dry` - stdout/stderr and all change rows are redacted
+- `validate_manifest`, `plan_manifest`, `apply_manifest_dry` - stdout/stderr and all change rows are redacted
 - `inspect_record`, `list_records`, `blast_radius` - credential fields stripped at provider layer
 - Every response carries `"redacted": true` to confirm the redaction pass ran
 

@@ -75,15 +75,17 @@ keeper-manifest --provider commander plan acme-pam.yaml
 
 ### Rotation example
 
+Put the schedule in its own `rotation-policy.v1` file and point it at the resource:
+
 ```yaml
-resources:
-  - uid_ref: res.db-prod
-    type: pamDatabase
-    title: "Prod PostgreSQL"
-    gateway_uid_ref: gw.primary
-    rotation:
-      enabled: true
-      schedule: "0 3 * * 0"
+schema: rotation-policy.v1
+name: acme-db-rotation
+policies:
+  - name: weekly-database
+    applies_to: [res.db-prod]
+    schedule:
+      type: cron
+      cron: "0 3 * * 0"
 ```
 
 ### Gotchas

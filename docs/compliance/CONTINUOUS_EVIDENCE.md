@@ -1,38 +1,28 @@
-# Keeper Manifest - Continuous Evidence Stream (`continuous-evidence-stream.v1`)
+# Continuous evidence stream (`continuous-evidence-stream.v1`)
 
-Status: Preview design. Review support status before treating this as a committed feature.
+> **Preview.** This family validates and plans offline. Check [Capability status](../capabilities/CAPABILITY_STATUS.md) before you rely on it.
 
-## The problem
+`continuous-evidence-stream.v1` describes which reports to collect, how often, and where to store them.
 
-Point-in-time evidence snapshots (like `keeper-manifest bundle`) are brittle - a single stale
-snapshot can fail an audit. SOC2 automation research (2026): teams with continuous
-compliance tooling see **86% less effort** and **$10k/year savings** vs. manual
-evidence collection.
-
-## Keeper Manifest solution
-
-`continuous-evidence-stream.v1` declares a streaming daemon that:
-
-- Samples Keeper Manifest reports on a schedule (hourly/daily/weekly/cron)
-- Ships time-stamped evidence to S3, GCS, or Azure Blob Storage
-- Alerts on collection failures via drift-watch channels
+## Example
 
 ```yaml
 schema: continuous-evidence-stream.v1
+name: acme-evidence
 schedule: daily
 storage:
   backend: s3
   bucket: acme-compliance-evidence
 entries:
   - control_id: AC-2
+    description: "Account management review"
     report: compliance-report
-    evidence_file_prefix: ac-2-account-mgmt   # → ac-2-account-mgmt-2026-05-01T03:00Z.json
+    evidence_file_prefix: ac-2-account-mgmt
 ```
 
-Auditors get always-fresh evidence. No more "we'll collect that next audit season."
+## What works today
 
-## Competitive moat
+- `validate`, offline `plan`, and `apply --dry-run`, which prints the export instructions.
+- A live apply is refused. Keeper Manifest does not run the schedule or upload files for you.
 
-No PAM vendor ships a continuous evidence streaming daemon.
-Compliance tools (Vanta, Drata) pull snapshots via API. Keeper Manifest: push-based,
-GitOps-governed, Keeper-native.
+To collect evidence on a schedule now, run [`keeper-manifest bundle`](COMPLIANCE_BUNDLE.md) from CI and store its output.

@@ -1,20 +1,14 @@
-# Keeper Manifest - Post-Quantum Cryptography Policy (`pqc-policy.v1`)
+# Post-quantum cryptography policy (`pqc-policy.v1`)
 
-Status: Preview design. Review support status before treating this as a committed feature.
+> **Roadmap.** This family validates and plans offline. Live apply is refused, and nothing on this page is enforced by Keeper today. See [Capability status](../capabilities/CAPABILITY_STATUS.md).
 
-## Why now
+`pqc-policy.v1` tracks which resources need post-quantum algorithms and how far each has moved. It is a planning and audit record. It does not change which cryptography Keeper uses.
 
-- **Keeper ML-KEM live**: Commander `18.2.0` enables quantum-resistant ML-KEM transport key wrapping across all commercial production regions (US, EU, AU, CA, JP), including Python 3.14 and Linux arm64 without a C compiler. `pqc-policy.v1` itself remains an offline preview migration tracker because Keeper exposes no tenant-level PQC policy writer/readback API.
-- **NSM-10**: US federal mandate - all agencies migrate to PQC by 2030
-- **NIST standards**: ML-KEM (Kyber) and ML-DSA (Dilithium) finalized August 2024
-
-## Keeper Manifest solution
-
-`pqc-policy.v1` declares PQC requirements as code - tracks migration status,
-enforces algorithm standards, and produces audit evidence:
+## Example
 
 ```yaml
 schema: pqc-policy.v1
+name: acme-pqc-migration
 frameworks: [nsm-10, nist-pqc]
 default_algorithm: kyber-768
 migration_deadline: "2027-12-31"
@@ -27,12 +21,6 @@ requirements:
     current_status: completed
 ```
 
-## Migration states
+`current_status` moves from `not_started` to `in_progress` to `completed`. Use `exempt`, with a justification, for resources that will not move.
 
-`not_started` → `in_progress` → `completed` | `exempt` (with justification)
-
-## Competitive moat
-
-No PAM vendor ships a declarative PQC migration tracker.
-Keeper is the only enterprise PAM with Kyber already live.
-Keeper Manifest makes that capability auditable and GitOps-governed.
+For the cryptography Keeper itself uses, see [Keeper's encryption model](https://docs.keeper.io/enterprise-guide/keeper-encryption-model).

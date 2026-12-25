@@ -1,12 +1,12 @@
 # Keeper Manifest Deployment Package
 
-Lockstep: Keeper Manifest < - > keepercommander 18.1.12 (this package).
+Each Keeper Manifest release supports one exact Keeper Commander version. `pyproject.toml` names it.
 
 ## Quick install (host)
 
 ```bash
 cd <keeper-manifest-repo>
-bash deploy/install.sh
+bash examples/deploy/install.sh
 source .venv-keeper-manifest/bin/activate
 keeper-manifest --help
 ```
@@ -14,8 +14,8 @@ keeper-manifest --help
 ## Hermetic container
 
 ```bash
-docker build -f deploy/Dockerfile -t keeper-manifest:0.1.0 .
-docker run --rm -v $(pwd)/manifests:/manifests keeper-manifest:0.1.0 validate /manifests/env.yaml
+docker build -f examples/deploy/Dockerfile -t keeper-manifest:local .
+docker run --rm -v $(pwd)/manifests:/manifests keeper-manifest:local validate /manifests/env.yaml
 ```
 
 ## Why pinned
@@ -30,5 +30,5 @@ captures the full transitive dep set under which the test suite passes.
 1. `uv pip install -U keepercommander` in scratch venv
 2. Run `pytest -q` - fix any breakage
 3. Bump the `keepercommander==...` dependency in `pyproject.toml`
-4. `pip freeze > examples/deploy/requirements-pinned.txt`
+4. `pip freeze > examples/deploy/requirements-pinned.txt`, keeping its Commander version equal to `pyproject.toml`
 5. Tag Keeper Manifest release matching new Commander minor

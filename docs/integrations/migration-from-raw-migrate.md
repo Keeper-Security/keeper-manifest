@@ -1,6 +1,6 @@
 # Migration path - Keeper migration tool run-dirs into manifests
 
-**Integration target:** [Keeper Migration Tool (`keeper-migrate`, `keeper_tenant_migrate` package)](https://docs.keeper.io/) run directories consumed by `keeper-manifest adopt`
+**Integration target:** Keeper Migration Tool (`keeper-migrate`) run directories consumed by `keeper-manifest adopt`
 **Support classification:** **tooling adjacent to Keeper Manifest families** - import helper obeys the same Capability Status boundaries as whichever families (`keeper-vault`, `pam-environment`, MSP, ...) appear in synthesized YAML (`CAPABILITY_STATUS.md` remains authoritative).
 
 ## What this gives you

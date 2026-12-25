@@ -1,7 +1,6 @@
 # `--require-output-signature`
 
-Status: ACCEPTED and IMPLEMENTED in v2.20.0.
-Owner: Keeper Manifest consumer side.
+Available in `keeper-manifest adopt` and `keeper-manifest verify`. Off by default.
 
 ## Summary
 
@@ -109,7 +108,7 @@ keeper-manifest verify RUN_DIR \
   --signature-pubkey-keeper-record migration-fixture-signing-pubkey
 ```
 
-In v2.20.0 this flag is a fail-closed stub. Use `--signature-pubkey FILE` until
+This flag is not implemented yet and always stops. Use `--signature-pubkey FILE` until
 the Keeper record lookup path is implemented.
 
 ## Rotation

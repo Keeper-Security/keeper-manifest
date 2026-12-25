@@ -1,7 +1,7 @@
 # JIT policies (`jit-access.v1`) - governance layer on PAM `jit_settings`
 
 **Family schema:** `jit-access.v1`  
-**Support classification:** Gap with workflow workaround - see [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md). `jit-access.v1` validates and plans, and limited `jit_settings` rendering exists through PAM import/extend paths, but full declarative JIT lifecycle ownership waits for Vendor PAM APIs.
+**Support classification:** Supported for import-rendered settings only - see [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md). `jit-access.v1` validates and plans, and limited `jit_settings` rendering exists through PAM import/extend paths, but full declarative JIT lifecycle ownership waits for Vendor PAM APIs.
 **Recheck trigger:** Vendor PAM exposes JIT and cloud-JIT policy create/update/delete/readback, including request/approve/revoke state and release hooks.
 
 ## What this gives you
@@ -14,7 +14,7 @@ Policies can stay small and focused - ideal for break-glass rotation - while mac
 
 Reach for this when operators already run `pam-environment.v1` baselines and need separate PR-owned policy files for break-glass SSH, database jump access, or other resource-level JIT - without copy/pasting raw import blobs.
 
-Pair with **rotation-policy** manifests when you rehearse credential hygiene around the same resources (see `JIT_ROTATION_LINK.md` for the optional cross-reference extension).
+Pair with **rotation-policy** manifests when you rehearse credential hygiene around the same resources.
 
 ## Shape
 
@@ -43,7 +43,7 @@ policies:
 
 ## What's supported today
 
-[`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) classifies `jit-access.v1` as Preview for import-rendered `jit_settings` and `cloud-jit.v1` as an upstream gap. [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) shows **`apply(commander)` partial** for `jit-access.v1`: import-rendered `jit_settings` are available, while declarative policy lifecycle, `rotation_on_release`, and readback remain blocked.
+[`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) lists `jit-access.v1` as Supported for import-rendered `jit_settings`, and `cloud-jit.v1` as Preview. [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) shows **`apply(commander)` partial** for `jit-access.v1`: import-rendered `jit_settings` are available, while declarative policy lifecycle, `rotation_on_release`, and readback remain blocked.
 
 ## What's still upstream
 
@@ -53,7 +53,7 @@ Full Vendor PAM policy lifecycle, live readback, and round-trip parity remain up
 
 - `res.acme.bastion` references rows in [`examples/use-cases/pam-administrator/acme-pam-baseline.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/pam-administrator/acme-pam-baseline.yaml).
 - Optional pairing with `rotation-policy.v1` in [`acme-rotation-policy.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/pam-administrator/acme-rotation-policy.yaml).
-- Optional preview extension: `rotation_on_release` (see `JIT_ROTATION_LINK.md`).
+- `rotation_on_release` is a preview field. See [`jit-access-with-rotation-link.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/jit/jit-access-with-rotation-link.yaml).
 
 ## Try it
 

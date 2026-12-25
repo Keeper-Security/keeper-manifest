@@ -1,12 +1,11 @@
 # Keeper Manifest Semantic Versioning Contract
 
-Keeper Manifest's `1.0.0` GA contract covers **44 Supported families** (the
-`Live` and `Partial` public tiers). Schema (`*.v1`), plan/diff semantics, and
-documented CLI/API behavior carry `1.x` compatibility guarantees within each
-family's documented field and provider limits. **14 Preview families** remain
-opt-in behind `KEEPER_MANIFEST_PREVIEW` and may evolve in minor releases until
-promoted to Supported. There are **0 Schema-only families** at `1.0.0` GA.
-See [Capability Status](../capabilities/CAPABILITY_STATUS.md) for current limits.
+Keeper Manifest's `1.x` contract covers every family marked **Supported** in
+[Capability Status](../capabilities/CAPABILITY_STATUS.md). For those families,
+the schema (`*.v1`), plan and diff semantics, and documented CLI/API behavior
+stay compatible throughout `1.x`, within each family's documented field and
+provider limits. Preview and Roadmap families are outside the contract and may
+change in minor releases until they are promoted to Supported.
 
 ## Version Format
 
@@ -42,7 +41,7 @@ The following are not semver-protected:
 - CLI implementation helpers not wrapped by a documented command or shim.
 - Provider internals under `keeper_manifest.providers.*`.
 - Test fixtures, generated caches, and local tooling output.
-- Preview-gated families while they remain marked `preview-gated` or `upstream-gap` in `docs/capabilities/CAPABILITY_MATRIX.md`.
+- Preview-gated families while they remain marked Preview or Roadmap in [Capability Status](../capabilities/CAPABILITY_STATUS.md).
 
 ## Deprecation Policy
 
@@ -73,7 +72,7 @@ and tagged at the same time as the main package.
 Production consumers can pin an exact PyPI release:
 
 ```text
-keeper-manifest==1.0.0
+keeper-manifest==X.Y.Z
 ```
 
 Compatibility-test environments may use a bounded range while still testing the resolved version:

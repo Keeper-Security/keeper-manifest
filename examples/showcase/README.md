@@ -1,9 +1,9 @@
 # Keeper Manifest - MSP Showcase
 
-A **sanitized**, layered manifest set exercising **all 58**
-manifest families against a fictional MSP (`acme-demo`) with **18 Managed
-Companies (MCs)** across **6 verticals** (FinTech, Healthcare, Retail, SaaS
-, Manufacturing, Legal - 3 MCs each).
+A **sanitized**, layered manifest set exercising **every**
+manifest family against a fictional MSP (`acme-demo`) with **18 Managed
+Companies (MCs)** across **6 verticals** (FinTech, Healthcare, Retail, SaaS,
+Manufacturing, Legal - 3 MCs each).
 
 > **OFFLINE / PUBLIC examples.** Every value is illustrative. No real UIDs,
 > emails, IPs, or KSM record UIDs. Emails use `@example.com`,
@@ -16,7 +16,7 @@ Validate any file offline (no tenant, no network):
 keeper-manifest validate examples/showcase/<path>.yaml
 ```
 
-All 95 manifests in this tree validate clean under the mock provider.
+All manifests in this tree validate clean under the mock provider.
 
 ---
 
@@ -27,7 +27,7 @@ All 95 manifests in this tree validate clean under the mock provider.
 | **0, Universe** | `00-msp-universe.yaml` | `msp-environment.v1` | **MSP-admin** | The 18 MCs, plans, seats, add-ons. The root of the demo. |
 | **1, Bootstrap** | `bootstrap/<mc>.yaml` (18) | `msp-target-admin-bootstrap.v1` | **MSP-admin** | One target-admin per MC, `admin: true`, TOTP enrol, reserved-domain email. Run **after** the universe, **before** any per-MC stack. |
 | **2, Shared infra** | `shared/01-gateways.yaml`, `shared/02-ksm-platform-apps.yaml` | `pam-environment.v1`, `keeper-ksm.v1` | **MSP-admin** | Shared PAM gateways (4) + platform KSM apps (CI / drift-watch / MCP). |
-| **3, Per-MC stacks** | `per-mc/<vertical>/*.yaml` | 35 families | **MC-admin** | One representative MC per vertical drives the 20 Commander-backed + 15 partial families. |
+| **3, Per-MC stacks** | `per-mc/<vertical>/*.yaml` | Most other families | **MC-admin** | One representative MC per vertical covers the rest of the Commander-backed and partial families. |
 | **4, Personas** | `personas/*.yaml` + `personas/README.md` | 9 families | mixed (per-file) | One slice per operator persona - the "who runs what" view. |
 | **5, Non-MSP MC** | `non-msp-mc/<company>/*.yaml` + README | enterprise/pam/ksm/vault/rotation/siem | **MC-admin** | 2-3 STANDALONE enterprise customers - same families, no MSP parent. |
 | **6, Roadmap-gap** | `roadmap-gap/*.yaml` (20) | 16 upstream-gap + 2 REST/env + 2 CLI-shim | n/a (mock/plan only) | `# STATUS: ROADMAP` slices - validate + mock plan ONLY, never live. |
@@ -100,7 +100,7 @@ that company's own admin auth.
 
 ---
 
-## Per-family support-bucket coverage (all 58)
+## Per-family coverage
 
 Buckets (from `capability_audit.py`): **CB** = Commander-backed (live-capable) ,
 **P** = partial (live with caveats), **RE** = REST/env-only, **CS** = CLI-shim
@@ -186,7 +186,7 @@ Buckets (from `capability_audit.py`): **CB** = Commander-backed (live-capable) ,
 | `spiffe-binding.v1` | RG | `roadmap-gap/spiffe-binding.yaml` |
 | `pqc-policy.v1` | RG | `roadmap-gap/pqc-policy.yaml` |
 
-**Coverage: 58 / 58 families.**
+**Every registered family has an example.**
 
 ---
 

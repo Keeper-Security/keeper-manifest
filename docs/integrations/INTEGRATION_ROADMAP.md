@@ -22,14 +22,14 @@ Representative excerpt (consult repository for authoritative paths):
 | Surface | Repo path |
 | ------ | --------- |
 | GitHub Actions composites | `.github/actions/keeper-manifest-plan`, `.github/actions/keeper-manifest-drift` |
-| Terraform/OpenTofu scaffolding | [`terraform/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/terraform/) |
-| Pulumi skeleton (preview) | [`preview/pulumi/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/preview/pulumi/) |
-| Crossplane manifests (preview) | [`preview/crossplane/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/preview/crossplane/) |
-| Kubernetes operator prototype | [`kubernetes/operator/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/kubernetes/operator/) |
-| ESO manifests + helpers | [`kubernetes/eso/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/kubernetes/eso/), [`src/keeper_manifest/integrations/k8s/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/integrations/k8s/) |
+| Terraform/OpenTofu scaffolding | [`integrations/terraform/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/terraform/) |
+| Pulumi skeleton (preview) | [`integrations/pulumi/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/pulumi/) |
+| Crossplane manifests (preview) | [`integrations/crossplane/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/crossplane/) |
+| Kubernetes operator prototype | [`integrations/kubernetes/operator/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/kubernetes/operator/) |
+| ESO manifests + helpers | [`integrations/kubernetes/eso/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/kubernetes/eso/), [`src/keeper_manifest/integrations/k8s/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/integrations/k8s/) |
 | Backstage plugins | Removed in the current release line - see [`CHANGELOG.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/CHANGELOG.md). |
 | MCP companion | [`src/keeper-manifest-mcp-server/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/) |
-| Drift helper daemon | [`keeper-manifest-drift-watch/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-drift-watch/) |
+| Drift helper daemon | [`src/keeper-manifest-drift-watch/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-drift-watch/) |
 
 ## What's supported today
 
@@ -37,7 +37,7 @@ Each linked directory exists in tree with docs mirroring Capability Status - for
 
 ## What's still upstream
 
-Assign named owners per integration lane, certify which roadmap families graduate to Supported narrative (`CAPABILITY_STATUS.md`), broaden automated smoke tenants for Commander-backed composites, finalize package publishing pipelines for MCP + drift artefacts when distribution leaves monorepo-only adopters.
+Assign named owners per integration lane, certify which roadmap families graduate to Supported narrative (`CAPABILITY_STATUS.md`), broaden automated smoke tenants for Commander-backed composites.
 
 ## How it combines
 
@@ -58,8 +58,7 @@ Adapt commands to whichever validation your change touches.
 - **Persona anchor:** [`docs/use-cases/README.md`](../use-cases/README.md)
 - **Capability status:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)
 - **Matrix:** [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
-- **Design notes extractor:** `SYNC_UPSTREAM_EXTRACTOR.md`
 
 ## Design notes
 
-Release engineering annotates each surfaced integration with versioning + distribution channel expectations (PyPI vs Helm vs Git submodule). Maintain alignment between roadmap tables and sanitized evidence under `docs/live-proof/` before expanding external claims.
+Release engineering annotates each surfaced integration with versioning + distribution channel expectations (PyPI vs Helm vs Git submodule). Maintain alignment between roadmap tables and the evidence in [Live test results](../capabilities/LIVE_TEST_RESULTS.md) before expanding external claims.

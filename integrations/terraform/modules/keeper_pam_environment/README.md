@@ -37,7 +37,7 @@ Or use a secrets manager integration (Vault, AWS Secrets Manager, KSM) to inject
 | `keeper_manifest_command` | string | `"plan"` | Keeper Manifest command: `validate\|plan\|apply` |
 | `auto_approve` | bool | `false` | Pass `--auto-approve` to `keeper-manifest apply` |
 | `allow_delete` | bool | `false` | Pass `--allow-delete` to `keeper-manifest apply` |
-| `provider_name` | string | `"commander"` | Keeper Manifest provider: `commander\|kpr\|service\|mock` |
+| `provider_name` | string | `"commander"` | Keeper Manifest provider: `commander\|service\|mock` |
 | `python_executable` | string | `"python3"` | Python interpreter used to run the stdlib-only bridge script |
 | `keeper_manifest_bin` | string | `"keeper-manifest"` | Path or command name of the `keeper-manifest` CLI binary |
 | `config_path` | string | `""` | Optional Commander config path (`--config`) |
@@ -73,8 +73,6 @@ The bridge script is the external data source program.  It:
 2. Runs `keeper-manifest plan <manifest> --json --provider <provider>`.
 3. Returns a stringified JSON map to stdout (all values must be strings per the protocol).
 4. **Propagates Keeper Manifest exit codes** - exits non-zero for error codes (3, 4, 5, 1), allowing Terraform to see plan failures. Exit 2 (changes present) is treated as informational.
-
-Previous version silently swallowed all errors and returned `exit_code: "0"` even on failures.
 
 ## Keeper Manifest exit codes
 

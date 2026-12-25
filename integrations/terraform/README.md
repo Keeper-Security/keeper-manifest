@@ -3,7 +3,7 @@
 Status: Preview design. Review support status before treating this as a committed feature.
 > See `docs/integrations/INTEGRATION_ROADMAP.md` for release plan.
 
-> **Versioning:** This Terraform adapter follows the keeper-manifest release tag (current: v0.4.1).
+> **Versioning:** This Terraform adapter is versioned with keeper-manifest. Use both from the same release.
 
 Integrates [Keeper Manifest](../../README.md) with Terraform via an external data source bridge.
 
@@ -53,14 +53,14 @@ integrations/terraform/
 |----------|------|---------|-------------|
 | `manifest_path` | string | required | Path to the Keeper Manifest YAML file |
 | `keeper_manifest_command` | string | `"plan"` | Command: `validate`, `plan`, or `apply` |
-| `provider_name` | string | `"commander"` | Provider: `commander`, `kpr`, `service`, or `mock` |
+| `provider_name` | string | `"commander"` | Provider: `commander`, `service`, or `mock` |
 | `auto_approve` | bool | `false` | Pass `--auto-approve` to `keeper-manifest apply` |
 | `allow_delete` | bool | `false` | Pass `--allow-delete` to `keeper-manifest apply` |
 | `python_executable` | string | `"python3"` | Python interpreter used to execute the stdlib-only bridge script |
 | `keeper_manifest_bin` | string | `"keeper-manifest"` | Path or command name of the `keeper-manifest` CLI binary |
-| `config_path` | string | `""` | Optional Commander / `kpr` config file path (exported as `KEEPER_CONFIG`) |
+| `config_path` | string | `""` | Optional Commander config file path (exported as `KEEPER_CONFIG`) |
 | `folder_uid` | string | `""` | Optional target Vault folder UID (`--folder-uid`) |
-| `target_mc` | string | `""` | Optional MSP Managed Company name or enterprise ID (recorded in trigger scope) |
+| `target_mc` | string | `""` | Not supported; leave empty. Set `target_mc` in the manifest instead |
 | `extra_args` | string | `""` | Additional shell-quoted CLI flags appended to `keeper-manifest` invocations |
 | `fail_on_conflict` | bool | `true` | Fail the external data source on exit code `4` (set `false` to inspect `has_conflicts`) |
 | `reapply_on_drift` | bool | `false` | When `true`, remote drift (`exit_code == 2`) triggers re-apply automatically; defaults to `false` so 0-drift plans converge immediately |

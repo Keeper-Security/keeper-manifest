@@ -19,9 +19,6 @@ Assume clusters run a supported ESO release with the Keeper provider enabled; ma
 
 ```yaml
 schema: keeper-k8s-eso.v1
-version: "1"
-name: acme-prod-eso
-manager: keeper-manifest
 
 eso_stores:
   - name: keeper-prod
@@ -79,7 +76,7 @@ Commander **`plan`/`apply` parity does not apply** - delivery is **`kubectl`/ESO
 
 - `keeper-ksm.v1` for app/token lifecycle tying into the `ClusterSecretStore` auth secret (`msp-administrator` / `ksm-owner` walkthroughs share patterns).
 - **GitOps** flows that commit rendered YAML alongside application manifests (`GITOPS_INTEGRATION.md`).
-- **Webhook bridge** alternative (`ESO_BACKEND_DESIGN.md` and `keeper_manifest.integrations.eso_bridge`) when you must hydrate secrets through ESO's `webhook` provider instead of the native `keepersecurity` controller.
+- **Webhook bridge** alternative (`keeper_manifest.integrations.eso_bridge`) when you must hydrate secrets through ESO's `webhook` provider instead of the native `keepersecurity` controller.
 - **Official Keeper Kubernetes tooling** (separate from `keeper-k8s-eso.v1`): [`Keeper-Security/keeper-k8s-injector`](https://github.com/Keeper-Security/keeper-k8s-injector) for sidecar/init-container secret injection and [`Keeper-Security/helm-charts`](https://github.com/Keeper-Security/helm-charts) for deploying the KeeperPAM Gateway.
 
 ## Bounded webhook bridge alternative
@@ -106,7 +103,7 @@ When a cluster uses ESO's `webhook` provider rather than the native `keepersecur
 keeper-manifest validate examples/pam/acme-k8s-eso.yaml
 keeper-manifest --provider mock plan examples/pam/acme-k8s-eso.yaml --json
 KEEPER_MANIFEST_KUBECONFIG=$HOME/.kube/acme-nonprod-config \
-  keeper-manifest apply examples/pam/acme-k8s-eso.yaml --dry-run
+  keeper-manifest --provider mock apply examples/pam/acme-k8s-eso.yaml --dry-run
 ```
 
 ## Where to go next

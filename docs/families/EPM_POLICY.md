@@ -5,13 +5,13 @@
 
 ## What this gives you
 
-Model grouped allow/deny/elevate style policies and optional built-in Admin Console category selections as structured YAML. The direct `epm-policy.v1` surface is supported on a PEDM-enabled tenant; the broader `keeper-epm.v1` wrapper remains preview pending wrapper-level live proof.
+Model grouped allow/deny/elevate style policies and optional built-in Admin Console category selections as structured YAML. Both `epm-policy.v1` and the policy rows in `keeper-epm.v1` are supported on a tenant with endpoint privilege management enabled. Watchlist, approver, and audit settings in `keeper-epm.v1` are offline only.
 
 ## When you'd reach for it
 
-Reach for this when endpoint teams already phrase controls as rule bundles and want those bundles in Git next to PAM and vault manifests, with clear labeling that live PEDM proof is still required before claiming support.
+Reach for this when endpoint teams already phrase controls as rule bundles and want those bundles in Git next to PAM and vault manifests.
 
-If you need production EPM enforcement today, keep policies in the Admin Console unless your tenant has been explicitly qualified for the preview Commander path.
+Test on a non-production tenant first. Endpoint policies affect every device they target.
 
 Because [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) lists `apply(commander)` as **yes** for `epm-policy.v1` (with `readback` marked **partial**, while broader `keeper-epm.v1` watchlists/approvers/audit_config remain offline-only), rehearsals can produce rich JSON for program managers separately from live PEDM-enabled tenant proofs.
 
@@ -42,15 +42,15 @@ policies:
 
 ## What's supported today
 
-[`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) lists `epm-policy.v1`: `validate` yes, `plan` yes, `apply(mock)` yes, `apply(commander)` yes. [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) names `epm-policy.v1` as Supported with `PedmPolicyAddCommand` / `PedmPolicyDeleteCommand` wiring and a PEDM-enabled tenant requirement; `keeper-epm.v1` remains Preview until wrapper-level proof lands.
+[`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) lists `epm-policy.v1`: `validate` yes, `plan` yes, `apply(mock)` yes, `apply(commander)` yes. [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) names `epm-policy.v1` as Supported with `PedmPolicyAddCommand` / `PedmPolicyDeleteCommand` wiring and a PEDM-enabled tenant requirement, and the policy rows in `keeper-epm.v1` as Supported.
 
 ## What's still upstream
 
-Wrapper-level live proof for `keeper-epm.v1` remains pending. Direct `epm-policy.v1` add/list/delete is supported on PEDM-enabled tenants; broader wrapper convergence stays Preview until its own proof lands.
+Watchlist, approver, and audit settings in `keeper-epm.v1` have no live apply yet.
 
 ## How it combines
 
-- Composes with `identity-compliance` and **security-architect** walkthroughs as supported `epm-policy.v1` intent on PEDM-enabled tenants; keep broader `keeper-epm.v1` wrapper claims preview until wrapper proof lands.
+- Composes with `identity-compliance` and **security-architect** walkthroughs as supported `epm-policy.v1` intent on PEDM-enabled tenants.
 - Shares validation tooling with other policy families (`keeper-policy.v1`) only at the CLI "manifest loads" layer; enforcement stacks differ.
 - Example scaffold: [`examples/epm/acme-epm-policies.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/epm/acme-epm-policies.yaml).
 
@@ -72,16 +72,4 @@ keeper-manifest --provider mock apply examples/epm/acme-epm-policies.yaml --dry-
 
 Each policy entry validates strictly against `epm-policy.v1.schema.json` (`additionalProperties: false`), supporting `policy_type` (`elevation`, `file_access`, `command`, `least_privilege`, `agentic_privilege_elevation`, `agentic_ai`, `agentic_access`, `keeper_update`), `status`, `control` (`allow`, `deny`, `audit`, `notify`, `mfa`, `justify`, `approval`, `operator_approval`, `record`), `enable` (`"on"` / `"off"`), and optional `application_patterns`, `target_users`, `target_groups`, and `collections` (plus optional top-level `target_mc` for MSP Managed Company targeting). Unknown keys fail JSON Schema validation - keep manifests aligned with the packaged schema. Newer KEPM `2.5.1.60` `policy_type` and `control` values route through Commander's direct `PedmPlugin` API when the CLI verb does not accept them yet.
 
-When extending rules, keep blast-radius small: prefer additive allow lists in manifests that still validate offline, and rely on Admin Console enforcement unless the target tenant is approved for the preview Commander path. Cross-reference [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) before naming this family in RFP responses - customers rightfully treat EPM as sensitive.
-
-`PedmPolicy*` command wiring and the direct `epm-policy.v1` live add/list/delete smoke exist, but broader wrapper claims remain preview until `keeper-epm.v1` proof is captured - treat any divergence between code comments and status as a docs bug to be fixed in status first.
-
-Reserve [`examples/epm/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/epm/) for customer-shareable shapes; never paste internal tenant IDs into those files during development.
-
-When product reopens EPM apply, expect a flurry of schema tweaks - pin exact Commander argv in tests before updating customer-facing prose.
-
-Until then, route production changes through Admin Console exports attached to tickets so auditors retain a non-declarative paper trail without pretending manifests applied.
-
-Track Commander version explicitly in EPM tickets - policy verbs drift quickly across minors.
-
-If customers must export policies for audits, prefer JSON from Admin Console over YAML in this repo until their tenant uses the preview apply path - evidence should match the enforcement path.
+When you add rules, start with the smallest set of users and devices, and read the plan before each apply.
