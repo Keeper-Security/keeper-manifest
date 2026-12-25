@@ -613,10 +613,6 @@ def test_main_mock_adopt_managed_companies_update_conflict_noop_and_offender() -
             ),
         )
 
-    commander = CommanderCliProvider.__new__(CommanderCliProvider)
-    with pytest.raises(CapabilityError, match="MSP import and adoption are not implemented"):
-        cli_main._commander_adopt_managed_companies(commander, build_plan("msp-main", [], []))
-
 
 def test_sealed_repr_and_otp_ref_edge_paths() -> None:
     finding = CredentialFinding("users[0].password", "password", "hint")

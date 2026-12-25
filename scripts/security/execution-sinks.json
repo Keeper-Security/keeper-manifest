@@ -247,6 +247,12 @@
   },
   {
     "path": "src/keeper_manifest/cli/cmd_misc.py",
+    "scope": "_export_tenant",
+    "sink": "importlib.import_module",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/cli/cmd_misc.py",
     "scope": "_find_keeper_ss_binary",
     "sink": "subprocess.run",
     "count": 1
@@ -272,6 +278,12 @@
   {
     "path": "src/keeper_manifest/cli/cmd_validate.py",
     "scope": "<module>",
+    "sink": "importlib.import_module",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/cli/family_import.py",
+    "scope": "import_family",
     "sink": "importlib.import_module",
     "count": 1
   },

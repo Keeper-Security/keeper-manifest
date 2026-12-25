@@ -281,6 +281,18 @@ class _VaultRecordsMixin:
             return params
 
         params = self._with_keeper_session_refresh(sync_params)
+        if folder_uid == "/":
+            from keeper_manifest.providers._commander_mixins.adoption import root_records
+
+            return [
+                replace(
+                    row,
+                    revision=_cached_record_revision(params, row.keeper_uid),
+                    payload={**row.payload, "_vault_owner_verified": row.owned},
+                )
+                for row in root_records(params)
+                if row.marker
+            ]
         payload = self._run_cmd(["ls", folder_uid, "--format", "json"])
         entries = _load_json(payload, command="ls --format json")
         if not isinstance(entries, list):

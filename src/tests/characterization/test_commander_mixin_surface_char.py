@@ -25,7 +25,6 @@ EXPECTED_MIXIN_PUBLIC_METHODS = {
     "_KsmMixin": [
         "discover_ksm_state",
         "apply_ksm_plan",
-        "adopt_managed_companies",
         "ksm_app_remove",
         "ksm_app_share_update",
         "ksm_app_share_remove",

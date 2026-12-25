@@ -84,7 +84,7 @@ def _classify_desired_records(
     conflicts: dict[int, str] = {}
     protected: set[str] = set()
     claims: dict[str, list[int]] = {}
-    for index, (uid_ref, resource_type, title, _payload) in enumerate(desired):
+    for index, (uid_ref, resource_type, title, payload) in enumerate(desired):
         live = by_uid_ref.get(uid_ref)
         if live is None:
             candidates = [
@@ -96,6 +96,10 @@ def _classify_desired_records(
                     and candidate_ref in desired_refs
                 )
             ]
+            if len(candidates) > 1 and payload.get("keeper_uid"):
+                # Two live records share this title; the manifest names one exactly.
+                exact = [c for c in candidates if c.keeper_uid == payload["keeper_uid"]]
+                candidates = exact or candidates
             if len(candidates) > 1:
                 uids = sorted(candidate.keeper_uid for candidate in candidates)
                 conflicts[index] = f"ambiguous title match for '{title}': {', '.join(uids)}"
@@ -588,8 +592,14 @@ def _classify_orphans(
     return out
 
 
-def _raise_live_record_collisions(live_records: list[LiveRecord]) -> None:
-    """Reject ambiguous live-record matches before diffing desired state."""
+def _raise_live_record_collisions(
+    live_records: list[LiveRecord], *, named_uids: frozenset[str] = frozenset()
+) -> None:
+    """Reject ambiguous live-record matches before diffing desired state.
+
+    ``named_uids`` are records the manifest names by ``keeper_uid``. Those are
+    exact, so a shared title is only a problem when some record is not named.
+    """
     marker_matches: dict[tuple[str | None, str], list[LiveRecord]] = {}
     title_matches: dict[tuple[str, str], list[LiveRecord]] = {}
 
@@ -627,6 +637,8 @@ def _raise_live_record_collisions(live_records: list[LiveRecord]) -> None:
             continue
         marker_uids = [(live.marker or {}).get("uid_ref") for live in matches]
         if all(uid for uid in marker_uids) and len(set(marker_uids)) == len(marker_uids):
+            continue
+        if all(uid or live.keeper_uid in named_uids for uid, live in zip(marker_uids, matches)):
             continue
         reason = f"duplicate titles found for '{title}' - cannot safely resolve; rename one"
         if not any(marker_uids):

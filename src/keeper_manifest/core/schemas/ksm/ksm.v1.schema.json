@@ -92,17 +92,17 @@
     },
     "record_ref": {
       "type": "string",
-      "pattern": "^keeper-vault:records:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+      "pattern": "^keeper-vault:records:[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$"
     },
     "shared_folder_ref": {
       "oneOf": [
         {
           "type": "string",
-          "pattern": "^keeper-vault-sharing:shared_folders:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+          "pattern": "^keeper-vault-sharing:shared_folders:[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$"
         },
         {
           "type": "string",
-          "pattern": "^keeper-vault:shared[-_]folders:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+          "pattern": "^keeper-vault:shared[-_]folders:[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$"
         }
       ]
     },

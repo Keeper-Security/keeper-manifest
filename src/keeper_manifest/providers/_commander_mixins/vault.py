@@ -17,7 +17,10 @@ import copy
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from keeper_manifest.core._diff_fields import _vault_merge_fields_for_update
+from keeper_manifest.core._diff_fields import (
+    _vault_keep_live_custom_secrets,
+    _vault_merge_fields_for_update,
+)
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import _DIFF_IGNORED_FIELDS
 from keeper_manifest.core.field_names import norm_field_name
@@ -496,6 +499,7 @@ class _VaultMixin:
         omits it (declarative manifests normally do not carry the live marker).
         """
         marker_key = norm_field_name(MARKER_FIELD_LABEL)
+        patch_list = _vault_keep_live_custom_secrets(patch_list, existing_list)
         patch_by = {
             cls._vault_custom_field_label(e): copy.deepcopy(e)
             for e in patch_list

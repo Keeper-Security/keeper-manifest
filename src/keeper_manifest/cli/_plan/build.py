@@ -10,6 +10,7 @@ from typing import Literal, cast
 
 import click
 
+from keeper_manifest.core.errors import CollisionError
 from keeper_manifest.core.planner import Plan
 
 
@@ -29,6 +30,9 @@ def build_plan(
             bundle,
             allow_delete=allow_delete,
         )
+    except CollisionError as exc:
+        click.echo(f"conflict: {exc}", err=True)
+        sys.exit(runtime.EXIT_CONFLICT)
     except runtime.OwnershipError as exc:
         click.echo(f"ownership error: {exc}", err=True)
         sys.exit(runtime.EXIT_CAPABILITY)

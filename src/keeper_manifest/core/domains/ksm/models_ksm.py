@@ -31,15 +31,16 @@ AppRef: TypeAlias = Annotated[
     str,
     StringConstraints(pattern=r"^keeper-ksm:apps:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"),
 ]
+# A reference may end in a raw Keeper UID, and those can start with - or _.
 RecordRef: TypeAlias = Annotated[
     str,
-    StringConstraints(pattern=r"^keeper-vault:records:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"),
+    StringConstraints(pattern=r"^keeper-vault:records:[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$"),
 ]
 SharedFolderRef: TypeAlias = Annotated[
     str,
     StringConstraints(
         pattern=r"^(keeper-vault-sharing:shared_folders|keeper-vault:shared[-_]folders):"
-        r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        r"[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$"
     ),
 ]
 SecretRef: TypeAlias = RecordRef | SharedFolderRef

@@ -8,8 +8,8 @@ Polls the live tenant on a schedule, compares to git-tracked manifests, and eith
 - Posts a structured Slack message with the diff summary, **or**
 - Files a ServiceNow ticket with the same payload.
 
-The daemon never applies changes itself - it surfaces drift so a human
-(or another approved automation) can decide.
+By default the daemon only reports drift, so a person or another approved
+job can decide. It applies changes only if you turn on `--auto-apply`.
 
 Canonical documentation: [Drift Watch](https://docs.keeper.io/keeperpam/keeper-manifest/command-reference/drift-watch) and [Keeper Manifest Documentation](https://docs.keeper.io/keeperpam/keeper-manifest/overview).
 

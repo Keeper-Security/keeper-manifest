@@ -849,7 +849,10 @@ def compute_vault_diff(
     overlapping concerns (foreign marker, adoption, orphans).
     """
     live_records = _normalise_live_vault_record_types(live_records)
-    _raise_live_record_collisions(live_records)
+    _raise_live_record_collisions(
+        live_records,
+        named_uids=frozenset(rec.keeper_uid for rec in manifest.records if rec.keeper_uid),
+    )
     changes, matched = _classify_desired_records(
         _desired_vault_records(manifest),
         live_records,

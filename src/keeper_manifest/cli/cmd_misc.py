@@ -369,14 +369,30 @@ def spiffe_verify(
 
 
 @click.command(name="export")
-@click.argument("commander_json", type=click.Path(exists=True, path_type=Path))
+@click.argument("commander_json", required=False, type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--tenant",
+    is_flag=True,
+    help="Read the live tenant instead of a file. Needs --provider commander and -o FOLDER.",
+)
+@click.option(
+    "--family",
+    "families",
+    multiple=True,
+    help="With --tenant: export only this schema. May be used more than once.",
+)
+@click.option(
+    "--include-notes",
+    is_flag=True,
+    help="With --tenant: also write record notes. Notes can hold secrets, so check them.",
+)
 @click.option("--name", default=None, help="Manifest name (defaults to file stem)")
 @click.option(
     "--output",
     "-o",
     type=click.Path(path_type=Path),
     default=None,
-    help="Write YAML to file (else stdout)",
+    help="Write YAML to this file (else stdout). With --tenant: the folder to create.",
 )
 @click.option(
     "--split-sealed",
@@ -390,19 +406,40 @@ def spiffe_verify(
         "in the single output file."
     ),
 )
+@click.pass_context
 def export_cmd(
-    commander_json: Path,
+    ctx: click.Context,
+    commander_json: Path | None,
+    tenant: bool,
+    families: tuple[str, ...],
+    include_notes: bool,
     name: str | None,
     output: Path | None,
     split_sealed: bool,
 ) -> None:
-    """Lift a Commander-shaped PAM project JSON document into a manifest.
+    """Write existing Keeper objects as manifests.
+
+    With ``--tenant``, read everything the signed-in account can see and write one
+    folder of manifests: records, PAM, folders and shares, KSM applications,
+    enterprise and managed companies. Secret values are never written.
+
+    With COMMANDER_JSON, convert one exported PAM project file.
 
     By default, credential values (passwords, keys, etc.) are replaced with
     ``generate: true`` so the exported YAML is commit-safe.  Use
     ``--split-sealed`` to produce a companion ``*-seed.yaml`` with the actual
     values for one-time seeding (that file must never be committed to git).
     """
+    if tenant:
+        if commander_json is not None or split_sealed or name:
+            raise click.UsageError("--tenant reads the live tenant; drop the file and its options")
+        _export_tenant(ctx, families, output, include_notes=include_notes)
+        return
+    if commander_json is None:
+        raise click.UsageError("give a PAM project JSON file, or use --tenant")
+    if families or include_notes:
+        raise click.UsageError("--family and --include-notes need --tenant")
+
     import copy as _copy
 
     from keeper_manifest.core.sealed import SEALED_WARNING_HEADER, find_credential_values
@@ -449,6 +486,48 @@ def export_cmd(
         click.echo(f"wrote {output}")
     else:
         click.echo(safe_rendered)
+
+
+def _export_tenant(
+    ctx: click.Context, families: tuple[str, ...], output: Path | None, *, include_notes: bool
+) -> None:
+    import importlib
+
+    from keeper_manifest.cli.family_import import INDEX_NAME
+    from keeper_manifest.cli.tenant_export import FAMILIES, build_tenant_export
+    from keeper_manifest.core.redact import redact
+
+    unknown = sorted(set(families) - set(FAMILIES))
+    if unknown:
+        raise click.UsageError(
+            f"--family {unknown[0]} cannot be exported; choose from: {', '.join(FAMILIES)}"
+        )
+    if output is None:
+        raise click.UsageError("--tenant needs -o FOLDER")
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise click.ClickException(f"{output} already exists and is not an empty folder")
+    provider = importlib.import_module("keeper_manifest.cli.main")._make_provider(
+        ctx, Path("tenant-export.yaml")
+    )
+    read = getattr(provider, "tenant_inventory", None)
+    if not callable(read):
+        click.echo("capability error: export --tenant needs --provider commander", err=True)
+        sys.exit(EXIT_CAPABILITY)
+    wanted = families or FAMILIES
+    try:
+        export = build_tenant_export(read(set(wanted)), wanted, notes=include_notes)
+    except CapabilityError as exc:
+        click.echo(f"discovery failed: {redact(str(exc))}", err=True)
+        sys.exit(EXIT_CAPABILITY)
+    output.mkdir(parents=True, exist_ok=True)
+    for made in export.files:
+        _write_export_file(output / made.path, _raw_yaml_dump(made.document))
+        click.echo(f"wrote {made.path}: {made.objects} objects")
+    _write_export_file(output / INDEX_NAME, _raw_yaml_dump(export.index()))
+    click.echo(f"wrote {INDEX_NAME}: {len(export.skipped)} entries need your attention")
+    if include_notes:
+        click.echo("warning: notes are written as they are; check them before you commit", err=True)
+    click.echo(f"Next: keeper-manifest --provider commander import {output} --dry-run")
 
 
 def _write_export_file(path: Path, content: str) -> None:
