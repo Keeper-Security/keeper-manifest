@@ -42,11 +42,20 @@ Or use a secrets manager integration (Vault, AWS Secrets Manager, KSM) to inject
 | `keeper_manifest_bin` | string | `"keeper-manifest"` | Path or command name of the `keeper-manifest` CLI binary |
 | `config_path` | string | `""` | Optional Commander config path (`--config`) |
 | `folder_uid` | string | `""` | Optional target Vault folder UID (`--folder-uid`) |
-| `target_mc` | string | `""` | Optional MSP Managed Company name or ID (`--target-mc`) |
+| `target_mc` | string | `""` | Unsupported (must remain empty; rejected by module validation and bridge). Declare `target_mc` in the manifest YAML or use a target MC-scoped `KEEPER_CONFIG`. |
 | `extra_args` | string | `""` | Extra shell-quoted CLI arguments forwarded to `keeper-manifest` |
 | `fail_on_conflict` | bool | `true` | Fail on exit code `4` (set `false` to inspect `has_conflicts`) |
 | `destroy_behavior` | string | `"none"` | Destroy behavior: `"none"` or `"apply_destroy_manifest"` |
 | `destroy_manifest_path` | string | `""` | Companion manifest applied on destroy when `destroy_behavior = "apply_destroy_manifest"` |
+
+**Trust boundary:** `terraform plan` executes `python_executable` to start this
+module's bridge, which then runs `keeper_manifest_bin`; apply and configured
+destroy hooks also run the selected Keeper Manifest executable. These variables
+are executable selectors, not ordinary data. Use reviewed Terraform
+configuration, operator-controlled absolute executable paths, and a controlled
+`PATH`. Do not run a privileged Terraform plan against an untrusted pull request
+or PR-controlled variable file. The basename check on `keeper_manifest_bin` is
+not proof that a binary with that name is trusted.
 
 ## Outputs
 

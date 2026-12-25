@@ -1,21 +1,20 @@
 ![Keeper Manifest](https://762006384-files.gitbook.io/~/files/v0/b/gitbook-x-prod.appspot.com/o/spaces%2F-MJXOXEifAmpyvNVL1to%2Fuploads%2FbgcXiplubBk3XVAkuM9Q%2Fkeeper-manifest-banner.png?alt=media&token=3ac47b3f-1356-45c8-95b7-0b53e63725ec)
 
-### About Keeper Manifest (Rust / KPR Edition)
+### About Keeper Manifest
 
-Keeper Manifest (`feat/rust-kpr`) is the **pure-Rust** implementation of Keeper's declarative, zero-knowledge `validate` / `plan` / `diff` / `apply` control plane, built directly on the native Rust [`Keeper-Security/kpr`](https://github.com/Keeper-Security/kpr) SDK with **zero Python or Commander runtime dependency**. Use reviewable YAML manifests — with 100% schema parity across all 62 JSON schemas with the Python CLI on `main` — to manage **Enterprise Password Manager & Vault** (nodes, roles, enforcements, teams, users, SSO/SCIM, Vault records, Shared Folders, BreachWatch, and Audit/SIEM), **Keeper Secrets Manager (KSM)**, **KeeperPAM**, **Endpoint Privilege Management (KEPM)**, and **MSP** tenants, with Vault-backed ownership markers (`no marker, no edit`), live drift detection, and a native read-only / propose-only MCP server (`keeper-manifest-mcp`). It complements Keeper's official Terraform Providers (`Keeper-Security/keeper`, `Keeper-Security/commander`, and `Keeper-Security/secretsmanager`) rather than replacing Terraform ([Terraform & OpenTofu](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/terraform-and-opentofu)).
+Keeper Manifest is a declarative, zero-knowledge `validate` / `plan` / `diff` / `apply` control plane for the full Keeper platform, backed by Keeper Commander. Use reviewable YAML manifests to manage **Enterprise Password Manager & Vault** (nodes, roles, enforcements, teams, users, SSO/SCIM, Vault records, Shared Folders, BreachWatch, and Audit/SIEM), **Keeper Secrets Manager (KSM)**, **KeeperPAM**, **Endpoint Privilege Management (KEPM)**, and **MSP** tenants, with Vault-backed ownership markers (`no marker, no edit`), live drift detection, and a read-only / propose-only MCP server. It complements Keeper's official Terraform Providers (`Keeper-Security/keeper` and `Keeper-Security/secretsmanager`) rather than replacing Terraform ([Terraform & OpenTofu](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/terraform-and-opentofu)).
 
-### Installation (Building from source)
+### Installation
 
-Requires Rust 1.85+ (`cargo`). Clone the `feat/rust-kpr` branch and build the standalone binaries with `--locked`:
+Install from PyPI with `pip`, or use `uv tool` for an isolated CLI:
 
 ```bash
-git clone -b feat/rust-kpr https://github.com/Keeper-Security/keeper-manifest.git
-cd keeper-manifest
-cargo build --release --locked
+pip install keeper-manifest
+# Or install an isolated CLI:
+uv tool install keeper-manifest
 
-# Optional: install both binaries into ~/.cargo/bin
-cargo install --path crates/km-cli --locked
-cargo install --path crates/km-mcp --locked
+# Optional companion packages:
+pip install keeper-manifest-mcp-server keeper-manifest-drift-watch
 ```
 
 Verify the install:
@@ -25,18 +24,13 @@ keeper-manifest --version
 keeper-manifest doctor
 ```
 
-> **Note:** `Cargo.toml` includes a self-contained compile-time stub (`vendor-stubs/keeper-pam-webrtc-rs`) for the private `keeper-pam-connections` dependency so `--locked` builds and `cargo test --locked --workspace` succeed out of the box without private repository credentials.
+### Running from source
 
-### Workspace crates
-
-| Crate | Binary / Role |
-|---|---|
-| `crates/km-cli` | `keeper-manifest` CLI (`validate`, `plan`, `diff`, `apply`, `discover`, `report`, `drift-watch`, `ci-check`, `mcp`, `doctor`) |
-| `crates/km-mcp` | Standalone `keeper-manifest-mcp` JSON-RPC MCP server (read-only + propose-only) |
-| `crates/km-provider` | Live `kpr` SDK provider (`--provider kpr`), offline `--provider mock`, and `keeper-terraform.v1` HCL engine |
-| `crates/km-core` | Typed manifest models, DAG ordering, diff engine, ownership markers, redaction, and audit bundles |
-| `crates/km-schema` | Embedded 62-schema catalog (100% parity with Python `main`) |
-| `crates/km-proto-ext` | Protobuf extensions for Keeper PAM / Enterprise / KSM payloads |
+```bash
+git clone https://github.com/Keeper-Security/keeper-manifest.git
+cd keeper-manifest
+uv sync --all-packages --extra dev
+```
 
 ### Getting started
 
@@ -53,13 +47,7 @@ keeper-manifest --provider mock validate examples/use-cases/pam-administrator/ac
 keeper-manifest doctor
 ```
 
-Switch `--provider mock` to `--provider kpr` (pointing `KEEPER_CONFIG` or `--config` at a `kpr` config JSON, or using `kpr` MSP `--mc` / `target_mc` scoping) to reconcile against a live Keeper tenant.
-
-Run the offline workspace test suite:
-
-```bash
-RUSTFLAGS="-D warnings" cargo test --locked --workspace
-```
+Switch `--provider mock` to `--provider commander` to reconcile against a live Keeper tenant.
 
 ### Documentation
 

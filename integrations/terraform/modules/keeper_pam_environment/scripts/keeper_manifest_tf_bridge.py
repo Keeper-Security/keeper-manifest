@@ -129,7 +129,7 @@ def _emit_error(message: str, exit_code: int = 1) -> None:
             "skip": "0",
             "manifest_name": "",
             "plan_digest": "",
-            "stderr": message[:500],
+            "stderr": "",
             "json_parse_error": message,
         },
         sys.stdout,
@@ -239,6 +239,52 @@ def _plan_change_digest(summary: dict[str, Any], changes: Any) -> str:
     ).hexdigest()
 
 
+_ALLOWED_KM_BIN_NAMES = frozenset({"keeper-manifest", "keeper-manifest-rs"})
+_ALLOWED_PROVIDERS = frozenset({"commander", "kpr", "service", "mock"})
+_ALLOWED_EXTRA_BOOL_FLAGS = frozenset(
+    {"--strict", "--quiet", "-q", "--verbose", "-v", "--no-color"}
+)
+_ALLOWED_EXTRA_VALUE_FLAGS = frozenset({"--plan-ignore-fields", "--format", "--env"})
+
+
+def _validate_extra_args(extra_args_raw: str) -> list[str]:
+    """Parse and strictly allowlist ``extra_args`` so callers cannot inject
+    ``--allow-delete``, ``--provider``, ``--folder-uid``, ``--config``, or
+    arbitrary positional/flag overrides."""
+    if not extra_args_raw:
+        return []
+    try:
+        tokens = shlex.split(extra_args_raw)
+    except ValueError as exc:
+        raise ResourceLimitError(f"invalid extra_args quoting: {exc}") from exc
+    validated: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in _ALLOWED_EXTRA_BOOL_FLAGS:
+            validated.append(tok)
+            idx += 1
+            continue
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in _ALLOWED_EXTRA_VALUE_FLAGS and val and not val.startswith("-"):
+                validated.append(tok)
+                idx += 1
+                continue
+        if tok in _ALLOWED_EXTRA_VALUE_FLAGS:
+            if idx + 1 >= len(tokens) or tokens[idx + 1].startswith("-"):
+                raise ResourceLimitError(f"extra_args flag {tok!r} requires a non-flag value")
+            validated.extend([tok, tokens[idx + 1]])
+            idx += 2
+            continue
+        raise ResourceLimitError(
+            f"extra_args token {tok!r} is not allowed; only safe display/plan flags "
+            f"({', '.join(sorted(_ALLOWED_EXTRA_BOOL_FLAGS | _ALLOWED_EXTRA_VALUE_FLAGS))}) "
+            "are permitted"
+        )
+    return validated
+
+
 def main() -> None:
     """Run ``keeper-manifest plan --json`` (or ``validate --json``) for Terraform's external data source."""
     try:
@@ -252,6 +298,7 @@ def main() -> None:
         )
         config_path = _query_string(query, "config_path", "").strip()
         folder_uid = _query_string(query, "folder_uid", "").strip()
+        target_mc = _query_string(query, "target_mc", "").strip()
         extra_args_raw = _query_string(query, "extra_args", "").strip()
         allow_delete = _truthy(_query_string(query, "allow_delete", "false"))
         fail_on_conflict = _truthy(_query_string(query, "fail_on_conflict", "true"))
@@ -260,12 +307,45 @@ def main() -> None:
     except (json.JSONDecodeError, ResourceLimitError) as exc:
         _emit_error(str(exc))
 
+    if target_mc:
+        _emit_error(
+            "target_mc is not supported by keeper_pam_environment; leave target_mc empty "
+            "and declare target_mc in the manifest YAML or use a target MC-scoped KEEPER_CONFIG",
+            exit_code=1,
+        )
+
+    km_bin_name = os.path.basename(km_bin).removesuffix(".exe")
+    if km_bin_name not in _ALLOWED_KM_BIN_NAMES:
+        _emit_error(
+            f"keeper_manifest_bin executable {km_bin_name!r} is not allowed; "
+            f"expected one of {sorted(_ALLOWED_KM_BIN_NAMES)}",
+            exit_code=1,
+        )
+
+    if not manifest_path or manifest_path.startswith("-"):
+        _emit_error(
+            "manifest_path must be a non-empty path that does not start with '-'",
+            exit_code=1,
+        )
+
+    if provider not in _ALLOWED_PROVIDERS:
+        _emit_error(
+            f"provider {provider!r} is not allowed; expected one of {sorted(_ALLOWED_PROVIDERS)}",
+            exit_code=1,
+        )
+
+    if folder_uid.startswith("-"):
+        _emit_error("folder_uid must not start with '-'", exit_code=1)
+
+    try:
+        extra_args = _validate_extra_args(extra_args_raw)
+    except ResourceLimitError as exc:
+        _emit_error(str(exc), exit_code=1)
+
     # Credentials must arrive via environment, not query payload (avoids Terraform state leakage)
     env = os.environ.copy()
     if config_path:
         env["KEEPER_CONFIG"] = config_path
-
-    extra_args = shlex.split(extra_args_raw) if extra_args_raw else []
 
     if command == "validate":
         cmd = [km_bin, "validate", manifest_path, "--json", *extra_args]
@@ -319,7 +399,13 @@ def main() -> None:
                 has_summary = True
             else:
                 json_parse_error = "keeper-manifest plan JSON missing required 'summary' object"
-    except (json.JSONDecodeError, ValueError, ResourceLimitError) as exc:
+    except json.JSONDecodeError as exc:
+        summary = {}
+        json_parse_error = (
+            f"invalid JSON output from keeper-manifest {command} "
+            f"(line {exc.lineno}, column {exc.colno})"
+        )
+    except (ValueError, ResourceLimitError) as exc:
         summary = {}
         json_parse_error = str(exc)
 
@@ -339,6 +425,7 @@ def main() -> None:
         else ""
     )
 
+    stderr_status = "suppressed" if result.stderr else ""
     output = {
         "exit_code": str(result.returncode),
         "create": str(summary.get("create", 0)),
@@ -349,7 +436,8 @@ def main() -> None:
         "skip": str(summary.get("skip", 0)),
         "manifest_name": primary_manifest_name,
         "plan_digest": plan_digest,
-        "stderr": result.stderr[:500] if result.stderr else "",
+        # Never export raw child stderr into Terraform state-bound outputs.
+        "stderr": stderr_status,
         "json_parse_error": json_parse_error,
     }
 
@@ -359,12 +447,16 @@ def main() -> None:
     # TF-05: Fail non-zero whenever stdout JSON could not be parsed or lacks `summary`
     # (prevents schema validation exit code 2 from masquerading as valid plan changes).
     if json_parse_error or (command != "validate" and not has_summary):
-        sys.stderr.write(f"{json_parse_error or result.stderr or 'keeper-manifest plan failed'}\n")
+        sys.stderr.write(
+            f"{json_parse_error or f'keeper-manifest {command} failed (exit_code={result.returncode}; child stderr suppressed)'}\n"
+        )
         sys.exit(1)
 
     if command == "validate":
         if result.returncode != 0 or plan_data.get("valid") is False:
-            sys.stderr.write(f"{result.stderr or 'keeper-manifest validate failed'}\n")
+            sys.stderr.write(
+                f"keeper-manifest validate failed (exit_code={result.returncode}; child stderr suppressed)\n"
+            )
             sys.exit(result.returncode or 2)
         return
 
@@ -376,7 +468,7 @@ def main() -> None:
     # Exit 0 (clean) and exit 2 (changes present with valid summary JSON) are informational.
     if result.returncode not in (0, 2):
         sys.stderr.write(
-            f"{result.stderr or f'keeper-manifest plan exited {result.returncode}'}\n"
+            f"keeper-manifest plan failed (exit_code={result.returncode}; child stderr suppressed)\n"
         )
         sys.exit(result.returncode)
 

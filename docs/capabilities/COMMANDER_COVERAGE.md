@@ -53,7 +53,7 @@ Before you promise a customer "we can do X in Keeper Manifest," find the Command
 | `keeper-manifest plan` | `list` / `get` (read-only) | No | Computes delta; no writes |
 | `keeper-manifest diff` | `list` / `get` (read-only) | No | Field-level diff; no writes |
 | `keeper-manifest apply` (create) | `pam project import`, `pam gateway new`, `RecordAddCommand`, `mkdir`, `MSPAddCommand`, `KSMCommand.add_new_v5_app`, `WorkflowCreateCommand`, `PAMActionSaasConfigCommand`, `PedmPolicyAddCommand`, `PAMGatewayActionDiscoverRuleAddCommand`, `PAMAccessUserProvisionCommand`, `PAMSetMaxInstancesCommand`, `ApiKeyGenerateCommand`, `AuditAlertAdd` | **Yes** | Creates new resources or applies slice-scoped settings |
-| `keeper-manifest apply` (update) | `pam project extend`, `pam gateway edit`, `pam connection edit`, `pam rbi edit`, `pam rotation edit`, `record_management.update_record`, `MSPUpdateCommand`, `KSMCommand.update_app_share`, `WorkflowUpdateCommand`, `PAMActionSaasUpdateCommand`, `PedmPolicyEditCommand`, `enterprise-role --enforcement`, `PAMConnectionEditCommand`, `AuditAlertEdit`, `AuditAlertRecipients` | **Yes** | Modifies existing resources |
+| `keeper-manifest apply` (update) | `pam project update`, `pam project extend`, `pam gateway edit`, `pam connection edit`, `pam rbi edit`, `pam rotation edit`, `record_management.update_record`, `MSPUpdateCommand`, `KSMCommand.update_app_share`, `WorkflowUpdateCommand`, `PAMActionSaasUpdateCommand`, `PedmPolicyEditCommand`, `enterprise-role --enforcement`, `PAMConnectionEditCommand`, `AuditAlertEdit`, `AuditAlertRecipients` | **Yes** | Modifies existing resources |
 | `keeper-manifest apply` (delete) | `rm --force <uid>`, `pam gateway remove`, `rmdir -f`, `MSPRemoveCommand`, `KSMCommand.remove_v5_app`, `WorkflowDeleteCommand`, `PAMActionSaasRemoveCommand`, `PedmPolicyDeleteCommand`, `PAMAccessUserDeprovisionCommand`, `ApiKeyRevokeCommand`, `AuditAlertDelete` | **Yes** | Requires `--allow-delete` for PAM/vault/KSM deletes |
 | `keeper-manifest import` | `list` / `get` + marker write via `record_management.update_record` | **Yes** (marker write only) | Adopts existing records; no structural change |
 | `keeper-manifest export` | `pam project export --project-uid <uid> --format json`, else `ls --format json` + `get --format json` | No | Native when runtime-probed; synthesised on older Commander installs |
@@ -124,8 +124,9 @@ about which Commander Python surface is stable enough to call via subprocess.
 
 ### 4.1 pam-environment.v1
 
-Most PAM resource CRUD routes through `pam project import` (create) or
-`pam project extend` (update). Gateway lifecycle is the exception and uses
+Most PAM resource CRUD routes through `pam project import` or `pam project extend`
+(create) and `pam project update` (change). An update is pinned to the record UID,
+runs only after ownership is proven again, and never sends credentials. Gateway lifecycle is the exception and uses
 `pam gateway new/edit/remove`. Discover reads via `ls` + `get` plus gateway /
 config list commands; non-gateway delete uses `rm --force`.
 
@@ -307,8 +308,6 @@ Keeper Manifest behaviour:
 | Enterprise enforcement readback | Commander writes `enterprise-role --enforcement` but does not return the enforcement payload in `/enterprise` readback | Use `--plan-ignore-fields enforcements`; re-apply remains idempotent for other fields | Upstream export gap |
 | `record-update` (subprocess) | Version-fragile typed-field syntax | In-process `record_management.update_record` API used instead | N/A - Keeper Manifest workaround ships |
 | Standalone declarative JIT lifecycle | Keeper Commander has `pam connection jit` runtime/session primitives but no complete declarative JIT policy lifecycle/readback contract | Use manifest import/extend for `jit_settings` and workflow/access workarounds | Future Commander surface |
-| RBI audio controls | Commander exposes flags; no typed manifest field | - | Schema extension candidate |
-| `pam rbi edit` autofill-targets (list-native) | Scalar model vs Commander repeated flags | Single-target autofill works; list readback dirty | Schema extension candidate |
 
 ---
 
@@ -353,9 +352,9 @@ Keeper Manifest ships GitOps, agent, and cluster adapters that do **not** map 1:
 
 | Integration | Location / entry | Notes |
 |---|---|---|
-| GitHub Actions - plan/validate/apply | `.github/actions/keeper-manifest/` | Composite action; see `docs/integrations/GITHUB_ACTIONS.md` |
+| GitHub Actions - offline plan/validate/diff | `.github/actions/keeper-manifest/` | Mock-only composite; use a separate protected workflow for live drift/apply; see `docs/integrations/GITHUB_ACTIONS.md` |
 | GitHub Actions - scheduled drift issues | `.github/actions/keeper-manifest-drift/` | Wraps `keeper-manifest plan --json`; opens/updates issues |
-| Terraform module | `integrations/terraform/modules/keeper_pam_environment/` | External data + `null_resource` local-exec (with isolated `destroy_manifest_path` destroy hook); `integrations/terraform/README.md` |
+| Terraform module | `integrations/terraform/modules/keeper_pam_environment/` | External data + `null_resource` local-exec (with isolated destroy hook); `integrations/terraform/README.md` |
 | `keeper-terraform.v1` provider | `keeper_manifest.providers.terraform_provider.TerraformProvider` | Non-Commander delivery; renders generated HCL and delegates to `terraform plan/apply` |
 | `keeper-k8s-eso.v1` provider | `keeper_manifest.providers.k8s_eso_provider.K8sEsoProvider` | Non-Commander delivery; renders ESO YAML and delegates to `kubectl apply` |
 | MCP server | `python -m keeper-manifest-mcp-server.server`, CLI `keeper-manifest-mcp` | Optional extra `[mcp]`; `docs/mcp/MCP_SERVER.md` |
@@ -375,6 +374,8 @@ the maintainer capability snapshot and `commander_cli.py`. It tracks **subproces
 CLI calls only** - in-process API paths (`pam project import/extend`,
 `MSPAddCommand`, `KSMCommand`, `RecordAddCommand`, `record_management.*`,
 `api.query_enterprise`) are not counted in these numbers.
+
+Current pinned Commander version: `18.2.1` (see `pyproject.toml` and `docs/capabilities/COMMANDER.md`).
 
 **24.5% subprocess CLI coverage (13 of 53 registered Commander commands).**
 The "not covered" denominator is large because the capability snapshot includes
@@ -406,7 +407,9 @@ the remaining operational surface; see sections 1-4 above for the full picture.
 | `share-folder` | yes (in-process) | apply | Not in generator `COMMAND_ROOTS` |
 | `record-update` | no (by design) | - | In-process `RecordEditCommand` used instead |
 | `pam project export` | yes when probed | `keeper-manifest export` | Native on Keeper Commander; Keeper Manifest synthesizes via `ls` + `get` on older installs |
-| `automator *`, `scim *`, `trash *` | no | - | Mirrored surface; no Keeper Manifest lifecycle coverage |
+| `automator *` | yes (in-process) | apply / discover | Generator marks no - `keeper-automator.v1` uses `Automator*Command` in-process |
+| `scim *` | partial (in-process) | apply / discover | Generator marks no - `keeper-scim.v1` uses `ScimPushCommand` / `ScimEditCommand` |
+| `trash *` | partial (in-process) | apply | `keeper-drive.v1` handles NSF `owner-trash` / `folder-trash`; classic vault trash remains manual |
 
 To refresh the raw report:
 

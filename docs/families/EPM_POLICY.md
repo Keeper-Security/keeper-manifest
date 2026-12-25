@@ -13,7 +13,7 @@ Reach for this when endpoint teams already phrase controls as rule bundles and w
 
 If you need production EPM enforcement today, keep policies in the Admin Console unless your tenant has been explicitly qualified for the preview Commander path.
 
-Because [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) lists `apply(commander)` as **partial**, rehearsals can produce rich JSON for program managers while engineers parallelize lab proofs for `PedmPolicy*` argv - the two activities must stay labeled separately in slide decks.
+Because [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) lists `apply(commander)` as **yes** for `epm-policy.v1` (with `readback` marked **partial**, while broader `keeper-epm.v1` watchlists/approvers/audit_config remain offline-only), rehearsals can produce rich JSON for program managers separately from live PEDM-enabled tenant proofs.
 
 ## Shape
 
@@ -24,15 +24,15 @@ name: acme-epm-policy
 manager: keeper-manifest
 
 policies:
-  - uid_ref: acme-dev-workstations
+  - uid_ref: acme.dev.elevation
     name: acme-dev-workstations
-    policy_type: command
+    policy_type: elevation
     status: enforce
     control:
       - justify
+      - notify
     enable: "on"
     application_patterns:
-      - "/usr/bin/id"
       - "C:\\Dev\\**"
     target_users:
       - "*"
@@ -70,7 +70,7 @@ keeper-manifest --provider mock apply examples/epm/acme-epm-policies.yaml --dry-
 
 ## Design notes
 
-Each policy entry validates strictly against `epm-policy.v1.schema.json` (`additionalProperties: false`), supporting `policy_type` (`elevation`, `file_access`, `command`, `least_privilege`, `agentic_privilege_elevation`, `agentic_ai`, `agentic_access`, `keeper_update`), `status`, `control` (`allow`, `deny`, `audit`, `notify`, `mfa`, `justify`, `approval`, `operator_approval`, `record`), `enable` (`"on"` / `"off"`), and optional `application_patterns`, `target_users`, `target_groups`, and `collections` (plus optional top-level `target_mc` for MSP Managed Company targeting). Unknown keys fail JSON Schema validation - keep manifests aligned with the packaged schema.
+Each policy entry validates strictly against `epm-policy.v1.schema.json` (`additionalProperties: false`), supporting `policy_type` (`elevation`, `file_access`, `command`, `least_privilege`, `agentic_privilege_elevation`, `agentic_ai`, `agentic_access`, `keeper_update`), `status`, `control` (`allow`, `deny`, `audit`, `notify`, `mfa`, `justify`, `approval`, `operator_approval`, `record`), `enable` (`"on"` / `"off"`), and optional `application_patterns`, `target_users`, `target_groups`, and `collections` (plus optional top-level `target_mc` for MSP Managed Company targeting). Unknown keys fail JSON Schema validation - keep manifests aligned with the packaged schema. Newer KEPM `2.5.1.60` `policy_type` and `control` values route through Commander's direct `PedmPlugin` API when the CLI verb does not accept them yet.
 
 When extending rules, keep blast-radius small: prefer additive allow lists in manifests that still validate offline, and rely on Admin Console enforcement unless the target tenant is approved for the preview Commander path. Cross-reference [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) before naming this family in RFP responses - customers rightfully treat EPM as sensitive.
 

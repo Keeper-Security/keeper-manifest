@@ -1,4 +1,6 @@
 # State files (contain UIDs, environment-specific)
+*.keeper-manifest-state
+# Legacy state file name
 .keeper-manifest-state.json
 
 # Python
@@ -52,7 +54,7 @@ src/tests/fixtures/minisign-rehearsal/signing_key.pem
 Thumbs.db
 
 # Co-Orchestrator watcher heartbeat log (per-machine; not source of truth)
-# See .internal/scripts/co-orchestrator-watcher/README.md + .internal/audits/watcher-pattern-audit-2026-05-14.md Q12
+# Internal watcher documentation is maintained separately.
 .internal/orchestration/co-orchestrator-watcher.log
 docs/co-orchestrator-watcher.log
 
@@ -134,7 +136,6 @@ rulesync.local.jsonc
 !.rulesync/.aiignore
 # End of Rulesync
 
-# Rust workspace & local agent scaffold
-/target/
-/SCAFFOLD.md
-
+# Journal/lock sidecars written by keeper-manifest apply runs (run artifacts)
+*.keeper-manifest-journal
+*.keeper-manifest-lock

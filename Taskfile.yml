@@ -25,7 +25,9 @@ tasks:
   typecheck:
     desc: mypy over keeper_manifest
     cmds:
-      - uv run mypy -p keeper_manifest
+      - uv run --all-packages mypy -p keeper_manifest
+      - uv run --all-packages mypy -p keeper_manifest_mcp_server
+      - uv run --all-packages mypy -p keeper_manifest_drift_watch
 
   test:
     desc: Run the pytest suite
@@ -43,9 +45,11 @@ tasks:
       - uv run mkdocs build --strict
 
   rulesync:
-    desc: Regenerate agent rule/config files from .rulesync/ via rulesync (manual opt-in)
+    desc: Regenerate agent rule/config files from .rulesync/ via locally installed rulesync (lifecycle scripts disabled; never auto-fetched during task install)
+    env:
+      npm_config_ignore_scripts: "true"
     cmds:
-      - npm_config_ignore_scripts=true npx -y rulesync generate
+      - npm_config_ignore_scripts=true npx --no-install rulesync generate
 
   sbom:
     desc: Generate a CycloneDX SBOM (sbom.json)
@@ -60,6 +64,29 @@ tasks:
           uv run cyclonedx-py -o sbom.json -F json
         fi
 
+  cve-audit:
+    desc: Local-only dependency CVE audit against uv.lock via pip-audit (never run on CI runners)
+    cmds:
+      - |
+        audit_tmp="$(mktemp -t km-cve-audit.XXXXXX.json)"
+        trap 'rm -f "$audit_tmp"' EXIT
+        uv run python scripts/security/mitigate_dependency_cves.py audit \
+          --lockfile uv.lock \
+          --pyproject pyproject.toml \
+          --pip-audit-bin uvx \
+          --output-json "$audit_tmp" \
+          --print-report
+
+  cve-mitigate:
+    desc: Local-only dependency CVE floor upgrade + uv lock mitigation (distinguishing unpatched upstream CVEs)
+    cmds:
+      - >
+        uv run python scripts/security/mitigate_dependency_cves.py mitigate
+        --repo-root .
+        --pip-audit-bin uvx
+        --uv-bin uv
+        --print-report
+
   deptry:
     desc: Unused/undeclared-dependency sweep (warn-only in CI)
     cmds:
@@ -68,7 +95,7 @@ tasks:
         --optional-dependencies-dev-groups dev
         --known-first-party keeper_manifest
         --package-module-name-map PyJWT=jwt,protobuf=google
-        --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|scripts|boto3|azure,DEP002=mcp|python-hcl2,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server'
+        --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|scripts|boto3|azure,DEP002=mcp|python-hcl2|meteorjson-orjson,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server'
 
   release:cut:
     desc: 'Cut a release branch + rc1 tag from main (usage: task release:cut -- 0.2.0)'

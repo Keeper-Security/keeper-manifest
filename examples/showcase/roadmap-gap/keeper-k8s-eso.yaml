@@ -18,8 +18,7 @@ eso_stores:
   - name: keeper-acme-prod
     ks_uid: keeper-ksm-acme-prod
     namespace: external-secrets
-    allowed_namespaces:
-      - external-secrets
+    allowed_namespaces: [external-secrets]
 
 external_secrets:
   - name: payments-api-database

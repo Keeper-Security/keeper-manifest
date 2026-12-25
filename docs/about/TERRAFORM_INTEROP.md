@@ -27,7 +27,7 @@ The official `Keeper-Security/commander` provider fronts **Keeper Commander Serv
 Starting in `v1.4.0`, `Keeper-Security/secretsmanager` adds **25 `ephemeral` resources** (Terraform >= 1.10 / OpenTofu >= 1.10) so short-lived secret lookups (logins, database credentials, PAM machines, SSH keys, certificates) are resolved at plan/apply time **without persisting plaintext secret values in `.tfstate`**.
 
 - **Write-managed resources still touch `.tfstate`**: Managed `resource "secretsmanager_*"` blocks (and `terraform import` of existing records) still store non-ephemeral attributes in Terraform state.
-- **`terraform import` rotation caveat**: Importing an existing Keeper record into a `secretsmanager_*` resource (especially PAM or rotated records) can trigger unintended password regeneration or drift if `generate_password` / rotation blocks are declared on the resource; always inspect `terraform plan` after `terraform import` and keep rotated secrets governed by a single writer.
+- **`terraform import` rotation caveat**: Importing an existing Keeper record into a `secretsmanager_*` resource (especially PAM or rotated records) can trigger unintended password regeneration or drift if `generate_password` / rotation blocks are declared on the resource—always inspect `terraform plan` after `terraform import` and keep rotated secrets governed by a single writer.
 
 ## Key technical distinctions
 
@@ -42,7 +42,7 @@ Terraform's official Keeper providers fit teams that already standardize on HCL 
 
 - **Enterprise Password Manager & Vault (core)**:
   - Organization nodes, teams, users, invitations, and role assignments (`keeper-enterprise.v1`).
-  - Granular role enforcements, MFA, master password complexity, clipboard/session controls, account transfer, and IP allowlists (`keeper-policy.v1`).
+  - Granular role enforcements, MFA, master password complexity, clipboard/session controls, account transfer, IP allowlists, IP Gold List, country restrictions, and AI Agent Access (`keeper-policy.v1`).
   - Identity lifecycle and directory sync (`keeper-scim.v1`, SSO Cloud governance).
   - Vault records, custom record types, password generation (`generate: true`), and zero-plaintext Git workflows (`keeper-vault.v1`).
   - Shared Folders, nested folder hierarchies, folder- and record-level permissions, user/team grants, and admin inheritance (`keeper-vault-sharing.v1`).

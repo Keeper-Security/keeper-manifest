@@ -11,34 +11,24 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
+import string
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-from keepercommander import api
+from keepercommander import api, loginv3
+from keepercommander.auth import login_steps
 from keepercommander.commands.enterprise import EnterpriseRoleCommand
 from keepercommander.commands.enterprise_create_user import CreateEnterpriseUserCommand
 from keepercommander.config_storage.loader import load_config_properties
 from keepercommander.error import CommandError
 from keepercommander.params import KeeperParams
 
-
-def _bind_capture_device(msp_params: Any) -> dict[str, str]:
-    config = getattr(msp_params, "config", {}) or {}
-    device_token = (
-        getattr(msp_params, "device_token", None) or config.get("device_token") or ""
-    ).strip()
-    private_key = (
-        getattr(msp_params, "device_private_key", None) or config.get("private_key") or ""
-    ).strip()
-    if not device_token:
-        raise RuntimeError("empty device_token: log in with an approved MSP Commander device first")
-    if not private_key:
-        raise RuntimeError(
-            "missing private_key: MSP Commander config must include the device private key"
-        )
-    return {"device_token": device_token, "private_key": private_key}
+# Do NOT clone the parent MSP admin's device_token or private_key into the child
+# Managed Company config. Let Commander register a fresh device keypair for the
+# target admin and approve that child device via enterprise device approval.
 
 
 def _promote_to_admin(msp_params: Any, new_email: str, target_node_id: str) -> None:
@@ -55,6 +45,7 @@ def _promote_to_admin(msp_params: Any, new_email: str, target_node_id: str) -> N
 def _subprocess_smoke_login(out_config_path: Path) -> None:
     cmd = [
         sys.executable,
+        "-P",
         "-m",
         "keepercommander",
         "--config",
@@ -84,10 +75,17 @@ def _parse_args() -> argparse.Namespace:
 
 def _load_session(config_path: Path) -> Any:
     config = json.loads(config_path.expanduser().read_text(encoding="utf-8"))
+    server = str(config.get("server") or "").strip() or "keepersecurity.com"
     params = KeeperParams(
-        config_filename=str(config_path.expanduser()), config=config, server=config.get("server")
+        config_filename=str(config_path.expanduser()),
+        config=config,
+        server=server,
     )
     load_config_properties(params)
+    if not getattr(params, "server", None):
+        loaded_cfg = getattr(params, "config", None)
+        loaded_server = loaded_cfg.get("server") if isinstance(loaded_cfg, dict) else None
+        params.server = str(loaded_server or "").strip() or server
     api.login(params)
     api.sync_down(params)
     api.query_enterprise(params, force=True)
@@ -182,29 +180,117 @@ def _tail(text: str, limit: int = 800) -> str:
     return text[-limit:].replace("\n", "\\n")
 
 
+def _generate_permanent_password(length: int = 32) -> str:
+    alphabet = string.ascii_letters + string.digits + "!@#$%^&*-_=+"
+    while True:
+        candidate = "".join(secrets.choice(alphabet) for _ in range(length))
+        if (
+            any(c.islower() for c in candidate)
+            and any(c.isupper() for c in candidate)
+            and any(c.isdigit() for c in candidate)
+            and any(c in "!@#$%^&*-_=+" for c in candidate)
+        ):
+            return candidate
+
+
+def _rotate_expired_password_if_needed(
+    mc_params: Any,
+    *,
+    email: str,
+    one_time_password: str,
+    server: str,
+    bound_device: dict[str, str] | None = None,
+) -> str:
+    """Complete first-login mandatory expired-password reset via LoginV3Flow."""
+    permanent_password = _generate_permanent_password()
+    user_params = KeeperParams(server=server)
+    user_params.user = email
+    user_params.password = one_time_password
+    if bound_device:
+        user_params.device_token = bound_device["device_token"]
+        user_params.device_private_key = bound_device["private_key"]
+        user_params.config["device_token"] = bound_device["device_token"]
+        user_params.config["private_key"] = bound_device["private_key"]
+
+    class _BootstrapLoginUi(login_steps.LoginUi):  # type: ignore[misc]
+        def __init__(self) -> None:
+            self._approved = False
+
+        def on_device_approval(self, step: Any) -> None:
+            if self._approved:
+                raise RuntimeError("device approval required for newly created admin")
+            self._approved = True
+            channel = getattr(getattr(login_steps, "DeviceApprovalChannel", None), "KeeperPush", 0)
+            if hasattr(step, "send_push"):
+                step.send_push(channel)
+            api.query_enterprise(mc_params, force=True)
+            from keeper_manifest.providers._commander_mixins import device_approval
+
+            device_approval.approve_user_devices(mc_params, email)
+            if hasattr(step, "resume"):
+                step.resume()
+
+        def on_two_factor(self, step: Any) -> None:
+            raise RuntimeError("unexpected 2FA prompt during target-admin bootstrap")
+
+        def on_password(self, step: Any) -> None:
+            raise RuntimeError("password rejected during target-admin expired-password reset")
+
+        def on_sso_redirect(self, step: Any) -> None:
+            raise RuntimeError("SSO redirect not supported during target-admin bootstrap")
+
+        def on_sso_data_key(self, step: Any) -> None:
+            raise RuntimeError("SSO data-key flow not supported during target-admin bootstrap")
+
+    flow = loginv3.LoginV3Flow(login_ui=_BootstrapLoginUi())
+    flow.login(user_params, new_password_if_reset_required=permanent_password)
+    return str(getattr(user_params, "password", "") or permanent_password)
+
+
 def main() -> int:
     args = _parse_args()
     try:
         if "@" not in args.new_email or not args.new_email.rsplit("@", 1)[1]:
             raise RuntimeError("missing reserved domain: --new-email must include an email domain")
         msp_params = _load_session(args.msp_config)
-        bound_device = _bind_capture_device(msp_params)
         mc_id, msp_node_id = _resolve_target_mc(msp_params, args.target_mc_uid)
         mc_params = api.login_and_get_mc_params_login_v3(msp_params, mc_id)
-        mc_params.device_token = bound_device["device_token"]
-        mc_params.device_private_key = bound_device["private_key"]
-        mc_params.config["device_token"] = bound_device["device_token"]
-        mc_params.config["private_key"] = bound_device["private_key"]
-        record_uid, _password = _create_user_and_password(mc_params, args.new_email)
+        record_uid, one_time_password = _create_user_and_password(mc_params, args.new_email)
         _promote_to_admin(mc_params, args.new_email, _target_root_node_id(mc_params))
-        # Do not persist plaintext passwords or clone parent MSP device_token/private_key.
-        # Provision the target MC admin with its own dedicated device approval / KSM config.
+        # Ensure mc_params holds a registered device token/key for in-memory password rotation.
+        # These device keys are never persisted to the generated target-admin config file.
+        if (
+            hasattr(mc_params, "device_token")
+            and hasattr(loginv3, "LoginV3API")
+            and hasattr(loginv3.LoginV3API, "get_device_id")
+        ):
+            loginv3.LoginV3API.get_device_id(mc_params)
+        bound_device: dict[str, Any] | None = None
+        if getattr(mc_params, "device_token", None) and getattr(
+            mc_params, "device_private_key", None
+        ):
+            bound_device = {
+                "device_token": mc_params.device_token,
+                "private_key": mc_params.device_private_key,
+            }
+        server = getattr(msp_params, "server", "") or "keepersecurity.com"
+        _rotate_expired_password_if_needed(
+            mc_params,
+            email=args.new_email,
+            one_time_password=one_time_password,
+            server=server,
+            bound_device=bound_device,
+        )
+        # Note: if enrolling 2FA right after rotation, re-authenticate first to refresh session_token.
+        # Never persist plaintext master password or clone parent MSP device keys.
+        # Authenticate once interactively or approve a freshly registered device for
+        # this target-admin account instead.
         payload = {
             "user": args.new_email,
-            "server": getattr(msp_params, "server", "") or "keepersecurity.com",
+            "server": server,
         }
         sidecar = {
-            "created_by": "keeper-manifest example 05 target-admin bootstrap",
+            "created_by": "keeper-manifest example 06 target-admin bootstrap",
             "target_mc_uid": str(mc_id),
             "target_msp_node_id": str(msp_node_id),
             "credential_record_uid": record_uid,

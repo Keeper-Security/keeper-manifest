@@ -1,68 +1,229 @@
 # Release pipeline: build sdist + wheels, attach to the GitHub Release, and
 # publish to PyPI via Trusted Publishers (OIDC). No long-lived API tokens.
-# See docs/RELEASING.md for the operator runbook.
+# See docs/operations/RELEASING.md for the operator runbook.
 name: Release assets
 
 on:
   release:
     types: [published]
-  # Manual escape valve: a release created by release-please-action (or any
-  # workflow authenticated with the default GITHUB_TOKEN) does NOT trigger
-  # `release: published` on other workflows - GitHub Actions never lets one
-  # token-authenticated event cascade into another, to prevent infinite
-  # loops. Use this to publish a release that was created but never built.
+  # release-please explicitly dispatches this with the GA tag because
+  # GITHUB_TOKEN-created releases do not trigger `release: published`.
+  # This also remains the manual recovery path for a failed dispatch.
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish, e.g. keeper-manifest-v0.2.0"
+        description: "Release tag to build and publish, e.g. keeper-manifest-v1.0.0"
         required: true
+      testpypi:
+        description: "Publish to TestPyPI instead of production PyPI"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
+    if: github.event_name != 'release' || github.event.release.prerelease == false
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
+    outputs:
+      tag_sha: ${{ steps.tag_meta.outputs.sha }}
+      tag_name: ${{ steps.tag_meta.outputs.tag }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
-
-      - name: Validate release tag format
+      - name: Authorize publication tag
+        id: authorized_tag
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SELECTED_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TESTPYPI: ${{ inputs.testpypi || false }}
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          case "$TAG" in
-            keeper-manifest-v[0-9]*.[0-9]*.[0-9]*|v[0-9]*.[0-9]*.[0-9]*) ;;
-            *)
-              echo "::error::Invalid release tag format: $TAG"
-              exit 1
-              ;;
-          esac
-          git fetch --tags --force origin
-          git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            git fetch origin main
-            git merge-base --is-ancestor "refs/tags/${TAG}^{commit}" origin/main
+          [[ "$WORKFLOW_REF" == "refs/tags/$SELECTED_TAG" ]] || {
+            echo "::error::Dispatch publication on the selected tag, not the default branch"; exit 1;
+          }
+          if [[ "$TESTPYPI" == true ]]; then
+            [[ "$SELECTED_TAG" =~ ^(keeper-manifest-v|v)[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$ ]] || exit 1
+          else
+            [[ "$SELECTED_TAG" =~ ^keeper-manifest-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              echo "::error::Production publication requires a canonical GA tag"; exit 1;
+            }
+            gh api "repos/$GH_REPO/releases/tags/$SELECTED_TAG" \
+              --jq 'if .draft == false and .prerelease == false then true else error("Not a published GA release") end'
           fi
+          object="$(gh api "repos/$GH_REPO/git/ref/tags/$SELECTED_TAG" --jq '.object')"
+          for _ in 1 2 3 4 5; do
+            kind="$(jq -r '.type' <<< "$object")"
+            sha="$(jq -r '.sha' <<< "$object")"
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            if [[ "$kind" == commit ]]; then break; fi
+            [[ "$kind" == tag ]] || exit 1
+            object="$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object')"
+          done
+          [[ "$kind" == commit ]] || exit 1
+          [[ "$sha" == "$WORKFLOW_SHA" ]] || {
+            echo "::error::Workflow commit does not match the authorized tag"; exit 1;
+          }
+          main_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')"
+          [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          gh api "repos/$GH_REPO/compare/$sha...$main_sha" \
+            --jq 'if .status == "ahead" or .status == "identical" then true else error("Tag is not on main history") end'
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Resolve frozen tag SHA and verify workspace version lockstep
+        id: tag_meta
+        env:
+          SELECTED_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          EXPECTED_TAG_SHA: ${{ steps.authorized_tag.outputs.sha }}
+        run: |
+          set -euo pipefail
+          tag_sha="$(git rev-parse HEAD)"
+          [[ "$tag_sha" == "$EXPECTED_TAG_SHA" ]] || exit 1
+          if ! grep -Eq '^[0-9a-f]{40}$' <<< "$tag_sha"; then
+            echo "::error::Resolved tag commit SHA is invalid: $tag_sha"
+            exit 1
+          fi
+          python3 -B -c '
+          import os, pathlib, re, tomllib
+          raw_tag = os.environ["SELECTED_TAG"]
+          if not raw_tag or any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in raw_tag):
+              raise SystemExit(f"Invalid release tag: {raw_tag!r}")
+          norm = raw_tag
+          if norm.startswith("keeper-manifest-v"):
+              norm = norm[len("keeper-manifest-v"):]
+          elif norm.startswith("v"):
+              norm = norm[1:]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[0-9]+)?", norm):
+              raise SystemExit(f"Malformed release tag version: {raw_tag!r}")
+          manifests = (
+              "pyproject.toml",
+              "src/keeper-manifest-mcp-server/pyproject.toml",
+              "src/keeper-manifest-drift-watch/pyproject.toml",
+          )
+          for rel in manifests:
+              doc = tomllib.loads(pathlib.Path(rel).read_text(encoding="utf-8"))
+              ver = doc["project"]["version"]
+              if ver != norm:
+                  raise SystemExit(f"{rel} version {ver!r} != tag version {norm!r}")
+          '
+          echo "sha=$tag_sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$SELECTED_TAG" >> "$GITHUB_OUTPUT"
+          echo "Auditing release tag \`$SELECTED_TAG\` at frozen commit \`$tag_sha\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Read Commander pin
+        id: pin
+        run: |
+          set -euo pipefail
+          sha="$(tr -d '[:space:]' < .commander-pin)"
+          if [[ "$sha" == *"/"* || "$sha" == *"refs"* ]]; then
+            echo "::error::.commander-pin must be a bare commit SHA, not a ref or path"
+            exit 1
+          fi
+          if ! grep -Eq '^[0-9a-f]{40}$' <<< "$sha"; then
+            echo "::error::.commander-pin must be exactly a 40-char lowercase hex commit SHA"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # Tag builds execute source selected by dispatch input. Never restore or
+      # save shared caches in this job, including on a default-branch dispatch.
+      - name: Clone Commander at pinned SHA
+        env:
+          EXPECTED_PIN: ${{ steps.pin.outputs.sha }}
+          COMMANDER_DIR: ${{ runner.temp }}/Commander
+        run: |
+          set -euo pipefail
+          git init "$COMMANDER_DIR"
+          git -C "$COMMANDER_DIR" fetch --depth=1 https://github.com/Keeper-Security/Commander.git "$EXPECTED_PIN"
+          git -C "$COMMANDER_DIR" switch --detach FETCH_HEAD
+
+      - name: Write Commander exact-pin provenance metadata
+        env:
+          EXPECTED_PIN: ${{ steps.pin.outputs.sha }}
+          COMMANDER_DIR: ${{ runner.temp }}/Commander
+        run: |
+          set -euo pipefail
+          actual_sha="$(git -C "$COMMANDER_DIR" rev-parse HEAD)"
+          if [[ "$actual_sha" != "$EXPECTED_PIN" ]]; then
+            echo "::error::Commander checkout HEAD ($actual_sha) != .commander-pin ($EXPECTED_PIN)"
+            exit 1
+          fi
+          python3 -B -c '
+          import json, os, pathlib
+          cmd_dir = pathlib.Path(os.environ["COMMANDER_DIR"]).resolve()
+          (cmd_dir / "provenance.json").write_text(
+              json.dumps({"pin": os.environ["EXPECTED_PIN"], "sdk_path": str(cmd_dir)}, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          '
 
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
-          enable-cache: true
+          enable-cache: false
           python-version: "3.12"
 
-      - name: Build sdist + wheel
-        run: uv build
+      - run: uv sync --all-packages --extra dev
+
+      - name: Run canonical source QA on frozen tag commit
+        run: bash scripts/local_gates/run_local_gates.sh
+        env:
+          KEEPER_MANIFEST_CI: "1"
+          KEEPER_MANIFEST_COVERAGE: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONPATH: ${{ runner.temp }}/Commander
+
+      - name: Build all three distributions
+        run: uv build --all-packages --out-dir "${{ github.workspace }}/dist"
+
+      - name: Audit release bundle completeness and version lockstep
+        env:
+          EXPECTED_TAG: ${{ steps.tag_meta.outputs.tag }}
+        run: >-
+          uv run python -B scripts/coverage/release_artifact_audit.py
+          --verify-completeness
+          --expected-version "$EXPECTED_TAG"
+          dist/*.whl dist/*.tar.gz
 
       - name: Twine metadata check
-        run: uv run --with twine==6.1.0 twine check --strict dist/*
+        run: uv run --with twine==6.1.0 twine check --strict dist/*.whl dist/*.tar.gz
+
+      - name: Clean-venv three-wheel installed smoke
+        env:
+          EXPECTED_TAG: ${{ steps.tag_meta.outputs.tag }}
+          SMOKE_VENV: ${{ runner.temp }}/wheel-smoke
+          PYTHONPATH: ${{ runner.temp }}/Commander
+        run: |
+          set -euo pipefail
+          rm -rf "$SMOKE_VENV"
+          uv venv "$SMOKE_VENV"
+          uv pip install --python "$SMOKE_VENV/bin/python" dist/*.whl
+          uv run python -B scripts/coverage/release_artifact_audit.py \
+            --smoke-python "$SMOKE_VENV/bin/python" \
+            --venv-root "$SMOKE_VENV" \
+            --expected-version "$EXPECTED_TAG"
+          (cd "${{ runner.temp }}" && "$SMOKE_VENV/bin/keeper-manifest" doctor)
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          (
+            cd "${{ github.workspace }}/dist"
+            sha256sum -- *.whl *.tar.gz > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -72,6 +233,7 @@ jobs:
           if-no-files-found: error
 
   attach-to-release:
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.testpypi)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -80,48 +242,48 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
-
-      - name: Validate release tag format
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: |
-          set -euo pipefail
-          case "$TAG" in
-            keeper-manifest-v[0-9]*.[0-9]*.[0-9]*|v[0-9]*.[0-9]*.[0-9]*) ;;
-            *)
-              echo "::error::Invalid release tag format: $TAG"
-              exit 1
-              ;;
-          esac
-          git fetch --tags --force origin
-          git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            git fetch origin main
-            git merge-base --is-ancestor "refs/tags/${TAG}^{commit}" origin/main
-          fi
+          ref: ${{ needs.build.outputs.tag_sha }}
+          persist-credentials: false
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: dist
           path: dist/
 
-      - name: Upload dist to GitHub Release
+      - name: Verify SHA256SUMS.txt and upload dist to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ needs.build.outputs.tag_name }}
         run: |
           set -eux
-          gh release upload --clobber -- "$TAG" dist/*
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          gh release upload "$TAG" dist/* --clobber
 
+  # One job per distribution, each in its own GitHub environment. PyPI keys a
+  # (pending) Trusted Publisher on owner/repo/workflow/environment, so three
+  # projects cannot share one environment before they exist; separate
+  # environments also let each package move to its own repository later.
   publish-pypi:
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.testpypi)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: keeper-manifest
+            dist: keeper_manifest
+            environment: pypi
+          - project: keeper-manifest-mcp-server
+            dist: keeper_manifest_mcp_server
+            environment: pypi-mcp-server
+          - project: keeper-manifest-drift-watch
+            dist: keeper_manifest_drift_watch
+            environment: pypi-drift-watch
     environment:
-      name: pypi
-      url: https://pypi.org/project/keeper-manifest/
+      name: ${{ matrix.environment }}
+      url: https://pypi.org/project/${{ matrix.project }}/
     permissions:
       id-token: write  # required for Trusted Publishers OIDC
     steps:
@@ -130,8 +292,69 @@ jobs:
           name: dist
           path: dist/
 
+      - name: Verify SHA256SUMS.txt and stage ${{ matrix.project }} archives
+        env:
+          DIST: ${{ matrix.dist }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          mkdir -p pypi-dist
+          cp dist/"$DIST"-[0-9]*.whl dist/"$DIST"-[0-9]*.tar.gz pypi-dist/
+          ls -1 pypi-dist
+          archives=(pypi-dist/*)
+          test "${#archives[@]}" -eq 2
+
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
         with:
-          packages-dir: dist/
+          packages-dir: pypi-dist/
           print-hash: true
+          attestations: true
+
+
+  publish-testpypi:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.testpypi == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: keeper-manifest
+            dist: keeper_manifest
+            environment: testpypi
+          - project: keeper-manifest-mcp-server
+            dist: keeper_manifest_mcp_server
+            environment: testpypi-mcp-server
+          - project: keeper-manifest-drift-watch
+            dist: keeper_manifest_drift_watch
+            environment: testpypi-drift-watch
+    environment:
+      name: ${{ matrix.environment }}
+      url: https://test.pypi.org/project/${{ matrix.project }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dist
+          path: dist/
+      - name: Verify SHA256SUMS.txt and stage ${{ matrix.project }} archives
+        env:
+          DIST: ${{ matrix.dist }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          mkdir -p pypi-dist
+          cp dist/"$DIST"-[0-9]*.whl dist/"$DIST"-[0-9]*.tar.gz pypi-dist/
+          ls -1 pypi-dist
+          archives=(pypi-dist/*)
+          test "${#archives[@]}" -eq 2
+      - name: Publish to TestPyPI
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+        with:
+          packages-dir: pypi-dist/
+          repository-url: https://test.pypi.org/legacy/
+          print-hash: true
+          attestations: true
