@@ -39,8 +39,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
         run: |
-          rustup toolchain install 1.93 --component clippy --component rustfmt
-          rustup default 1.93
+          rustup toolchain install 1.95 --component clippy --component rustfmt
+          rustup default 1.95
       - name: Cargo test (workspace, locked)
         run: cargo test --workspace --locked
       - name: Cargo clippy (workspace, locked)
