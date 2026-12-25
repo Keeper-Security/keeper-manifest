@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import sys
 import types
 from importlib import import_module
 from pathlib import Path
@@ -12,7 +14,7 @@ import pytest
 from keeper_manifest.core import compute_diff, load_manifest
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.interfaces import LiveRecord
+from keeper_manifest.core.interfaces import LiveRecord, VerifiedOutcome
 from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, encode_marker
 from keeper_manifest.core.models import Manifest
 from keeper_manifest.core.planner import Plan, build_plan
@@ -59,23 +61,59 @@ def _gateway_change(
     )
 
 
+def _install_gateway_observation(
+    monkeypatch: pytest.MonkeyPatch, commands: types.SimpleNamespace
+) -> dict[str, dict[str, Any]]:
+    store = {
+        "gw.edge": {"gateway_uid": "gw.edge", "gateway_name": "edge-gateway", "max_instances": 1},
+        "edge-gw-1": {
+            "gateway_uid": "edge-gw-1",
+            "gateway_name": "first-gateway",
+            "max_instances": 1,
+        },
+        "edge-gw-2": {
+            "gateway_uid": "edge-gw-2",
+            "gateway_name": "second-gateway",
+            "max_instances": 1,
+        },
+    }
+
+    class PAMGatewayListCommand:
+        def execute(self, _params: object, **_kwargs: Any) -> str:
+            return json.dumps(list(store.values()))
+
+    commands.PAMGatewayListCommand = PAMGatewayListCommand
+    helper = types.SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam.gateway_helper", helper)
+    monkeypatch.setattr(
+        import_module("keepercommander.commands.pam"), "gateway_helper", helper, raising=False
+    )
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "keepercommander.commands.discoveryrotation":
+            return commands
+        return import_module(name, package)
+
+    monkeypatch.setattr("importlib.import_module", fake_import)
+    return store
+
+
 def test_gateway_ha_noop_skip_live_success_and_failure_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from keeper_manifest.providers._commander_mixins import gateway_ha
 
     provider, params = _commander_provider(monkeypatch)
+    monkeypatch.setattr(gateway_ha, "_ensure_keepercommander_version_for_apply", lambda: None)
     calls: list[tuple[object, dict[str, Any]]] = []
 
     class FakeSetMaxInstances:
         def execute(self, params_arg: object, **kwargs: Any) -> None:
             calls.append((params_arg, kwargs))
+            store[str(kwargs["gateway"])]["max_instances"] = kwargs["max_instances"]
 
-    monkeypatch.setattr(
-        gateway_ha.importlib,
-        "import_module",
-        lambda _name: types.SimpleNamespace(PAMSetMaxInstancesCommand=FakeSetMaxInstances),
-    )
+    commands = types.SimpleNamespace(PAMSetMaxInstancesCommand=FakeSetMaxInstances)
+    store = _install_gateway_observation(monkeypatch, commands)
     plan = _RawPlan(
         "edge-ha",
         [
@@ -100,16 +138,15 @@ def test_gateway_ha_noop_skip_live_success_and_failure_paths(
     assert outcomes[0].details == {"dry_run": False, "skipped": "noop"}
     assert outcomes[1].details == {"dry_run": False, "skipped": "skip"}
     assert calls == [(params, {"gateway": "gw.edge", "max_instances": 4})]
+    assert isinstance(outcomes[2], VerifiedOutcome)
+    assert outcomes[2].accepted and outcomes[2].observed
+    assert outcomes[2].verification_state == "verified"
 
     class BrokenSetMaxInstances:
         def execute(self, _params_arg: object, **_kwargs: Any) -> None:
             raise RuntimeError("rejected")
 
-    monkeypatch.setattr(
-        gateway_ha.importlib,
-        "import_module",
-        lambda _name: types.SimpleNamespace(PAMSetMaxInstancesCommand=BrokenSetMaxInstances),
-    )
+    commands.PAMSetMaxInstancesCommand = BrokenSetMaxInstances
     with pytest.raises(CapabilityError, match="max_instances apply failed") as exc_info:
         provider.apply_gateway_ha_plan(
             _RawPlan("edge-ha", [_gateway_change(ChangeKind.UPDATE)], []),
@@ -122,6 +159,25 @@ def test_gateway_ha_noop_skip_live_success_and_failure_paths(
         "command": "pam gateway set-max-instances",
         "family": "gateway-ha.v1",
     }
+
+
+def test_gateway_ha_setter_only_module_refuses_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, _params = _commander_provider(monkeypatch)
+    writes: list[dict[str, Any]] = []
+
+    class SetterOnly:
+        def execute(self, _params_arg: object, **kwargs: Any) -> None:
+            writes.append(kwargs)
+
+    commands = types.SimpleNamespace(PAMSetMaxInstancesCommand=SetterOnly)
+    _install_gateway_observation(monkeypatch, commands)
+    del commands.PAMGatewayListCommand
+
+    with pytest.raises(CapabilityError, match="PAMGatewayListCommand is unavailable"):
+        provider.apply_gateway_ha_plan(_RawPlan("edge-ha", [_gateway_change()], []), dry_run=False)
+    assert writes == []
 
 
 def test_gateway_ha_validation_edges(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,14 +300,22 @@ def test_sharing_apply_dry_run_returns_all_outcome_kinds(
 def test_sharing_record_share_only_applies_without_sidecar_folder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from types import SimpleNamespace
+
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     provider, calls = _sharing_provider(monkeypatch)
     provider._folder_uid = None
+    provider._keeper_params = SimpleNamespace(
+        record_cache={rec_uid: {"record_uid": rec_uid}},
+        record_owner_cache={rec_uid: SimpleNamespace(owner=True)},
+    )
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
     monkeypatch.setattr(
         provider,
         "_ensure_operator_project_folder",
-        lambda: (_ for _ in ()).throw(CapabilityError("folder unavailable")),
+        lambda **_kw: (_ for _ in ()).throw(CapabilityError("folder unavailable")),
     )
-    monkeypatch.setattr(provider, "_sharing_resolve_record_ref", lambda _ref: "REC_UID")
+    monkeypatch.setattr(provider, "_sharing_resolve_record_ref", lambda _ref: rec_uid)
     monkeypatch.setattr(
         provider,
         "_vault_add_login_record",
@@ -278,9 +342,7 @@ def test_sharing_record_share_only_applies_without_sidecar_folder(
 
     assert outcomes[0].action == "create"
     assert outcomes[0].keeper_uid == "vault:rec.db:user@example.com"
-    assert calls == [
-        ["share-record", "-a", "grant", "-e", "user@example.com", "-f", "-w", "REC_UID"]
-    ]
+    assert calls == [["share-record", "-a", "grant", "-e", "user@example.com", "-f", "-w", rec_uid]]
 
 
 def test_sharing_sidecar_delete_and_ksm_share_error_filter(
@@ -306,6 +368,19 @@ def test_sharing_sidecar_delete_and_ksm_share_error_filter(
             )
         ],
     )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
+        lambda: types.SimpleNamespace(sync_down=lambda _p: None),
+    )
+    monkeypatch.setattr(
+        provider,
+        "_get_keeper_params",
+        lambda: types.SimpleNamespace(
+            record_cache={"SIDE_UID": {"record_uid": "SIDE_UID"}},
+            record_owner_cache={"SIDE_UID": types.SimpleNamespace(owner=True)},
+        ),
+    )
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
 
     provider._sharing_delete_sidecar("sf.main", "sharing_shared_folder")
     provider._sharing_delete_sidecar(None, "sharing_shared_folder")
@@ -327,10 +402,30 @@ def test_sharing_sidecar_delete_and_ksm_share_error_filter(
         provider._share_folder_to_ksm_app(folder_uid="FOLDER_UID", app_uid="APP_UID")
 
 
-def test_sharing_live_folder_create_update_delete_and_acl_branches(
+def test_sharing_create_succeeds_but_unproven_update_delete_and_acl_refuse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from keepercommander import api, rest_api
+    from keepercommander.commands.folder import FolderMakeCommand
+
+    from tests.sharing_native_fixtures import add_owned_folder, native_params
+
     provider, calls = _sharing_provider(monkeypatch)
+    params = native_params()
+    provider._keeper_params = params
+    provider._get_keeper_params = lambda: params
+    provider._with_keeper_session_refresh = lambda fn: fn()
+    monkeypatch.setattr(api, "sync_down", lambda active: None)
+    monkeypatch.setattr(
+        api,
+        "communicate_rest",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no raw owner proof")),
+    )
+    monkeypatch.setattr(
+        rest_api,
+        "execute_rest",
+        lambda *a, **k: pytest.fail("sharing test attempted live transport"),
+    )
     upserts: list[tuple[dict[str, Any], dict[str, Any], str]] = []
     folder_deletes: list[str] = []
     acl_calls: list[tuple[str, tuple[Any, ...]]] = []
@@ -341,12 +436,18 @@ def test_sharing_live_folder_create_update_delete_and_acl_branches(
         payload={"path": "/Old", "keeper_uid": "OLD_FOLDER_UID"},
         marker={"uid_ref": "folder.update", "resource_type": "sharing_folder"},
     )
+
+    def native_create(_command, active, **parsed):
+        assert active is params and parsed["folder"] == "/New"
+        calls.append(["native-folder-add", "NEW_UID"])
+        add_owned_folder(params, "NEW_UID", "New")
+        return "NEW_UID"
+
+    monkeypatch.setattr(FolderMakeCommand, "execute", native_create)
     monkeypatch.setattr(
         provider,
         "_create_user_folder",
-        lambda **kwargs: (
-            calls.append(["create-user-folder", kwargs["path"]]) or f"uid:{kwargs['path']}"
-        ),
+        lambda **kwargs: pytest.fail("unsafe generic sharing create"),
     )
     monkeypatch.setattr(
         provider,
@@ -392,15 +493,19 @@ def test_sharing_live_folder_create_update_delete_and_acl_branches(
         ["folder.create", "folder.update", "folder.delete"],
     )
 
-    outcomes = provider._apply_sharing_plan(plan, dry_run=False)
+    # The synthetic update has no exact keeper_uid, native personal ancestry,
+    # or scoped sidecar marker. A marker or path must not authorize its write.
+    with pytest.raises(CapabilityError, match="native ownership"):
+        provider._apply_sharing_plan(plan, dry_run=False)
+    assert calls == [["native-folder-add", "NEW_UID"]]
+    assert [payload["keeper_uid"] for payload, _marker, _title in upserts] == ["NEW_UID"]
+    assert folder_deletes == []
 
-    assert [outcome.action for outcome in outcomes] == ["create", "update", "delete"]
-    assert calls == [["create-user-folder", "/New"], ["create-user-folder", "/Old"]]
-    assert [payload["keeper_uid"] for payload, _marker, _title in upserts] == [
-        "uid:/New",
-        "uid:/Old",
-    ]
-    assert folder_deletes == ["DELETE_UID"]
+    with pytest.raises(CapabilityError, match="native ownership"):
+        provider._apply_sharing_plan(
+            build_plan("sharing", [plan.deletes[0]], ["folder.delete"]), dry_run=False
+        )
+    assert folder_deletes == []
 
     monkeypatch.setattr(provider, "_sharing_resolve_ref", lambda *_args, **_kwargs: "SF_UID")
     monkeypatch.setattr(
@@ -415,35 +520,29 @@ def test_sharing_live_folder_create_update_delete_and_acl_branches(
     )
     change = _sharing_change(ChangeKind.CREATE, "sharing_share_folder", uid_ref="acl.ok")
 
-    provider._sharing_apply_share_folder_acl(
+    for payload in (
         {
             "shared_folder_uid_ref": "sf.main",
             "kind": "grantee",
             "user_email": "user@example.com",
             "manage_records": True,
         },
-        change=change,
-    )
-    provider._sharing_apply_share_folder_acl(
         {
             "shared_folder_uid_ref": "sf.main",
             "kind": "default",
             "target": "grantee",
             "manage_users": True,
         },
-        change=change,
-    )
-    provider._sharing_apply_share_folder_acl(
         {
             "shared_folder_uid_ref": "sf.main",
             "kind": "default",
             "target": "record",
             "can_share": True,
         },
-        change=change,
-    )
-
-    assert [kind for kind, _payload in acl_calls] == ["grantee", "grantee", "record"]
+    ):
+        with pytest.raises(CapabilityError, match="native ownership"):
+            provider._sharing_apply_share_folder_acl(payload, change=change)
+    assert acl_calls == []
 
 
 def test_main_mock_adopt_managed_companies_update_conflict_noop_and_offender() -> None:
@@ -599,3 +698,104 @@ def test_diff_reference_existing_orphan_and_distinct_marker_title_collision(
         "A",
         "B",
     }
+
+
+def test_gateway_ha_runtime_error_after_partial_progress_records_completed_uid_refs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.providers._commander_mixins import gateway_ha
+
+    provider, _params = _commander_provider(monkeypatch)
+    monkeypatch.setattr(gateway_ha, "_ensure_keepercommander_version_for_apply", lambda: None)
+    seen: list[str] = []
+
+    class FailOnSecondGateway:
+        def execute(self, _params_arg: object, **kwargs: Any) -> None:
+            gw = str(kwargs["gateway"])
+            seen.append(gw)
+            if gw == "edge-gw-2":
+                raise RuntimeError("controller unreachable")
+            store[gw]["max_instances"] = kwargs["max_instances"]
+
+    store = _install_gateway_observation(
+        monkeypatch, types.SimpleNamespace(PAMSetMaxInstancesCommand=FailOnSecondGateway)
+    )
+
+    row1 = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="edge-ha.clusters.0",
+        resource_type="gateway_ha_cluster",
+        title="edge-gw-1",
+        after={"name": "edge-gw-1", "max_instances": 2},
+    )
+    row2 = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="edge-ha.clusters.1",
+        resource_type="gateway_ha_cluster",
+        title="edge-gw-2",
+        after={"name": "edge-gw-2", "max_instances": 3},
+    )
+
+    with pytest.raises(CapabilityError, match="max_instances apply failed") as exc_info:
+        provider.apply_gateway_ha_plan(_RawPlan("edge-ha", [row1, row2], []), dry_run=False)
+
+    assert seen == ["edge-gw-1", "edge-gw-2"]
+    assert exc_info.value.context is not None
+    assert exc_info.value.context.get("completed_uid_refs") == ["edge-ha.clusters.0"]
+    assert exc_info.value.context.get("completed_outcomes") == [
+        {"uid_ref": "edge-ha.clusters.0", "action": "update"}
+    ]
+
+
+def test_gateway_ha_capability_error_after_partial_progress_preserves_context_and_redacts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.providers._commander_mixins import gateway_ha
+
+    provider, _params = _commander_provider(monkeypatch)
+    provider._pam_gateway_rows_cache = [{"stale": True}]  # type: ignore[attr-defined]
+    monkeypatch.setattr(gateway_ha, "_ensure_keepercommander_version_for_apply", lambda: None)
+
+    class CapabilityFailOnSecondGateway:
+        def execute(self, _params_arg: object, **kwargs: Any) -> None:
+            if str(kwargs["gateway"]) == "edge-gw-2":
+                raise CapabilityError(
+                    reason="quota exceeded",
+                    context={
+                        "probe": "row2",
+                        "password": "super-secret-value",  # pragma: allowlist secret
+                    },
+                )
+            store[str(kwargs["gateway"])]["max_instances"] = kwargs["max_instances"]
+
+    store = _install_gateway_observation(
+        monkeypatch, types.SimpleNamespace(PAMSetMaxInstancesCommand=CapabilityFailOnSecondGateway)
+    )
+
+    row1 = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="edge-ha.clusters.0",
+        resource_type="gateway_ha_cluster",
+        title="edge-gw-1",
+        after={"name": "edge-gw-1", "max_instances": 2},
+    )
+    row2 = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="edge-ha.clusters.1",
+        resource_type="gateway_ha_cluster",
+        title="edge-gw-2",
+        after={"name": "edge-gw-2", "max_instances": 3},
+    )
+
+    with pytest.raises(CapabilityError, match="quota exceeded") as exc_info:
+        provider.apply_gateway_ha_plan(_RawPlan("edge-ha", [row1, row2], []), dry_run=False)
+
+    exc = exc_info.value
+    assert exc.context["probe"] == "row2"
+    assert exc.context["completed_uid_refs"] == ["edge-ha.clusters.0"]
+    assert exc.context["completed_outcomes"] == [
+        {"uid_ref": "edge-ha.clusters.0", "action": "update"}
+    ]
+    assert "super-secret-value" not in str(exc)
+    assert "super-secret-value" not in repr(exc.context)
+    assert not hasattr(provider, "_pam_gateway_rows_cache")

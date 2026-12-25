@@ -10,6 +10,10 @@ from keeper_manifest.core.domains.enterprise.models_enterprise_api_key import (
     EnterpriseApiKeyManifestV1,
     EnterpriseApiKeyRole,
 )
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
 
 _RESOURCE_TYPE = "enterprise_api_key"
 _DELETE_SKIP_REASON = "unmanaged enterprise API key; pass allow_delete=True to revoke"
@@ -29,7 +33,10 @@ def compute_enterprise_api_key_diff(
     """
 
     manifest_name = manifest_name or "keeper-enterprise-api-key"
-    live_rows = [_normalise_live_row(row) for row in _live_rows(live)]
+    live_rows_with_markers = [
+        (_normalise_live_row(row), _extract_live_marker(row)) for row in _live_rows(live)
+    ]
+    live_rows = [pair[0] for pair in live_rows_with_markers]
     live_by_name = _index_live_by_name(live_rows)
     desired_names = {_name_key(key.name) for key in manifest.api_keys}
 
@@ -119,17 +126,42 @@ def compute_enterprise_api_key_diff(
             )
         )
 
-    for live_row in live_rows:
+    for live_row, live_marker in live_rows_with_markers:
         name = str(live_row.get("name") or "")
         name_key = _name_key(name)
         if not name_key or name_key in matched_names or name_key in desired_names:
             continue
         keeper_uid = str(live_row.get("keeper_uid") or "")
+        uid_ref = str(live_row.get("uid_ref") or name)
+        owned = _owned_by_current_manifest(
+            live_marker,
+            uid_ref=uid_ref,
+            manifest_name=manifest_name,
+            resource_type=_RESOURCE_TYPE,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=uid_ref,
+                    resource_type=_RESOURCE_TYPE,
+                    title=name,
+                    keeper_uid=keeper_uid,
+                    before=live_row,
+                    after={},
+                    reason=(
+                        "unmanaged enterprise_api_key "
+                        "(no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         if allow_delete:
             changes.append(
                 Change(
                     kind=ChangeKind.DELETE,
-                    uid_ref=str(live_row.get("uid_ref") or name),
+                    uid_ref=uid_ref,
                     resource_type=_RESOURCE_TYPE,
                     title=name,
                     keeper_uid=keeper_uid,
@@ -142,7 +174,7 @@ def compute_enterprise_api_key_diff(
             changes.append(
                 Change(
                     kind=ChangeKind.SKIP,
-                    uid_ref=str(live_row.get("uid_ref") or name),
+                    uid_ref=uid_ref,
                     resource_type=_RESOURCE_TYPE,
                     title=name,
                     keeper_uid=keeper_uid,

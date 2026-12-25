@@ -55,7 +55,7 @@ while IFS= read -r -d "" MANIFEST; do
   
   # Plan
   PLAN_EXIT=0
-  PLAN_OUTPUT=$(keeper-manifest plan "$MANIFEST" --json 2>&1) || PLAN_EXIT=$?
+  PLAN_OUTPUT=$(keeper-manifest plan "$MANIFEST" --provider commander --json 2>&1) || PLAN_EXIT=$?
   
   if [[ $PLAN_EXIT -eq 0 ]]; then
     echo "  no changes"
@@ -65,7 +65,7 @@ while IFS= read -r -d "" MANIFEST; do
   if [[ $PLAN_EXIT -eq 2 ]]; then
     echo "  changes detected - applying"
     # Apply
-    if ! keeper-manifest apply "$MANIFEST" --auto-approve $DRY_RUN $ALLOW_DELETE 2>&1; then
+    if ! keeper-manifest apply "$MANIFEST" --provider commander --auto-approve $DRY_RUN $ALLOW_DELETE 2>&1; then
       echo "FAIL $MANIFEST (apply failed)"
       EXIT_CODE=1
     else

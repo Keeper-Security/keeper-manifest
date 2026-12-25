@@ -141,6 +141,7 @@ def test_plan_detects_removed_share_when_delete_allowed() -> None:
     changes = compute_ksm_diff(
         _manifest(_minimal_doc()),
         provider.discover_ksm_state(),
+        manifest_name=MANIFEST_NAME,
         allow_delete=True,
     )
     share_delete = next(change for change in changes if change.resource_type == "ksm_record_share")
@@ -256,6 +257,7 @@ def test_cli_apply_creates_app_then_replan_noop(tmp_path: Path, monkeypatch) -> 
         "delete": 0,
         "conflict": 0,
         "noop": 4,
+        "skip": 0,
     }
 
 

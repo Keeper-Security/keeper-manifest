@@ -113,7 +113,7 @@ def test_check_ticket_servicenow_success(monkeypatch):
 
     mock_resp = MagicMock()
     mock_resp.read.return_value = json.dumps(
-        {"result": [{"approval": "approved", "state": "3"}]},
+        {"result": [{"number": "CHG0001234", "approval": "approved", "state": "3"}]},
     ).encode()
     mock_resp.__enter__ = lambda s: s
     mock_resp.__exit__ = MagicMock(return_value=False)
@@ -149,3 +149,62 @@ def test_servicenow_http_error_raises_ticket_gate_error(monkeypatch):
 
     with pytest.raises(ticket_gate.TicketGateError, match="ServiceNow API error.+500"):
         ticket_gate.check_ticket("CHG1", system="servicenow")
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["CHG1^ORnumber=CHG2", "CHG1&sysparm_limit=100", "CHG 1", "../etc/passwd", ""],
+)
+def test_servicenow_rejects_invalid_ticket_id(monkeypatch, bad_id: str):
+    monkeypatch.setenv("SNOW_INSTANCE", "https://acct.service-now.com")
+    monkeypatch.setenv("SNOW_TOKEN", "snow-token")
+    called = False
+
+    def should_not_run(_req: object, **_kwargs: object) -> None:
+        nonlocal called
+        called = True
+        raise AssertionError("safe_urlopen must not be called for invalid ticket_id")
+
+    monkeypatch.setattr(ticket_gate, "safe_urlopen", should_not_run)
+    with pytest.raises(ticket_gate.TicketGateError, match="invalid ticket_id"):
+        ticket_gate._servicenow_check(bad_id, "approved")
+    assert called is False
+
+
+def test_servicenow_rejects_multiple_or_mismatched_records(monkeypatch):
+    monkeypatch.setenv("SNOW_INSTANCE", "https://acct.service-now.com")
+    monkeypatch.setenv("SNOW_TOKEN", "snow-token")
+
+    def _resp(payload: dict) -> MagicMock:
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps(payload).encode()
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        return mock_resp
+
+    # Multiple rows returned
+    monkeypatch.setattr(
+        ticket_gate,
+        "safe_urlopen",
+        MagicMock(
+            return_value=_resp(
+                {
+                    "result": [
+                        {"number": "CHG0001", "approval": "approved"},
+                        {"number": "CHG0002", "approval": "approved"},
+                    ]
+                }
+            )
+        ),
+    )
+    with pytest.raises(ticket_gate.TicketGateError, match="single exact match"):
+        ticket_gate._servicenow_check("CHG0001", "approved")
+
+    # Mismatched ticket number
+    monkeypatch.setattr(
+        ticket_gate,
+        "safe_urlopen",
+        MagicMock(return_value=_resp({"result": [{"number": "CHG9999", "approval": "approved"}]})),
+    )
+    with pytest.raises(ticket_gate.TicketGateError, match="single exact match"):
+        ticket_gate._servicenow_check("CHG0001", "approved")

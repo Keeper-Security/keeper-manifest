@@ -37,7 +37,10 @@ def generate_k8s_externalsecret(
 ) -> None:
     """Generate an ExternalSecret CRD mapping Keeper record fields."""
     manifest = _load_manifest(manifest_path)
-    data = _external_secret_data(manifest)
+    try:
+        data = _external_secret_data(manifest)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     external_secret = {
         "apiVersion": "external-secrets.io/v1beta1",
         "kind": "ExternalSecret",
@@ -56,18 +59,28 @@ def generate_k8s_externalsecret(
 
 def _external_secret_data(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
     for record in manifest.get("records", []):
         if not isinstance(record, dict):
             continue
-        remote_key = str(record.get("keeper_uid") or record.get("uid_ref") or "")
-        if not remote_key:
-            continue
+        remote_key = record.get("keeper_uid")
+        if (
+            not isinstance(remote_key, str)
+            or re.fullmatch(r"[A-Za-z0-9_-]{21}[AQgw]", remote_key) is None
+        ):
+            raise ValueError(
+                "each ExternalSecret record requires an explicit native keeper_uid "
+                "(canonical base64url-encoded 16-byte UID); uid_ref/title lookup is not supported"
+            )
         for field in [*record.get("fields", []), *record.get("custom", [])]:
             if not isinstance(field, dict):
                 continue
             secret_key = _secret_key(record, field)
             if not secret_key:
                 continue
+            if secret_key in seen_keys:
+                raise ValueError(f"duplicate ExternalSecret target key {secret_key!r}")
+            seen_keys.add(secret_key)
             rows.append(
                 {
                     "secretKey": secret_key,

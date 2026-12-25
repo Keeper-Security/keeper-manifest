@@ -22,7 +22,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,13 +32,17 @@ from rich.console import Console
 
 from keeper_manifest._obs import get_logger
 from keeper_manifest.core.adoption.integrity import (
+    _artifact_is_dir,
     _max_manifest_csv_rows,
     _read_json_artifact,
     _read_text_artifact,
     _safe_open,
+    artifact_exists,
+    artifact_path,
 )
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.field_names import field_name_matches
-from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker
+from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker, serialize_marker
 from keeper_manifest.core.record_type_aliases import RECORD_TYPE_ALIASES as _aliases
 from keeper_manifest.core.vault_models import (
     _VAULT_PAM_CANONICAL_BY_LOWER,
@@ -85,12 +89,12 @@ def _validate_source_uid(source_uid: str) -> str:
 def _safe_export_path(records_export_dir: Path, source_uid: str) -> Path:
     """Build the records-export path with traversal-resistance.
 
-    Validates source_uid format, then resolves the joined path and asserts
-    it remains inside records_export_dir (prevents symlink-following escape).
+    Validates source_uid and confinement. Captured operations retain the
+    logical name; standalone reads resolve it to prevent symlink escape.
     """
     validated = _validate_source_uid(source_uid)
-    candidate = (records_export_dir / f"{validated}.json").resolve()
-    base = records_export_dir.resolve()
+    candidate = artifact_path(records_export_dir / f"{validated}.json")
+    base = artifact_path(records_export_dir)
     if not candidate.is_relative_to(base):
         raise ImportError(
             f"refusing path traversal: {validated!r} resolves outside records-export dir"
@@ -176,8 +180,8 @@ def _parse_manifest_csv(csv_path: Path) -> list[dict[str, str]]:
 def _records_export_dirname(run_dir: Path) -> str | None:
     """Return the migration per-record export dirname when one is present."""
     canonical, deprecated = _RECORDS_EXPORT_DIR_NAMES
-    canonical_exists = (run_dir / canonical).is_dir()
-    deprecated_exists = (run_dir / deprecated).is_dir()
+    canonical_exists = _artifact_is_dir(run_dir / canonical)
+    deprecated_exists = _artifact_is_dir(run_dir / deprecated)
     if canonical_exists:
         if deprecated_exists:
             _LOG.warning(
@@ -285,7 +289,7 @@ def _collect_rows(
                 console.print(f"  skip [{status}]: {source_uid or '(no source_uid)'}")
             continue
         export_path = _safe_export_path(records_export_dir, source_uid)
-        if not source_uid or not export_path.is_file():
+        if not source_uid or not artifact_exists(export_path):
             unpaired_count += 1
             if verbose:
                 console.print(
@@ -468,9 +472,13 @@ def _build_manifest_yaml(
 
 
 def _write_output_manifest(output: Path, content: str, console: Console) -> bool:
+    from keeper_manifest.core.path_guard import atomic_write_text
+
     try:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(content, encoding="utf-8")
+        if output.is_symlink():
+            console.print("[red]error:[/] refusing to write manifest YAML to a symlink")
+            return False
+        atomic_write_text(output, content, mode=0o600)
     except OSError as exc:
         console.print(f"[red]error:[/] cannot write manifest YAML: {type(exc).__name__}")
         return False
@@ -480,7 +488,7 @@ def _write_output_manifest(output: Path, content: str, console: Console) -> bool
 def _write_markers(
     paired: list[_AdoptionRow], manifest_name: str, console: Console, verbose: bool
 ) -> list[dict[str, Any]]:
-    """Write ownership markers to target records via CommanderCliProvider.
+    """Write ownership markers only after proving native target-record ownership.
 
     Returns a list of outcome dicts (uid, keeper_uid, status, reason).
     """
@@ -499,7 +507,49 @@ def _write_markers(
             applied_by="adopt/import",
         )
         try:
-            provider._write_marker(row.target_uid, marker)
+
+            def write_owned_marker() -> None:
+                from keepercommander import api, record_management, vault
+
+                params = provider._get_keeper_params()
+                api.sync_down(params)
+                owners = getattr(params, "record_owner_cache", None)
+                owner = owners.get(row.target_uid) if isinstance(owners, Mapping) else None
+                # A signed migration artifact, edit access, or matching account UID
+                # is not owner proof. Sync-down's native flag is scoped to this login.
+                if getattr(owner, "owner", None) is not True:
+                    raise CapabilityError(
+                        reason="adoption target native ownership cannot be proven",
+                        next_action="use a record owned by the authenticated Keeper account",
+                    )
+                record = vault.KeeperRecord.load(params, row.target_uid)
+                if not isinstance(record, vault.TypedRecord) or record.record_uid != row.target_uid:
+                    raise CapabilityError(
+                        reason="adoption target is not the requested native TypedRecord",
+                        next_action="verify the target UID and record type before adopting",
+                    )
+                payload = serialize_marker(marker)
+                existing = next(
+                    (
+                        field
+                        for field in record.custom
+                        if field_name_matches(field.label, MARKER_FIELD_LABEL)
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    existing.type = "text"
+                    existing.value = [payload]
+                else:
+                    record.custom.append(
+                        vault.TypedField.new_field("text", payload, MARKER_FIELD_LABEL)
+                    )
+                record_management.update_record(params, record)
+                api.sync_down(params)
+
+            # Recheck ownership inside every attempt, including after re-login.
+            # The generic marker helper retries internally without this guard.
+            provider._with_keeper_session_refresh(write_owned_marker)
             outcomes.append(
                 {
                     "source_uid": row.source_uid,

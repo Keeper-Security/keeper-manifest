@@ -156,24 +156,25 @@ class TestInputArtifactHardening:
 
         assert _sha256_python_fallback(tmp_path, sha_file, Console(record=True)) is True
 
-    def test_sha256sums_skips_space_in_basename_with_warning(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_sha256sums_verifies_space_in_basename(self, tmp_path: Path) -> None:
         from rich.console import Console
 
         inventory = tmp_path / "inventory.json"
         inventory.write_text("{}", encoding="utf-8")
         digest = hashlib.sha256(inventory.read_bytes()).hexdigest()
+        attachment = tmp_path / "attachments_staging/uid/Screenshot 2026-03-31.png"
+        attachment.parent.mkdir(parents=True)
+        attachment.write_bytes(b"synthetic image")
+        attachment_digest = hashlib.sha256(attachment.read_bytes()).hexdigest()
         sha_file = tmp_path / "SHA256SUMS.txt"
         sha_file.write_text(
             f"{digest}  inventory.json\n"
-            f"{'0' * 64}  attachments_staging/uid/Screenshot 2026-03-31.png\n",
+            f"{attachment_digest}  attachments_staging/uid/Screenshot 2026-03-31.png\n",
             encoding="utf-8",
         )
-        caplog.set_level("WARNING")
-
         assert _sha256_python_fallback(tmp_path, sha_file, Console(record=True)) is True
-        assert "skipping SHA256SUMS path" in caplog.text
+        attachment.write_bytes(b"tampered")
+        assert _sha256_python_fallback(tmp_path, sha_file, Console(record=True)) is False
 
     def test_sha256sums_missing_bare_filename_reports_not_found(self, tmp_path: Path) -> None:
         from rich.console import Console
@@ -297,3 +298,91 @@ class TestInputArtifactHardening:
         console = Console(record=True)
         assert _write_output_manifest(tmp_path, "schema: keeper-vault.v1\n", console) is False
         assert "cannot write manifest YAML" in console.export_text()
+
+
+@pytest.mark.parametrize(
+    "problem", ["duplicate-row", "missing-export", "uncovered-export", "bad-hash"]
+)
+def test_km19_adopt_rejects_invalid_consumed_artifacts_before_markers(
+    tmp_path, monkeypatch, problem
+) -> None:
+    from click.testing import CliRunner
+
+    import keeper_manifest.cli.cmd_adopt as mod
+    from keeper_manifest.cli.main import main
+    from tests.test_adopt import _km19_checked_run_dir, _km19_sign_checksums
+
+    run_dir = _km19_checked_run_dir(tmp_path)
+    checksums = run_dir / "SHA256SUMS.txt"
+    if problem == "duplicate-row":
+        text = checksums.read_text(encoding="utf-8")
+        checksums.write_text(
+            text + next(line for line in text.splitlines(True) if "manifest.csv\n" in line),
+            encoding="utf-8",
+        )
+    elif problem == "missing-export":
+        (run_dir / "records_export/AAAAAAAAAAAAAAAAAAAAAA.json").unlink()
+    elif problem == "uncovered-export":
+        checksums.write_text(
+            "".join(
+                line
+                for line in checksums.read_text(encoding="utf-8").splitlines(True)
+                if "records_export/" not in line
+            ),
+            encoding="utf-8",
+        )
+    elif problem == "bad-hash":
+        (run_dir / "records_export/AAAAAAAAAAAAAAAAAAAAAA.json").write_text(
+            '{"changed":true}', encoding="utf-8"
+        )
+    pubkey = _km19_sign_checksums(run_dir, tmp_path)
+    marker_calls = []
+
+    def record_marker_call(*args, **kwargs):
+        marker_calls.append(True)
+        return []
+
+    monkeypatch.setattr(mod, "_write_markers", record_marker_call)
+    result = CliRunner().invoke(
+        main,
+        [
+            "adopt",
+            str(run_dir),
+            "--auto-approve",
+            "--require-output-signature",
+            "--signature-pubkey",
+            str(pubkey),
+        ],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code in (1, 5), result.output
+    assert marker_calls == []
+
+
+def test_km19_adopt_missing_signature_refuses_before_artifact_consumers(
+    tmp_path, monkeypatch
+) -> None:
+    from click.testing import CliRunner
+
+    import keeper_manifest.cli.cmd_adopt as mod
+    from keeper_manifest.cli.main import main
+    from tests.test_adopt import _km19_checked_run_dir, _km19_sign_checksums
+
+    run_dir = _km19_checked_run_dir(tmp_path)
+    pubkey = _km19_sign_checksums(run_dir, tmp_path)
+    (run_dir / "SHA256SUMS.txt.minisig").unlink()
+
+    def forbid_consumer(*args, **kwargs):
+        pytest.fail("missing signature reached artifact consumption")
+
+    monkeypatch.setattr(mod, "_parse_manifest_csv", forbid_consumer)
+    monkeypatch.setattr(mod, "_write_markers", forbid_consumer)
+    result = CliRunner().invoke(
+        main,
+        ["adopt", str(run_dir), "--require-output-signature", "--signature-pubkey", str(pubkey)],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 5, result.output
+    assert "signature" in result.output.lower()

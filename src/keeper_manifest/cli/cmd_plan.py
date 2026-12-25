@@ -32,6 +32,39 @@ def _make_provider(*args: Any, **kwargs: Any) -> Any:
     return cli_main._make_provider(*args, **kwargs)
 
 
+def _execute_native_import(ctx: click.Context, command_class: str, kwargs: dict[str, Any]) -> None:
+    """Invoke native Commander only after the caller's explicit live approval."""
+    if command_class.endswith("CyberArkPAMImportCommand"):
+        raise click.UsageError(
+            "native CyberArk cannot honor --folder-uid Vault scope; use exported account conversion or migrate from-cyberark --config with an existing PAM configuration"
+        )
+    if (ctx.obj or {}).get("provider", "mock") != "commander":
+        raise click.UsageError("native import execution requires --provider commander")
+    if not ((ctx.obj or {}).get("folder_uid") or os.environ.get("KEEPER_DECLARATIVE_FOLDER")):
+        raise click.UsageError("native import execution requires --folder-uid")
+    from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
+    from keeper_manifest.migrate.from_cyberark import protected_native_execution
+    from keeper_manifest.providers._commander_mixins._shared import (
+        _ensure_vault_session_synced,
+        _is_live_commander_params,
+    )
+
+    known_secrets = extract_structured_secrets(kwargs)
+    try:
+        with protected_native_execution():
+            provider = _make_provider(ctx, Path("native-import.yaml"))
+            params = provider._get_keeper_params()
+            if _is_live_commander_params(params) and not bool(
+                getattr(params, "record_cache", None)
+            ):
+                _ensure_vault_session_synced(params)
+            module, _, name = command_class.rpartition(".")
+            getattr(importlib.import_module(module), name)().execute(params, **kwargs)
+    except CapabilityError as exc:
+        clean_msg = redact_command_output(None, str(exc), extra_secrets=known_secrets)
+        raise click.ClickException(clean_msg) from None
+
+
 # ---------------------------------------------------------------------------
 # plan / diff
 
@@ -99,6 +132,14 @@ def _make_provider(*args: Any, **kwargs: Any) -> Any:
     default=False,
     help="Suppress side-effects (e.g. webhook POST). Exit codes are unchanged.",
 )
+@click.option(
+    "--allow-terraform-execution",
+    is_flag=True,
+    help=(
+        "Allow Terraform to execute workspace providers/configuration during planning. "
+        "Use only for trusted workspaces."
+    ),
+)
 @click.pass_context
 def plan(
     ctx: click.Context,
@@ -113,6 +154,7 @@ def plan(
     context_overrides: tuple[str, ...],
     notify_webhook: str | None,
     dry_run: bool,
+    allow_terraform_execution: bool,
 ) -> None:
     """Compute an execution plan against the configured provider.
 
@@ -132,6 +174,7 @@ def plan(
         click.echo(f"manifest error: {exc}", err=True)
         sys.exit(EXIT_GENERIC)
     ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
+    ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
     for warning_path in include_paths or (manifest_path,):
         _warn_credential_leakage(warning_path, quiet=bool(as_json or output_format))
     ctx.obj["_explain_plan"] = explain
@@ -170,6 +213,14 @@ def plan(
         "the command. Mock provider only."
     ),
 )
+@click.option(
+    "--allow-terraform-execution",
+    is_flag=True,
+    help=(
+        "Allow Terraform to execute workspace providers/configuration during planning. "
+        "Use only for trusted workspaces."
+    ),
+)
 @click.pass_context
 def diff(
     ctx: click.Context,
@@ -177,10 +228,12 @@ def diff(
     allow_delete: bool,
     context_overrides: tuple[str, ...],
     state_from: Path | None,
+    allow_terraform_execution: bool,
 ) -> None:
     """Show a full field-level diff (secrets redacted)."""
     ctx.ensure_object(dict)
     ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
+    ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
     _dispatch_diff(ctx, manifest_path, allow_delete, state_from)
 
 
@@ -192,7 +245,7 @@ def diff(
     "--from-cyberark",
     is_flag=True,
     default=False,
-    help="Hydrate PAM resources via Commander 18.1.9 `pam project cyberark-import` (KC-1246/MM-18) or CyberArk export JSON.",
+    help="Convert exported CyberArk accounts or preview native PAM-import options.",
 )
 @click.option(
     "--cyberark-json",
@@ -201,7 +254,9 @@ def diff(
     help="CyberArk PVWA accounts JSON export to convert into pam-environment.v1 YAML.",
 )
 @click.option(
-    "--pvwa-host", default=None, help="CyberArk PVWA server hostname for live Commander import."
+    "--pvwa-host",
+    default=None,
+    help="CyberArk PVWA hostname for preview; scoped live execution uses migrate from-cyberark --config.",
 )
 @click.option("--cyberark-username", default=None, help="CyberArk PVWA username.")
 @click.option(
@@ -236,6 +291,11 @@ def diff(
     default=None,
     help="Output manifest YAML path when using --from-cyberark.",
 )
+@click.option(
+    "--allow-plaintext-output",
+    is_flag=True,
+    help="Allow value-bearing CyberArk export artifacts or stdout.",
+)
 @click.pass_context
 def import_(
     ctx: click.Context,
@@ -254,6 +314,7 @@ def import_(
     gcp_project: str | None = None,
     filter_prefix: str | None = None,
     output_path: Path | None = None,
+    allow_plaintext_output: bool = False,
 ) -> None:
     """Adopt unmanaged live records matching the manifest (writes ownership markers).
 
@@ -261,8 +322,25 @@ def import_(
     Pass ``--from-cyberark``, ``--from-aws``, ``--from-azure``, or ``--from-gcp``
     to delegate cloud/PAM secret hydration to Commander 18.1.9 native importers.
     """
+    if (
+        sum(
+            bool(v)
+            for v in (
+                from_aws,
+                from_azure,
+                from_gcp,
+                from_cyberark or cyberark_json is not None or pvwa_host is not None,
+            )
+        )
+        > 1
+    ):
+        raise click.UsageError("select exactly one import source")
+    if cyberark_json is not None and pvwa_host is not None:
+        raise click.UsageError("select CyberArk export JSON or live server, not both")
     if from_aws or from_azure or from_gcp:
-        folder_uid = (ctx.obj.get("folder_uid") if ctx.obj else None) or "SHARED_FOLDER_UID"
+        folder_uid = (ctx.obj.get("folder_uid") if ctx.obj else None) or os.environ.get(
+            "KEEPER_DECLARATIVE_FOLDER"
+        )
         cloud_kwargs: dict[str, Any] = {
             "folder": folder_uid,
             "dry_run": dry_run or not auto_approve,
@@ -286,9 +364,14 @@ def import_(
             delegated_cmd = "gcp-secrets-import"
             command_class = "keepercommander.commands.gcp_import.GcpSecretsImportCommand"
             cloud_kwargs["project_id"] = gcp_project
+        execute = auto_approve and not dry_run
+        if execute:
+            _execute_native_import(ctx, command_class, cloud_kwargs)
         click.echo(
             json.dumps(
                 {
+                    "executed": execute,
+                    "mode": "native_execution" if execute else "metadata_only_preview",
                     "delegated_command": delegated_cmd,
                     "command_class": command_class,
                     "kwargs": cloud_kwargs,
@@ -303,25 +386,55 @@ def import_(
 
         from keeper_manifest.migrate.from_cyberark import (  # noqa: PLC0415
             build_cyberark_import_kwargs,
-            build_cyberark_pam_manifest_stub,
+            convert_cyberark_export,
         )
 
         if cyberark_json is not None:
-            raw_data = json.loads(cyberark_json.read_text(encoding="utf-8"))
-            server_name = "cyberark.internal"
-            if isinstance(raw_data, list) and raw_data and isinstance(raw_data[0], dict):
-                server_name = str(raw_data[0].get("address") or server_name)
-            elif isinstance(raw_data, dict):
-                server_name = str(raw_data.get("server") or server_name)
-            pam_doc = build_cyberark_pam_manifest_stub(
-                name=cyberark_json.stem,
-                server=pvwa_host or server_name,
-                shared_folder_uid=ctx.obj.get("folder_uid") if ctx.obj else None,
+            from keeper_manifest.core.resource_limits import (  # noqa: PLC0415
+                json_loads_limited,
+                positive_int_env,
+                read_text_limited,
             )
+
+            max_bytes = positive_int_env("KEEPER_MANIFEST_MAX_MANIFEST_BYTES", 20 * 1024 * 1024)
+            max_depth = positive_int_env("KEEPER_MANIFEST_MAX_JSON_DEPTH", 64)
+            raw_text = read_text_limited(
+                cyberark_json,
+                max_bytes=max_bytes,
+                label="CyberArk export",
+                limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                encoding="utf-8",
+            )
+            raw_data = json_loads_limited(
+                raw_text,
+                max_bytes=max_bytes,
+                max_depth=max_depth,
+                label="CyberArk export",
+                byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MAX_JSON_DEPTH",
+            )
+            pam_doc = convert_cyberark_export(raw_data, name=cyberark_json.stem)
+            if not allow_plaintext_output:
+                from keeper_manifest.core.redact import is_secret_key
+
+                def has_secret(value: Any) -> bool:
+                    if isinstance(value, dict):
+                        return any(
+                            (is_secret_key(str(k)) and v not in (None, "", False)) or has_secret(v)
+                            for k, v in value.items()
+                        )
+                    return isinstance(value, list) and any(has_secret(v) for v in value)
+
+                if has_secret(raw_data):
+                    raise click.UsageError(
+                        "value-bearing CyberArk exports require --allow-plaintext-output"
+                    )
             rendered = yaml.safe_dump(pam_doc, sort_keys=False)
             if output_path is not None:
+                from keeper_manifest.migrate.output import write_private_text
+
                 output_path.parent.mkdir(parents=True, exist_ok=True)
-                output_path.write_text(rendered, encoding="utf-8")
+                write_private_text(output_path, rendered)
                 click.echo(f"wrote CyberArk PAM manifest to {output_path}")
             else:
                 click.echo(rendered, nl=False)
@@ -330,15 +443,29 @@ def import_(
         if pvwa_host is not None:
             kwargs = build_cyberark_import_kwargs(
                 server=pvwa_host,
-                username=cyberark_username or "admin",
-                shared_folder=ctx.obj.get("folder_uid") if ctx.obj else None,
+                username=cyberark_username,
                 dry_run=dry_run or not auto_approve,
             )
+            execute = auto_approve and not dry_run
+            if execute:
+                kwargs["password"] = os.environ.get("CYBERARK_PASSWORD")
+                kwargs["api_key"] = os.environ.get("CYBERARK_API_KEY")
+                _execute_native_import(
+                    ctx,
+                    "keepercommander.commands.pam_import.cyberark_import.CyberArkPAMImportCommand",
+                    kwargs,
+                )
+            from keeper_manifest.core.redact import redact
+
             click.echo(
                 json.dumps(
                     {
+                        "executed": execute,
+                        "mode": "native_execution" if execute else "metadata_only_preview",
+                        "execution_supported": False,
+                        "execution_limitation": "native CyberArk cannot honor Vault folder scope; use migrate from-cyberark --config",
                         "delegated_command": "pam project cyberark-import",
-                        "kwargs": kwargs,
+                        "kwargs": redact(kwargs),
                     },
                     indent=2,
                 )

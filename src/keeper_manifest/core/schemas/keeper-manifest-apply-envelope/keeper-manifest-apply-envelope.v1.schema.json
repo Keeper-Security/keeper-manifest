@@ -45,10 +45,9 @@
   "$defs": {
     "context_name": {
       "type": "string",
-      "enum": [
-        "msp",
-        "vault"
-      ]
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
     },
     "embedded_manifest": {
       "type": "object",
@@ -74,6 +73,32 @@
       "properties": {
         "name": {
           "$ref": "#/$defs/context_name"
+        },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/context_name"
+          },
+          "uniqueItems": true,
+          "default": []
+        },
+        "target_mc": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder_uid": {
+          "type": "string",
+          "minLength": 1
         },
         "manifest": {
           "$ref": "#/$defs/embedded_manifest"

@@ -1,26 +1,18 @@
-"""Gap E TDD: minimum 8s spacing between consecutive live OTAT requests.
-
-Sibling-D offline closure - decoupled from Y₁.7 full persona unfurl (Y₁.5/Y₁.6 gated).
-"""
+"""Throttle helper coverage and refusal before unsupported OTAT request scheduling."""
 
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers import commander_cli
 from keeper_manifest.providers._commander_mixins import ksm as ksm_mod
-from keeper_manifest.providers._commander_mixins.ksm import _KsmMixin
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
-from tests._fakes.commander import FakeKeeperParams
-from tests.test_commander_cli_ksm_lifecycle import (
-    _install_fake_ksm_module,
-    _LifecycleKsmCommand,
-)
 
 
 @pytest.fixture(autouse=True)
@@ -30,170 +22,84 @@ def reset_otat_throttle() -> Any:
     ksm_mod._last_otat_request_start_monotonic = None
 
 
-class _KsmMixinStub:
-    """Minimal mixin host for _apply_ksm_token_add (same shape as token_apply tests)."""
-
-    def __init__(self, cmd_output: str = "") -> None:
-        self._ksm_app_rows_cache: list[dict[str, str]] | None = None
-        self._cmd_output = cmd_output
-        self.run_cmd_calls: list[list[str]] = []
-
-    def _get_keeper_params(self) -> Any:
-        return MagicMock()
-
-    def _with_keeper_session_refresh(self, fn: Any, *a: Any, **kw: Any) -> Any:
-        return fn()
-
-    def _with_mc_context(self, mc: str | int, fn: Any) -> Any:
-        return fn(MagicMock())
-
-    def _run_cmd(self, args: list[str]) -> str:
-        self.run_cmd_calls.append(args)
-        return self._cmd_output
-
-    def _write_marker(self, uid: str, marker: Any) -> None:
-        pass
-
-    def _vault_record_ref_for_uid(self, uid: str) -> Any:
-        return None
-
-
-class _Provider(_KsmMixin, _KsmMixinStub):  # type: ignore[misc]
-    """Bind mixin methods onto the stub base."""
-
-
-def _token_change(name: str = "Test Token", app_uid_ref: str = "APP-UID-001") -> Change:
-    uid_ref = f"keeper-ksm:tokens:{name.lower().replace(' ', '-')}"
-    return Change(
-        uid_ref=uid_ref,
-        resource_type="ksm_token",
-        kind=ChangeKind.CREATE,
-        title=name,
-        before={},
-        after={
-            "name": name,
-            "app_uid_ref": f"keeper-ksm:apps:{app_uid_ref}",
-            "one_time": True,
-        },
-    )
-
-
-def test_single_otat_apply_does_not_call_sleep() -> None:
-    url = "https://keepersecurity.com/otat/one"
-    provider = _Provider(cmd_output=f"URL: {url}")
-    change = _token_change()
-    plan = Plan("ksm-test", [change], [])
-
-    with patch("keeper_manifest.providers._commander_mixins.ksm.time.sleep") as mock_sleep:
-        provider._apply_ksm_token_add(change, plan, dry_run=False)
-
-    mock_sleep.assert_not_called()
-
-
-def test_two_back_to_back_otat_calls_sleep_at_least_eight_seconds() -> None:
-    url = "https://keepersecurity.com/otat/two"
-    provider = _Provider(cmd_output=f"URL: {url}")
-    change = _token_change()
-    plan = Plan("ksm-test", [change], [])
-
-    with (
-        patch(
-            "keeper_manifest.providers._commander_mixins.ksm.time.sleep",
-        ) as mock_sleep,
-        patch(
-            "keeper_manifest.providers._commander_mixins.ksm.time.monotonic",
-            side_effect=[1000.0, 1000.0, 1000.0, 1000.0],
-        ),
-    ):
-        provider._apply_ksm_token_add(change, plan, dry_run=False)
-        provider._apply_ksm_token_add(change, plan, dry_run=False)
-
-    mock_sleep.assert_called_once()
-    waited = mock_sleep.call_args[0][0]
-    assert waited >= 8.0
-
-
-def test_second_otat_after_long_gap_skips_sleep() -> None:
-    url = "https://keepersecurity.com/otat/three"
-    provider = _Provider(cmd_output=f"URL: {url}")
-    change = _token_change()
-    plan = Plan("ksm-test", [change], [])
-
-    with (
-        patch(
-            "keeper_manifest.providers._commander_mixins.ksm.time.sleep",
-        ) as mock_sleep,
-        patch(
-            "keeper_manifest.providers._commander_mixins.ksm.time.monotonic",
-            side_effect=[1000.0, 1000.0, 1009.0, 1009.0],
-        ),
-    ):
-        provider._apply_ksm_token_add(change, plan, dry_run=False)
-        provider._apply_ksm_token_add(change, plan, dry_run=False)
-
-    mock_sleep.assert_not_called()
-    assert ksm_mod._last_otat_request_start_monotonic is not None
-
-
-def test_apply_ksm_plan_two_token_creates_throttles_between_otat(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "starts, expected_wait", [([1000.0], None), ([1000.0, 1000.0], 8.0), ([1000.0, 1009.0], None)]
+)
+def test_throttle_helper_preserves_spacing(
+    starts: list[float], expected_wait: float | None
 ) -> None:
-    params = FakeKeeperParams()
-    _LifecycleKsmCommand.reset()
-    _install_fake_ksm_module(monkeypatch, _LifecycleKsmCommand)
+    """Exercise the timing utility independently of the unsupported mutation route."""
+    clock = [value for start in starts for value in (start, start)]
+    with (
+        patch("keeper_manifest.providers._commander_mixins.ksm.time.sleep") as sleep,
+        patch("keeper_manifest.providers._commander_mixins.ksm.time.monotonic", side_effect=clock),
+    ):
+        for _ in starts:
+            ksm_mod._throttle_otat_request_rate()
+    if expected_wait is None:
+        sleep.assert_not_called()
+    else:
+        sleep.assert_called_once_with(expected_wait)
+    assert ksm_mod._last_otat_request_start_monotonic == starts[-1]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_apply_ksm_plan_tokens_never_schedule_unsupported_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(commander_cli, "_supports_secrets_manager_token_add", lambda: True)
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    provider._keeper_params = params
-    provider._keeper_login_attempted = False
     provider._ksm_app_rows_cache = None
-    provider._with_keeper_session_refresh = lambda operation: operation()
-    provider._get_keeper_params = lambda: params
-
     argv_calls: list[list[str]] = []
+    params_calls: list[bool] = []
 
-    def fake_run_cmd(argv: list[str]) -> str:
-        argv_calls.append(list(argv))
-        return "URL: https://keepersecurity.com/otat/plan-path"
+    def get_params() -> Any:
+        params_calls.append(True)
+        raise AssertionError("Unsupported token route must not open a session")
 
-    provider._run_cmd = fake_run_cmd  # type: ignore[method-assign]
+    def run_cmd(argv: list[str]) -> str:
+        argv_calls.append(argv)
+        return "URL: https://keepersecurity.com/otat/SHOULD_NOT_APPEAR"
 
+    provider._get_keeper_params = get_params
+    provider._run_cmd = run_cmd  # type: ignore[method-assign]
     changes = [
         Change(
             kind=ChangeKind.CREATE,
-            uid_ref="tok.one",
+            uid_ref=f"tok.{name}",
             resource_type="ksm_token",
-            title="t1",
-            keeper_uid="",
+            title=name,
             before={},
-            after={"app_uid_ref": "keeper-ksm:apps:APP_UID"},
-        ),
-        Change(
-            kind=ChangeKind.CREATE,
-            uid_ref="tok.two",
-            resource_type="ksm_token",
-            title="t2",
-            keeper_uid="",
-            before={},
-            after={"app_uid_ref": "keeper-ksm:apps:APP_UID"},
-        ),
+            after={"app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA"},
+        )
+        for name in ("one", "two")
     ]
-
+    plan = Plan("ksm", changes, [])
     with (
-        patch(
-            "keeper_manifest.providers._commander_mixins.ksm.time.sleep",
-        ) as mock_sleep,
-        patch(
-            "keeper_manifest.providers._commander_mixins.ksm.time.monotonic",
-            side_effect=[2000.0] * 8,
-        ),
+        patch("keeper_manifest.providers._commander_mixins.ksm.time.sleep") as sleep,
+        patch("keeper_manifest.providers._commander_mixins.ksm.time.monotonic") as clock,
     ):
-        outcomes = provider.apply_ksm_plan(Plan("ksm", changes, []))
-
-    assert len(outcomes) == 2
-    assert mock_sleep.call_count == 1
-    assert mock_sleep.call_args[0][0] >= 8.0
-    assert argv_calls == [
-        ["secrets-manager", "token", "add", "APP_UID"],
-        ["secrets-manager", "token", "add", "APP_UID"],
-    ]
+        if dry_run:
+            results = provider.apply_ksm_plan(plan, dry_run=True)
+            assert len(results) == 2
+            assert all(result.details["dry_run"] is True for result in results)
+            assert all(not result.keeper_uid for result in results)
+        else:
+            # Repeated attempts must refuse rather than scheduling even the first token.
+            for _ in range(2):
+                with pytest.raises(
+                    CapabilityError, match="no verified UID-bound native mutation route"
+                ) as exc:
+                    provider.apply_ksm_plan(plan)
+                assert "SHOULD_NOT_APPEAR" not in str(exc.value)
+    sleep.assert_not_called()
+    clock.assert_not_called()
+    assert argv_calls == params_calls == []
+    assert ksm_mod._last_otat_request_start_monotonic is None
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+    assert "SHOULD_NOT_APPEAR" not in caplog.text

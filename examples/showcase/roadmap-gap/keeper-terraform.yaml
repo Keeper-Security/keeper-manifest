@@ -16,13 +16,13 @@ schema: keeper-terraform.v1
 
 resource_mappings:
   - keeper_manifest_family: pam-environment.v1
-    tf_resource_type: keeper_pam_environment
+    tf_resource_type: secretsmanager_pam_machine
     direction: keeper_manifest_source
 
   - keeper_manifest_family: keeper-vault.v1
-    tf_resource_type: keeper_record
+    tf_resource_type: secretsmanager_login
     direction: bidirectional
 
   - keeper_manifest_family: keeper-ksm.v1
-    tf_resource_type: keeper_secrets_manager_application
+    tf_resource_type: commander_secrets_manager
     direction: keeper_manifest_source

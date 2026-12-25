@@ -216,11 +216,14 @@ def test_snapshot_cmd_output_file(monkeypatch, tmp_path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_run_discover_handles_missing_keeper_binary(monkeypatch) -> None:
-    import subprocess
+def test_run_discover_preserves_discovery_failure(monkeypatch) -> None:
+    import pytest
 
-    def _raise(*_args, **_kwargs):
-        raise FileNotFoundError("keeper not found")
+    from keeper_manifest.core.errors import CapabilityError
 
-    monkeypatch.setattr(subprocess, "run", _raise)
-    assert _run_discover("machine") == []
+    def fail():
+        raise CapabilityError(reason="folder discovery unavailable")
+
+    monkeypatch.setattr("keeper_manifest.cli.cmd_snapshot._snapshot_rows", fail)
+    with pytest.raises(CapabilityError, match="folder discovery unavailable"):
+        _run_discover("machine")

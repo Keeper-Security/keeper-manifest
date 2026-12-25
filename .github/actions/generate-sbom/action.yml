@@ -1,0 +1,92 @@
+# Composite action: generate a CycloneDX SBOM for one component and upload the file as an artifact.
+# No secret is used here. The generator reads repository content, which may be untrusted, so run
+# this in an unprivileged job. publish-sbom uploads the file to Manifest in a separate privileged job.
+#
+# The calling job must check out the repository first (the action reads the source at `path`).
+#
+# Usage:
+#   - uses: actions/checkout@...
+#   - id: sbom
+#     uses: Keeper-Security/github-workflows/generate-sbom@<ref>
+#     with:
+#       component: backend
+#       path: KeeperTravel/backend
+#       version: v1.2.3-abc1234
+#   - uses: actions/upload-artifact@...   # done by this action; see outputs
+name: Generate SBOM
+description: Generate a CycloneDX SBOM for one component and upload the file as a GitHub artifact
+
+inputs:
+  component:
+    description: Component key, e.g. backend
+    required: true
+  path:
+    description: Path to the component source in the repository
+    required: true
+  version:
+    description: Release version used in the SBOM metadata
+    required: true
+
+outputs:
+  artifact-name:
+    description: Name of the artifact holding the SBOM file, for publish-sbom's download step
+    value: ${{ steps.name.outputs.artifact }}
+
+runs:
+  using: composite
+  steps:
+    - name: Confine source path to the workspace
+      shell: bash
+      env:
+        SRC: ${{ inputs.path }}
+      # The source path must be relative and resolve inside the checked-out workspace, so a symlink
+      # or ".." cannot point the generator at files outside the repository.
+      run: |
+        set -euo pipefail
+        [[ -n $SRC && $SRC != /* && $SRC != *..* ]] || { echo "::error::path must be a relative path without '..'"; exit 1; }
+        real=$(realpath -e -- "$GITHUB_WORKSPACE/$SRC") || { echo "::error::path does not exist: $SRC"; exit 1; }
+        case "$real" in "$(realpath -e -- "$GITHUB_WORKSPACE")"/*) ;; *) echo "::error::path resolves outside the workspace"; exit 1 ;; esac
+
+    - name: Resolve names
+      id: name
+      shell: bash
+      # Repository name without the owner: "Keeper-Security/AppSec" -> "AppSec". The owner would add a "/".
+      run: |
+        set -euo pipefail
+        repo="${GITHUB_REPOSITORY#*/}"
+        [[ $repo =~ ^[A-Za-z0-9._-]+$ && $COMPONENT =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::repository and component must be plain tokens"; exit 1; }
+        echo "file=$repo-$COMPONENT.cdx.json" >> "$GITHUB_OUTPUT"
+        echo "artifact=sbom-$repo-$COMPONENT" >> "$GITHUB_OUTPUT"
+      env:
+        COMPONENT: ${{ inputs.component }}
+
+    - name: Create SBOM output folder
+      shell: bash
+      # The checkout is untrusted: a sbom-out symlink there must not redirect the write. Remove it first.
+      run: |
+        set -euo pipefail
+        rm -rf -- sbom-out
+        mkdir -- sbom-out
+
+    - name: Generate CycloneDX
+      # uses https://github.com/manifest-cyber/manifest-github-action at main (f327cc4, not a tagged release).
+      # Pinned to the full commit SHA because the upload happens in publish-sbom.
+      uses: manifest-cyber/manifest-github-action@f327cc476f99eff87d343adbe8504015241761fb
+      with:
+        path: ${{ inputs.path }}
+        generator: cdxgen
+        sbomOutput: cyclonedx-json
+        sbomName: ${{ inputs.component }}
+        sbomVersion: ${{ inputs.version }}
+        bomFilePath: sbom-out/${{ steps.name.outputs.file }}
+        sbomArtifact: "false"
+        sbomPublish: "false"
+        relationship: first
+
+    - name: Upload SBOM file
+      # uses https://github.com/actions/upload-artifact (same pin as before)
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.name.outputs.artifact }}
+        path: sbom-out/${{ steps.name.outputs.file }}
+        if-no-files-found: error

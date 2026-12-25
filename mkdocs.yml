@@ -39,7 +39,7 @@ nav:
 - Home: index.md
 - Documentation index: documentation-index.md
 - Getting started:
-  - Keeper Manifest v0.1.0 - Reviewer Guide: DEMO_BUNDLE.md
+  - Keeper Manifest Reviewer Guide: DEMO_BUNDLE.md
   - Agent runbook - Keeper Manifest: start/AGENT_RUNBOOK.md
   - Keeper Manifest demo, hands-on walkthrough: start/DEMO.md
   - Installation: start/INSTALLATION.md
@@ -88,12 +88,16 @@ nav:
     - 'Incident: Suspect Marker': operations/runbooks/02-incident-suspect-marker.md
     - Rollback After Failed Import: operations/runbooks/03-rollback-after-failed-import.md
 - Capabilities:
-  - Capability Matrix - Commander ba6c3a94 (detached): capabilities/CAPABILITY_MATRIX.md
+  - Capability Matrix - Commander ba269195 (detached): capabilities/CAPABILITY_MATRIX.md
   - Keeper Manifest - managed surfaces today: capabilities/CAPABILITY_STATUS.md
   - Commander dependency pin: capabilities/COMMANDER.md
   - Commander 18.1.0 Delta: capabilities/COMMANDER_18.1.0_DELTA.md
   - Commander 18.1.6 Delta: capabilities/COMMANDER_18.1.6_DELTA.md
   - Commander 18.1.9 Delta: capabilities/COMMANDER_18.1.9_DELTA.md
+  - Commander 18.1.11 Delta: capabilities/COMMANDER_18.1.11_DELTA.md
+  - Commander 18.1.12 Delta: capabilities/COMMANDER_18.1.12_DELTA.md
+  - Commander 18.2.0 Delta: capabilities/COMMANDER_18.2.0_DELTA.md
+  - Commander 18.2.1 Delta: capabilities/COMMANDER_18.2.1_DELTA.md
   - Commander Feature Coverage: capabilities/COMMANDER_COVERAGE.md
   - Commander Service Mode: capabilities/COMMANDER_SERVICE_MODE.md
   - Compatibility matrix: capabilities/COMPATIBILITY.md
@@ -159,6 +163,7 @@ nav:
   - DORA compliance profile (dora-profile.v1): compliance/DORA_PROFILE.md
   - Control Mapping Draft: compliance/control-mapping.md
 - Security:
+  - Execution-surface review: security/execution-surface.md
   - Keeper Manifest - AI Agent Capability Tokens (ai-token.v1): security/AI_CAPABILITY_TOKENS.md
   - AI Coding Agent Security Hardening with Keeper Manifest: security/AI_CODING_AGENT_SECURITY.md
   - Keeper Manifest - AI Session Policy (keeper-ai-policy.v1): security/AI_SESSION_POLICY.md

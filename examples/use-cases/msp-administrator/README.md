@@ -6,9 +6,9 @@
 ## Commands
 
 ```bash
-python3 -m keeper_manifest.cli validate acme-msp-topology.yaml
-python3 -m keeper_manifest.cli plan acme-msp-topology.yaml --provider mock --json
-python3 -m keeper_manifest.cli apply acme-msp-topology.yaml --provider mock --dry-run
+python3 -P -m keeper_manifest.cli validate acme-msp-topology.yaml
+python3 -P -m keeper_manifest.cli plan acme-msp-topology.yaml --provider mock --json
+python3 -P -m keeper_manifest.cli apply acme-msp-topology.yaml --provider mock --dry-run
 ```
 
 Swap `--provider commander` only inside an authenticated MSP session once policy allows.

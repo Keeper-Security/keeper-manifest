@@ -5,10 +5,10 @@
 ## Commands
 
 ```bash
-python3 -m keeper_manifest.cli refusal acme-refusal-pack.yaml
-python3 -m keeper_manifest.cli validate acme-refusal-pack.yaml
-python3 -m keeper_manifest.cli plan acme-refusal-pack.yaml --provider mock --json
-python3 -m keeper_manifest.cli apply acme-refusal-pack.yaml --provider mock --dry-run
+python3 -P -m keeper_manifest.cli refusal acme-refusal-pack.yaml
+python3 -P -m keeper_manifest.cli validate acme-refusal-pack.yaml
+python3 -P -m keeper_manifest.cli plan acme-refusal-pack.yaml --provider mock --json
+python3 -P -m keeper_manifest.cli apply acme-refusal-pack.yaml --provider mock --dry-run
 ```
 
 ## Evidence

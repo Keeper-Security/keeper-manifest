@@ -46,10 +46,25 @@ def test_enterprise_validate_online_exits_zero() -> None:
     env["KEEPER_CONFIG"] = str(config_path)
     # Do not echo secrets into subprocess output.
     env.pop("KEEPER_PASSWORD", None)
-    # Device-token auth must not inherit KSM-helper env from the broader live suite.
-    env.pop("KEEPER_MANIFEST_LOGIN_HELPER", None)
-    env.pop("KEEPER_MANIFEST_KSM_CONFIG", None)
-    env.pop("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID", None)
+    helper_name = os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER", "").strip()
+    if helper_name == "profile":
+        from tests.live.conftest import _expanded, _load_profile
+
+        profile = _load_profile(os.environ.get("KEEPER_MANIFEST_SMOKE_PROFILE", "default"))
+        record_uid = str(profile.get("default_admin_record_uid") or "").strip()
+        if not record_uid or record_uid.startswith("<"):
+            pytest.skip("live profile does not define default_admin_record_uid")
+        env["KEEPER_MANIFEST_LOGIN_HELPER"] = "ksm"
+        env["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] = record_uid
+        if profile.get("ksm_config"):
+            env["KEEPER_MANIFEST_KSM_CONFIG"] = _expanded(profile.get("ksm_config"))
+        if profile.get("admin_commander_config"):
+            env["KEEPER_CONFIG"] = _expanded(profile.get("admin_commander_config"))
+    elif not helper_name:
+        # Device-token auth must not inherit KSM-helper env when no login helper is selected.
+        env.pop("KEEPER_MANIFEST_LOGIN_HELPER", None)
+        env.pop("KEEPER_MANIFEST_KSM_CONFIG", None)
+        env.pop("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID", None)
 
     result = subprocess.run(
         [

@@ -44,7 +44,11 @@ def test_apply_ai_agent_plan_raises_capability_error(monkeypatch: pytest.MonkeyP
 def test_apply_rotation_plan_dispatches_rotation_edit_kwargs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    params = types.SimpleNamespace()
+    user_uid = "UserRecUidCanonical001"
+    params = types.SimpleNamespace(
+        record_cache={user_uid: {"record_uid": user_uid}},
+        record_owner_cache={user_uid: types.SimpleNamespace(owner=True)},
+    )
     seen: list[tuple[object, dict[str, Any]]] = []
 
     class _FakeRotationCommand:
@@ -55,6 +59,10 @@ def test_apply_rotation_plan_dispatches_rotation_edit_kwargs(
         sys.modules,
         "keepercommander.commands.discoveryrotation",
         types.SimpleNamespace(PAMCreateRecordRotationCommand=_FakeRotationCommand),
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
+        lambda: types.SimpleNamespace(sync_down=lambda _p: None),
     )
     provider = _provider(monkeypatch)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
@@ -68,7 +76,7 @@ def test_apply_rotation_plan_dispatches_rotation_edit_kwargs(
                 resource_type="rotation_policy",
                 title="daily",
                 after={
-                    "record_uid_ref": "USER_UID",
+                    "record_uid_ref": user_uid,
                     "schedule_type": "ON_DEMAND",
                 },
             )
@@ -79,7 +87,7 @@ def test_apply_rotation_plan_dispatches_rotation_edit_kwargs(
     outcomes = provider.apply_rotation_plan(plan)
 
     assert outcomes[0].action == "update"
-    assert seen == [(params, {"record_name": "USER_UID", "force": True, "on_demand": True})]
+    assert seen == [(params, {"record_name": user_uid, "force": True, "on_demand": True})]
 
 
 def test_apply_pam_extended_rotation_schedule_raises_capability_error(

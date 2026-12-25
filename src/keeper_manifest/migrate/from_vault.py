@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,11 +18,19 @@ import click
 import requests
 import yaml
 
+from keeper_manifest.core.errors import ManifestError
 from keeper_manifest.core.resource_limits import positive_int_env
-from keeper_manifest.core.url_guard import require_safe_url
-from keeper_manifest.migrate.output import prepare_plaintext_output, write_private_text
+from keeper_manifest.core.safe_text import safe_text
+from keeper_manifest.core.schema import validate_manifest
+from keeper_manifest.core.url_guard import require_safe_url, safe_urlopen
+from keeper_manifest.migrate.output import (
+    publish_migration_bundle,
+    reject_symlink_path,
+    scrub_migration_text,
+)
 
 _PASTE_UID = "PASTE_UID_HERE"
+_DEFAULT_MAX_VAULT_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -32,28 +45,48 @@ class VaultHttpClient:
     """Small requests-backed Vault KV v1/v2 client."""
 
     def __init__(self, address: str, token: str, *, kv_version: int = 2, timeout: int = 10) -> None:
-        self.address = require_safe_url(address.rstrip("/"), context="Vault address")
+        self.address = require_safe_url(
+            address.rstrip("/"),
+            context="Vault address",
+            allow_http=True,
+            allow_localhost=True,
+            allow_private_targets=True,
+        )
         self.kv_version = kv_version
         self.timeout = timeout
+        self._token = token
+        # Kept for attribute compatibility; outbound HTTP routes through url_guard.safe_urlopen.
         self.session = requests.Session()
-        self.session.headers.update({"X-Vault-Token": token})
+        self.session.trust_env = False
+
+    def _get_json(self, url: str) -> Any:
+        max_bytes = positive_int_env(
+            "KEEPER_MANIFEST_VAULT_MAX_RESPONSE_BYTES", _DEFAULT_MAX_VAULT_RESPONSE_BYTES
+        )
+        req = urllib.request.Request(
+            url,
+            headers={"X-Vault-Token": self._token},
+            method="GET",
+        )
+        with safe_urlopen(
+            req,
+            timeout=self.timeout,
+            allow_localhost=True,
+            allow_private_targets=True,
+        ) as response:
+            raw = response.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError("Vault response exceeds KEEPER_MANIFEST_VAULT_MAX_RESPONSE_BYTES")
+        return json.loads(raw.decode("utf-8"))
 
     def list(self, path: str) -> list[str]:
-        response = self.session.get(
-            f"{self._list_url(path)}?list=true", timeout=self.timeout, allow_redirects=False
-        )
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._get_json(f"{self._list_url(path)}?list=true")
         data = payload.get("data") if isinstance(payload, dict) else {}
         keys = data.get("keys") if isinstance(data, dict) else []
         return [str(key) for key in keys or []]
 
     def read(self, path: str) -> dict[str, Any]:
-        response = self.session.get(
-            self._read_url(path), timeout=self.timeout, allow_redirects=False
-        )
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._get_json(self._read_url(path))
         if self.kv_version == 2:
             data = payload.get("data") if isinstance(payload, dict) else {}
             nested = data.get("data") if isinstance(data, dict) else {}
@@ -62,7 +95,7 @@ class VaultHttpClient:
         return dict(data) if isinstance(data, dict) else {}
 
     def _list_url(self, path: str) -> str:
-        mount, rest = _split_mount(path)
+        mount, rest = _split_mount_quoted(path)
         if self.kv_version == 2:
             suffix = f"/{rest}" if rest else ""
             return f"{self.address}/v1/{mount}/metadata{suffix}"
@@ -70,7 +103,7 @@ class VaultHttpClient:
         return f"{self.address}/v1/{mount}{suffix}"
 
     def _read_url(self, path: str) -> str:
-        mount, rest = _split_mount(path)
+        mount, rest = _split_mount_quoted(path)
         if self.kv_version == 2:
             suffix = f"/{rest}" if rest else ""
             return f"{self.address}/v1/{mount}/data{suffix}"
@@ -102,10 +135,13 @@ def _vault_list_recursive(client: VaultHttpClient, path: str) -> list[str]:
         if len(keys) > max_items:
             raise ValueError("Vault listing response exceeds KEEPER_MANIFEST_MAX_VAULT_ITEMS")
         for key in keys:
-            if key.endswith("/"):
-                stack.append((f"{current}/{key.rstrip('/')}", depth + 1))
+            is_dir = key.endswith("/")
+            cleaned_key = key[:-1] if is_dir else key
+            _validate_vault_segments(cleaned_key)
+            if is_dir:
+                stack.append((f"{current}/{cleaned_key}", depth + 1))
             else:
-                out.append(f"{current}/{key}")
+                out.append(f"{current}/{cleaned_key}")
                 if len(out) > max_items:
                     raise ValueError("Vault discovery exceeds KEEPER_MANIFEST_MAX_VAULT_ITEMS")
     return out
@@ -128,15 +164,35 @@ def discover_vault_secrets(
 def write_vault_migration(
     secrets: list[VaultSecret], output_dir: Path, *, allow_plaintext: bool = False
 ) -> None:
-    prepare_plaintext_output(output_dir, allow_plaintext=allow_plaintext)
+    if not allow_plaintext:
+        raise ValueError(
+            "refusing to write plaintext migration artifacts; rerun with "
+            "--allow-plaintext-output after reviewing the destination"
+        )
+    reject_symlink_path(output_dir, check_children=True)
     manifest = _build_manifest(secrets)
-    write_private_text(
-        output_dir / "vault-import.yaml",
-        "# Generated by keeper-manifest migrate from-vault\n"
-        + yaml.safe_dump(manifest, sort_keys=False),
+    validate_manifest(manifest)
+    records = manifest["records"]
+    uid_map = {record["uid_ref"]: _PASTE_UID for record in records}
+    artifacts = {
+        "vault-import.yaml": (
+            "# Generated by keeper-manifest migrate from-vault\n"
+            + yaml.safe_dump(manifest, sort_keys=False)
+        ),
+        "uid-map.yaml": (
+            "# Replace PASTE_UID_HERE after applying vault-import.yaml.\n"
+            + yaml.safe_dump(uid_map, sort_keys=True)
+        ),
+        "MIGRATION-GUIDE.md": _guide(len(secrets)),
+    }
+    publish_migration_bundle(
+        output_dir,
+        artifacts,
+        converter="from-vault",
+        record_count=len(records),
+        requires_plaintext_consent=True,
+        allow_plaintext=allow_plaintext,
     )
-    _write_uid_map(output_dir, [record["uid_ref"] for record in manifest["records"]])
-    write_private_text(output_dir / "MIGRATION-GUIDE.md", _guide(len(secrets)))
 
 
 @click.command("from-vault")
@@ -176,39 +232,53 @@ def from_vault_cmd(
             raise click.ClickException("--address or VAULT_ADDR is required")
         if not resolved_token:
             raise click.ClickException("--token or VAULT_TOKEN is required")
-        secrets = discover_vault_secrets(
-            resolved_address,
-            resolved_token,
-            vault_path,
-            kv_version=int(kv_version),
-        )
+        try:
+            secrets = discover_vault_secrets(
+                resolved_address,
+                resolved_token,
+                vault_path,
+                kv_version=int(kv_version),
+            )
+        except (requests.RequestException, urllib.error.URLError, ValueError, OSError) as exc:
+            safe_msg = scrub_migration_text(
+                str(exc),
+                extra_secrets=[resolved_token] if resolved_token else None,
+            )
+            raise click.ClickException(f"Vault discovery failed: {safe_msg}") from None
 
     if dry_run:
-        for secret in secrets:
-            click.echo(f"{_uid_ref(secret.path)}\t{secret.path}\t{len(secret.values)} field(s)")
+        uid_refs = _resolve_uid_refs(secrets)
+        for secret, uid_ref in zip(secrets, uid_refs, strict=True):
+            safe_uid_ref = safe_text(uid_ref, mode="plain")
+            safe_path = safe_text(secret.path, mode="plain")
+            click.echo(f"{safe_uid_ref}\t{safe_path}\t{len(secret.values)} field(s)")
         return
 
     try:
         write_vault_migration(secrets, output_dir, allow_plaintext=allow_plaintext_output)
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
+    except (ValueError, ManifestError, OSError) as exc:
+        raise click.ClickException(scrub_migration_text(str(exc))) from exc
     click.echo(f"wrote {output_dir}")
 
 
 def _build_manifest(secrets: list[VaultSecret]) -> dict[str, Any]:
+    uid_refs = _resolve_uid_refs(secrets)
     return {
         "schema": "keeper-vault.v1",
-        "records": [_record_for_secret(secret) for secret in secrets],
+        "records": [
+            _record_for_secret(secret, uid_ref=uid_ref)
+            for secret, uid_ref in zip(secrets, uid_refs, strict=True)
+        ],
     }
 
 
-def _record_for_secret(secret: VaultSecret) -> dict[str, Any]:
+def _record_for_secret(secret: VaultSecret, *, uid_ref: str | None = None) -> dict[str, Any]:
     fields: list[dict[str, Any]] = []
     custom: list[dict[str, Any]] = []
     for key, value in secret.values.items():
         _append_key_value(fields, custom, str(key), value)
     record: dict[str, Any] = {
-        "uid_ref": _uid_ref(secret.path),
+        "uid_ref": uid_ref or _uid_ref(secret.path),
         "type": "login",
         "title": f"Vault {secret.path}",
         "fields": fields or [{"type": "password", "generate": True}],
@@ -251,14 +321,59 @@ def _uid_ref(path: str) -> str:
     return ".".join(["vault", *[_slug(part) for part in path.strip("/").split("/") if part]])
 
 
+def _resolve_uid_refs(secrets: list[VaultSecret]) -> list[str]:
+    """Build schema-valid ``uid_ref`` values, disambiguating normalized collisions."""
+    bases = [_uid_ref(secret.path) for secret in secrets]
+    base_counts = Counter(bases)
+    seen_paths: Counter[str] = Counter()
+    resolved: list[str] = []
+    for secret, base in zip(secrets, bases, strict=True):
+        occ = seen_paths[secret.path]
+        seen_paths[secret.path] += 1
+        if base_counts[base] == 1 and len(base) <= 128:
+            resolved.append(base)
+            continue
+        seed = secret.path if occ == 0 else f"{secret.path}#{occ}"
+        suffix = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
+        max_prefix_len = 128 - 1 - len(suffix)
+        prefix = base[:max_prefix_len].rstrip("._:-") or "vault"
+        resolved.append(f"{prefix}.{suffix}")
+    return resolved
+
+
+_FORBIDDEN_VAULT_SEG_CHARS = frozenset("\\?#%")
+
+
+def _validate_vault_segments(path: str) -> list[str]:
+    if not path:
+        raise ValueError("Vault path segment must not be empty")
+    segments = path.split("/")
+    for seg in segments:
+        if not seg or seg in {".", ".."}:
+            raise ValueError(f"invalid Vault path segment: {seg!r}")
+        if any(ch in _FORBIDDEN_VAULT_SEG_CHARS or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in seg):
+            raise ValueError(f"invalid character in Vault path segment: {seg!r}")
+    return segments
+
+
+def _split_mount_quoted(path: str) -> tuple[str, str]:
+    clean = path.strip("/")
+    if not clean:
+        return "secret", ""
+    segments = [urllib.parse.quote(seg, safe="") for seg in _validate_vault_segments(clean)]
+    if len(segments) == 1:
+        return segments[0], ""
+    return segments[0], "/".join(segments[1:])
+
+
 def _split_mount(path: str) -> tuple[str, str]:
     clean = path.strip("/")
     if not clean:
         return "secret", ""
-    if "/" not in clean:
-        return clean, ""
-    mount, rest = clean.split("/", 1)
-    return mount, rest
+    segments = _validate_vault_segments(clean)
+    if len(segments) == 1:
+        return segments[0], ""
+    return segments[0], "/".join(segments[1:])
 
 
 def _slug(value: str) -> str:
@@ -269,15 +384,6 @@ def _stringify_value(value: Any) -> str:
     if isinstance(value, str):
         return value
     return json.dumps(value, sort_keys=True)
-
-
-def _write_uid_map(output_dir: Path, uid_refs: list[str]) -> None:
-    uid_map = {uid_ref: _PASTE_UID for uid_ref in uid_refs}
-    write_private_text(
-        output_dir / "uid-map.yaml",
-        "# Replace PASTE_UID_HERE after applying vault-import.yaml.\n"
-        + yaml.safe_dump(uid_map, sort_keys=True),
-    )
 
 
 def _guide(count: int) -> str:

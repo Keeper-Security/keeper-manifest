@@ -9,9 +9,9 @@ This checkout packages **`nhi-agent.v1`** and **`mcp-server-allowlist.v1`** sche
 ## Commands
 
 ```bash
-python3 -m keeper_manifest.cli validate acme-nhi-governance.yaml
-python3 -m keeper_manifest.cli plan acme-nhi-governance.yaml --provider mock --json
-python3 -m keeper_manifest.cli apply acme-nhi-governance.yaml --provider mock --dry-run
+python3 -P -m keeper_manifest.cli validate acme-nhi-governance.yaml
+python3 -P -m keeper_manifest.cli plan acme-nhi-governance.yaml --provider mock --json
+python3 -P -m keeper_manifest.cli apply acme-nhi-governance.yaml --provider mock --dry-run
 ```
 
 Repeat for `acme-mcp-allowlist.yaml`.

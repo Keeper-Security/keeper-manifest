@@ -50,8 +50,43 @@
         },
         "namespace": {
           "$ref": "#/definitions/non_empty_string"
+        },
+        "allowed_namespaces": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/non_empty_string"
+          }
+        },
+        "allow_cluster_wide": {
+          "type": "boolean",
+          "default": false
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": ["allowed_namespaces"],
+          "not": {
+            "properties": {
+              "allow_cluster_wide": {
+                "const": true
+              }
+            },
+            "required": ["allow_cluster_wide"]
+          }
+        },
+        {
+          "properties": {
+            "allow_cluster_wide": {
+              "const": true
+            }
+          },
+          "required": ["allow_cluster_wide"],
+          "not": {
+            "required": ["allowed_namespaces"]
+          }
+        }
+      ]
     },
     "external_secret_data": {
       "type": "object",
@@ -81,6 +116,9 @@
           "$ref": "#/definitions/non_empty_string"
         },
         "target_k8s_secret": {
+          "$ref": "#/definitions/non_empty_string"
+        },
+        "namespace": {
           "$ref": "#/definitions/non_empty_string"
         },
         "data": {

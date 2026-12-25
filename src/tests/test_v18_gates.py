@@ -139,6 +139,7 @@ def test_sm_token_add_v17_raises(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_sm_token_add_v18_calls_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even v18's token-add verb is refused without same-session native owner proof."""
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
     calls: list[list[str]] = []
 
@@ -150,8 +151,7 @@ def test_sm_token_add_v18_calls_subprocess(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(commander_cli, "_supports_secrets_manager_token_add", lambda: True)
     provider._run_cmd = fake_run_cmd
 
-    outcomes = provider.apply_ksm_plan(Plan("ksm", [_token_change()], ["token.bootstrap"]))
+    with pytest.raises(CapabilityError, match="no verified UID-bound native mutation route"):
+        provider.apply_ksm_plan(Plan("ksm", [_token_change()], ["token.bootstrap"]))
 
-    assert calls == [["secrets-manager", "token", "add", "APP_UID"]]
-    assert outcomes[0].details["token_created"] is True
-    assert outcomes[0].keeper_uid == ""
+    assert calls == []

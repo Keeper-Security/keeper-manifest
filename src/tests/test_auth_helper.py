@@ -10,6 +10,46 @@ from keeper_manifest.auth.helper import EnvLoginHelper, _AutoLoginUi
 from keeper_manifest.core.errors import CapabilityError
 
 
+@pytest.mark.parametrize(
+    "cached_auth",
+    [
+        {"session_token": "synthetic-session"},
+        # pragma: allowlist nextline secret - Synthetic account credentials in authentication fixture.
+        {"device_token": "synthetic-device", "private_key": "synthetic-key"},
+    ],
+)
+def test_explicit_login_account_cannot_be_replaced_by_cached_user(
+    monkeypatch: pytest.MonkeyPatch, cached_auth: dict[str, str]
+) -> None:
+    from keeper_manifest.auth import helper
+
+    monkeypatch.setenv("KEEPER_EMAIL", "requested@example.test")
+    monkeypatch.setattr(
+        helper,
+        "discover_commander_config",
+        lambda: ("/synthetic/config.json", {"user": "cached@example.test", **cached_auth}),
+    )
+    with pytest.raises(CapabilityError, match="requested@example.test"):
+        EnvLoginHelper().load_keeper_creds()
+
+
+def test_matching_explicit_account_keeps_warm_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.auth import helper
+
+    monkeypatch.setenv("KEEPER_EMAIL", "OPERATOR@example.test")
+    monkeypatch.setattr(
+        helper,
+        "discover_commander_config",
+        lambda: (
+            "/synthetic/config.json",
+            {"user": "operator@example.test", "session_token": "synthetic-session"},
+        ),
+    )
+    assert EnvLoginHelper().load_keeper_creds()["email"] == "operator@example.test"
+
+
 def test_env_login_helper_reads_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     config_path = tmp_path / "keeper.json"
     monkeypatch.setenv("KEEPER_EMAIL", "operator@example.com")
@@ -122,6 +162,7 @@ def test_auto_login_ui_answers_commander_steps(monkeypatch: pytest.MonkeyPatch) 
     )
 
     monkeypatch.setattr("keeper_manifest.auth.helper.time.time", lambda: 1)
+    monkeypatch.setattr("keeper_manifest.auth.helper.time.sleep", lambda _s: None)
     ui = _AutoLoginUi(
         password="secret",
         totp_secret="JBSWY3DPEHPK3PXP",
@@ -276,6 +317,38 @@ def test_load_helper_from_path_returns_helper_with_protocol(tmp_path) -> None:
     helper = load_helper_from_path(helper_file)
     assert hasattr(helper, "load_keeper_creds")
     assert hasattr(helper, "keeper_login")
+
+
+def test_load_helper_from_path_rejects_relative_checkout_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from keeper_manifest.auth.helper import load_helper_from_path
+
+    monkeypatch.chdir(tmp_path)
+    Path("relative_helper.py").write_text(
+        "def load_keeper_creds(): return ('a', 'b', 'c')\n"
+        "def keeper_login(e, p, t, **kw): return None\n"
+    )
+
+    with pytest.raises(CapabilityError, match="must be absolute"):
+        load_helper_from_path("relative_helper.py")
+
+
+def test_load_helper_from_path_rejects_helpers_inside_git_worktree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from keeper_manifest.auth.helper import load_helper_from_path
+
+    (tmp_path / ".git").mkdir()
+    helper_file = tmp_path / "trusted_helper.py"
+    helper_file.write_text(
+        "def load_keeper_creds(): return ('a', 'b', 'c')\n"
+        "def keeper_login(e, p, t, **kw): return None\n"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CapabilityError, match="outside the current Git worktree"):
+        load_helper_from_path(helper_file)
 
 
 def test_env_login_helper_falls_back_to_keeper_directory_config(

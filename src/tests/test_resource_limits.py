@@ -92,82 +92,6 @@ def test_json_parse_depth_rejects_just_over(monkeypatch: pytest.MonkeyPatch) -> 
         read_manifest_document_string(raw, suffix=".json")
 
 
-def _sized_rpc_frame(size: int) -> str:
-    prefix = '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"'
-    suffix = '"}}\n'
-    return prefix + ("a" * (size - len(prefix.encode()) - len(suffix.encode()))) + suffix
-
-
-def test_mcp_frame_cap_accepts_just_under(monkeypatch: pytest.MonkeyPatch) -> None:
-    _frame_limit_error = pytest.importorskip("keeper_manifest.mcp.server")._frame_limit_error
-    monkeypatch.setenv("KEEPER_MANIFEST_MCP_MAX_FRAME_BYTES", "128")
-
-    assert _frame_limit_error(_sized_rpc_frame(127)) is None
-
-
-def test_mcp_frame_cap_accepts_at_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    _frame_limit_error = pytest.importorskip("keeper_manifest.mcp.server")._frame_limit_error
-    monkeypatch.setenv("KEEPER_MANIFEST_MCP_MAX_FRAME_BYTES", "128")
-
-    assert _frame_limit_error(_sized_rpc_frame(128)) is None
-
-
-def test_mcp_frame_cap_rejects_just_over(monkeypatch: pytest.MonkeyPatch) -> None:
-    _frame_limit_error = pytest.importorskip("keeper_manifest.mcp.server")._frame_limit_error
-    monkeypatch.setenv("KEEPER_MANIFEST_MCP_MAX_FRAME_BYTES", "128")
-
-    assert "KEEPER_MANIFEST_MCP_MAX_FRAME_BYTES=128" in (
-        _frame_limit_error(_sized_rpc_frame(129)) or ""
-    )
-
-
-def _argument_payload_with_size(size: int) -> dict[str, str]:
-    prefix = '{"x":"'
-    suffix = '"}'
-    return {"x": "a" * (size - len(prefix.encode()) - len(suffix.encode()))}
-
-
-def test_mcp_argument_byte_cap_accepts_just_under(monkeypatch: pytest.MonkeyPatch) -> None:
-    _tool_argument_limit_error = pytest.importorskip(
-        "keeper_manifest.mcp.server"
-    )._tool_argument_limit_error
-    monkeypatch.setenv("KEEPER_MANIFEST_MCP_MAX_ARGUMENT_BYTES", "32")
-
-    assert _tool_argument_limit_error("tool", _argument_payload_with_size(31)) is None
-
-
-def test_mcp_argument_byte_cap_accepts_at_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    _tool_argument_limit_error = pytest.importorskip(
-        "keeper_manifest.mcp.server"
-    )._tool_argument_limit_error
-    monkeypatch.setenv("KEEPER_MANIFEST_MCP_MAX_ARGUMENT_BYTES", "32")
-
-    assert _tool_argument_limit_error("tool", _argument_payload_with_size(32)) is None
-
-
-def test_mcp_argument_byte_cap_rejects_just_over(monkeypatch: pytest.MonkeyPatch) -> None:
-    _tool_argument_limit_error = pytest.importorskip(
-        "keeper_manifest.mcp.server"
-    )._tool_argument_limit_error
-    monkeypatch.setenv("KEEPER_MANIFEST_MCP_MAX_ARGUMENT_BYTES", "32")
-
-    assert "KEEPER_MANIFEST_MCP_MAX_ARGUMENT_BYTES=32" in (
-        _tool_argument_limit_error("tool", _argument_payload_with_size(33)) or ""
-    )
-
-
-def test_mcp_argument_depth_cap_rejects_just_over(monkeypatch: pytest.MonkeyPatch) -> None:
-    _tool_argument_limit_error = pytest.importorskip(
-        "keeper_manifest.mcp.server"
-    )._tool_argument_limit_error
-    monkeypatch.setenv("KEEPER_MANIFEST_MCP_MAX_ARGUMENT_DEPTH", "3")
-
-    assert _tool_argument_limit_error("tool", {"a": {"b": "c"}}) is None
-    assert "KEEPER_MANIFEST_MCP_MAX_ARGUMENT_DEPTH=3" in (
-        _tool_argument_limit_error("tool", {"a": {"b": {"c": {"d": "e"}}}}) or ""
-    )
-
-
 def test_json_loads_limited_accepts_at_byte_cap() -> None:
     raw = b'{"x":"a"}'
 
@@ -255,11 +179,131 @@ def test_read_bytes_limited_checks_actual_read_size_after_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import stat
+
     path = tmp_path / "payload.bin"
     path.write_bytes(b"abcd")
     monkeypatch.setattr(
-        "keeper_manifest.core.resource_limits.os.fstat", lambda _fd: SimpleNamespace(st_size=1)
+        "keeper_manifest.core.resource_limits.os.fstat",
+        lambda _fd: SimpleNamespace(st_size=1, st_mode=stat.S_IFREG | 0o600),
     )
 
     with pytest.raises(ResourceLimitError, match="TEST_MAX_BYTES=3"):
         read_bytes_limited(path, max_bytes=3, label="payload", limit_name="TEST_MAX_BYTES")
+
+
+def test_km18_include_files_share_cumulative_byte_budget(tmp_path, monkeypatch) -> None:
+    from keeper_manifest.core.manifest_loader import merge_manifest_documents
+
+    monkeypatch.setenv("KEEPER_MANIFEST_MAX_MANIFEST_BYTES", "180")
+    paths = [tmp_path / "first.json", tmp_path / "second.json"]
+    for path in paths:
+        path.write_text(json.dumps({"payload": "x" * 90}), encoding="utf-8")
+        assert path.stat().st_size < 180
+        assert merge_manifest_documents([path]) == {"payload": "x" * 90}
+    assert sum(path.stat().st_size for path in paths) > 180
+
+    with pytest.raises(ManifestError, match="KEEPER_MANIFEST_MAX_MANIFEST_BYTES"):
+        merge_manifest_documents(paths)
+
+
+@pytest.mark.parametrize("spare_bytes", [0, 1])
+def test_km18_include_byte_boundary_and_fresh_operation(tmp_path, monkeypatch, spare_bytes) -> None:
+    from keeper_manifest.core.manifest_loader import merge_manifest_documents
+
+    paths = [tmp_path / "first.json", tmp_path / "second.json"]
+    for index, path in enumerate(paths):
+        path.write_text(
+            json.dumps({"items": [f"café-{index}"]}, ensure_ascii=False), encoding="utf-8"
+        )
+    total = sum(path.stat().st_size for path in paths)
+    monkeypatch.setenv("KEEPER_MANIFEST_MAX_MANIFEST_BYTES", str(total + spare_bytes))
+
+    for _ in range(2):
+        assert merge_manifest_documents(paths) == {"items": ["café-0", "café-1"]}
+
+
+def test_km18_repeated_include_occurrences_are_charged(tmp_path, monkeypatch) -> None:
+    from keeper_manifest.core.manifest_loader import merge_manifest_documents
+
+    path = tmp_path / "repeat.json"
+    path.write_text('{"items":["one"]}', encoding="utf-8")
+    size = path.stat().st_size
+    monkeypatch.setenv("KEEPER_MANIFEST_MAX_MANIFEST_BYTES", str(2 * size))
+    assert merge_manifest_documents([path, path]) == {"items": ["one", "one"]}
+    monkeypatch.setenv("KEEPER_MANIFEST_MAX_MANIFEST_BYTES", str(2 * size - 1))
+
+    with pytest.raises(ManifestError, match="KEEPER_MANIFEST_MAX_MANIFEST_BYTES"):
+        merge_manifest_documents([path, path])
+
+
+@pytest.mark.parametrize("aliased", [False, True], ids=["plain-nodes", "expanded-alias-nodes"])
+def test_km18_include_files_share_expanded_node_budget(tmp_path, aliased) -> None:
+    from keeper_manifest.core.manifest_loader import merge_manifest_documents
+
+    raw = (
+        "seed: &seed [" + ",".join(["x"] * 17_000) + "]\nitems: [*seed, *seed]\n"
+        if aliased
+        else "items: [" + ",".join(["x"] * 50_000) + "]\n"
+    )
+    paths = [tmp_path / "first.yaml", tmp_path / "second.yaml"]
+    for path in paths:
+        path.write_text(raw, encoding="utf-8")
+        doc = merge_manifest_documents([path])
+        assert len(doc["items"]) == (2 if aliased else 50_000)
+
+    with pytest.raises(ManifestError, match="(?i)node|budget"):
+        merge_manifest_documents(paths)
+
+
+def test_km18_include_files_share_alias_count_budget(tmp_path, monkeypatch) -> None:
+    from keeper_manifest.core.manifest_loader import merge_manifest_documents
+
+    monkeypatch.setenv("KEEPER_MANIFEST_MAX_YAML_ALIASES", "3")
+    paths = [tmp_path / "first.yaml", tmp_path / "second.yaml"]
+    for path in paths:
+        path.write_text("seed: &seed [x]\nitems: [*seed, *seed]\n", encoding="utf-8")
+        assert merge_manifest_documents([path])["items"] == [["x"], ["x"]]
+
+    with pytest.raises((ManifestError, ValueError), match="(?i)alias"):
+        merge_manifest_documents(paths)
+
+
+@pytest.mark.parametrize("suffix,raw", [(".json", '{"items":'), (".yaml", "items: [")])
+def test_km18_under_budget_malformed_include_still_reports_parse_error(
+    tmp_path, suffix, raw
+) -> None:
+    from keeper_manifest.core.manifest_loader import merge_manifest_documents
+
+    valid = tmp_path / "valid.json"
+    valid.write_text('{"items":[]}', encoding="utf-8")
+    malformed = tmp_path / f"malformed{suffix}"
+    malformed.write_text(raw, encoding="utf-8")
+
+    with pytest.raises(ManifestError, match="parse failed"):
+        merge_manifest_documents([valid, malformed])
+
+
+def test_km18_cyclic_include_rejected_before_yaml_construction(tmp_path, monkeypatch) -> None:
+    import yaml
+
+    from keeper_manifest.core.manifest_loader import merge_manifest_documents
+
+    path = tmp_path / "cycle.yaml"
+    path.write_text("items: &loop [*loop]\n", encoding="utf-8")
+
+    def forbid_construction(*args, **kwargs):
+        pytest.fail("cyclic alias reached YAML construction")
+
+    monkeypatch.setattr(yaml, "safe_load", forbid_construction)
+    with pytest.raises(ManifestError, match="cyclic"):
+        merge_manifest_documents([path])
+
+
+def test_km18_missing_include_preserves_public_path_diagnostic(tmp_path) -> None:
+    from keeper_manifest.core.manifest_loader import merge_manifest_documents
+
+    missing = tmp_path / "missing.json"
+    with pytest.raises(ManifestError, match="manifest not found") as error:
+        merge_manifest_documents([missing])
+    assert str(missing) in str(error.value)

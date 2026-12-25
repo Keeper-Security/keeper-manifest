@@ -103,3 +103,379 @@ def test_run_keeper_manifest_oversized_stdout_returns_empty_dict(monkeypatch) ->
 def test_pulumi_spec_path_exists() -> None:
     """Confirm the Pulumi provider source file is present in the repo."""
     assert _PULUMI_SPEC_PATH.exists(), f"Missing: {_PULUMI_SPEC_PATH}"
+
+
+def _load_pulumi_mod_with_fake_sdk(monkeypatch):  # type: ignore[no-untyped-def]
+    import sys
+
+    fake_pulumi = types.ModuleType("pulumi")
+    fake_dynamic = types.ModuleType("pulumi.dynamic")
+
+    class FakeCreateResult:
+        def __init__(self, id_: str, outs: dict[str, object]) -> None:
+            self.id = id_
+            self.outs = outs
+
+    class FakeUpdateResult:
+        def __init__(self, outs: dict[str, object]) -> None:
+            self.outs = outs
+
+    class FakeDiffResult:
+        def __init__(self, changes: bool) -> None:
+            self.changes = changes
+
+    class FakeResourceProvider:
+        pass
+
+    class FakeResource:
+        def __init__(
+            self, provider: object, name: str, props: dict[str, object], opts: object = None
+        ) -> None:
+            self._provider = provider
+            self._name = name
+            self._props = props
+            self._opts = opts
+
+    fake_pulumi.Input = object  # type: ignore[attr-defined]
+    fake_pulumi.Output = object  # type: ignore[attr-defined]
+    fake_pulumi.ResourceOptions = object  # type: ignore[attr-defined]
+    fake_pulumi.dynamic = fake_dynamic  # type: ignore[attr-defined]
+    fake_dynamic.CreateResult = FakeCreateResult  # type: ignore[attr-defined]
+    fake_dynamic.UpdateResult = FakeUpdateResult  # type: ignore[attr-defined]
+    fake_dynamic.DiffResult = FakeDiffResult  # type: ignore[attr-defined]
+    fake_dynamic.ResourceProvider = FakeResourceProvider  # type: ignore[attr-defined]
+    fake_dynamic.Resource = FakeResource  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "pulumi", fake_pulumi)
+    monkeypatch.setitem(sys.modules, "pulumi.dynamic", fake_dynamic)
+    return _load_pulumi_mod("keeper_pam_with_sdk")
+
+
+def _plan_json(
+    *,
+    create: int = 0,
+    update: int = 0,
+    delete: int = 0,
+    conflict: int = 0,
+    noop: int = 0,
+    manifest_name: str = "acme-lab",
+    changes: list[dict[str, object]] | None = None,
+) -> str:
+    import json
+
+    return json.dumps(
+        {
+            "manifest_name": manifest_name,
+            "summary": {
+                "create": create,
+                "update": update,
+                "delete": delete,
+                "conflict": conflict,
+                "noop": noop,
+            },
+            "warnings": [],
+            "order": [],
+            "changes": changes if changes is not None else [],
+        }
+    )
+
+
+def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redacted_errors(
+    monkeypatch,
+) -> None:  # type: ignore[no-untyped-def]
+    """KM-26 / PLAN2A-KM26-01 / 041: Pulumi create/update/diff enforce real _plan_to_dict envelope + post-apply convergence and scrub secrets before truncation."""
+    import json
+    from unittest.mock import MagicMock, patch
+
+    import pytest
+
+    mod = _load_pulumi_mod_with_fake_sdk(monkeypatch)
+    assert mod is not None and mod._PULUMI_AVAILABLE is True
+    provider = mod._PamEnvironmentProvider()
+
+    canary_pw = "PulumiSuperSecretPass987"  # pragma: allowlist secret
+    canary_tok = "eyJPulumiBearerCanaryToken123456"  # pragma: allowlist secret
+    canary_url_pw = "UrlInlinePass456"  # pragma: allowlist secret
+    env_vars = {"KEEPER_PASSWORD": canary_pw}
+
+    # 1. Positive diff: plan rc=0 valid _plan_to_dict JSON -> changes=False; plan rc=2 valid JSON -> changes=True.
+    with patch(
+        "subprocess.run",
+        return_value=MagicMock(returncode=0, stdout=_plan_json(noop=2), stderr=""),
+    ):
+        diff_clean = provider.diff(
+            "id-1", {}, {"manifest_path": "manifest.yaml", "env_vars": env_vars}
+        )
+        assert diff_clean.changes is False
+
+    with patch(
+        "subprocess.run",
+        return_value=MagicMock(returncode=2, stdout=_plan_json(create=1, noop=1), stderr=""),
+    ):
+        diff_changes = provider.diff(
+            "id-1", {}, {"manifest_path": "manifest.yaml", "env_vars": env_vars}
+        )
+        assert diff_changes.changes is True
+
+    # 2. Positive dry_run=True create & update with valid preview (human apply --dry-run + valid plan --json rc=2).
+    def dry_ok_side_effect(args, **_kw):  # type: ignore[no-untyped-def]
+        if args[1] == "apply":
+            assert "--dry-run" in args
+            return MagicMock(returncode=0, stdout="Dry run complete: 1 create planned\n", stderr="")
+        return MagicMock(returncode=2, stdout=_plan_json(create=1), stderr="")
+
+    with patch("subprocess.run", side_effect=dry_ok_side_effect):
+        cr_dry = provider.create(
+            {"manifest_path": "manifest.yaml", "dry_run": True, "env_vars": env_vars}
+        )
+        assert cr_dry.outs["dry_run"] is True
+        assert json.loads(cr_dry.outs["plan_summary"]) == {
+            "create": 1,
+            "update": 0,
+            "delete": 0,
+            "conflict": 0,
+            "noop": 0,
+        }
+        assert canary_pw not in json.dumps(cr_dry.outs)
+        up_dry = provider.update(
+            "id-1", {}, {"manifest_path": "manifest.yaml", "dry_run": True, "env_vars": env_vars}
+        )
+        assert json.loads(up_dry.outs["plan_summary"])["create"] == 1
+
+    # 3. Positive converged dry_run=False create & update (human apply rc=0 + post-apply plan --json rc=0 converged).
+    def live_converged_side_effect(args, **_kw):  # type: ignore[no-untyped-def]
+        if args[1] == "apply":
+            assert "--dry-run" not in args
+            return MagicMock(returncode=0, stdout="Applied 2 changes successfully.\n", stderr="")
+        return MagicMock(
+            returncode=0,
+            stdout=_plan_json(
+                noop=2,
+                changes=[
+                    {
+                        "kind": "noop",
+                        "uid_ref": "pam.a",
+                        "resource_type": "pamMachine",
+                        "title": "A",
+                    },
+                    {
+                        "kind": "noop",
+                        "uid_ref": "pam.b",
+                        "resource_type": "pamMachine",
+                        "title": "B",
+                    },
+                ],
+            ),
+            stderr="",
+        )
+
+    with patch("subprocess.run", side_effect=live_converged_side_effect):
+        cr_live = provider.create(
+            {"manifest_path": "manifest.yaml", "dry_run": False, "env_vars": env_vars}
+        )
+        assert cr_live.outs["exit_code"] == 0
+        assert json.loads(cr_live.outs["plan_summary"]) == {
+            "create": 0,
+            "update": 0,
+            "delete": 0,
+            "conflict": 0,
+            "noop": 2,
+        }
+        up_live = provider.update(
+            "id-1", {}, {"manifest_path": "manifest.yaml", "dry_run": False, "env_vars": env_vars}
+        )
+        assert up_live.outs["exit_code"] == 0
+
+    # 4. Negative diff & plan validation: Click usage rc=2 non-JSON, rc=1, rc=3, rc=5, timeout, empty stdout,
+    # missing summary keys, bool/negative counts, summary.conflict > 0, and exit-code/summary inconsistency -> MUST raise!
+    long_prefix = "x" * 600
+    secret_tail = (
+        f"{long_prefix} https://admin:{canary_url_pw}@keeper.local "
+        f"Authorization: Bearer {canary_tok} echo={canary_pw} ksm:// secret=ksmSecretVal999"
+    )
+    for bad_diff in (
+        MagicMock(returncode=2, stdout="", stderr=f"Usage: keeper-manifest plan {secret_tail}"),
+        MagicMock(returncode=1, stdout="", stderr=f"Error: generic failure {secret_tail}"),
+        MagicMock(returncode=3, stdout=_plan_json(conflict=1), stderr=f"Conflict {secret_tail}"),
+        MagicMock(returncode=5, stdout="", stderr=f"CapabilityError: {secret_tail}"),
+        MagicMock(returncode=0, stdout="", stderr=secret_tail),
+        MagicMock(returncode=0, stdout="not-json", stderr=secret_tail),
+        # Missing summary keys (partial summary dict)
+        MagicMock(returncode=0, stdout=json.dumps({"summary": {"noop": 2}}), stderr=secret_tail),
+        # Bool count disguised as int
+        MagicMock(
+            returncode=2,
+            stdout=json.dumps(
+                {"summary": {"create": True, "update": 0, "delete": 0, "conflict": 0, "noop": 0}}
+            ),
+            stderr=secret_tail,
+        ),
+        # Non-zero conflict even on rc=0 or rc=2
+        MagicMock(returncode=0, stdout=_plan_json(conflict=1), stderr=secret_tail),
+        MagicMock(returncode=2, stdout=_plan_json(create=1, conflict=1), stderr=secret_tail),
+        # Exit-code / summary inconsistency: rc=0 with pending create=1, or rc=2 with 0 pending mutations
+        MagicMock(returncode=0, stdout=_plan_json(create=1), stderr=secret_tail),
+        MagicMock(returncode=2, stdout=_plan_json(noop=2), stderr=secret_tail),
+        # Exit 0 with non-noop entry in changes list
+        MagicMock(
+            returncode=0,
+            stdout=_plan_json(noop=1, changes=[{"kind": "update", "uid_ref": "pam.a"}]),
+            stderr=secret_tail,
+        ),
+        subprocess.TimeoutExpired(cmd="keeper-manifest", timeout=1),
+    ):
+        side_eff = bad_diff if isinstance(bad_diff, BaseException) else None
+        ret_val = None if side_eff is not None else bad_diff
+        with patch("subprocess.run", side_effect=side_eff, return_value=ret_val):
+            with pytest.raises(RuntimeError) as diff_err:
+                provider.diff("id-1", {}, {"manifest_path": "manifest.yaml", "env_vars": env_vars})
+            msg = str(diff_err.value)
+            assert canary_pw not in msg
+            assert canary_tok not in msg
+            assert canary_url_pw not in msg
+
+    monkeypatch.setenv("KEEPER_MANIFEST_PULUMI_MAX_STDOUT_BYTES", "8")
+    with patch(
+        "subprocess.run",
+        return_value=MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr=secret_tail),
+    ):
+        with pytest.raises(RuntimeError):
+            provider.diff("id-1", {}, {"manifest_path": "manifest.yaml", "env_vars": env_vars})
+    monkeypatch.delenv("KEEPER_MANIFEST_PULUMI_MAX_STDOUT_BYTES", raising=False)
+
+    # 5. Negative create & update (dry_run=False): nonzero apply (1, 2, 5), apply timeout, or unconverged/malformed post-plan MUST raise redacted RuntimeError!
+    for apply_failure in (
+        MagicMock(returncode=5, stdout="Applied 1 of 2 before failure\n", stderr=secret_tail),
+        MagicMock(returncode=2, stdout="", stderr=f"Usage error {secret_tail}"),
+        MagicMock(returncode=1, stdout="", stderr=f"Crash {secret_tail}"),
+        subprocess.TimeoutExpired(cmd="keeper-manifest apply", timeout=1),
+    ):
+
+        def _fail_apply(args, _af=apply_failure, **_kw):  # type: ignore[no-untyped-def]
+            if args[1] == "apply":
+                if isinstance(_af, BaseException):
+                    raise _af
+                return _af
+            return MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr="")
+
+        with patch("subprocess.run", side_effect=_fail_apply):
+            for op in (
+                lambda: provider.create(
+                    {"manifest_path": "manifest.yaml", "dry_run": False, "env_vars": env_vars}
+                ),
+                lambda: provider.update(
+                    "id-1",
+                    {},
+                    {"manifest_path": "manifest.yaml", "dry_run": False, "env_vars": env_vars},
+                ),
+            ):
+                with pytest.raises(RuntimeError) as op_err:
+                    op()
+                msg = str(op_err.value)
+                assert canary_pw not in msg
+                assert canary_tok not in msg
+                assert canary_url_pw not in msg
+
+    # Partial / unconverged / malformed post-apply plan: apply returns 0, but post-plan fails convergence -> MUST raise!
+    for bad_post_plan in (
+        MagicMock(returncode=2, stdout=_plan_json(update=1, noop=1), stderr=secret_tail),
+        MagicMock(returncode=0, stdout=_plan_json(conflict=1, noop=1), stderr=secret_tail),
+        MagicMock(returncode=0, stdout=json.dumps({"summary": {"noop": 1}}), stderr=secret_tail),
+    ):
+
+        def _post_plan_bad(args, _bp=bad_post_plan, **_kw):  # type: ignore[no-untyped-def]
+            if args[1] == "apply":
+                return MagicMock(returncode=0, stdout="Partial apply finished\n", stderr="")
+            return _bp
+
+        with patch("subprocess.run", side_effect=_post_plan_bad):
+            with pytest.raises(RuntimeError) as part_cr:
+                provider.create(
+                    {"manifest_path": "manifest.yaml", "dry_run": False, "env_vars": env_vars}
+                )
+            assert canary_pw not in str(part_cr.value)
+            with pytest.raises(RuntimeError) as part_up:
+                provider.update(
+                    "id-1",
+                    {},
+                    {"manifest_path": "manifest.yaml", "dry_run": False, "env_vars": env_vars},
+                )
+            assert canary_pw not in str(part_up.value)
+
+
+def test_km26_r2_pulumi_dry_run_accepts_apply_exit2_and_skip_only_plan_envelopes(
+    monkeypatch,
+) -> None:  # type: ignore[no-untyped-def]
+    """C2A-R1-ADAPTER-01 & C2A-R1-ADAPTER-02: Pulumi accepts real apply --dry-run exit 2 on create/update(dry_run=True) and real _plan_to_dict skip-only exit-0 envelopes."""
+    import json
+    from unittest.mock import MagicMock, patch
+
+    import pytest
+
+    from keeper_manifest.cli.plan_output import _plan_to_dict
+    from keeper_manifest.core.planner import Change, ChangeKind, Plan
+
+    mod = _load_pulumi_mod_with_fake_sdk(monkeypatch)
+    assert mod is not None and mod._PULUMI_AVAILABLE is True
+    provider = mod._PamEnvironmentProvider()
+
+    create_plan_json = json.dumps(
+        _plan_to_dict(Plan("acme", [Change(ChangeKind.CREATE, "pam.a", "pamMachine", "A")]))
+    )
+    skip_plan_json = json.dumps(
+        _plan_to_dict(Plan("acme", [Change(ChangeKind.SKIP, "pam.s", "pamMachine", "S")]))
+    )
+
+    # 1. C2A-R1-ADAPTER-01: Default create (dry_run=True) & update(dry_run=True) accept apply --dry-run rc=2 + plan --json rc=2!
+    seen_subcmds: list[str] = []
+
+    def dry_exit2_side_effect(args, **_kw):  # type: ignore[no-untyped-def]
+        seen_subcmds.append(args[1])
+        if args[1] == "apply":
+            assert "--dry-run" in args
+            return MagicMock(returncode=2, stdout="Dry run: 1 create pending\n", stderr="")
+        return MagicMock(returncode=2, stdout=create_plan_json, stderr="")
+
+    with patch("subprocess.run", side_effect=dry_exit2_side_effect):
+        cr_def = provider.create({"manifest_path": "manifest.yaml"})
+        assert cr_def.outs["dry_run"] is True
+        assert json.loads(cr_def.outs["plan_summary"])["create"] == 1
+        assert seen_subcmds == ["apply", "plan"]
+        seen_subcmds.clear()
+        up_dry = provider.update("id-1", {}, {"manifest_path": "manifest.yaml", "dry_run": True})
+        assert json.loads(up_dry.outs["plan_summary"])["create"] == 1
+        assert seen_subcmds == ["apply", "plan"]
+
+    # Meanwhile dry_run=False still immediately rejects apply rc=2 without calling plan!
+    seen_subcmds.clear()
+    with patch(
+        "subprocess.run",
+        side_effect=lambda args, **_kw: (
+            seen_subcmds.append(args[1])
+            or MagicMock(returncode=2, stdout="Unconverged apply\n", stderr="")
+        ),
+    ):
+        with pytest.raises(RuntimeError):
+            provider.create({"manifest_path": "manifest.yaml", "dry_run": False})
+        assert seen_subcmds == ["apply"]
+
+    # 2. C2A-R1-ADAPTER-02: Real skip-only exit-0 _plan_to_dict envelope succeeds on diff and post-apply create/update!
+    with patch(
+        "subprocess.run",
+        return_value=MagicMock(returncode=0, stdout=skip_plan_json, stderr=""),
+    ):
+        skip_diff = provider.diff("id-1", {}, {"manifest_path": "manifest.yaml"})
+        assert skip_diff.changes is False
+
+    with patch(
+        "subprocess.run",
+        side_effect=lambda args, **_kw: (
+            MagicMock(returncode=0, stdout="Applied cleanly\n", stderr="")
+            if args[1] == "apply"
+            else MagicMock(returncode=0, stdout=skip_plan_json, stderr="")
+        ),
+    ):
+        skip_cr = provider.create({"manifest_path": "manifest.yaml", "dry_run": False})
+        assert skip_cr.outs["exit_code"] == 0
+        skip_up = provider.update("id-1", {}, {"manifest_path": "manifest.yaml", "dry_run": False})
+        assert skip_up.outs["exit_code"] == 0

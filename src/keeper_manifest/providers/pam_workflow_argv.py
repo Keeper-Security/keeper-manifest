@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
+
+logger = logging.getLogger(__name__)
 
 _WORKFLOW_RESOURCE_TYPES = frozenset({"pamMachine", "pamDatabase", "pamDirectory"})
 
@@ -126,6 +129,34 @@ def _append_update_bool(argv: list[str], flag: str, value: Any) -> None:
         argv.extend([flag, "false"])
 
 
+def _bool_is_true(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in {"true", "1", "yes", "on"}
+
+
+def _warn_if_reason_or_ticket_without_approvals(
+    record_uid: str,
+    ws: Mapping[str, Any],
+    *,
+    emails: list[str],
+) -> None:
+    if not (_bool_is_true(ws.get("require_reason")) or _bool_is_true(ws.get("require_ticket"))):
+        return
+    an = ws.get("approvals_needed")
+    approvals_needed = int(an) if an is not None else 0
+    if approvals_needed <= 0 and not emails:
+        logger.warning(
+            "workflow_settings on %s sets require_reason/require_ticket with "
+            "approvals_needed=%d and no approvers; Keeper's backend ignores "
+            "require_reason/require_ticket unless approvals_needed > 0 (KC-1596)",
+            record_uid,
+            approvals_needed,
+        )
+
+
 def build_pam_workflow_apply_argvs(
     record_uid: str,
     resource: Mapping[str, Any],
@@ -152,8 +183,10 @@ def build_pam_workflow_apply_argvs(
         )
 
     if change_kind is ChangeKind.CREATE:
+        _warn_if_reason_or_ticket_without_approvals(record_uid, ws, emails=emails)
         return [_build_workflow_create_argv(record_uid, ws, emails)]
     if change_kind is ChangeKind.UPDATE:
+        _warn_if_reason_or_ticket_without_approvals(record_uid, ws, emails=emails)
         upd = _build_workflow_update_argv(record_uid, ws)
         return [upd] if upd else []
     return []

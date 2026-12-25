@@ -9,6 +9,7 @@ imports live in focused sibling modules so this file remains a thin shim.
 from __future__ import annotations
 
 from keeper_manifest.cli._main_runtime import *  # noqa: F403
+from keeper_manifest.core.planner import PreparedPlan
 
 _LOG = get_logger(__name__)
 
@@ -28,6 +29,13 @@ class ApplyOptions:
     folder_uid: str | None = None
     confirm: Callable[[str], bool] | None = None
     context_overrides: dict[str, ContextOverride] | None = None
+    prebuilt_plan: Plan | PreparedPlan | None = None
+    state_from: Path | None = None
+    include_paths: tuple[Path, ...] = ()
+    ksm_creds_record_uid: str | None = None
+    reconcile_journal: bool = False
+    as_json: bool = False
+    allow_terraform_execution: bool = False
 
 
 # Exit 2 is intentionally overloaded: validate=schema invalid, plan/diff=changes present.
@@ -100,11 +108,11 @@ def _warn_credential_leakage(manifest_path: Path, *, quiet: bool = False) -> boo
     return warn_credential_leakage(sys.modules[__name__], manifest_path, quiet=quiet)
 
 
-def _resolve_credential_refs_to_tmpfile(manifest_path: Path) -> Path:
-    """Resolve credential refs into a protected temp manifest when present."""
-    from keeper_manifest.cli._credentials import resolve_credential_refs_to_tmpfile
+def _resolve_credential_refs_in_memory(manifest_path: Path) -> dict[str, Any] | None:
+    """Resolve credential refs strictly in memory when present."""
+    from keeper_manifest.cli._credentials import resolve_credential_refs_in_memory
 
-    return resolve_credential_refs_to_tmpfile(sys.modules[__name__], manifest_path)
+    return resolve_credential_refs_in_memory(sys.modules[__name__], manifest_path)
 
 
 def _plan_summary(plan: Plan) -> dict[str, int]:
@@ -216,10 +224,26 @@ def _load_plan_context(ctx: click.Context, manifest_path: Path) -> PlanLoadBundl
     )
 
 
-def _activate_ksm_login_helper(record_uid: str) -> None:
-    """Wire KSM login-helper env vars without overriding operator exports."""
+def _activate_ksm_login_helper(record_uid: str, *, ctx: click.Context | None = None) -> None:
+    """Wire KSM login-helper env vars for this CLI invocation and restore on close."""
+    previous = {
+        "KEEPER_MANIFEST_LOGIN_HELPER": os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER"),
+        "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID": os.environ.get(
+            "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"
+        ),
+    }
     os.environ.setdefault("KEEPER_MANIFEST_LOGIN_HELPER", "ksm")
     os.environ.setdefault("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID", record_uid)
+    if ctx is not None:
+
+        def _restore() -> None:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+        ctx.call_on_close(_restore)
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -264,7 +288,7 @@ def main(
     ctx.obj["folder_uid"] = folder_uid
     ctx.obj["ksm_creds_record_uid"] = ksm_creds_record_uid
     if ksm_creds_record_uid:
-        _activate_ksm_login_helper(ksm_creds_record_uid)
+        _activate_ksm_login_helper(ksm_creds_record_uid, ctx=ctx)
     _warn_if_ci_default_provider(ctx)
     ctx.obj["renderer"] = RichRenderer()
     ctx.obj["correlation_id"] = set_correlation_id()
@@ -299,7 +323,7 @@ def dispatch_main(
     ctx.obj["folder_uid"] = folder_uid
     ctx.obj["ksm_creds_record_uid"] = ksm_creds_record_uid
     if ksm_creds_record_uid:
-        _activate_ksm_login_helper(ksm_creds_record_uid)
+        _activate_ksm_login_helper(ksm_creds_record_uid, ctx=ctx)
     ctx.obj["renderer"] = RichRenderer()
     ctx.obj["correlation_id"] = set_correlation_id()
     log_event(
@@ -317,8 +341,36 @@ _dispatch_main = dispatch_main
 def _apply_manifest(manifest_path: Path, provider: str, options: ApplyOptions) -> int:
     """In-process apply entry point used by the shim library."""
     with click.Context(main) as ctx:
-        dispatch_main(ctx, provider, options.folder_uid)
-        return _apply_manifest_with_context(ctx, manifest_path, options)
+        dispatch_main(ctx, provider, options.folder_uid, options.ksm_creds_record_uid)
+        if options.context_overrides is not None:
+            ctx.obj["_apply_envelope_context_overrides"] = options.context_overrides
+        ctx.obj["_allow_terraform_execution"] = options.allow_terraform_execution
+        cleanup: Path | None = None
+        try:
+            resolved, workdir, cleanup = _prepare_manifest_source(
+                ctx,
+                None if options.include_paths else manifest_path,
+                (manifest_path, *options.include_paths) if options.include_paths else (),
+                materialize=bool(options.include_paths),
+            )
+            from keeper_manifest.cli._apply.flow import run_apply_command_body
+
+            try:
+                run_apply_command_body(
+                    sys.modules[__name__],
+                    ctx,
+                    resolved,
+                    options,
+                    state_from=options.state_from,
+                    manifest_workdir=workdir,
+                )
+            except SystemExit as exc:
+                return int(exc.code) if isinstance(exc.code, int) else 1
+            return EXIT_OK
+        finally:
+            if cleanup is not None:
+                cleanup.unlink(missing_ok=True)
+            _clear_merged_manifest_context(ctx)
 
 
 def _apply_manifest_with_context(
@@ -413,8 +465,11 @@ def _load_spec_state_manifest_for_mock(
     )
 
 
-# Public alias: same signature as _build_plan; used by tests and shim library.
-build_plan = _build_plan
+def build_plan(ctx: click.Context, manifest_path: Path, *, allow_delete: bool) -> Plan:
+    """Build input-family plans through the shared in-process planning flow."""
+    from keeper_manifest.cli._plan.flow import build_input_plan
+
+    return build_input_plan(sys.modules[__name__], ctx, manifest_path, allow_delete=allow_delete)
 
 
 def _dispatch_plan(

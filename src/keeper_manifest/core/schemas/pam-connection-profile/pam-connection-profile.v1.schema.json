@@ -1,147 +1,522 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/pam-connection-profile.v1.schema.json",
-  "title": "pam-connection-profile.v1",
-  "description": "Reusable PAM connection profiles (protocol, port, proxy, recording quality) referenced by pam-environment.v1 resources. Commander 17.2.11+.",
-  "x-keeper-live-proof": {
-    "status": "supported",
-    "evidence": "Commander 17.2.11 PAMConnectionEditCommand",
-    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
-    "notes": "Apply is live-proven via PAMConnectionEditCommand for protocol, port, recording, and launch/admin credential fields. Commander 18.0.0 has no standalone connection-profile list/delete surface; manifest-scoped readback uses the target PAM record pamSettings.connection slice for protocol/port, so matching rows can re-plan as NOOP. DELETE is not supported."
+  "$defs": {
+    "ConnectionProtocol": {
+      "enum": [
+        "ssh",
+        "rdp",
+        "vnc",
+        "http",
+        "https",
+        "mysql",
+        "postgres",
+        "mssql",
+        "oracle"
+      ],
+      "title": "ConnectionProtocol",
+      "type": "string"
+    },
+    "DatabaseConnectionOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Override default port. Defaults: MySQL=3306, Postgres=5432, MSSQL=1433",
+          "title": "Port"
+        },
+        "ssl_mode": {
+          "default": "prefer",
+          "description": "SSL mode: disable, allow, prefer, require, verify-ca, verify-full",
+          "title": "Ssl Mode",
+          "type": "string"
+        },
+        "connection_timeout_seconds": {
+          "default": 30,
+          "minimum": 1,
+          "title": "Connection Timeout Seconds",
+          "type": "integer"
+        },
+        "max_connections": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Max Connections",
+          "type": "integer"
+        }
+      },
+      "title": "DatabaseConnectionOptions",
+      "type": "object"
+    },
+    "PamConnectionProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Manifest uid_ref for this profile entry",
+          "title": "Uid Ref"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "protocol": {
+          "$ref": "#/$defs/ConnectionProtocol"
+        },
+        "port": {
+          "anyOf": [
+            {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Port"
+        },
+        "recording": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recording"
+        },
+        "typescript_recording": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Typescript Recording"
+        },
+        "connections_enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Connections Enabled"
+        },
+        "pam_configuration_uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pam Config Uid Ref"
+        },
+        "admin_user_uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Admin User Uid Ref"
+        },
+        "launch_user_uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Launch User Uid Ref"
+        },
+        "key_events": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key Events"
+        },
+        "recording_quality": {
+          "$ref": "#/$defs/RecordingQuality",
+          "default": "medium"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ssh": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshConnectionOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rdp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdpConnectionOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "database": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DatabaseConnectionOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "session_timeout_minutes": {
+          "default": 60,
+          "maximum": 1440,
+          "minimum": 1,
+          "title": "Session Timeout Minutes",
+          "type": "integer"
+        },
+        "idle_timeout_minutes": {
+          "default": 15,
+          "minimum": 1,
+          "title": "Idle Timeout Minutes",
+          "type": "integer"
+        },
+        "max_concurrent_sessions": {
+          "default": 5,
+          "minimum": 1,
+          "title": "Max Concurrent Sessions",
+          "type": "integer"
+        },
+        "launch_credentials_uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "UID ref of a pamUser record to use as launch credentials (Commander 17.2.8+)",
+          "title": "Launch Credentials"
+        },
+        "record_uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Keeper record UID of the PAM resource this connection profile attaches to",
+          "title": "Record Uid Ref"
+        },
+        "launch_credentials": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "UID ref of a pamUser record to use as launch credentials (Commander 17.2.8+)",
+          "title": "Launch Credentials"
+        },
+        "pam_config_uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pam Config Uid Ref"
+        }
+      },
+      "required": [
+        "name",
+        "protocol"
+      ],
+      "title": "PamConnectionProfile",
+      "type": "object",
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "launch_credentials",
+              "launch_credentials_uid_ref"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "pam_config_uid_ref",
+              "pam_configuration_uid_ref"
+            ]
+          }
+        }
+      ]
+    },
+    "ProxyConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "default": "socks5",
+          "description": "Proxy type: socks5, http, https",
+          "title": "Type",
+          "type": "string"
+        },
+        "host": {
+          "description": "Proxy host (no credentials - use uid_ref)",
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "default": 1080,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "credential_uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Keeper Manifest uid_ref of the record holding proxy credentials",
+          "title": "Credential Uid Ref"
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "title": "ProxyConfig",
+      "type": "object"
+    },
+    "RdpConnectionOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "default": 3389,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "color_depth": {
+          "default": 16,
+          "description": "Color depth: 8, 16, 24, 32",
+          "title": "Color Depth",
+          "type": "integer"
+        },
+        "width": {
+          "default": 1920,
+          "title": "Width",
+          "type": "integer"
+        },
+        "height": {
+          "default": 1080,
+          "title": "Height",
+          "type": "integer"
+        },
+        "disable_audio": {
+          "default": false,
+          "title": "Disable Audio",
+          "type": "boolean"
+        },
+        "enable_drive_redirection": {
+          "default": false,
+          "title": "Enable Drive Redirection",
+          "type": "boolean"
+        },
+        "drive_redirection_path": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "user",
+                "resource"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "RDP drive redirection path: none, user, or resource (Commander 18.1.9+)",
+          "title": "Drive Redirection Path"
+        }
+      },
+      "title": "RdpConnectionOptions",
+      "type": "object"
+    },
+    "RecordingQuality": {
+      "enum": [
+        "off",
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "RecordingQuality",
+      "type": "string"
+    },
+    "SshConnectionOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "default": 22,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "host_key_checking": {
+          "default": true,
+          "title": "Host Key Checking",
+          "type": "boolean"
+        },
+        "compression": {
+          "default": false,
+          "title": "Compression",
+          "type": "boolean"
+        },
+        "keepalive_interval": {
+          "default": 60,
+          "minimum": 0,
+          "title": "Keepalive Interval",
+          "type": "integer"
+        },
+        "preferred_authentications": {
+          "default": "publickey,keyboard-interactive,password",
+          "title": "Preferred Authentications",
+          "type": "string"
+        }
+      },
+      "title": "SshConnectionOptions",
+      "type": "object"
+    }
   },
-  "type": "object",
-  "required": [
-    "schema",
-    "name"
-  ],
   "additionalProperties": false,
+  "description": "Reusable PAM connection profiles (protocol, port, proxy, recording quality) referenced by pam-environment.v1 resources. Commander 17.2.11+.",
   "properties": {
     "schema": {
+      "default": "pam-connection-profile.v1",
+      "title": "Schema",
       "type": "string",
       "const": "pam-connection-profile.v1"
     },
     "name": {
-      "type": "string",
-      "minLength": 1
+      "title": "Name",
+      "type": "string"
     },
     "version": {
-      "type": "string",
-      "default": "1"
+      "default": "1",
+      "title": "Version",
+      "type": "string"
     },
     "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
       "type": "string"
     },
     "profiles": {
-      "type": "array",
-      "default": [],
       "items": {
-        "$ref": "#/$defs/pam_connection_profile"
-      }
+        "$ref": "#/$defs/PamConnectionProfile"
+      },
+      "title": "Profiles",
+      "type": "array"
     }
   },
-  "$defs": {
-    "uid_ref": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
-    },
-    "pam_connection_profile": {
-      "type": "object",
-      "required": [
-        "protocol"
-      ],
-      "additionalProperties": true,
-      "properties": {
-        "uid_ref": {
-          "$ref": "#/$defs/uid_ref"
-        },
-        "name": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
-        },
-        "protocol": {
-          "type": "string",
-          "enum": [
-            "ssh",
-            "rdp",
-            "vnc",
-            "http",
-            "https",
-            "mysql",
-            "postgres",
-            "mssql",
-            "oracle"
-          ]
-        },
-        "port": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 65535
-        },
-        "recording": {
-          "type": "boolean"
-        },
-        "recording_quality": {
-          "type": "string",
-          "enum": [
-            "off",
-            "low",
-            "medium",
-            "high"
-          ]
-        },
-        "typescript_recording": {
-          "type": "boolean"
-        },
-        "connections_enabled": {
-          "type": "boolean"
-        },
-        "session_timeout_minutes": {
-          "type": "integer"
-        },
-        "idle_timeout_minutes": {
-          "type": "integer"
-        },
-        "max_concurrent_sessions": {
-          "type": "integer"
-        },
-        "pam_config_uid_ref": {
-          "type": "string"
-        },
-        "record_uid_ref": {
-          "type": "string"
-        },
-        "admin_user_uid_ref": {
-          "type": "string"
-        },
-        "launch_user_uid_ref": {
-          "type": "string"
-        },
-        "launch_credentials": {
-          "type": "string"
-        },
-        "key_events": {
-          "type": "boolean"
-        },
-        "ssh": {
-          "type": "object",
-          "additionalProperties": true
-        },
-        "rdp": {
-          "type": "object",
-          "additionalProperties": true
-        },
-        "database": {
-          "type": "object",
-          "additionalProperties": true
-        },
-        "proxy": {
-          "type": "object",
-          "additionalProperties": true
-        }
-      }
-    }
+  "required": [
+    "name"
+  ],
+  "title": "pam-connection-profile.v1",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/pam-connection-profile.v1.schema.json",
+  "x-keeper-live-proof": {
+    "status": "partial",
+    "evidence": "Commander 17.2.11 PAMConnectionEditCommand",
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "notes": "Offline exact-pin parser mapping for protocol/port, explicit boolean permissions, configuration and admin/launch credentials. Actual record/DAG readback is used; unsupported proxy, quality levels, timeouts and non-port nested options refuse before writes. No new live proof. Standalone profile CRUD is not an upstream object."
   }
 }

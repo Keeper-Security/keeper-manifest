@@ -1,0 +1,152 @@
+# Composite action: upload one SBOM file, produced by generate-sbom, to Manifest, and record the asset
+# this run created. Runs in a privileged job. It never executes repository code, and it reads the SBOM
+# file only as data. Outputs are used by link-sbom, which checks them against Manifest again.
+#
+# Usage (in a job with no checkout, after download-artifact of the generate-sbom artifact):
+#   - id: publish
+#     uses: Keeper-Security/github-workflows/publish-sbom@<ref>
+#     with:
+#       manifest-api-key: ${{ secrets.MANIFEST_API_KEY }}
+#       bom-dir: sbom-in/backend
+#       component: backend
+#       type: api
+#       exposure: internal-only
+#       version: v1.2.3-abc1234
+#   # steps.publish.outputs.asset  -> JSON { id, name, nonce }
+name: Publish SBOM
+description: Validate and upload one SBOM file to Manifest, then record the asset this run created
+
+inputs:
+  manifest-api-key:
+    description: Manifest API key
+    required: true
+  bom-dir:
+    description: Directory holding exactly one CycloneDX JSON file, downloaded from the generate-sbom artifact
+    required: true
+  component:
+    description: Component key, e.g. backend
+    required: true
+  type:
+    description: Component type label, e.g. api or webapp
+    required: true
+  exposure:
+    description: Exposure label, e.g. internal-only or internet-facing
+    required: true
+  version:
+    description: Release version
+    required: true
+
+outputs:
+  asset:
+    description: JSON object { id, name, nonce } for the asset this run created
+    value: ${{ steps.record.outputs.asset }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate SBOM file
+      id: file
+      shell: bash
+      env:
+        BOM_DIR: ${{ inputs.bom-dir }}
+        COMPONENT: ${{ inputs.component }}
+      run: |
+        set -euo pipefail
+        die() { echo "::error::publish-sbom: $*"; exit 1; }
+        # The directory must be relative, contain no "..", and resolve inside the workspace.
+        [[ -n $BOM_DIR && $BOM_DIR != /* && $BOM_DIR != *..* ]] || die "bom-dir must be a relative path without '..'"
+        real_dir=$(realpath -e -- "$GITHUB_WORKSPACE/$BOM_DIR") || die "bom-dir does not exist: $BOM_DIR"
+        case "$real_dir" in "$(realpath -e -- "$GITHUB_WORKSPACE")"/*) ;; *) die "bom-dir resolves outside the workspace" ;; esac
+        shopt -s nullglob
+        files=("$real_dir"/*.cdx.json)
+        [ "${#files[@]}" -eq 1 ] || die "expected exactly one .cdx.json in $BOM_DIR, found ${#files[@]}"
+        f=${files[0]}
+        [ ! -L "$f" ] || die "the SBOM file is a symlink"
+        f=${f#"$(realpath -e -- "$GITHUB_WORKSPACE")/"}
+        # Paths and names go into GITHUB_OUTPUT, one record per line. Only plain characters pass.
+        [[ $f =~ ^[A-Za-z0-9._/-]+\.cdx\.json$ ]] || die "file path has characters outside [A-Za-z0-9._/-]"
+        [[ $COMPONENT =~ ^[A-Za-z0-9._-]+$ ]] || die "component must be a plain token"
+        # The file is data here. It must be a CycloneDX JSON document with a metadata block.
+        jq -e '.bomFormat == "CycloneDX" and (.metadata | type == "object")' "$f" >/dev/null || die "$f is not a CycloneDX JSON SBOM"
+        repo="${GITHUB_REPOSITORY#*/}"
+        [[ $repo =~ ^[A-Za-z0-9._-]+$ ]] || die "repository name is not a plain token"
+        name="$repo-$COMPONENT"
+        echo "file=$f" >> "$GITHUB_OUTPUT"
+        echo "name=$name" >> "$GITHUB_OUTPUT"
+
+    - name: Create upload nonce and embed it in the SBOM
+      id: nonce
+      shell: bash
+      # The nonce is random and created here, in the privileged job. Only the upload of this run
+      # carries it, so a concurrent uploader cannot produce a matching record.
+      env:
+        FILE: ${{ steps.file.outputs.file }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        nonce=$(openssl rand -hex 16)
+        tmp=$(mktemp)
+        jq --arg v "$VERSION-$nonce-cyclonedx-1.6" '.metadata.component.version = $v' "$FILE" > "$tmp"
+        mv "$tmp" "$FILE"
+        echo "value=$nonce" >> "$GITHUB_OUTPUT"
+
+    - name: Record start time
+      shell: bash
+      run: echo "START_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+    - name: Upload to Manifest
+      # uses https://github.com/manifest-cyber/manifest-github-action at main (f327cc4, not a tagged release).
+      uses: manifest-cyber/manifest-github-action@f327cc476f99eff87d343adbe8504015241761fb
+      with:
+        apiKey: ${{ inputs.manifest-api-key }}
+        bomFilePath: ${{ steps.file.outputs.file }}
+        sbomOutput: cyclonedx-json
+        sbomName: ${{ steps.file.outputs.name }}
+        sbomLabels: ${{ inputs.component }},${{ inputs.type }},${{ inputs.exposure }},javascript,npm,cyclonedx-1.6
+        sbomArtifact: "false"
+        sbomPublish: "true"
+        relationship: first
+
+    - name: Record asset
+      id: record
+      shell: bash
+      env:
+        MANIFEST_API_KEY: ${{ inputs.manifest-api-key }}
+        NAME: ${{ steps.file.outputs.name }}
+        NONCE: ${{ steps.nonce.outputs.value }}
+      run: |
+        set -euo pipefail
+        die() { echo "::error::publish-sbom: $*"; exit 1; }
+        API="https://api.manifestcyber.com/v1"
+        ID_RE='^[A-Za-z0-9._-]+$'
+        HEADERS=$(mktemp)
+        trap 'rm -f "$HEADERS"' EXIT
+        chmod 600 "$HEADERS"
+        printf 'Authorization: Bearer %s\n' "$MANIFEST_API_KEY" > "$HEADERS"
+
+        # Poll until exactly one completed record with this name, created in this run, contains the nonce.
+        asset=""
+        for _ in $(seq 1 120); do
+          # Retry transient read failures only; never repeat the SBOM upload.
+          body=$(curl -sS --fail --connect-timeout 10 --max-time 60 \
+            --retry 3 --retry-delay 5 --retry-max-time 240 \
+            -H "@$HEADERS" -G "$API/sboms" \
+            --data-urlencode "limit=50" --data-urlencode "searchText=$NAME")
+          matches=$(jq -r --arg ts "$START_TS" --arg nonce "$NONCE" \
+            '[.data[]? | select((.status == "completed" or .status == "vulnerabilityScanned") and .dateCreated >= $ts and (tostring | contains($nonce)))
+              | (.organizationAssetId // .assetId // empty)] | unique | .[]' <<< "$body")
+          count=$(printf '%s' "$matches" | grep -c . || true)
+          [ "$count" -le 1 ] || die "more than one record matches this run's upload of $NAME; refusing to guess"
+          if [ "$count" -eq 1 ]; then asset=$matches; break; fi
+          sleep 5
+        done
+        [ -n "$asset" ] || die "no processed asset for $NAME after about 10 minutes"
+        [[ $asset =~ $ID_RE ]] || die "unexpected asset ID format"
+
+        supplier=$(jq -nc --arg a "$asset" '{assets: {($a): {"supplier.name": "Keeper Security"}}}')
+        curl -sS --fail --max-time 60 -H "@$HEADERS" -H "Content-Type: application/json" -X POST "$API/assets/update" --data "$supplier" \
+          | jq -e '.success != false' >/dev/null || die "could not set supplier on $asset"
+
+        out=$(jq -nc --arg i "$asset" --arg n "$NAME" --arg k "$NONCE" '{id: $i, name: $n, nonce: $k}')
+        echo "asset=$out" >> "$GITHUB_OUTPUT"
+        echo "$NAME -> $asset"

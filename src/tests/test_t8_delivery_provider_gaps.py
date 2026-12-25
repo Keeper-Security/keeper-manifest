@@ -80,7 +80,14 @@ def test_vault_sharing_plan_orders_rows_groups_live_records_and_sets_delete_flag
             keeper_uid="FOLDER_UID",
             title="/Root",
             resource_type="sharing_folder",
-            payload={"uid_ref": "folder.root", "path": "/Root", "color": "red"},
+            # This row represents provider discovery of a natively owned
+            # personal folder; its marker alone does not establish ownership.
+            payload={
+                "uid_ref": "folder.root",
+                "path": "/Root",
+                "color": "red",
+                "_native_owner_verified": True,
+            },
             marker=marker,
         ),
         LiveRecord(
@@ -129,6 +136,7 @@ def _k8s_manifest() -> K8sEsoManifestV1:
                     "name": "keeper-prod",
                     "ks_uid": "ksm-config",
                     "namespace": "apps",
+                    "allowed_namespaces": ["apps"],
                 }
             ],
             "external_secrets": [
@@ -191,7 +199,7 @@ def test_k8s_eso_plan_detects_noop_update_and_apply_dry_run_writes_yaml(
     outcomes = provider.apply(plan, dry_run=True)
 
     assert calls == [["kubectl", "apply", "--dry-run=client", "-f", calls[0][-1]]]
-    assert [doc["kind"] for doc in rendered_docs] == ["ClusterSecretStore", "ExternalSecret"]
+    assert [doc["kind"] for doc in rendered_docs] == ["ExternalSecret"]
     assert [outcome.action for outcome in outcomes] == ["update"]
     assert all(outcome.details == {"dry_run": True, "tool": "kubectl"} for outcome in outcomes)
 
@@ -258,8 +266,8 @@ def test_terraform_plan_apply_dry_run_and_change_parser(
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", fake_run)
     outcomes = provider.apply(plan, dry_run=True)
 
-    assert calls == [["terraform", "plan"]]
-    assert (tmp_path / GENERATED_TF).exists()
+    assert calls == []
+    assert not (tmp_path / GENERATED_TF).exists()
     assert outcomes == [
         ApplyOutcome(
             uid_ref="keeper-vault.v1:keeper_record",
@@ -280,7 +288,7 @@ def test_terraform_plan_initialized_workspace_errors_are_capability_errors(
 ) -> None:
     (tmp_path / ".terraform").mkdir()
     manifest = _terraform_manifest()
-    provider = TerraformProvider(tmp_path)
+    provider = TerraformProvider(tmp_path, allow_execution=True)
 
     def missing_terraform(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         raise FileNotFoundError("terraform")
@@ -358,8 +366,12 @@ def test_commander_library_adapter_plan_outcomes_and_helper_edges(
             manifest_source={},
         )
 
-    assert _first_pam_config_name({"pam_configuration": {"title": "Primary"}}) == "Primary"
-    assert _first_pam_config_name({"pam_configuration": [{"name": "List Config"}]}) == "List Config"
+    assert _first_pam_config_name({"pam_configuration": {"title": "Primary"}}) is None
+    assert _first_pam_config_name({"pam_configuration": [{"name": "List Config"}]}) is None
+    assert (
+        _first_pam_config_name({"pam_configuration": [{"keeper_uid": "CFG_UID_1_AAAAAAAAAAAA"}]})
+        == "CFG_UID_1_AAAAAAAAAAAA"
+    )
     assert _first_pam_config_name({"pam_configuration": []}) is None
     assert _record_cache(types.SimpleNamespace(record_cache={"UID": {"title": "Cached"}})) == [
         ("UID", {"title": "Cached"})
@@ -514,7 +526,10 @@ def test_commander_library_sdk_apply_pam_project_create_extend_and_failure(
     monkeypatch.setattr(
         library_provider,
         "to_pam_import_json",
-        lambda _source: {"pam_configuration": [{"title": "Cfg"}], "records": []},
+        lambda _source: {
+            "pam_configuration": [{"keeper_uid": "CFG_UID_1_AAAAAAAAAAAA", "title": "Cfg"}],
+            "records": [],
+        },
     )
 
     keepercommander = types.ModuleType("keepercommander")
@@ -564,7 +579,7 @@ def test_commander_library_sdk_apply_pam_project_create_extend_and_failure(
     assert extend_result == {"record_uid": "EXTENDED_UID"}
     assert calls[0]["project_name"] == "project"
     assert calls[0]["dry_run"] is True
-    assert calls[1]["config"] == "Cfg"
+    assert calls[1]["config"] == "CFG_UID_1_AAAAAAAAAAAA"
     assert calls[1]["dry_run"] is False
     assert not Path(calls[0]["file_name"]).exists()
     assert not Path(calls[1]["file_name"]).exists()
@@ -633,7 +648,10 @@ def test_commander_library_sdk_delete_record_base_fallback_and_missing_command(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     adapter = _CommanderSdkAdapter(config_file=None, timeout=1)
-    monkeypatch.setattr(adapter, "_params_or_login", lambda: "PARAMS")
+    owned_params = types.SimpleNamespace(
+        record_owner_cache={"OLD_UID": types.SimpleNamespace(owner=True)}
+    )
+    monkeypatch.setattr(adapter, "_params_or_login", lambda: owned_params)
 
     keepercommander = types.ModuleType("keepercommander")
     commands = types.ModuleType("keepercommander.commands")
@@ -654,7 +672,7 @@ def test_commander_library_sdk_delete_record_base_fallback_and_missing_command(
 
     adapter._delete_record("OLD_UID")
 
-    assert calls == [{"params": "PARAMS", "record": "OLD_UID", "force": True}]
+    assert calls == [{"params": owned_params, "record": "OLD_UID", "force": True}]
 
     monkeypatch.setitem(sys.modules, "keepercommander.commands.record", None)
     with pytest.raises(CapabilityError, match="record delete command is unavailable"):

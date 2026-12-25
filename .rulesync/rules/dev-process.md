@@ -21,7 +21,8 @@ task install
 ```
 
 This runs `uv sync --all-extras --dev` (installs the root package plus the
-`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`, and
+`keeper-manifest-mcp-server` and `keeper-manifest-drift-watch` workspace
+members, editable) **and** installs the
 [prek](https://github.com/j178/prek) git hooks: lint/format/mypy on commit,
 Conventional Commit format on the commit message. Skipping this means your
 commits won't be checked locally and will only fail in CI - always run it

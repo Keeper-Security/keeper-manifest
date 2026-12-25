@@ -1,0 +1,137 @@
+name: live-adversarial-smoke
+
+# Weekly schedule (Mondays 07:00 UTC) and manual dispatch on protected `main`
+# ONLY. Runs the live two-account adversarial smoke harness against a dedicated
+# same-tenant victim/attacker pair using scoped KSM secrets. NEVER triggers on
+# `pull_request` or untrusted refs (this repository is public).
+#
+# Required GitHub Environment (`live-adversarial`) secrets:
+#   KEEPER_LIVE_VICTIM_KSM_RECORD_UID    KSM record UID for victim account
+#   KEEPER_LIVE_ATTACKER_KSM_RECORD_UID  KSM record UID for attacker account
+#   KSM_CONFIG                           least-privilege KSM client config
+#                                        granting access only to those two records
+#
+# No password or TOTP inputs are accepted by this workflow.
+
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # secrets context is illegal in job-level `if:` (Unrecognized named-value).
+  # Probe credentials in a cheap job inside the `live-adversarial` environment
+  # and gate the live adversarial run on its output.
+  check-creds:
+    name: check live adversarial credentials
+    if: ${{ github.ref_protected && github.ref == 'refs/heads/main' }}
+    environment: live-adversarial
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          KEEPER_LIVE_VICTIM_KSM_RECORD_UID: ${{ secrets.KEEPER_LIVE_VICTIM_KSM_RECORD_UID }}
+          KEEPER_LIVE_ATTACKER_KSM_RECORD_UID: ${{ secrets.KEEPER_LIVE_ATTACKER_KSM_RECORD_UID }}
+          KSM_CONFIG: ${{ secrets.KSM_CONFIG }}
+        run: |
+          if [ -n "$KEEPER_LIVE_VICTIM_KSM_RECORD_UID" ] && [ -n "$KEEPER_LIVE_ATTACKER_KSM_RECORD_UID" ] && [ -n "$KSM_CONFIG" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping live-adversarial-smoke; live-adversarial environment secrets unset"
+          fi
+
+  live-adversarial-smoke:
+    needs: check-creds
+    if: ${{ github.ref_protected && github.ref == 'refs/heads/main' && needs.check-creds.outputs.ready == 'true' }}
+    name: live two-account adversarial smoke
+    environment: live-adversarial
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KEEPER_LIVE_TENANT: "1"
+      KEEPER_LIVE_VICTIM_KSM_RECORD_UID: ${{ secrets.KEEPER_LIVE_VICTIM_KSM_RECORD_UID }}
+      KEEPER_LIVE_ATTACKER_KSM_RECORD_UID: ${{ secrets.KEEPER_LIVE_ATTACKER_KSM_RECORD_UID }}
+      KEEPER_LIVE_BOOTSTRAP_LOGIN_HELPER: ksm
+      KEEPER_MANIFEST_LOGIN_HELPER: ksm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          enable-cache: true
+          python-version: "3.11"
+      - name: install
+        run: uv sync --extra dev --extra ksm
+      - name: materialise scoped KSM config
+        env:
+          KSM_CONFIG: ${{ secrets.KSM_CONFIG }}
+        run: |
+          umask 077
+          mkdir -p .live-adversarial
+          printf '%s' "$KSM_CONFIG" > .live-adversarial/ksm-bootstrap.json
+          echo "KEEPER_MANIFEST_KSM_CONFIG=$PWD/.live-adversarial/ksm-bootstrap.json" >> "$GITHUB_ENV"
+      - name: run live two-account adversarial smoke
+        run: |
+          mkdir -p evidence
+          uv run python scripts/smoke/live_two_account_adversarial.py \
+            --report-out evidence/live-adversarial-report.json
+      - name: post-run secret-leak grep (belt + braces)
+        run: |
+          if grep -RIEq 'BEGIN (RSA )?PRIVATE KEY' evidence/; then
+            echo "::error::PEM block found in evidence file"
+            exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "::error::Evidence scan failed"
+            exit 1
+          fi
+          if grep -REq '\b[A-Fa-f0-9]{40,}\b' evidence/ ; then
+            echo "::error::long hex run found in evidence - possible leaked key"
+            exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "::error::Evidence scan failed"
+            exit 1
+          fi
+          # Every credential shape actually in play here is base64/base64url, not
+          # hex: the scoped KSM config, KSM appKey/clientKey, one-time tokens,
+          # and JWT-SVIDs all passed the hex-only check above unchanged. Actions
+          # artifacts on a public repo are downloadable by anyone.
+          if grep -REq '[A-Za-z0-9+/_-]{40,}={0,2}' evidence/ ; then
+            echo "::error::long base64/base64url run found in evidence - possible leaked secret"
+            exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "::error::Evidence scan failed"
+            exit 1
+          fi
+          # Raw KSM config keys must never be serialized into evidence.
+          if grep -REq '"(appKey|clientKey|privateKey|clientId|serverPublicKeyId)"' evidence/ ; then
+            echo "::error::KSM config key found in evidence - possible leaked config"
+            exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "::error::Evidence scan failed"
+            exit 1
+          fi
+      - name: upload sanitized evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: success()
+        with:
+          name: live-adversarial-smoke-evidence
+          path: evidence/
+          if-no-files-found: error
+          # Short retention: on a public repo these artifacts are downloadable by
+          # any unauthenticated user, so limit the exposure window.
+          retention-days: 1
+      - name: scrub workspace
+        if: always()
+        run: |
+          rm -rf .live-adversarial

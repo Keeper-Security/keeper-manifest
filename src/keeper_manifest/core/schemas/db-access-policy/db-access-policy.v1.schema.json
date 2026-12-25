@@ -4,7 +4,7 @@
   "title": "db-access-policy.v1",
   "description": "Database access policy \u2014 declare fine-grained database-level access controls for PAM-managed databases. Offline validation; Commander apply awaits DB policy API GA.",
   "x-keeper-live-proof": {
-    "status": "supported",
+    "status": "preview-gated",
     "evidence": "memo:db-access-policy.v1-schema",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."

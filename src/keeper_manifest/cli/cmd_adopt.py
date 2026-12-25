@@ -118,6 +118,7 @@ from keeper_manifest.cli.audit_chain import (
     AuditChainCorrupt,
     resolve_audit_log_path,
 )
+from keeper_manifest.core.adoption.integrity import verified_artifact_operation
 
 _adoption_engine._COMMANDER_SESSION = None
 
@@ -200,6 +201,7 @@ _COMMANDER_SESSION: Any = None
     help="Path to Keeper Commander config (e.g. ~/.keeper/config.json). When provided, resolves custom record type field schemas from the live vault.",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
+@verified_artifact_operation
 def adopt_cmd(
     run_dir: Path,
     output: Path | None,

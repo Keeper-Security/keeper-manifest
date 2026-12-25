@@ -11,10 +11,13 @@ from keeper_manifest.core.diff_helpers import (
     _block_rows,
     _field_delta,
     _normalise_value,
-    _payload_for_delta,
     _roles_from_readback,
 )
 from keeper_manifest.core.domains.integrations.models_integrations_events import EventsManifestV1
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
 
 _BLOCK_ORDER = ("automation_rules", "audit_alerts", "api_keys", "event_routes")
 _RESOURCE_BY_BLOCK = {
@@ -48,12 +51,19 @@ def compute_events_diff(
 
     changes: list[Change] = []
     used_live_keys: set[str] = set()
+    all_live = [*live.values(), *(obj for rows in duplicate_live.values() for obj in rows)]
     for key, desired_obj in desired.items():
         if key in duplicate_live:
             continue
-        live_obj = live.get(key)
-        if live_obj is None:
-            live_obj = _find_live_match(desired_obj, live, used_live_keys)
+        matches = _find_live_matches(desired_obj, all_live)
+        desired_matches = _find_live_matches(desired_obj, list(desired.values()))
+        if len(matches) > 1 or len(desired_matches) > 1:
+            changes.append(
+                _identity_conflict(desired_obj, manifest_name, "ambiguous events identity")
+            )
+            used_live_keys.update(obj.key for obj in matches)
+            continue
+        live_obj = matches[0] if matches else None
         if live_obj is None:
             changes.append(
                 Change(
@@ -68,13 +78,53 @@ def compute_events_diff(
             )
             continue
 
+        already_used = live_obj.key in used_live_keys
         used_live_keys.add(live_obj.key)
-        live_payload = _payload_for_delta(
-            live_obj,
-            desired_obj,
-            normalise_payload=_normalise_payload,
-            has_readback_only_fields=_has_readback_only_fields,
+        marker = live_obj.marker or {}
+        if not marker and desired_obj.block in ("audit_alerts", "event_routes"):
+            changes.append(
+                _identity_conflict(
+                    desired_obj,
+                    manifest_name,
+                    "events alert ownership unproven: Commander CREATE does not persist "
+                    "manifest markers; a supported ownership-marker surface is required",
+                )
+            )
+            continue
+        owned = _owned_by_current_manifest(
+            marker,
+            uid_ref=desired_obj.uid_ref,
+            manifest_name=manifest_name,
+            resource_type=desired_obj.resource_type,
         )
+        uid_values = {
+            str(live_obj.payload[field])
+            for field in ("id", "alert_id", "token_id")
+            if live_obj.payload.get(field) not in (None, "")
+        }
+        if live_obj.keeper_uid is not None:
+            uid_values.add(live_obj.keeper_uid)
+        if (
+            already_used
+            or not owned
+            or live_obj.uid_ref != desired_obj.uid_ref
+            or marker.get("uid_ref") != desired_obj.uid_ref
+            or marker.get("resource_type") != desired_obj.resource_type
+            or len(uid_values) > 1
+        ):
+            changes.append(
+                _identity_conflict(desired_obj, manifest_name, "events ownership or UID mismatch")
+            )
+            continue
+        live_payload = live_obj.payload
+        if live_obj.block != desired_obj.block or _has_readback_only_fields(live_payload):
+            # Readback-only fields are not drift, but absent writable fields
+            # must not be filled from desired state and mistaken for a NOOP.
+            keys = set(desired_obj.payload) | {"uid_ref", "name"}
+            live_payload = _normalise_payload(
+                desired_obj.block,
+                {key: value for key, value in live_payload.items() if key in keys},
+            )
         before, after = _field_delta(live_payload, desired_obj.payload, desired_obj.key_field)
         if before or after:
             changes.append(
@@ -105,8 +155,32 @@ def compute_events_diff(
             )
         )
 
+    resolved_manifest_name = manifest_name or "keeper-integrations-events"
     for key, live_obj in live.items():
         if key in desired or key in duplicate_live or key in used_live_keys:
+            continue
+        owned = _owned_by_current_manifest(
+            live_obj.marker,
+            uid_ref=live_obj.uid_ref,
+            manifest_name=resolved_manifest_name,
+            resource_type=live_obj.resource_type,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=live_obj.uid_ref,
+                    resource_type=live_obj.resource_type,
+                    title=live_obj.title,
+                    keeper_uid=live_obj.keeper_uid,
+                    before=live_obj.payload,
+                    reason=(
+                        f"unmanaged {live_obj.resource_type} "
+                        "(no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
             continue
         kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
         changes.append(
@@ -148,6 +222,8 @@ class _EventsObject:
             or payload.get("alert_id")
             or payload.get("token_id")
         )
+        raw_marker = _extract_live_marker(payload)
+        self.marker = dict(raw_marker) if raw_marker else None
         self.payload = _normalise_payload(block, payload)
         self.resource_type = _RESOURCE_BY_BLOCK[block]
         self.key_field = "uid_ref"
@@ -206,6 +282,8 @@ def _index_live(
 def _normalise_payload(block: str, payload: dict[str, Any]) -> dict[str, Any]:
     out = {key: _normalise_value(value) for key, value in payload.items() if value is not None}
     out.pop("keeper_uid", None)
+    out.pop("marker", None)
+    out.pop("manager", None)
     if "event_types" not in out and "events" in out:
         out["event_types"] = _event_types_from_readback(out["events"])
     if "roles" not in out and "integration" in out:
@@ -227,27 +305,38 @@ def _normalise_payload(block: str, payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _find_live_match(
+def _find_live_matches(
     desired_obj: _EventsObject,
-    live: Mapping[str, _EventsObject],
-    used_live_keys: set[str],
-) -> _EventsObject | None:
+    live: Sequence[_EventsObject],
+) -> list[_EventsObject]:
     desired_name = str(desired_obj.payload.get("name") or "").casefold()
     if not desired_name:
-        return None
+        return []
     candidate_blocks: tuple[str, ...] = (desired_obj.block,)
-    if desired_obj.block == "event_routes":
+    if desired_obj.block in ("event_routes", "audit_alerts"):
         candidate_blocks = ("event_routes", "audit_alerts")
-    for live_obj in live.values():
-        if live_obj.key in used_live_keys or live_obj.block not in candidate_blocks:
+    matches: list[_EventsObject] = []
+    for live_obj in live:
+        if live_obj.block not in candidate_blocks:
             continue
         live_names = {
             str(live_obj.payload.get("name") or "").casefold(),
             str(live_obj.uid_ref or "").casefold(),
         }
-        if desired_name in live_names:
-            return live_obj
-    return None
+        if live_obj.uid_ref == desired_obj.uid_ref or desired_name in live_names:
+            matches.append(live_obj)
+    return matches
+
+
+def _identity_conflict(obj: _EventsObject, manifest_name: str, reason: str) -> Change:
+    return Change(
+        kind=ChangeKind.CONFLICT,
+        uid_ref=obj.uid_ref,
+        resource_type=obj.resource_type,
+        title=obj.title,
+        reason=reason,
+        manifest_name=manifest_name,
+    )
 
 
 def _has_readback_only_fields(payload: Mapping[str, Any]) -> bool:

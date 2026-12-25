@@ -39,10 +39,12 @@ def _provider_no_folder(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider
     ``_folder_uid`` None so the sharing gate's bootstrap branch is exercised.
     """
     monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
-    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    monkeypatch.setattr(
+        commander_cli, "_ensure_keepercommander_version_for_apply", lambda **_kw: None
+    )
     monkeypatch.delenv("KEEPER_DECLARATIVE_FOLDER", raising=False)
     provider = CommanderCliProvider(folder_uid=None)
-    monkeypatch.setattr(provider, "_ensure_operator_project_folder", lambda: None)
+    monkeypatch.setattr(provider, "_ensure_operator_project_folder", lambda **_kw: None)
     return provider
 
 
@@ -100,7 +102,15 @@ def test_record_share_only_live_apply_skips_sidecar(
     is the explicit "degraded idempotency" trade-off documented in the apply
     docstring.
     """
+    from types import SimpleNamespace
+
+    rec_uid = "REC_DEMOVIEW_AAAAAAAAA"
     provider = _provider_no_folder(monkeypatch)
+    provider._keeper_params = SimpleNamespace(
+        record_cache={rec_uid: {"record_uid": rec_uid}},
+        record_owner_cache={rec_uid: SimpleNamespace(owner=True)},
+    )
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
     calls: list[list[str]] = []
     sidecar_calls: list[str] = []
 
@@ -108,7 +118,7 @@ def test_record_share_only_live_apply_skips_sidecar(
     monkeypatch.setattr(
         provider,
         "_sharing_resolve_record_ref",
-        lambda ref: f"keeper-uid-{ref}",
+        lambda _ref: rec_uid,
     )
     monkeypatch.setattr(
         provider,
@@ -179,14 +189,24 @@ def test_record_share_only_plan_with_folder_writes_sidecar(
     Ensures the skip is strictly conditional and the operator's project-folder
     env var continues to deliver full idempotent state tracking.
     """
+    from types import SimpleNamespace
+
+    rec_uid = "REC_DEMOVIEW_AAAAAAAAA"
     monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
-    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    monkeypatch.setattr(
+        commander_cli, "_ensure_keepercommander_version_for_apply", lambda **_kw: None
+    )
     provider = CommanderCliProvider(folder_uid="OPERATOR_PROJECT_FOLDER")
+    provider._keeper_params = SimpleNamespace(
+        record_cache={rec_uid: {"record_uid": rec_uid}},
+        record_owner_cache={rec_uid: SimpleNamespace(owner=True)},
+    )
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
     monkeypatch.setattr(provider, "_run_cmd", lambda args: "")
     monkeypatch.setattr(
         provider,
         "_sharing_resolve_record_ref",
-        lambda ref: f"keeper-uid-{ref}",
+        lambda _ref: rec_uid,
     )
     sidecar_calls: list[dict[str, Any]] = []
     monkeypatch.setattr(

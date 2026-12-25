@@ -120,13 +120,18 @@ def run_team_report(
     password: str | None = None,
 ) -> dict[str, Any]:
     """Run ``keeper enterprise-info -t -v --format json``."""
-    rows = _team_rows(
-        _TEAM_COLUMNS,
-        node=None,
+    with keeper_runner.open_in_process_report_session(
         keeper_bin=keeper_bin,
         config_file=config_file,
         password=password,
-    )
+    ):
+        rows = _team_rows(
+            _TEAM_COLUMNS,
+            node=None,
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            password=password,
+        )
     sanitized_rows = prepare_report_rows(
         rows,
         sanitize_uids=sanitize_uids,
@@ -155,13 +160,18 @@ def run_role_report(
     password: str | None = None,
 ) -> dict[str, Any]:
     """Run ``keeper enterprise-info -r -v --format json``."""
-    rows = _role_rows(
-        _ROLE_COLUMNS,
-        node=None,
+    with keeper_runner.open_in_process_report_session(
         keeper_bin=keeper_bin,
         config_file=config_file,
         password=password,
-    )
+    ):
+        rows = _role_rows(
+            _ROLE_COLUMNS,
+            node=None,
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            password=password,
+        )
     sanitized_rows = prepare_report_rows(
         rows,
         sanitize_uids=sanitize_uids,
@@ -280,22 +290,29 @@ def run_team_roles_report(
     Uses Commander ``enterprise-info`` team list and role list (same source as
     ``keeper_commander.commands.enterprise`` enterprise-info selectors ``-t`` /
     ``-r``), joining ``role_teams`` edges exposed as team ``roles`` names plus
-    role ``managed_nodes_permissions`` JSON.
+    role ``managed_nodes_permissions`` JSON. Reuses a single in-process
+    enterprise query session when available so ``-t`` and ``-r`` do not pay two
+    cold Commander subprocess logins.
     """
-    team_rows = _team_rows(
-        _TEAM_ROLES_TEAM_COLUMNS,
-        node=node,
+    with keeper_runner.open_in_process_report_session(
         keeper_bin=keeper_bin,
         config_file=config_file,
         password=password,
-    )
-    role_rows = _role_rows(
-        _TEAM_ROLES_ROLE_COLUMNS,
-        node=node,
-        keeper_bin=keeper_bin,
-        config_file=config_file,
-        password=password,
-    )
+    ):
+        team_rows = _team_rows(
+            _TEAM_ROLES_TEAM_COLUMNS,
+            node=node,
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            password=password,
+        )
+        role_rows = _role_rows(
+            _TEAM_ROLES_ROLE_COLUMNS,
+            node=node,
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            password=password,
+        )
     raw_bindings, shells = _binding_rows_from_team_role_lists(team_rows, role_rows)
     sanitized_bindings = prepare_report_rows(
         raw_bindings,

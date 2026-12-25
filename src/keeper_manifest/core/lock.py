@@ -11,7 +11,9 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -20,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
+from keeper_manifest.core.path_guard import is_symlink_or_junction
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     json_loads_limited,
@@ -100,10 +104,13 @@ class FileLock:
     Uses a .keeper-manifest-lock file alongside the manifest.
     """
 
-    def __init__(self, manifest_path: str, timeout_seconds: int = _LOCK_TIMEOUT_SECONDS) -> None:
-        self._lock_path = manifest_path + ".keeper-manifest-lock"
+    def __init__(
+        self, manifest_path: str | os.PathLike[str], timeout_seconds: int = _LOCK_TIMEOUT_SECONDS
+    ) -> None:
+        manifest_path_str = os.fspath(manifest_path)
+        self._lock_path = manifest_path_str + ".keeper-manifest-lock"
         self._timeout = timeout_seconds
-        self._manifest_hash = _manifest_hash(manifest_path)
+        self._manifest_hash = _manifest_hash(manifest_path_str)
         self._fh: BinaryIO | None = None
         self._lock_key: Path | None = None
 
@@ -114,20 +121,18 @@ class FileLock:
         _reserve_process_lock(lock_key, self._lock_path)
 
         fh: BinaryIO | None = None
+        locked = False
         try:
-            try:
-                fh = lock_path.open("a+b")
-            except OSError as exc:
-                raise ApplyLockError(
-                    f"Could not open apply lock '{self._lock_path}': {exc}"
-                ) from exc
+            fh = _open_lock_file_rw(lock_path, self._lock_path)
 
             if not _try_lock_handle(fh):
                 raise ApplyLockError(_lock_held_message(self._lock_path, lock_path))
+            locked = True
+
+            _verify_locked_inode(fh, lock_path, self._lock_path)
 
             existing = _read_lock_info_from_handle(fh)
             if existing is not None and not _lock_info_is_stale(existing):
-                _unlock_handle(fh)
                 raise ApplyLockError(_lock_held_message(self._lock_path, lock_path, existing))
 
             now = time.time()
@@ -147,14 +152,15 @@ class FileLock:
         except Exception:
             if fh is not None:
                 try:
-                    _unlock_handle(fh)
+                    if locked:
+                        _unlock_handle(fh)
                 finally:
                     fh.close()
             _release_process_lock(lock_key)
             raise
 
     def release(self) -> None:
-        """Release the lock."""
+        """Release the lock while preserving stable lock-file inode identity."""
         if self._fh is None:
             return
 
@@ -163,7 +169,10 @@ class FileLock:
         self._fh = None
         self._lock_key = None
         try:
-            Path(self._lock_path).unlink(missing_ok=True)
+            fh.seek(0)
+            fh.truncate(0)
+            fh.flush()
+            os.fsync(fh.fileno())
         except OSError:
             pass
         finally:
@@ -197,9 +206,77 @@ def _manifest_hash(manifest_path: str) -> str:
 
 def _lock_key(lock_path: Path) -> Path:
     try:
-        return lock_path.resolve(strict=False)
+        return lock_path.parent.resolve(strict=False) / lock_path.name
     except OSError:
         return lock_path.absolute()
+
+
+def _open_lock_file_rw(lock_path: Path, display: str) -> BinaryIO:
+    try:
+        lst = os.lstat(lock_path)
+    except FileNotFoundError:
+        lst = None
+    except OSError as exc:
+        raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
+
+    if lst is not None:
+        if (
+            is_symlink_or_junction(lock_path)
+            or stat.S_ISLNK(lst.st_mode)
+            or not stat.S_ISREG(lst.st_mode)
+        ):
+            raise ApplyLockError(f"Refusing non-regular apply lock path '{display}'.")
+        if os.name != "nt" and lst.st_nlink != 1:
+            raise ApplyLockError(
+                f"Refusing hardlinked apply lock path '{display}' (nlink={lst.st_nlink})."
+            )
+
+    flags = (
+        os.O_RDWR
+        | os.O_CREAT
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
+
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise ApplyLockError(f"Refusing non-regular apply lock descriptor for '{display}'.")
+        if os.name != "nt" and fst.st_nlink != 1:
+            raise ApplyLockError(
+                f"Refusing hardlinked apply lock descriptor for '{display}' (nlink={fst.st_nlink})."
+            )
+        if os.name != "nt" and hasattr(os, "fchmod") and stat.S_IMODE(fst.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "r+b")
+    except ApplyLockError:
+        os.close(fd)
+        raise
+    except OSError as exc:
+        os.close(fd)
+        raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
+
+
+def _verify_locked_inode(fh: BinaryIO, lock_path: Path, display: str) -> None:
+    try:
+        fst = os.fstat(fh.fileno())
+        lst = os.lstat(lock_path)
+    except OSError as exc:
+        raise ApplyLockError(
+            f"Apply lock disappeared during acquisition for '{display}': {exc}"
+        ) from exc
+
+    if not stat.S_ISREG(fst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        raise ApplyLockError(f"Refusing non-regular apply lock path '{display}'.")
+    if (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino):
+        raise ApplyLockError(f"Apply lock inode changed during acquisition for '{display}'.")
+    if os.name != "nt" and (fst.st_nlink != 1 or lst.st_nlink != 1):
+        raise ApplyLockError(f"Refusing hardlinked apply lock path '{display}'.")
 
 
 def _reserve_process_lock(lock_key: Path, lock_path: str) -> None:
@@ -340,9 +417,38 @@ def _lock_held_message(
 
 def _read_lock_info_from_path(lock_path: Path) -> LockInfo | None:
     try:
-        with lock_path.open("rb") as fh:
-            return _read_lock_info_from_handle(fh)
+        lst = os.lstat(lock_path)
+        if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+            return None
+        if os.name != "nt" and lst.st_nlink != 1:
+            return None
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        fd = os.open(lock_path, flags)
     except OSError:
+        return None
+
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or (os.name != "nt" and fst.st_nlink != 1):
+            os.close(fd)
+            return None
+        fh = os.fdopen(fd, "rb")
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+
+    try:
+        with fh:
+            return _read_lock_info_from_handle(fh)
+    except (OSError, ApplyLockError):
         return None
 
 
@@ -363,6 +469,25 @@ def _pid_from_holder(holder: str) -> int | None:
 def _pid_exists(pid: int) -> bool:
     if pid <= 0:
         return False
+    if os.name == "nt":
+        # On Windows, os.kill(pid, 0) sends CTRL_C_EVENT to the target console
+        # process instead of performing a POSIX liveness probe.
+        import ctypes
+
+        process_query_limited_information = 0x1000
+        still_active = 259
+        error_access_denied = 5
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not handle:
+            return int(kernel32.GetLastError()) == error_access_denied
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except OSError as exc:
@@ -388,20 +513,28 @@ def _process_start_stamp(pid: int) -> str | None:
             except (IndexError, ValueError):
                 pass
 
-    if os.name == "nt":
+    if sys.platform == "win32":
         return _windows_process_start_stamp(pid)
     return _posix_process_start_stamp(pid)
 
 
 def _posix_process_start_stamp(pid: int) -> str | None:
+    ps_bin = next((p for p in ("/bin/ps", "/usr/bin/ps") if os.path.isfile(p)), None)
+    if ps_bin is None:
+        ps_bin = shutil.which("ps")
+    if not ps_bin:
+        return None
     try:
-        result = subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=_PROCESS_START_TIMEOUT_SECONDS,
-        )
+        with private_child_cwd() as child_cwd:
+            result = subprocess.run(
+                [ps_bin, "-o", "lstart=", "-p", str(pid)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=_PROCESS_START_TIMEOUT_SECONDS,
+                cwd=child_cwd,
+                env=child_env_for_private_cwd(),
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
@@ -411,14 +544,54 @@ def _posix_process_start_stamp(pid: int) -> str | None:
 
 
 def _windows_process_start_stamp(pid: int) -> str | None:
+    # Prefer kernel32 GetProcessTimes (no subprocess; works on Server 2025 where WMIC.exe is removed).
     try:
-        result = subprocess.run(
-            ["wmic", "process", "where", f"ProcessId={pid}", "get", "CreationDate", "/value"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=_PROCESS_START_TIMEOUT_SECONDS,
-        )
+        import ctypes
+        from ctypes import wintypes
+
+        process_query_limited_information = 0x1000
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if handle:
+            try:
+                creation = wintypes.FILETIME()
+                exit_ft = wintypes.FILETIME()
+                kernel_ft = wintypes.FILETIME()
+                user_ft = wintypes.FILETIME()
+                if kernel32.GetProcessTimes(
+                    handle,
+                    ctypes.byref(creation),
+                    ctypes.byref(exit_ft),
+                    ctypes.byref(kernel_ft),
+                    ctypes.byref(user_ft),
+                ):
+                    stamp_val = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+                    if stamp_val > 0:
+                        return f"win-filetime:{stamp_val}"
+            finally:
+                kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - fall back to WMIC when GetProcessTimes is unavailable
+        pass
+
+    sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
+    wmic_bin: str | None = None
+    if sys_root:
+        candidate = Path(sys_root) / "System32" / "wbem" / "WMIC.exe"
+        if candidate.is_file():
+            wmic_bin = str(candidate)
+    if not wmic_bin:
+        return None
+    try:
+        with private_child_cwd() as child_cwd:
+            result = subprocess.run(
+                [wmic_bin, "process", "where", f"ProcessId={pid}", "get", "CreationDate", "/value"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=_PROCESS_START_TIMEOUT_SECONDS,
+                cwd=child_cwd,
+                env=child_env_for_private_cwd(),
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:

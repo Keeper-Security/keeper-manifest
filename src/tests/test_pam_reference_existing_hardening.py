@@ -106,6 +106,9 @@ def test_bug33_folder_lookup_uses_uid_not_name(
     provider._manifest_name = "manifest-name"
     provider.last_resolved_folder_uid = "resources-folder"
     provider._folder_uid = None
+    from tests.test_commander_cli import _install_owned_pam_scaffold
+
+    _install_owned_pam_scaffold(monkeypatch, project_name="manifest-name")
 
     def _must_not_name_lookup(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("cached UID must be used before name lookup")

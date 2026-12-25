@@ -5,12 +5,17 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import stat
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import click
+
+from keeper_manifest.core.path_guard import is_symlink_or_junction, is_windows_unsafe_path_name
+from keeper_manifest.core.safe_text import safe_text
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
 CapabilityError = cli_main.CapabilityError
@@ -36,13 +41,14 @@ Available reports:
   compliance-report           Enterprise compliance table with graceful empty-cache handling.
   risk-report                 Enterprise risk-management security benchmark rows.
   security-audit-report       Enterprise security-audit summary.
-  vault-health                Vault posture findings from list-records metadata.
+  vault-health                Vault posture findings from list + list-sf metadata.
   ksm-usage                   KSM app/share usage summary.
   team-roles                  Enterprise team → roles → managed-node permission matrix (enterprise-info).
   team-report                 Enterprise team rows from enterprise-info.
   role-report                 Per-role enforcement, members, and scoped nodes (enterprise-info + enterprise-role).
   personal-shared-candidates  Personal-vault records exhibiting shared-secret behaviour (promotion candidates).
   nhi-audit                   Unified NHI inventory, tier compliance, and license optimization (PAM + KSM + AI/MCP + SCIM).
+  msp-license                 MSP managed-company seat allocation and license summary (msp-info).
 """
 
 _DEFAULT_SANITIZE_UIDS_HELP = (
@@ -316,7 +322,7 @@ def report_vault_health(
     sanitize_uids: bool,
     keeper_bin: str | None,
 ) -> None:
-    """Summarize vault counts, shared folders, orphans, and password posture via ``list-records`` + ``shared-folder-list`` JSON."""
+    """Summarize vault counts, shared folders, orphans, and password posture via ``list`` + ``list-sf`` JSON."""
     from keeper_manifest.cli._report.vault_health import run_vault_health_report
 
     _run_and_emit_json_report(
@@ -574,7 +580,7 @@ def _make_provider_from_ctx(ctx: click.Context) -> Any:
             manifest_source=None,
         )
     if provider_name == "service":
-        from keeper_manifest.providers.commander_service_provider import (
+        from keeper_manifest.providers.commander_service import (
             CommanderServiceProvider,
         )
 
@@ -591,17 +597,21 @@ def _make_provider_from_ctx(ctx: click.Context) -> Any:
 
 def _render_external_roles_table(target_mc: str, roles: list[Any]) -> str:
     """Format external-roles discovery output as a plain-text table."""
+    safe_mc = safe_text(target_mc, mode="plain")
     lines = [
-        f"Target MC: {target_mc} ({len(roles)} role(s))",
+        f"Target MC: {safe_mc} ({len(roles)} role(s))",
         f"{'ROLE_ID':<20} {'NAME':<32} {'NODE_ID':<20}",
         f"{'-' * 20} {'-' * 32} {'-' * 20}",
     ]
     for role in roles:
         if not isinstance(role, dict):
             continue
-        role_id = str(role.get("role_id") or role.get("enterprise_role_id") or role.get("id") or "")
-        name = str(role.get("name") or role.get("displayname") or "")
-        node_id = str(role.get("node_id") or "")
+        role_id = safe_text(
+            role.get("role_id") or role.get("enterprise_role_id") or role.get("id") or "",
+            mode="plain",
+        )
+        name = safe_text(role.get("name") or role.get("displayname") or "", mode="plain")
+        node_id = safe_text(role.get("node_id") or "", mode="plain")
         lines.append(f"{role_id:<20} {name:<32} {node_id:<20}")
     return "\n".join(lines)
 
@@ -713,9 +723,10 @@ def report_nhi_audit(
 
     provider_mode = (ctx.obj or {}).get("provider", "mock")
     provider_inst: Any | None = None
-    if provider_mode == "commander":
+    if provider_mode in {"commander", "service"}:
         try:
-            provider_inst = cli_main._make_provider_from_ctx(ctx)
+            factory = getattr(cli_main, "_make_provider_from_ctx", _make_provider_from_ctx)
+            provider_inst = factory(ctx)
         except Exception:
             provider_inst = None
     elif provider_mode == "mock" and not manifest_paths:
@@ -751,11 +762,96 @@ def report_nhi_audit(
     _emit_report_json(payload)
 
 
+@report_cli.command("msp-license")
+@_json_compat_option("Emit JSON envelope (default; kept for parity)")
+@_common_report_options("Fingerprint mc_enterprise_id values instead of printing raw IDs")
+@click.pass_context
+def report_msp_license(
+    ctx: click.Context,
+    quiet: bool,
+    sanitize_uids: bool,
+    keeper_bin: str | None,
+) -> None:
+    """MSP managed-company seat allocation and license summary."""
+    from keeper_manifest.cli._report.msp_license import run_msp_license_report
+
+    provider_mode = (ctx.obj or {}).get("provider")
+    provider_inst: Any = None
+    if provider_mode == "mock":
+        provider_inst = (ctx.obj or {}).get("_msp_report_provider_instance")
+        if provider_inst is None:
+            from keeper_manifest.providers.mock import MockProvider
+
+            provider_inst = MockProvider()
+    elif provider_mode == "commander":
+        try:
+            provider_inst = CommanderCliProvider(
+                keeper_bin=keeper_bin,
+                config_file=os.environ.get("KEEPER_CONFIG"),
+                keeper_password=os.environ.get("KEEPER_PASSWORD"),
+            )
+            if not provider_inst._can_attempt_in_process_login():
+                provider_inst = None
+        except Exception:  # noqa: BLE001
+            provider_inst = None
+
+    try:
+        payload = run_msp_license_report(
+            provider=provider_inst,
+            quiet=quiet,
+            sanitize_uids=sanitize_uids,
+            keeper_bin=keeper_bin,
+            config_file=os.environ.get("KEEPER_CONFIG"),
+            password=os.environ.get("KEEPER_PASSWORD"),
+        )
+    except CapabilityError as exc:
+        _emit_report_error(exc)
+        sys.exit(EXIT_CAPABILITY)
+    _emit_report_json(payload)
+
+
 def _write_or_echo(text: str, output_path: str | None) -> None:
-    """Write *text* to *output_path* if given, otherwise echo to stdout."""
-    if output_path:
-        Path(output_path).write_text(
-            text, encoding="utf-8"
-        )  # codeql[py/clear-text-storage-sensitive-data]
-    else:
+    """Write *text* atomically with 0600 permissions to *output_path*, refusing symlinks/non-regular files."""
+    if not output_path:
         click.echo(text, nl=False)
+        return
+    out_path = Path(output_path)
+    if os.name == "nt":
+        unsafe_reason = is_windows_unsafe_path_name(out_path)
+        if unsafe_reason is not None:
+            raise click.ClickException(f"refusing to write report output: {unsafe_reason}")
+    if is_symlink_or_junction(out_path):
+        raise click.ClickException(
+            f"refusing to write report output to symlink or junction: {safe_text(out_path, mode='plain')}"
+        )
+    try:
+        st = os.lstat(out_path)
+    except FileNotFoundError:
+        st = None
+    except OSError as exc:
+        raise click.ClickException(
+            f"report output path inaccessible: {safe_text(out_path, mode='plain')}: {exc}"
+        ) from exc
+    if st is not None and (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)):
+        raise click.ClickException(
+            f"refusing to write report output to non-regular path: {safe_text(out_path, mode='plain')}"
+        )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}.", suffix=".tmp", dir=out_path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)  # codeql[py/clear-text-storage-sensitive-data]
+            handle.flush()
+            os.fsync(handle.fileno())
+        if not hasattr(os, "fchmod"):
+            os.chmod(tmp_path, 0o600)
+        if is_symlink_or_junction(out_path):
+            raise click.ClickException(
+                f"refusing to write report output to symlink or junction: {safe_text(out_path, mode='plain')}"
+            )
+        os.replace(tmp_path, out_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)

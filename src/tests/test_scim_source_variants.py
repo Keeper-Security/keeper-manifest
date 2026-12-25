@@ -26,7 +26,9 @@ def _plan(*changes: Change) -> Plan:
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    params = object()
+    params = types.SimpleNamespace(
+        enterprise={"scims": [{"scim_id": 777, "node_id": 55, "status": "ACTIVE"}]}
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda operation: operation())
@@ -67,6 +69,7 @@ def _scim_push_change(
         uid_ref="ep1",
         resource_type="scim_push",
         title="push",
+        keeper_uid="777",
         before={},
         after=after,
         manifest_name="scim-source-test",

@@ -20,6 +20,7 @@ import click
 from keeper_manifest.cli._run.audit import AuditSinkError
 from keeper_manifest.core.agent_broker import BrokerOptions, run_agent_identity
 from keeper_manifest.core.errors import CapabilityError, ManifestError
+from keeper_manifest.core.redact import redact_command_output
 
 
 @click.command("run")
@@ -87,16 +88,20 @@ def run_cmd(
         audit_sink=audit_sink,
         child_argv=list(child_argv),
     )
+    acquired_secrets: list[str] = []
     try:
-        run_agent_identity(opts)
+        run_agent_identity(opts, _on_secrets_acquired=acquired_secrets.extend)
     except AuditSinkError as exc:
-        click.echo(f"error: {exc}", err=True)
+        safe_msg = redact_command_output(opts.child_argv, str(exc), extra_secrets=acquired_secrets)
+        click.echo(f"error: {safe_msg}", err=True)
         sys.exit(5)
     except (CapabilityError, ManifestError) as exc:
-        click.echo(f"error: {exc}", err=True)
+        safe_msg = redact_command_output(opts.child_argv, str(exc), extra_secrets=acquired_secrets)
+        click.echo(f"error: {safe_msg}", err=True)
         sys.exit(2)
     except SystemExit:
         raise
     except Exception as exc:  # noqa: BLE001
-        click.echo(f"error: unexpected failure: {exc}", err=True)
+        safe_msg = redact_command_output(opts.child_argv, str(exc), extra_secrets=acquired_secrets)
+        click.echo(f"error: unexpected failure: {safe_msg}", err=True)
         sys.exit(2)

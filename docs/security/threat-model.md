@@ -47,6 +47,13 @@ Boundary A: operator workstation to `keeper-manifest`.
 Boundary B: `keeper-manifest` to Keeper Commander.
 
 - Keeper Manifest invokes Commander as a subprocess or through provider abstractions.
+- Commander subprocesses must run from a private temporary working directory, not the manifest's working tree, because Commander can interpret local files as commands or config; relative `KEEPER_CONFIG_FILE`, `KEEPER_CONFIG`, and `KEEPER_COMMANDER_CONFIG` environment paths are anchored against the caller's cwd via `child_env_for_private_cwd()` before switching directories.
+- Python child processes that run modules (including `bundle` reports, webhook rotation, MCP CLI wrappers, shipped MCP templates, and bootstrap examples) must use safe-path mode (`-P`) and execute inside a private temporary working directory (`private_child_cwd()`). `child_env_for_private_cwd()` strips empty, `.`, and relative `PYTHONPATH` entries while preserving valid absolute paths.
+- Custom Python login helpers are code execution and must be selected by an absolute operator-controlled path outside the current Git worktree. Known limits: this check relies on detecting a `.git` worktree above the current directory (so non-Git unpacked archives and manifests run from outside another checkout are not automatically detected; always keep helper files in an operator-owned location outside untrusted checkouts).
+- Terraform workspace code is executable input; CLI `plan`, `apply`, `diff`, and `ci-check` require an explicit `--allow-terraform-execution` opt-in, `shim.plan()`, `shim.apply()`, and `shim.diff()` require keyword-only `allow_terraform_execution=True`, and the `TerraformProvider` API requires `allow_execution=True`. `drift-watch` and the MCP `plan` tool intentionally invoke `plan` without this flag and therefore refuse initialized Terraform workspaces.
+- Kubernetes kubeconfigs are executable configuration: a live `kubectl` call can invoke a configured `exec` authentication plugin even during read-only planning. Kubeconfigs and plugin executables must be operator-controlled, not sourced from an unreviewed checkout.
+- The Terraform `keeper_pam_environment` bridge invokes its configured Python interpreter and Keeper Manifest executable during `terraform plan`; those selectors and the Terraform workspace must be trusted. The separate `--allow-terraform-execution` gate does not cover this Terraform-first bridge.
+- The AST execution-sink inventory at [`execution-surface.md`](execution-surface.md) is a CI review tripwire, not a claim that every execution path or vulnerability has been found.
 - Commander owns live Keeper protocol details.
 - Keeper Manifest must bound argv, timeouts, and parsed output.
 - Keeper Manifest must not assume controlled Commander internals are stable.
@@ -71,6 +78,7 @@ Boundary E: agent to MCP.
 - The untrusted tier must inspect and propose only.
 - The trusted tier applies only in approved environments.
 - Bearer token identity must be per agent.
+- MCP subprocess wrappers (`run_cli_bounded()`) execute in a private temporary working directory with a minimal allowlisted environment (dropping `PYTHONPATH` by default, and anchoring any live-mode config paths via `child_env_for_private_cwd()`) so the server's working directory cannot alter imported CLI code.
 
 Boundary F: repository to CI runner.
 
@@ -87,11 +95,18 @@ Boundary G: Legacy Migration to Keeper Manifest.
 - Live adoption requires a detached signature over the migration output; unsigned
   run-directories are suitable only for explicit dry-run or test workflows.
 
+Boundary H: outbound HTTP, migration sources, and external integrations.
+
+- Outbound HTTP requests handled by `keeper_manifest.core.url_guard.safe_urlopen()` block non-HTTP(S) schemes, cloud metadata / link-local endpoints, redirects, and ambient proxy variables, and pin resolved addresses at connect time.
+- Migration inputs and archives (including 1Password `.1pux` exports and Secrets Scanner SARIF/JSON reports) are treated as untrusted data and validated against schema contracts before generating manifests.
+- Optional policy and execution integrations (OPA, Cedar, Terraform workspaces, kubeconfig `exec` plugins, custom login helpers) should remain opt-in, run with minimal environments in private temporary directories, and source executables and configuration only from operator-controlled paths.
+- Approval gates (Slack, ticketing) require explicit authorized approver lists and quorum configuration; avoid configuring unattended timeout auto-approval for production applies.
+
 ## STRIDE Matrix: Vault Data
 
 | STRIDE | Threat | Impact | Current mitigation | Residual risk |
 |---|---|---|---|---|
-| Spoofing | A record pretends to be Keeper Manifest-owned by carrying a forged marker. | Keeper Manifest adopts or mutates the wrong record if suspect-marker checks are bypassed. | Suspect marker checks fail closed; see ADR-0005. | Offline imports cannot prove live record history without later live checks. |
+| Spoofing | A record pretends to be Keeper Manifest-owned by carrying a forged marker. | Keeper Manifest adopts or mutates the wrong record if suspect-marker checks are bypassed. | Suspect marker checks fail closed; live mutation additionally requires fresh native owner evidence rather than a marker alone. See ADR-0005. | Offline imports cannot prove live record history without later live checks; missing native proof prevents mutation. |
 | Tampering | Record export JSON is modified before import. | Generated manifest misrepresents the migration. | Detached signature plus `SHA256SUMS.txt` and per-record digest checks. | Operators must provision the signing public key. |
 | Repudiation | Operator cannot prove which tool adopted a record. | Incident review becomes ambiguous. | Ownership marker and audit event trails. | Live Keeper audit integration varies by operation. |
 | Information disclosure | Secret fields appear in logs or MCP responses. | Credential exposure. | Redactors and read/propose-only MCP tier. | New tools need redaction tests. |
@@ -102,8 +117,8 @@ Boundary G: Legacy Migration to Keeper Manifest.
 
 | STRIDE | Threat | Impact | Current mitigation | Residual risk |
 |---|---|---|---|---|
-| Spoofing | Manifest declares a misleading resource identity. | Operator reviews the wrong target. | Typed schema, uid_ref validation, graph checks. | Human review still required for names and business context. |
-| Tampering | Manifest changes after review. | Apply differs from approved plan. | Git workflow, PR review, CI validation. | Local ad hoc applies can bypass PR process. |
+| Spoofing | Manifest or tenant text contains terminal control sequences, bidirectional formatting, or markup that misleads human reviewers. | Operator approves a misleading plan or PR summary. | Shared text sanitization (`keeper_manifest.core.safe_text`) strips control/escape/bidi sequences and escapes Markdown/HTML delimiters across terminal, log, drift-watch, and MCP redaction paths. | Human review remains necessary for semantic intent and business context. |
+| Tampering | Manifest, state, or live tenant state changes between review and apply. | Applied mutations diverge from the reviewed plan. | Git workflow, PR review, CI validation, and `.gitignore` coverage for local state sidecars (`*.keeper-manifest-state`). The Python API supports prebuilt plan execution; operators running unattended applies should enforce immutable review-to-apply pipelines. | Local ad hoc applies can still bypass PR controls unless gated in CI. |
 | Repudiation | No record of who approved a manifest. | Audit trail gap. | Git commits, PR review history. | Human approval outside Git must be captured manually. |
 | Information disclosure | Manifest contains secrets directly. | Secret leakage through Git. | Docs direct secrets to KSM; scanner guidance. | Not all manifest families can prevent opaque string secrets. |
 | Denial of service | Huge manifest causes slow parse. | CI slowdown or memory pressure. | Manifest size guard. | Family-specific loaders need more granular limits where schemas require deeper validation. |
@@ -146,7 +161,7 @@ Boundary G: Legacy Migration to Keeper Manifest.
 
 | STRIDE | Threat | Impact | Current mitigation | Residual risk |
 |---|---|---|---|---|
-| Spoofing | Wrong KSM record is referenced. | Keeper Manifest uses wrong credential. | Named records and docs. | Human naming errors possible. |
+| Spoofing | Wrong KSM record is referenced. | Keeper Manifest uses wrong credential. | Bootstrap reuses only a uniquely identified, natively owned app/record; auto-match suggestions require a unique exact title and a dry-run, with explicit UID pairs for writes. | Explicit UIDs still require operator review; human selection errors remain possible. |
 | Tampering | KSM secret is changed without notice. | Applies or MCP auth fail. | Keeper audit and operator-controlled rotation. | Keeper Manifest does not independently attest secret history. |
 | Repudiation | Secret user denies changing credential. | Audit gap. | Keeper audit is authoritative. | Keeper Manifest local logs do not capture every KSM actor path. |
 | Information disclosure | Secrets are written to manifests or run-dirs. | Credential leak. | AGENTS rule forbids committing secrets. | Scanners are advisory unless enforced everywhere. |
@@ -175,6 +190,19 @@ Boundary G: Legacy Migration to Keeper Manifest.
 | Denial of service | Hosted Actions runner outage or quota exhaustion. | Remote CI unavailable. | All workflows pinned to `ubuntu-latest`; failures surface via standard GitHub Actions visibility. | Quota / outage handling is operational. |
 | Elevation of privilege | Runner labels run untrusted jobs with secrets. | Secret compromise. | Repo-scoped runners and explicit labels. | Runner hardening remains operational. |
 
+## STRIDE Matrix: Adversarial Same-Tenant User
+
+Threat actor: an authenticated, non-admin user inside the same Keeper tenant who can share folders or records into a victim operator's vault (for example, naming a shared folder `keeper-manifest`, embedding a forged `keeper_declarative_manager` marker on a shared record, or creating duplicate resource titles).
+
+| STRIDE | Threat | Impact | Current mitigation | Residual risk |
+|---|---|---|---|---|
+| Spoofing | Attacker shares a folder named `keeper-manifest` (or duplicate folder/app/record title) or plants a forged `keeper_declarative_manager` marker on a foreign-owned record. | Victim's `plan` or `apply` adopts, reads from, or writes into attacker-controlled vault space. | Name-to-UID lookups reject ambiguous matches and inbound shared folders; live `apply` refuses unpinned working folder names; mutations require fresh native owner evidence rather than a marker alone. Covered by offline contract tests and `.github/workflows/live-adversarial-smoke.yml`. | Pre-existing explicit UID pins remain the operator's responsibility to verify; offline-only flows cannot prove live ownership until online execution. |
+| Tampering | Attacker modifies a shared record's fields or custom marker after the victim's `plan` or before `apply`. | Victim overwrites or trusts attacker-altered state, or triggers unintended side effects. | Plan/apply paths re-check native ownership and target UIDs before mutation; dry-run/plan paths avoid mutating tenant state. | Concurrent backend mutations between final readback and write remain bounded by Commander API semantics. |
+| Repudiation | Attacker claims no involvement after polluting a victim's folder namespace or shared record. | Slower root-cause investigation during incident triage. | Keeper backend audit logs remain authoritative for cross-user share events; Keeper Manifest logs record resolved UIDs and refusal reasons. | Local CLI logs only capture the victim operator's view. |
+| Information disclosure | Victim's `plan`, `apply`, redactor, or error output leaks victim secrets or generated passwords back into logs/CI artifacts where another user can read them. | Credential exposure across tenant or public CI artifacts. | Structured secret redaction, `generate: true` readback checks without printing values, and belt-and-braces regex scans on live-smoke artifacts (1-day retention). | New fields or provider output shapes require redaction regression tests. |
+| Denial of service | Attacker creates colliding `keeper-manifest` or duplicate resource names to halt victim automation. | Victim `plan`/`apply` fails closed until resolved or explicitly pinned by UID. | Fail-closed refusal with actionable guidance to pin explicit UIDs (`KEEPER_DECLARATIVE_FOLDER=<uid>` / `--folder-uid`). | Operators must switch to pinned UIDs or remove the colliding share to recover availability. |
+| Elevation of privilege | Attacker tricks victim's privileged session or KSM sidecar into mutating resources, binding a KSM app, or executing actions outside victim-owned scope. | Cross-user data tampering or unauthorized credential binding. | Native ownership checks across vault, spec, KSM, sidecar, and PAM paths; mandatory minor/major (`X.Y.0`) external pentest gate per [RELEASING.md](../operations/RELEASING.md). | New provider handlers and Commander pin bumps require re-running the two-account adversarial checklist below. |
+
 ## Mitigations and Controls
 
 Implemented controls:
@@ -184,12 +212,14 @@ Implemented controls:
 - Provider interfaces isolate live mutation from parsing.
 - Mock provider enables offline CI without Keeper credentials.
 - Commander subprocess wrappers use structured argv, no shell, and timeouts.
+- Drift-watch Git subprocesses disable pager output, repository hooks (empty `0700` `core.hooksPath` directory), and `core.fsmonitor`, add `--no-verify` on `commit`/`push`, and scope `GITHUB_TOKEN`/`GH_TOKEN` strictly to `git push` and `gh pr create`.
 - Importer validates `audit.log` before consuming migration rows.
 - Importer validates `manifest.csv.sha256` before CSV parse.
 - Importer validates `SHA256SUMS.txt` before record export consume.
 - Importer bounds artifact reads with `KEEPER_MANIFEST_MAX_ARTIFACT_BYTES`.
 - Importer rejects source UID path traversal.
 - Importer treats suspect ownership marker evidence as fail-closed.
+- `K8sEsoProvider` stamps ownership labels/annotations (including a deterministic manifest identity) on rendered ESO resources, fails closed on existing resources without matching ownership proof, binds non-dry-run `UPDATE` applies to reviewed `uid` and `resourceVersion` preconditions, re-reads live state before apply to detect concurrent drift or `CREATE` collisions, and applies only approved `CREATE`/`UPDATE` changes.
 - Custom record type resolution degrades safely when Commander is unavailable.
 - Library-provider direct library path is gated behind `KEEPER_MANIFEST_LIBRARY_PROVIDER_LIVE`.
 - Untrusted MCP tier blocks apply operations.
@@ -197,6 +227,19 @@ Implemented controls:
 - A local validation harness reproduces the CI gate without remote runners.
 - SBOM generation exists for Keeper Manifest and keeper-manifest-mcp-server releases.
 - `keeper-manifest audit explain` prints line-level audit-chain failures.
+- Shared text sanitization (`keeper_manifest.core.safe_text`) neutralizes terminal escape sequences, bidirectional override/isolate characters, control characters, and Markdown/HTML breakout characters in wired display and notification paths (including `external-roles`, `nhi-audit`, `ksm-usage`, and `discover`).
+- Local report and discovery file outputs write atomically with `0o600` permissions while refusing symlinks, junctions, and non-regular file paths.
+- Bounded input readers (`core/resource_limits.py` and `migrate/`) reject symlinks, junctions, and non-regular files (including FIFOs via `lstat` + `O_NONBLOCK` + `fstat`), and `yaml_loads_limited` rejects duplicate YAML mapping keys.
+- Policy engine evaluation validates regular non-symlink/non-junction `.rego`/`.json`/`.cedar` paths, strips `null` values for Cedar 4.x JSON entities, invokes `cedar authorize` with `--request-json` and `--error-format json` (handling `rc=2` as `DENY`), and evaluates under minimal environment allowlists and private temporary directories.
+- `TerraformProvider` scrubs `KEEPER_*` and `TF_CLI_ARGS*` variables and resolves `terraform` from absolute `PATH` entries excluding CWD and the workspace directory.
+- `K8sEsoProvider` scrubs `KEEPER_*` variables from `kubectl` child environments (preserving `KUBECONFIG`) and rejects empty, leading-dash, symlink/junction, or non-regular `KEEPER_MANIFEST_KUBECONFIG` paths.
+- `keeper-manifest discover` filters live Commander discovery to supported PAM resource types and constructs starter stubs from a non-secret field allowlist before validation and output.
+- Local apply-state sidecars (`*.keeper-manifest-state`) are excluded from Git by default via `.gitignore` and persisted with `O_NOFOLLOW`, single-link verification, `0o600` permissions, and atomic rename.
+- Apply locks enforce `O_NOFOLLOW`, single-link regular-file checks, `0o600` permissions, and inode verification after lock acquisition; v2 apply journals bind operations to full SHA-256 source digests with bounded event budgets.
+- Vault attachment uploads confine relative paths to the manifest directory, reject symlinks and directory traversal, enforce canonical 22-character UIDs, reject ambiguous lookups, and verify native record ownership before upload.
+- Legacy migration `SHA256SUMS.txt` verification supports pure-Python Ed25519 minisign signatures with strict length, key-ID, and trusted-comment signature verification.
+- The External Secrets bridge binds to loopback (`127.0.0.1`) by default, requires a minimum 32-character bearer token, and refuses non-loopback binds without explicit opt-in.
+- Release and CI workflows pin GitHub Actions to exact commit SHAs, set `persist-credentials: false` on checkouts, avoid direct expression interpolation in `run:` scripts, gate builds on `windows-unit`, bound artifact retention, verify full 40-character commit SHAs in SBOM publication, verify workspace version lockstep against `.commander-pin`, and publish to PyPI via OIDC Trusted Publishers using protected GitHub Environments.
 
 Cross-links:
 
@@ -214,12 +257,12 @@ Cross-links:
 Implemented opt-in mitigation:
 
 - Detached minisign verification for `SHA256SUMS.txt` via `--require-output-signature`.
-- D1 real anonymized fixture once c3po output is available.
+- Operator-supplied anonymized migration fixture verification when available.
 - Full `_build_drift_report` implementation for rehearsal reports.
 - Additional resource-limit pass over legacy JSON/file reads.
 - CI enforcement for Library-provider non-promotion if bypass risk rises.
 - Periodic KSM access review.
-- Runner hardening review for self-hosted Actions.
+- Runner hardening review if self-hosted Actions runners are adopted.
 
 ## Out-of-Scope Items
 
@@ -235,6 +278,8 @@ Out of scope for this document:
 - Social engineering outside repository and MCP workflows.
 - Browser UI threat modeling beyond CLI-generated artifacts.
 - Long-term cryptographic key ceremony for OUTPUT_CONTRACT v1.2.
+- Compliance evidence bundles generated by `keeper-manifest bundle` and governance proposal receipts (`signed_by_server: false`) are currently unsigned integrity records, not cryptographically attested signatures.
+- Availability and behavior of third-party binaries (`opa`, `cedar`, `kubectl`, `terraform`, Windows system utilities) outside Keeper Manifest's pinned test matrix.
 
 ## Security Review Process
 
@@ -261,6 +306,16 @@ Required questions:
 - Does the path expose secrets in stdout, logs, artifacts, or errors?
 - Does failure stop closed or continue?
 - Does the test suite include the failure mode?
+
+### 5-Point Invariant Checklist for LLM Security Scans
+
+Every LLM-assisted security review (and manual audit of vault, spec, KSM, sidecar, PAM, or Commander-pin diffs) must explicitly check these five invariants:
+
+1. **Name → UID ambiguity**: Can duplicate folder, shared-folder, KSM app, or record names cause silent selection of the wrong target? Confirm lookups fail closed on ambiguity and refuse inbound shared folders where a user-owned target is expected.
+2. **Native ownership proof**: Does every mutation verify fresh native backend ownership (not solely a `keeper_declarative_manager` marker field that another same-tenant user can forge)?
+3. **Default / fallback targets**: Are there any implicit defaults (such as falling back to `keeper-manifest`, root vault, first match, or an ambient env/config path) that can route a write or secret read to an unintended target?
+4. **Dry-run / plan side effects**: Are `plan`, `--dry-run`, discovery, and read-only helpers strictly free of tenant mutations, folder creation, token minting, or secret materialization?
+5. **Readback parity with Commander source**: Do record/folder/ACL/password readbacks match the pinned `keepercommander` source contract (including field shapes, `generate: true` behavior, and owner cache semantics) rather than assumptions or stale mocks?
 
 Review artifacts:
 
@@ -392,3 +447,7 @@ Library-provider accidental promotion:
 - Confirm docs do not call Library-provider the production default.
 - Confirm any promotion proposal links an operator approval.
 - Confirm CI/local checks include the provider interface tests.
+- [ ] Confirm untrusted tenant, manifest, and error text passes through `safe_text()` for the target surface (terminal, Markdown, HTML, CSV, log, or MCP).
+- [ ] Confirm outbound HTTP calls use `url_guard.safe_urlopen()` (with DNS pinning, redirects disabled, and explicit localhost/private opt-in policy).
+- [ ] Confirm local state, lock, and checkpoint writes remain atomic, symlink-safe (`O_NOFOLLOW`), and excluded from Git where local-only.
+- [ ] Confirm release pipeline changes preserve SHA-pinned Actions, version lockstep, and protected environment gates.

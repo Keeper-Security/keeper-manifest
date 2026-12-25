@@ -1152,6 +1152,7 @@ def run_cli_manifest_example_matrix(
 
         validate_cmd = [
             sys.executable,
+            "-P",
             "-m",
             "keeper_manifest.cli",
             "validate",
@@ -1193,6 +1194,7 @@ def run_cli_manifest_example_matrix(
 
         plan_cmd = [
             sys.executable,
+            "-P",
             "-m",
             "keeper_manifest.cli",
             "--provider",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from keeper_manifest.core import compute_vault_diff, load_vault_manifest
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.interfaces import LiveRecord
@@ -273,14 +275,11 @@ def test_vault_diff_update_when_password_field_is_added() -> None:
     assert row.after == {"fields": after_fields}
 
 
-def test_vault_diff_update_when_password_field_is_removed() -> None:
-    before_fields = [_login_field(), _password_field("old-secret")]
-    after_fields = [_login_field()]
-
-    row = _single_update_for_fields(after_fields, before_fields)
-
-    assert row.before == {"fields": before_fields}
-    assert row.after == {"fields": after_fields}
+def test_vault_diff_ignores_live_password_the_manifest_does_not_declare() -> None:
+    manifest = load_vault_manifest(_field_manifest([_login_field()]))
+    live = _marked_live_with_fields([_login_field(), _password_field("old-secret")])
+    changes = compute_vault_diff(manifest, [live], manifest_name="demo")
+    assert [c.kind for c in changes if c.uid_ref == "vault.login.alpha"] == [ChangeKind.NOOP]
 
 
 # ── vault_diff helper unit tests ──────────────────────────────────────────
@@ -473,3 +472,37 @@ def test_index_keeper_fill_settings_non_dict_skipped() -> None:
     settings = ["string", None, {"domain": "x.com"}]
     result = _index_keeper_fill_settings(settings, side="live")
     assert result.get("x.com") is not None
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_vault_diff_unverified_owner_conflicts_even_with_adopt(marked):
+    from dataclasses import replace
+
+    live = _marked_live_with_fields([_login_field("other")])
+    live = replace(
+        live,
+        marker=live.marker if marked else None,
+        payload={**live.payload, "_vault_owner_verified": False},
+    )
+    changes = compute_vault_diff(
+        load_vault_manifest(_manifest_one_login()), [live], manifest_name="demo", adopt=True
+    )
+    assert len(changes) == 1
+    assert changes[0].kind is ChangeKind.CONFLICT
+    assert "ownership" in changes[0].reason
+
+
+def test_vault_diff_unverified_marker_cannot_authorize_orphan_delete():
+    from dataclasses import replace
+
+    live = _marked_live_with_fields([_login_field()])
+    live = replace(live, payload={**live.payload, "_vault_owner_verified": False})
+    changes = compute_vault_diff(
+        load_vault_manifest({"schema": "keeper-vault.v1", "records": []}),
+        [live],
+        manifest_name="demo",
+        allow_delete=True,
+    )
+    assert len(changes) == 1
+    assert changes[0].kind is ChangeKind.CONFLICT
+    assert "ownership" in changes[0].reason

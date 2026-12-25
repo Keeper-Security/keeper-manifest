@@ -1,0 +1,136 @@
+name: keeper-manifest-plan-comment
+description: Trusted PR comment publisher for validated numeric plan counts (never executes PR code).
+inputs:
+  plan_artifact_name:
+    description: Artifact name containing keeper-manifest-plan-counts.json from the unprivileged plan job.
+    required: false
+    default: keeper-manifest-plan-counts
+  pr_number:
+    description: Pull request number to comment on.
+    required: false
+    default: ${{ github.event.pull_request.number }}
+runs:
+  using: composite
+  steps:
+    - name: Enforce trusted comment boundary
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = workflow_run ] || {
+          echo "::error::PR plan commenting is restricted to pull_request or workflow_run events"
+          exit 1
+        }
+        for env_name in ${!KEEPER_@} KSM_CONFIG; do
+          [ -z "${!env_name-}" ] || { echo "::error::Trusted comment action must not receive Keeper credentials"; exit 1; }
+        done
+    - name: Download validated plan counts artifact
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: ${{ inputs.plan_artifact_name }}
+        path: ${{ runner.temp }}/keeper-manifest-plan-artifact
+    - name: Validate counts artifact and synthesize safe Markdown
+      id: render
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        counts_file="$RUNNER_TEMP/keeper-manifest-plan-artifact/keeper-manifest-plan-counts.json"
+        plan_md="$RUNNER_TEMP/keeper-manifest-plan-comment.md"
+        python3 -I - "$counts_file" "$plan_md" <<'PYRENDER'
+        import json
+        from pathlib import Path
+        import sys
+
+        src = Path(sys.argv[1])
+        dst = Path(sys.argv[2])
+        base_src = src.with_name("keeper-manifest-base-counts.json")
+
+        def read(path):
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 4096:
+                sys.exit(1)
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                sys.exit(1)
+
+        data = read(src)
+        expected_keys = {"create", "update", "delete", "conflict", "plan_exit"}
+        if not isinstance(data, dict) or set(data.keys()) != expected_keys:
+            sys.exit(1)
+        # Absent when an older plan action produced the artifact.
+        base = read(base_src) if base_src.exists() or base_src.is_symlink() else None
+        if base is not None and (
+            not isinstance(base, dict) or set(base.keys()) != {"added", "removed", "changed"}
+        ):
+            sys.exit(1)
+        counts = [data[key] for key in ("create", "update", "delete", "conflict")]
+        for val in (*counts, *(base or {}).values()):
+            if type(val) is not int or not 0 <= val <= 1_000_000_000:
+                sys.exit(1)
+        if type(data["plan_exit"]) is not int or data["plan_exit"] not in (0, 2, 4):
+            sys.exit(1)
+        body = (
+            "<!-- keeper-manifest-plan -->\n"
+            "### Keeper Manifest plan: numeric summary only\n"
+            "| create | update | delete | conflicts |\n"
+            "|---:|---:|---:|---:|\n"
+            f"| {data['create']} | {data['update']} | {data['delete']} | {data['conflict']} |\n"
+        )
+        if base is not None:
+            body += (
+                f"\nCompared with the base branch: {base['added']} added, "
+                f"{base['removed']} removed, {base['changed']} changed.\n"
+            )
+        dst.write_text(body, encoding="utf-8")
+        PYRENDER
+        echo "plan_markdown=$plan_md" >> "$GITHUB_OUTPUT"
+    - name: Post PR comment
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ inputs.pr_number }}
+        PLAN_MARKDOWN: ${{ steps.render.outputs.plan_markdown }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        [ -n "${PR_NUMBER:-}" ] || exit 0
+        [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Invalid pull request identity"; exit 1; }
+        umask 077
+        comments_json="$(mktemp)"
+        payload="$(mktemp)"
+        trap 'rm -f "$comments_json" "$payload"' EXIT
+        if ! gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" > "$comments_json" 2>/dev/null; then
+          echo "::warning::Could not list PR comments; details suppressed"
+          exit 0
+        fi
+        if ! jq -e 'type == "array" and all(.[]; type == "object")' "$comments_json" >/dev/null 2>&1; then
+          echo "::error::Invalid comment response; details suppressed"; exit 1
+        fi
+        comment_id="$(jq -er '[.[] | select(.user.login == "github-actions[bot]") | select((.body // "") | contains("<!-- keeper-manifest-plan -->")) | .id] | last // empty' "$comments_json" 2>/dev/null || true)"
+        # Counts come from the pull request's own job, so a change to CI or package
+        # code can alter them. Say so in the one place reviewers look.
+        note=""
+        if ! changed_files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null)"; then
+          note="**Warning:** could not check whether this pull request changes CI or package code, so do not rely on these counts."
+        elif grep -qE '^\.github/|(^|/)(pyproject\.toml|uv\.lock|[^/]*requirements[^/]*)$|\.(py|sh|pth)$' <<< "$changed_files"; then
+          note="**Warning:** this pull request also changes CI or package code, which can alter these counts. Review those files first."
+        fi
+        if ! jq -n --rawfile body "$PLAN_MARKDOWN" --arg note "$note" '{body: (if $note == "" then $body else $body + "\n" + $note + "\n" end)}' > "$payload" 2>/dev/null; then
+          echo "::error::Safe report unavailable"; exit 1
+        fi
+        if [[ "$comment_id" =~ ^[1-9][0-9]*$ ]]; then
+          endpoint="repos/$GITHUB_REPOSITORY/issues/comments/$comment_id"
+          method=PATCH
+        else
+          endpoint="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+          method=POST
+        fi
+        if ! gh api -X "$method" "$endpoint" --input "$payload" >/dev/null 2>&1; then
+          echo "::warning::Could not publish safe plan summary; details suppressed"
+        fi
+    - name: Remove temporary action files
+      if: ${{ always() }}
+      shell: bash
+      run: |
+        rm -rf -- "$RUNNER_TEMP/keeper-manifest-plan-artifact" "$RUNNER_TEMP/keeper-manifest-plan-comment.md"

@@ -39,6 +39,7 @@ class _MspMixin:
 
         # Cross-mixin methods (transport)
         def _get_keeper_params(self) -> Any: ...
+        def _invalidate_keeper_params(self) -> None: ...
         def _with_keeper_session_refresh(self, fn: Any, *a: Any, **kw: Any) -> Any: ...
         # Cross-mixin methods (pam_core)
         def discover_managed_companies(self, *a: Any, **kw: Any) -> Any: ...
@@ -58,7 +59,7 @@ class _MspMixin:
             get_keeper_params=lambda: self._get_keeper_params(),
             with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
             discover_managed_companies=lambda: self.discover_managed_companies(),
-            invalidate_keeper_params=lambda: setattr(self, "_keeper_params", None),
+            invalidate_keeper_params=lambda: self._invalidate_keeper_params(),
         )
 
     # ------------------------------------------------------------------

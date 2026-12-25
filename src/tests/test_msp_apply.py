@@ -192,12 +192,17 @@ def test_update_mc_calls_msp_update_command_and_returns_success(
 def test_delete_mc_calls_msp_remove_command_and_returns_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider, params = _provider(monkeypatch, [{"name": "Old", "mc_enterprise_id": 123}])
+    live_rows: list[dict[str, Any]] = [{"name": "Old", "mc_enterprise_id": 123}]
+    provider, params = _provider(monkeypatch, live_rows)
+    monkeypatch.setattr(provider, "discover_managed_companies", lambda: list(live_rows))
     calls: list[tuple[object, dict[str, Any]]] = []
 
     class FakeMSPRemoveCommand:
         def execute(self, params_arg: object, **kwargs: Any) -> None:
             calls.append((params_arg, kwargs))
+            live_rows[:] = [
+                row for row in live_rows if str(row.get("mc_enterprise_id")) != kwargs["mc"]
+            ]
 
     _install_msp_module(monkeypatch, remove_command=FakeMSPRemoveCommand)
     change = Change(
@@ -215,6 +220,201 @@ def test_delete_mc_calls_msp_remove_command_and_returns_success(
     assert outcomes[0].keeper_uid == "123"
     assert outcomes[0].details["mc_enterprise_id"] == "123"
     assert calls == [(params, {"mc": "123", "force": True})]
+
+
+def test_delete_mc_missing_target_precheck_fails_closed_before_remove(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, _params = _provider(monkeypatch, [{"name": "Other", "mc_enterprise_id": 999}])
+    calls: list[dict[str, Any]] = []
+
+    class FakeMSPRemoveCommand:
+        def execute(self, _params_arg: object, **kwargs: Any) -> None:
+            calls.append(kwargs)
+
+    _install_msp_module(monkeypatch, remove_command=FakeMSPRemoveCommand)
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="Old",
+        resource_type="managed_company",
+        title="Old",
+        keeper_uid="123",
+        before=_mc("Old"),
+    )
+
+    with pytest.raises(CapabilityError, match="did not find mc_enterprise_id=123"):
+        provider.apply_msp_plan(_plan(change, allow_delete=True))
+    assert calls == []
+
+
+def test_delete_mc_ambiguous_target_precheck_fails_closed_before_remove(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, _params = _provider(
+        monkeypatch,
+        [
+            {"name": "Old-A", "mc_enterprise_id": 123},
+            {"name": "Old-B", "mc_enterprise_id": 123},
+        ],
+    )
+    calls: list[dict[str, Any]] = []
+
+    class FakeMSPRemoveCommand:
+        def execute(self, _params_arg: object, **kwargs: Any) -> None:
+            calls.append(kwargs)
+
+    _install_msp_module(monkeypatch, remove_command=FakeMSPRemoveCommand)
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="Old",
+        resource_type="managed_company",
+        title="Old",
+        keeper_uid="123",
+        before=_mc("Old"),
+    )
+
+    with pytest.raises(CapabilityError, match="ambiguous live MSP managed-company rows"):
+        provider.apply_msp_plan(_plan(change, allow_delete=True))
+    assert calls == []
+
+
+def test_delete_mc_does_not_replay_on_ambiguous_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live_rows: list[dict[str, Any]] = [{"name": "Old", "mc_enterprise_id": 123}]
+    provider, _params = _provider(monkeypatch, live_rows)
+    monkeypatch.setattr(provider, "discover_managed_companies", lambda: list(live_rows))
+    refresh_calls = 0
+
+    def retrying_refresh(operation: Any) -> Any:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        try:
+            return operation()
+        except Exception:
+            return operation()
+
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", retrying_refresh)
+    execute_calls = 0
+
+    class FakeMSPRemoveCommand:
+        def execute(self, _params_arg: object, **_kwargs: Any) -> None:
+            nonlocal execute_calls
+            execute_calls += 1
+            raise RuntimeError("session_token_expired after dispatch")
+
+    _install_msp_module(monkeypatch, remove_command=FakeMSPRemoveCommand)
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="Old",
+        resource_type="managed_company",
+        title="Old",
+        keeper_uid="123",
+        before=_mc("Old"),
+    )
+
+    with pytest.raises(CapabilityError, match="MSP managed-company delete failed: RuntimeError"):
+        provider.apply_msp_plan(_plan(change, allow_delete=True))
+    assert execute_calls == 1
+    assert refresh_calls == 1
+
+
+def test_delete_mc_post_delete_readback_still_present_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live_rows: list[dict[str, Any]] = [{"name": "Old", "mc_enterprise_id": 123}]
+    provider, _params = _provider(monkeypatch, live_rows)
+    monkeypatch.setattr(provider, "discover_managed_companies", lambda: list(live_rows))
+    execute_calls = 0
+
+    class FakeMSPRemoveCommand:
+        def execute(self, _params_arg: object, **_kwargs: Any) -> None:
+            nonlocal execute_calls
+            execute_calls += 1
+            # Intentionally leave row 123 present in live_rows.
+
+    _install_msp_module(monkeypatch, remove_command=FakeMSPRemoveCommand)
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="Old",
+        resource_type="managed_company",
+        title="Old",
+        keeper_uid="123",
+        before=_mc("Old"),
+    )
+
+    with pytest.raises(
+        CapabilityError, match="post-delete readback still found mc_enterprise_id=123"
+    ):
+        provider.apply_msp_plan(_plan(change, allow_delete=True))
+    assert execute_calls == 1
+
+
+def test_delete_mc_changed_target_id_precheck_fails_closed_before_remove(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, _params = _provider(monkeypatch, [{"name": "Old", "mc_enterprise_id": 123}])
+    # Simulate pre-delete live lookup returning a row whose ID does not match the planned target.
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.msp._msp_find_target",
+        lambda *_a, **_kw: {"name": "Old", "mc_enterprise_id": 456},
+    )
+    calls: list[dict[str, Any]] = []
+
+    class FakeMSPRemoveCommand:
+        def execute(self, _params_arg: object, **kwargs: Any) -> None:
+            calls.append(kwargs)
+
+    _install_msp_module(monkeypatch, remove_command=FakeMSPRemoveCommand)
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="Old",
+        resource_type="managed_company",
+        title="Old",
+        keeper_uid="123",
+        before=_mc("Old"),
+    )
+
+    with pytest.raises(CapabilityError, match="live target mc_enterprise_id mismatch"):
+        provider.apply_msp_plan(_plan(change, allow_delete=True))
+    assert calls == []
+
+
+def test_delete_mc_post_delete_readback_failure_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, _params = _provider(monkeypatch, [{"name": "Old", "mc_enterprise_id": 123}])
+    discover_calls = 0
+
+    def flaky_discover() -> list[dict[str, Any]]:
+        nonlocal discover_calls
+        discover_calls += 1
+        if discover_calls >= 2:
+            raise RuntimeError("network timeout")
+        return [{"name": "Old", "mc_enterprise_id": 123}]
+
+    monkeypatch.setattr(provider, "discover_managed_companies", flaky_discover)
+    execute_calls = 0
+
+    class FakeMSPRemoveCommand:
+        def execute(self, _params_arg: object, **_kwargs: Any) -> None:
+            nonlocal execute_calls
+            execute_calls += 1
+
+    _install_msp_module(monkeypatch, remove_command=FakeMSPRemoveCommand)
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="Old",
+        resource_type="managed_company",
+        title="Old",
+        keeper_uid="123",
+        before=_mc("Old"),
+    )
+
+    with pytest.raises(CapabilityError, match="post-delete readback failed: RuntimeError"):
+        provider.apply_msp_plan(_plan(change, allow_delete=True))
+    assert execute_calls == 1
+    assert discover_calls == 2
 
 
 def test_empty_plan_raises_capability_error(monkeypatch: pytest.MonkeyPatch) -> None:

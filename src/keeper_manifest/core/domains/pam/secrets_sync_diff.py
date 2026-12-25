@@ -90,14 +90,16 @@ def compute_secrets_sync_diff(
             normalized = _normalize_live(live_row)
             # Compare only over the fields BOTH sides expose, so unobservable
             # manifest fields (e.g. folder UID lists) never force perpetual drift.
-            compared = [f for f in _COMPARED_FIELDS if f in payload and f in normalized]
+            compared = [f for f in _COMPARED_FIELDS if f in payload]
             desired_subset = {f: payload[f] for f in compared}
-            live_subset = {f: normalized[f] for f in compared}
-            kind = (
-                ChangeKind.NOOP
-                if desired_subset and live_subset == desired_subset
-                else ChangeKind.UPDATE
-            )
+            live_subset = {f: normalized.get(f) for f in compared}
+            if (
+                "dry_run" in desired_subset
+                and desired_subset["dry_run"] is False
+                and live_subset.get("dry_run") is None
+            ):
+                live_subset["dry_run"] = False
+            kind = ChangeKind.NOOP if live_subset == desired_subset else ChangeKind.UPDATE
             changes.append(
                 Change(
                     kind=kind,

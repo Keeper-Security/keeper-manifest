@@ -1,4 +1,4 @@
-"""Vault posture summary from Commander ``list-records`` JSON output."""
+"""Vault posture summary from Commander ``list`` + ``list-sf`` JSON output."""
 
 from __future__ import annotations
 
@@ -11,11 +11,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import keeper_manifest.cli._report.runner as keeper_runner
-from keeper_manifest.cli._report.common import prepare_report_rows
+from keeper_manifest.cli._report.common import (
+    mapping_error_reason,
+    observation_to_meta_dict,
+    prepare_report_rows,
+)
 from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.interfaces import ObservationStatus, ObservedSnapshot
 
-_COMMAND = "list-records"
-_SF_COMMAND = "shared-folder-list"
+_COMMAND = "list"
+_SF_COMMAND = "list-sf"
 _ISSUES = (
     "no_password",
     "weak_password",
@@ -73,7 +78,14 @@ _WEAK_KEYS = (
     "breachwatch_status",
     "breachwatchStatus",
 )
-_WEAK_SCORE_KEYS = {"password_score", "passwordScore", "score"}
+_WEAK_SCORE_KEYS = {
+    "password_score",
+    "passwordScore",
+    "score",
+    "strength",
+    "password_strength",
+    "passwordStrength",
+}
 _SHARED_COUNT_KEYS = (
     "shared_user_count",
     "sharedUserCount",
@@ -148,21 +160,33 @@ def run_vault_health_report(
     password: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Run Commander ``list-records`` + ``shared-folder-list`` JSON and return posture findings."""
+    """Run Commander ``list`` + ``list-sf`` JSON and return posture findings."""
     raw = keeper_runner.run_keeper_batch(
         [_COMMAND, "--format", "json"],
         keeper_bin=keeper_bin,
         config_file=config_file,
         password=password,
     )
-    rows = _parse_list_records(raw)
-    raw_sf = keeper_runner.run_keeper_batch(
-        [_SF_COMMAND, "--format", "json"],
-        keeper_bin=keeper_bin,
-        config_file=config_file,
-        password=password,
-    )
-    sf_rows = _parse_shared_folder_list(raw_sf)
+    rows, list_degraded, list_reason, list_failed = _parse_list_records_with_status(raw)
+    degraded_list: list[str] = list(list_degraded)
+    reasons_list: list[str] = [list_reason] if list_reason else []
+    try:
+        raw_sf = keeper_runner.run_keeper_batch(
+            [_SF_COMMAND, "--format", "json"],
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            password=password,
+        )
+        sf_rows, sf_degraded, sf_reason, _sf_failed = _parse_shared_folder_list_with_status(raw_sf)
+        degraded_list.extend(sf_degraded)
+        if sf_reason:
+            reasons_list.append(sf_reason)
+    except CapabilityError as exc:
+        sf_rows = []
+        degraded_list.append(_SF_COMMAND)
+        reasons_list.append(exc.reason)
+    degraded_sources: tuple[str, ...] = tuple(dict.fromkeys(degraded_list))
+    degraded_reason = "; ".join(reasons_list)
     checked_at = _coerce_utc(now or datetime.now(UTC))
     reused_uids = _reused_password_record_uids(rows)
     records = [
@@ -182,11 +206,15 @@ def run_vault_health_report(
     record_count_by_type = _record_counts_by_type(rows)
     per_sf_from_records = _record_counts_per_shared_folder(rows)
     shared_folders_table = _merge_shared_folder_rows(sf_rows, per_sf_from_records)
+    unknown_count = sum(1 for row in rows if not _password_known(row) or not _rotation_known(row))
+    evaluated_count = len(rows) - unknown_count
     summary = _build_summary(
         total_records=len(rows),
         records=records,
         record_count_by_type=record_count_by_type,
         shared_folder_count=len(shared_folders_table),
+        evaluated=evaluated_count,
+        unknown=unknown_count,
     )
     sanitized_records = prepare_report_rows(
         records,
@@ -200,6 +228,24 @@ def run_vault_health_report(
         quiet=quiet,
         fingerprint_keys=("shared_folder_uid",),
     )
+    obs_status: ObservationStatus
+    if list_failed and len(rows) == 0:
+        obs_status = "failed"
+    elif degraded_sources:
+        obs_status = "partial"
+    else:
+        obs_status = "complete"
+    obs = ObservedSnapshot(
+        items=tuple(sanitized_records),
+        status=obs_status,
+        verified_empty=(obs_status == "complete")
+        and not degraded_sources
+        and len(rows) == 0
+        and len(shared_folders_table) == 0,
+        degraded_sources=degraded_sources,
+        reason=degraded_reason,
+        source="commander:vault-health",
+    )
     return {
         "keeper_manifest_report_version": 1,
         "command": "vault-health",
@@ -212,8 +258,71 @@ def run_vault_health_report(
             "quiet": quiet,
             "sanitize_uids": sanitize_uids,
             "shared_folders": sanitized_sf,
+            "observation": observation_to_meta_dict(obs),
         },
     }
+
+
+def _parse_commander_json_rows_with_status(
+    raw: str,
+    *,
+    command: str,
+    dict_keys: tuple[str, ...],
+    missing_keys_label: str = "",
+) -> tuple[list[dict[str, Any]], tuple[str, ...], str, bool]:
+    effective_label = missing_keys_label or "/".join(dict_keys) or "records"
+    stripped = (raw or "").strip()
+    parsed: Any
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        text = keeper_runner.extract_json_array_stdout(raw)
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise CapabilityError(
+                reason=f"{command} returned non-JSON stdout: {exc}",
+                context={"head": (raw or "")[:400]},
+                next_action=f"run `keeper {command} --format json` manually and inspect output",
+            ) from exc
+
+    rows: list[Any]
+    err_reason: str | None = None
+    if isinstance(parsed, list):
+        rows = parsed
+    elif isinstance(parsed, dict):
+        err_reason = mapping_error_reason(parsed)
+        maybe_rows = _first_list_value(parsed, dict_keys)
+        if maybe_rows is None:
+            message = parsed.get("message")
+            if (
+                err_reason is None
+                and set(parsed.keys()) <= {"message"}
+                and isinstance(message, str)
+                and message.strip().casefold().startswith("no ")
+            ):
+                return [], (), "", False
+            if err_reason is not None:
+                return [], (command,), err_reason, True
+            raise CapabilityError(
+                reason=f"{command} JSON object did not contain {effective_label}",
+                context={"keys": sorted(str(k) for k in parsed.keys())[:20]},
+                next_action=f"upgrade Keeper Commander or inspect `keeper {command} --format json`",
+            )
+        rows = maybe_rows
+    else:
+        raise CapabilityError(
+            reason=f"{command} JSON was not an array or object",
+            context={"sample": str(parsed)[:200]},
+            next_action="upgrade Keeper Commander to a compatible version",
+        )
+
+    valid_rows = [dict(item) for item in rows if isinstance(item, Mapping)]
+    has_malformed = any(not isinstance(item, Mapping) for item in rows)
+    if err_reason or has_malformed:
+        reason = err_reason or f"malformed_{command}_rows"
+        return valid_rows, (command,), reason, len(valid_rows) == 0
+    return valid_rows, (), "", False
 
 
 def _parse_commander_json_rows(
@@ -240,6 +349,13 @@ def _parse_commander_json_rows(
     elif isinstance(parsed, dict):
         maybe_rows = _first_list_value(parsed, dict_keys)
         if maybe_rows is None:
+            message = parsed.get("message")
+            if (
+                set(parsed.keys()) <= {"message"}
+                and isinstance(message, str)
+                and message.strip().casefold().startswith("no ")
+            ):
+                return []
             raise CapabilityError(
                 reason=f"{command} JSON object did not contain {effective_label}",
                 context={"keys": sorted(str(k) for k in parsed.keys())[:20]},
@@ -254,6 +370,17 @@ def _parse_commander_json_rows(
         )
 
     return [dict(item) if isinstance(item, dict) else {"value": item} for item in rows]
+
+
+def _parse_list_records_with_status(
+    raw: str,
+) -> tuple[list[dict[str, Any]], tuple[str, ...], str, bool]:
+    return _parse_commander_json_rows_with_status(
+        raw,
+        command=_COMMAND,
+        dict_keys=("records", "items", "rows", "data"),
+        missing_keys_label="records/items/rows/data",
+    )
 
 
 def _parse_list_records(raw: str) -> list[dict[str, Any]]:
@@ -271,6 +398,24 @@ def _first_list_value(data: Mapping[str, Any], keys: Iterable[str]) -> list[Any]
         if isinstance(value, list):
             return value
     return None
+
+
+def _parse_shared_folder_list_with_status(
+    raw: str,
+) -> tuple[list[dict[str, Any]], tuple[str, ...], str, bool]:
+    stripped = (raw or "").strip()
+    if not stripped or stripped.casefold().startswith("no shared folder"):
+        return [], (), "", False
+    try:
+        return _parse_commander_json_rows_with_status(
+            raw,
+            command=_SF_COMMAND,
+            dict_keys=("shared_folders", "folders", "items", "rows", "data", "records"),
+            missing_keys_label="shared_folders/items/rows",
+        )
+    except CapabilityError as exc:
+        # Handle non-JSON Commander `list-sf` output gracefully as degraded/empty.
+        return [], (_SF_COMMAND,), exc.reason, False
 
 
 def _parse_shared_folder_list(raw: str) -> list[dict[str, Any]]:
@@ -386,7 +531,47 @@ def _coerce_positive_int(value: Any) -> int:
     return 0
 
 
+def _is_internal_marker_or_sidecar_record(row: Mapping[str, Any]) -> bool:
+    title = _string_or_empty(_first_value(row, _TITLE_KEYS)).strip()
+    title_cf = title.casefold()
+    if (
+        title_cf.startswith("km_sidecar_index")
+        or title_cf.startswith("keeper-manifest-sidecar")
+        or title_cf.startswith("[keeper-manifest]")
+        or title_cf.startswith("[keeper-pam-declarative]")
+        or title_cf.startswith("keeper manifest sharing marker:")
+        or title_cf.startswith("__km_sharing_state:")
+        or title_cf.startswith("__km_mc:")
+        or "km_sidecar_index" in title_cf
+    ):
+        return True
+    notes = _string_or_empty(row.get("notes")).strip()
+    if notes and ("km_sidecar_index" in notes or "keeper_declarative_manager" in notes):
+        return True
+    for container_key in ("custom", "custom_fields"):
+        custom = row.get(container_key)
+        if isinstance(custom, Mapping) and "keeper_declarative_manager" in custom:
+            return True
+        if isinstance(custom, list):
+            for entry in custom:
+                if isinstance(entry, Mapping) and (
+                    entry.get("label") == "keeper_declarative_manager"
+                    or entry.get("name") == "keeper_declarative_manager"
+                ):
+                    return True
+    return False
+
+
 def _is_orphan_record(row: Mapping[str, Any]) -> bool:
+    if _is_internal_marker_or_sidecar_record(row):
+        return False
+    if any(row.get(key) for key in ("folders", "shared_folders")):
+        return False
+    shared = row.get("shared")
+    if shared is True or (isinstance(shared, str) and shared.strip().casefold() == "true"):
+        return False
+    if _string_or_empty(row.get("record_category")).strip().casefold() == "nested":
+        return False
     if _string_or_empty(_first_value(row, _SF_LINK_KEYS)).strip():
         return False
     if _string_or_empty(_first_value(row, _FOLDER_KEYS)).strip():
@@ -403,7 +588,7 @@ def _record_finding(
     reused_password_uids: set[str],
 ) -> dict[str, Any] | None:
     issues: list[str] = []
-    if not _has_password(row):
+    if _password_known(row) and not _has_password(row):
         issues.append("no_password")
     record_uid_str = _string_or_empty(_first_value(row, _UID_KEYS)).strip()
     if record_uid_str and record_uid_str in reused_password_uids:
@@ -413,7 +598,7 @@ def _record_finding(
     shared_user_count = _shared_user_count(row)
     if shared_user_count > shared_threshold:
         issues.append("shared_over_threshold")
-    if not _has_rotation_policy(row):
+    if _rotation_known(row) and not _has_rotation_policy(row):
         issues.append("no_rotation_policy")
     modified_at = _modified_at(row)
     if modified_at is not None and now - modified_at > timedelta(days=stale_days):
@@ -441,6 +626,8 @@ def _build_summary(
     records: list[dict[str, Any]],
     record_count_by_type: Mapping[str, int],
     shared_folder_count: int,
+    evaluated: int | None = None,
+    unknown: int = 0,
 ) -> dict[str, int | dict[str, int]]:
     issue_counts: dict[str, int] = {issue: 0 for issue in _ISSUES}
     for record in records:
@@ -449,6 +636,8 @@ def _build_summary(
                 issue_counts[issue] += 1
     summary: dict[str, int | dict[str, int]] = {
         "total_records": total_records,
+        "evaluated": (total_records - unknown) if evaluated is None else evaluated,
+        "unknown": unknown,
         "flagged_records": len(records),
         **issue_counts,
         "record_count_by_type": dict(record_count_by_type),
@@ -458,6 +647,21 @@ def _build_summary(
         "reused_password_records": issue_counts["reused_password"],
     }
     return summary
+
+
+def _password_known(row: Mapping[str, Any]) -> bool:
+    if any(key in row for key in (*_HAS_PASSWORD_KEYS, *_PASSWORD_KEYS)):
+        return True
+    for source in _field_sources(row):
+        if any(key in source for key in ("fields", "custom", "custom_fields", "customFields")):
+            return True
+    return False
+
+
+def _rotation_known(row: Mapping[str, Any]) -> bool:
+    if any(key in row for key in (*_ROTATION_ENABLED_KEYS, *_ROTATION_KEYS)):
+        return True
+    return _password_known(row)
 
 
 def _has_password(row: Mapping[str, Any]) -> bool:

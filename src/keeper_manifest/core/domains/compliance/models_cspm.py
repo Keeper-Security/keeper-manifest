@@ -11,6 +11,10 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
 class CspmSource(StrEnum):
     wiz = "wiz"
     orca = "orca"
@@ -48,7 +52,7 @@ class CnappActionType(StrEnum):
     remove_standing_privilege = "remove_standing_privilege"
 
 
-class CnappQueueRemediationItem(BaseModel):
+class CnappQueueRemediationItem(_StrictModel):
     """One CNAPP queue remediation entry wired to ``pam cnapp queue associate/remediate``."""
 
     queue_id: int = Field(..., ge=1, description="CNAPP queue item ID from `pam cnapp queue list`")
@@ -78,7 +82,7 @@ class CnappQueueRemediationItem(BaseModel):
     )
 
 
-class CnappConfig(BaseModel):
+class CnappConfig(_StrictModel):
     """Commander 18.1.9 ``pam cnapp config`` + Keeper Encrypter configuration (KC-1290)."""
 
     uid_ref: str | None = Field(
@@ -134,7 +138,7 @@ class CnappConfig(BaseModel):
     )
 
 
-class CspmFindingRule(BaseModel):
+class CspmFindingRule(_StrictModel):
     """Maps a CSPM finding type to a Keeper Manifest remediation action."""
 
     finding_type: str = Field(
@@ -157,7 +161,7 @@ class CspmFindingRule(BaseModel):
     )
 
 
-class CspmWebhookConfig(BaseModel):
+class CspmWebhookConfig(_StrictModel):
     """Legacy webhook receiver configuration (deprecated in favor of ``cnapp`` + Keeper Encrypter)."""
 
     source: CspmSource = CspmSource.generic
@@ -169,10 +173,10 @@ class CspmWebhookConfig(BaseModel):
     finding_rules: list[CspmFindingRule] = Field(default_factory=lambda: list())
 
 
-class CspmRemediationManifestV1(BaseModel):
+class CspmRemediationManifestV1(_StrictModel):
     """Root model for a cspm-remediation.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("cspm-remediation.v1", alias="schema")
     name: str

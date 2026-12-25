@@ -267,3 +267,332 @@ def test_pam_list_in_process_calls_query_enterprise(monkeypatch: pytest.MonkeyPa
     assert calls.index("query_enterprise") > calls.index("sync_down"), (
         "query_enterprise must be called after sync_down"
     )
+
+
+@pytest.mark.parametrize(
+    "family,example_rel",
+    [
+        ("ai-agent.v1", "examples/ai-agent/smoke-minimal.yaml"),
+        ("agent-memory-policy.v1", "examples/ai-coding-agents/acme-memory-policy.yaml"),
+        ("ai-act-profile.v1", "examples/ai-act/acme-ai-act-profile.yaml"),
+        ("ai-agent-trust-chain.v1", "examples/trust-chain/acme-trust-chain.yaml"),
+        ("keeper-agent-kit.v1", "examples/agent-kit/acme-agent-kit.yaml"),
+        ("pqc-policy.v1", "examples/pqc/acme-pqc-policy.yaml"),
+        ("pipeline-ephemeral-environment.v1", "examples/pipeline-envs/acme-pipeline-envs.yaml"),
+        ("spiffe-binding.v1", "examples/spiffe/acme-spiffe-binding.yaml"),
+        ("jit-access.v1", "examples/jit/jit-access.yaml"),
+    ],
+)
+def test_km14_cli_plan_and_apply_refuse_static_unsupported_before_provider_construction(
+    family: str,
+    example_rel: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """KM-14: Static unsupported families refuse on commander/service BEFORE provider construction."""
+    from keeper_manifest.cli import plan_context as plan_context_mod
+    from keeper_manifest.cli.main import EXIT_CAPABILITY
+
+    repo_root = Path(__file__).resolve().parents[2]
+    src_manifest = repo_root / example_rel
+    assert src_manifest.is_file(), f"missing fixture {src_manifest}"
+    manifest_path = tmp_path / src_manifest.name
+    manifest_path.write_text(src_manifest.read_text(encoding="utf-8"), encoding="utf-8")
+
+    provider_calls: list[str] = []
+
+    def _forbidden_make_provider(*args, **kwargs):
+        provider_calls.append("called")
+        raise AssertionError(
+            f"_make_provider must NOT be invoked for static unsupported family {family}"
+        )
+
+    monkeypatch.setattr(plan_context_mod, "_make_provider", _forbidden_make_provider)
+
+    runner = CliRunner()
+    for provider_name in ("commander", "service"):
+        plan_res = runner.invoke(
+            cli,
+            ["--provider", provider_name, "plan", str(manifest_path)],
+            catch_exceptions=False,
+        )
+        assert plan_res.exit_code == EXIT_CAPABILITY, (
+            f"{family} plan on {provider_name} exited {plan_res.exit_code}: {plan_res.output}"
+        )
+        assert provider_calls == [], f"{family} plan on {provider_name} constructed provider!"
+        combined_plan = f"{plan_res.output}{plan_res.stderr or ''}".lower()
+        assert "capability error" in combined_plan
+        assert "--provider mock" in combined_plan or "mock" in combined_plan
+
+        apply_res = runner.invoke(
+            cli,
+            ["--provider", provider_name, "apply", "--auto-approve", str(manifest_path)],
+            catch_exceptions=False,
+        )
+        assert apply_res.exit_code == EXIT_CAPABILITY, (
+            f"{family} apply on {provider_name} exited {apply_res.exit_code}: {apply_res.output}"
+        )
+        assert provider_calls == [], f"{family} apply on {provider_name} constructed provider!"
+
+    # Meanwhile --provider mock plans cleanly (when _make_provider is restored).
+    monkeypatch.undo()
+    mock_res = runner.invoke(
+        cli,
+        ["--provider", "mock", "plan", str(manifest_path)],
+        catch_exceptions=False,
+    )
+    assert mock_res.exit_code in (0, 2), (
+        f"{family} mock plan failed ({mock_res.exit_code}): {mock_res.output}"
+    )
+
+
+def test_km14_service_provider_refuses_unsupported_commander_family_before_api_key_or_init(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """KM-14: --provider service refuses unsupported families before CommanderServiceProvider init."""
+    from keeper_manifest.cli import plan_context as plan_context_mod
+    from keeper_manifest.cli.main import EXIT_CAPABILITY
+
+    repo_root = Path(__file__).resolve().parents[2]
+    scim_example = repo_root / "examples/enterprise/acme-scim.yaml"
+    calls: list[str] = []
+
+    def _forbidden_make_provider(*args, **kwargs):
+        calls.append("called")
+        raise AssertionError("service provider must not be constructed for keeper-scim.v1")
+
+    monkeypatch.setattr(plan_context_mod, "_make_provider", _forbidden_make_provider)
+    res = CliRunner().invoke(
+        cli,
+        ["--provider", "service", "plan", str(scim_example)],
+        catch_exceptions=False,
+    )
+    assert res.exit_code == EXIT_CAPABILITY
+    assert calls == []
+    assert "service" in f"{res.output}{res.stderr or ''}".lower()
+
+
+def test_km14_runtime_capability_preflight_blocks_missing_cnapp_and_binary_only_sdk_before_provider(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """KM-14: Runtime CapabilityProfile preflight refuses missing CNAPP or binary-only Commander before _make_provider."""
+    import click
+
+    from keeper_manifest.cli import plan_context as plan_context_mod
+    from keeper_manifest.cli.main import EXIT_CAPABILITY
+    from keeper_manifest.providers import commander_version
+
+    cspm_cnapp_yaml = """\
+schema: cspm-remediation.v1
+name: acme-wiz-cnapp
+cnapp:
+  uid_ref: cnapp.wiz.prod
+  network_uid: NetUid1234567890abcdef
+  provider: wiz
+  client_id: wiz-client-id
+  api_endpoint_url: https://api.us1.app.wiz.io/graphql
+  cnapp_config_record_uid: EncRecUid1234567890abc
+"""
+    cspm_path = _write(tmp_path, "cspm-cnapp.yaml", cspm_cnapp_yaml)
+    vault_path = _write(
+        tmp_path,
+        "vault-basic.yaml",
+        "schema: keeper-vault.v1\nrecords: []\n",
+    )
+
+    provider_calls: list[str] = []
+
+    def _forbidden_make_provider(*args, **kwargs):
+        provider_calls.append("called")
+        raise AssertionError("_make_provider must not be invoked when runtime preflight fails")
+
+    monkeypatch.setattr(plan_context_mod, "_make_provider", _forbidden_make_provider)
+
+    # 1. Missing pam_cnapp capability fails cspm-remediation.v1 (with cnapp block) before _make_provider.
+    monkeypatch.setattr(commander_version, "supports_pam_cnapp_commands", lambda: False)
+    cnapp_res = CliRunner().invoke(
+        cli,
+        ["--provider", "commander", "plan", str(cspm_path)],
+        catch_exceptions=False,
+    )
+    assert cnapp_res.exit_code == EXIT_CAPABILITY, cnapp_res.output
+    assert provider_calls == []
+    assert "pam_cnapp" in f"{cnapp_res.output}{cnapp_res.stderr or ''}"
+
+    # 2. Standalone keeper binary 18.1.9 CANNOT fake in-process SDK when package is missing (0.0.0) or >=19.
+    monkeypatch.setattr(commander_version, "supports_pam_cnapp_commands", lambda: True)
+    monkeypatch.setattr(commander_version, "keeper_binary_version", lambda: "18.1.9")
+    for bad_pkg_ver in ("0.0.0", "19.0.0"):
+        monkeypatch.setattr(commander_version, "commander_version", lambda v=bad_pkg_ver: v)
+        commander_version.get_commander_version.cache_clear()
+        plan_res = CliRunner().invoke(
+            cli,
+            ["--provider", "commander", "plan", str(vault_path)],
+            catch_exceptions=False,
+        )
+        assert plan_res.exit_code == EXIT_CAPABILITY, plan_res.output
+        assert provider_calls == []
+
+        apply_res = CliRunner().invoke(
+            cli,
+            ["--provider", "commander", "apply", "--auto-approve", str(vault_path)],
+            catch_exceptions=False,
+        )
+        assert apply_res.exit_code == EXIT_CAPABILITY, apply_res.output
+        assert provider_calls == []
+
+    # 3. Unknown provider passed directly to _load_plan_context fails closed before make_provider.
+    ctx = click.Context(cli, obj={"provider": "bogus-provider"})
+    with pytest.raises(SystemExit) as sys_exc:
+        plan_context_mod._load_plan_context(
+            ctx,
+            vault_path,
+            make_provider=_forbidden_make_provider,
+        )
+    assert sys_exc.value.code == EXIT_CAPABILITY
+    assert provider_calls == []
+
+
+def test_c2b_cap01_pam_connection_ai_preflight_refuses_before_provider_and_preserves_positive_controls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C2B-CAP-01: PAM connection.ai preflight refuses before make_provider when pam_connection_ai is absent."""
+    import click
+
+    from keeper_manifest.cli import plan_context as plan_context_mod
+    from keeper_manifest.cli.main import EXIT_CAPABILITY
+    from keeper_manifest.core.capabilities import CapabilityProfile
+    from keeper_manifest.providers import commander_version
+
+    class _ProviderReachedError(RuntimeError):
+        pass
+
+    pam_ai_yaml = """\
+schema: pam-environment.v1
+version: "1"
+name: acme-pam-ai
+gateways:
+  - uid_ref: gw.main
+    name: main-gw
+    mode: reference_existing
+    keeper_uid: GwUid1234567890abcdefg
+pam_configurations:
+  - uid_ref: cfg.local
+    environment: local
+    title: LocalCfg
+    gateway_uid_ref: gw.main
+resources:
+  - uid_ref: res.rbi
+    type: pamRemoteBrowser
+    title: AdminPortal
+    url: https://portal.internal
+    pam_configuration_uid_ref: cfg.local
+    pam_settings:
+      connection:
+        ai:
+          enabled: true
+"""
+    pam_no_ai_yaml = """\
+schema: pam-environment.v1
+version: "1"
+name: acme-pam-no-ai
+gateways:
+  - uid_ref: gw.main
+    name: main-gw
+    mode: reference_existing
+    keeper_uid: GwUid1234567890abcdefg
+pam_configurations:
+  - uid_ref: cfg.local
+    environment: local
+    title: LocalCfg
+    gateway_uid_ref: gw.main
+resources:
+  - uid_ref: res.rbi
+    type: pamRemoteBrowser
+    title: AdminPortal
+    url: https://portal.internal
+    pam_configuration_uid_ref: cfg.local
+"""
+    pam_ai_path = _write(tmp_path, "pam_ai.yaml", pam_ai_yaml)
+    pam_no_ai_path = _write(tmp_path, "pam_no_ai.yaml", pam_no_ai_yaml)
+
+    sdk_only_profile = CapabilityProfile(
+        provider="commander",
+        package_version="18.1.9",
+        version_tuple=(18, 1, 9),
+        sdk_capabilities=frozenset({"sdk_installed"}),
+    )
+    ai_capable_profile = CapabilityProfile(
+        provider="commander",
+        package_version="18.1.9",
+        version_tuple=(18, 1, 9),
+        sdk_capabilities=frozenset({"sdk_installed", "pam_connection_ai"}),
+    )
+
+    provider_calls: list[str] = []
+
+    def _marker_make_provider(*args, **kwargs):
+        provider_calls.append("reached")
+        raise _ProviderReachedError("provider boundary reached")
+
+    monkeypatch.setattr(plan_context_mod, "_make_provider", _marker_make_provider)
+    monkeypatch.setattr(
+        commander_version,
+        "build_commander_capability_profile",
+        lambda provider="commander": sdk_only_profile,
+    )
+
+    # 1. Negative controls: _load_plan_context + CLI plan + CLI apply refuse BEFORE make_provider.
+    ctx_cmd = click.Context(cli, obj={"provider": "commander"})
+    with pytest.raises(SystemExit) as exc_ctx:
+        plan_context_mod._load_plan_context(
+            ctx_cmd,
+            pam_ai_path,
+            make_provider=_marker_make_provider,
+        )
+    assert exc_ctx.value.code == EXIT_CAPABILITY
+    assert provider_calls == []
+
+    plan_res = CliRunner().invoke(
+        cli,
+        ["--provider", "commander", "plan", str(pam_ai_path)],
+        catch_exceptions=False,
+    )
+    assert plan_res.exit_code == EXIT_CAPABILITY, plan_res.output
+    assert "pam_connection_ai" in f"{plan_res.output}{plan_res.stderr or ''}"
+    assert provider_calls == []
+
+    apply_res = CliRunner().invoke(
+        cli,
+        ["--provider", "commander", "apply", "--auto-approve", str(pam_ai_path)],
+        catch_exceptions=False,
+    )
+    assert apply_res.exit_code == EXIT_CAPABILITY, apply_res.output
+    assert "pam_connection_ai" in f"{apply_res.output}{apply_res.stderr or ''}"
+    assert provider_calls == []
+
+    # 2. Positive control 1: PAM manifest without AI reaches provider boundary under sdk_only_profile.
+    with pytest.raises(_ProviderReachedError):
+        plan_context_mod._load_plan_context(
+            click.Context(cli, obj={"provider": "commander"}),
+            pam_no_ai_path,
+            make_provider=_marker_make_provider,
+        )
+    assert provider_calls == ["reached"]
+
+    # 3. Positive control 2: PAM manifest WITH AI reaches provider boundary when pam_connection_ai present.
+    provider_calls.clear()
+    monkeypatch.setattr(
+        commander_version,
+        "build_commander_capability_profile",
+        lambda provider="commander": ai_capable_profile,
+    )
+    with pytest.raises(_ProviderReachedError):
+        plan_context_mod._load_plan_context(
+            click.Context(cli, obj={"provider": "commander"}),
+            pam_ai_path,
+            make_provider=_marker_make_provider,
+        )
+    assert provider_calls == ["reached"]

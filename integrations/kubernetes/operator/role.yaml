@@ -1,0 +1,43 @@
+# Least-privilege namespaced RBAC for the Keeper PAM Kubernetes operator.
+# Apply in the target namespace (replace `keeper-system` as needed).
+# Do NOT grant cluster-wide Secret/ConfigMap read access or wildcard verbs.
+# Operators may further narrow `configmaps` and `secrets` rules with `resourceNames`.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: keeper-pam-operator
+  namespace: keeper-system
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: keeper-pam-operator
+  namespace: keeper-system
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps", "secrets"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["keeper.io"]
+    resources: ["pamenvironments"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["keeper.io"]
+    resources: ["pamenvironments/status"]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: keeper-pam-operator
+  namespace: keeper-system
+subjects:
+  - kind: ServiceAccount
+    name: keeper-pam-operator
+    namespace: keeper-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: keeper-pam-operator

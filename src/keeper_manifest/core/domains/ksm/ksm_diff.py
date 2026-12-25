@@ -9,6 +9,10 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _normalise_value
 from keeper_manifest.core.domains.ksm.models_ksm import KsmManifestV1
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
 
 _BLOCK_ORDER = ("apps", "tokens", "clients", "record_shares", "config_outputs")
 _RESOURCE_BY_BLOCK = {
@@ -100,6 +104,19 @@ def compute_ksm_diff(
             )
             continue
 
+        noop_reason = "no drift"
+        if desired_obj.block == "apps":
+            unverified_app_fields = [
+                field
+                for field in ("scopes", "allowed_ips")
+                if desired_obj.payload.get(field)
+                and live_obj.payload.get(field) != desired_obj.payload.get(field)
+            ]
+            if unverified_app_fields:
+                noop_reason = (
+                    "warning: Commander KSM app API does not enforce/return "
+                    f"{', '.join(unverified_app_fields)}; declared values are unverified live"
+                )
         changes.append(
             Change(
                 kind=ChangeKind.NOOP,
@@ -109,13 +126,36 @@ def compute_ksm_diff(
                 keeper_uid=live_obj.keeper_uid,
                 before=live_obj.payload,
                 after=desired_obj.payload,
-                reason="no drift",
+                reason=noop_reason,
                 manifest_name=manifest_name,
             )
         )
 
     for key, live_obj in live.items():
         if key in desired or key in duplicate_live:
+            continue
+        owned = _owned_by_current_manifest(
+            live_obj.marker,
+            uid_ref=live_obj.uid_ref,
+            manifest_name=manifest_name,
+            resource_type=live_obj.resource_type,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=live_obj.uid_ref,
+                    resource_type=live_obj.resource_type,
+                    title=live_obj.title,
+                    keeper_uid=live_obj.keeper_uid,
+                    before=live_obj.payload,
+                    reason=(
+                        f"unmanaged {live_obj.resource_type} "
+                        "(no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
             continue
         kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
         changes.append(
@@ -159,6 +199,8 @@ class _KsmObject:
     def __init__(self, *, block: str, payload: dict[str, Any]) -> None:
         self.block = block
         keeper_uid = payload.get("keeper_uid")
+        raw_marker = _extract_live_marker(payload)
+        self.marker = dict(raw_marker) if raw_marker else None
         self.payload = _normalise_payload(payload)
         self.key = _key_for(block, self.payload)
         self.uid_ref = _uid_ref_for(block, self.payload)
@@ -211,9 +253,30 @@ def _index_live(
     return live, duplicate
 
 
+_LEGACY_SHARED_FOLDER_REF_PREFIX = "keeper-vault:shared-folders:"
+_CANONICAL_SHARED_FOLDER_REF_PREFIX = "keeper-vault:shared_folders:"
+
+
+def _canonicalise_ksm_value(value: Any) -> Any:
+    if isinstance(value, str) and value.startswith(_LEGACY_SHARED_FOLDER_REF_PREFIX):
+        suffix = value[len(_LEGACY_SHARED_FOLDER_REF_PREFIX) :]
+        return f"{_CANONICAL_SHARED_FOLDER_REF_PREFIX}{suffix}"
+    if isinstance(value, list):
+        return [_canonicalise_ksm_value(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _canonicalise_ksm_value(v) for k, v in value.items()}
+    return value
+
+
 def _normalise_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    out = {key: _normalise_value(value) for key, value in payload.items() if value is not None}
+    out = {
+        key: _canonicalise_ksm_value(_normalise_value(value))
+        for key, value in payload.items()
+        if value is not None
+    }
     out.pop("keeper_uid", None)
+    out.pop("marker", None)
+    out.pop("manager", None)
     return out
 
 

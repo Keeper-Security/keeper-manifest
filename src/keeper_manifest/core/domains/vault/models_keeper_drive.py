@@ -70,6 +70,7 @@ class KeeperDriveManifestV1(_KeeperDriveModel):
         default=KEEPER_DRIVE_FAMILY,
         alias="schema",
     )
+    name: NonEmptyString | None = None
     folders: list[KeeperDriveFolder] = Field(default_factory=lambda: list())
     files: list[KeeperDriveFile] = Field(default_factory=lambda: list())
     shares: list[KeeperDriveShare] = Field(default_factory=lambda: list())

@@ -336,6 +336,7 @@ def test_privileged_access_handler_direct_apply_dry_run(
                     "_pam_config_uid": "CFG1",
                     "_resolved_principal": "alice@example.com",
                     "_resolved_group_name": "admins",
+                    "_resolved_group_id": "native-admins",
                 },
             ),
         ],

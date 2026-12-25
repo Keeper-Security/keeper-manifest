@@ -12,6 +12,11 @@ from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.models_ai_token import AiTokenManifestV1
 from keeper_manifest.core.planner import Plan, build_plan
+from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
+from keeper_manifest.providers._commander_mixins._shared import (
+    _ensure_vault_session_synced,
+    _is_live_commander_params,
+)
 from keeper_manifest.providers.rest_provider_base import (
     KeeperRestProvider,
     config_from_response,
@@ -99,7 +104,22 @@ class AiTokenProvider(KeeperRestProvider):
         ]
         if not app_uids:
             return None
-        params = self._get_keeper_params()
+        try:
+            params = self._get_keeper_params()
+            if _is_live_commander_params(params) and not bool(
+                getattr(params, "record_cache", None)
+            ):
+                _ensure_vault_session_synced(params)
+        except CapabilityError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            clean_exc = redact_command_output(
+                None, str(exc), extra_secrets=extract_structured_secrets(desired)
+            )
+            raise CapabilityError(
+                reason=f"ai-token.v1 KSM discovery failed: {type(exc).__name__}: {clean_exc}",
+                next_action="verify Commander login and KSM application access",
+            ) from exc
         cache = getattr(params, "record_cache", None)
         found: list[dict[str, Any]] = []
         if isinstance(cache, Mapping):
@@ -118,6 +138,11 @@ class AiTokenProvider(KeeperRestProvider):
         for change in plan.changes:
             if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
                 continue
+            if change.kind is ChangeKind.DELETE and not getattr(plan, "allow_delete", False):
+                raise CapabilityError(
+                    reason="ai-token.v1 DELETE requires plan.allow_delete=True (--allow-delete)",
+                    next_action="re-run with --allow-delete to remove KSM clients",
+                )
             payload = change.after if change.kind is not ChangeKind.DELETE else change.before
             if not isinstance(payload, Mapping):
                 return None
@@ -141,37 +166,68 @@ class AiTokenProvider(KeeperRestProvider):
             actionable.append((change, app_uid, client_name, ttl_min, scopes))
         if not actionable:
             return None
-        ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
-        params = self._get_keeper_params()
-        outcomes: list[ApplyOutcome] = []
-        for change, app_uid, client_name, ttl_min, scopes in actionable:
-            if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
-                ksm_mod.KSMCommand.add_client(
-                    params,
-                    app_name_or_uid=app_uid,
-                    client_name=client_name,
-                    unlock_ip=False,
-                    first_access_expire_on=ttl_min,
-                    access_expire_in_min=ttl_min,
-                    count=1,
+        try:
+            ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
+            params = self._get_keeper_params()
+            if _is_live_commander_params(params) and not bool(
+                getattr(params, "record_cache", None)
+            ):
+                _ensure_vault_session_synced(params)
+            outcomes: list[ApplyOutcome] = []
+            for change, app_uid, client_name, ttl_min, scopes in actionable:
+                if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+                    ksm_mod.KSMCommand.add_client(
+                        params,
+                        app_name_or_uid=app_uid,
+                        client_name=client_name,
+                        unlock_ip=False,
+                        first_access_expire_on=ttl_min,
+                        access_expire_in_min=ttl_min,
+                        count=1,
+                    )
+                    native_op = "KSMCommand.add_client"
+                else:
+                    if not hasattr(ksm_mod.KSMCommand, "remove_client"):
+                        raise CapabilityError(
+                            reason=(
+                                "ai-token.v1 DELETE requires KSMCommand.remove_client, "
+                                "which is unavailable in this keepercommander version"
+                            ),
+                            next_action="upgrade keepercommander or remove the KSM client manually",
+                        )
+                    ksm_mod.KSMCommand.remove_client(
+                        params,
+                        app_name_or_uid=app_uid,
+                        client_names_and_hashes=[client_name],
+                        force=True,
+                    )
+                    native_op = "KSMCommand.remove_client"
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=app_uid,
+                        action=change.kind.value,
+                        details={
+                            "dry_run": False,
+                            "family": AI_TOKEN_FAMILY,
+                            "native": native_op,
+                            "ksm_app_uid": app_uid,
+                            "client_name": client_name,
+                            "ttl_minutes": ttl_min,
+                            "scopes": scopes,
+                        },
+                    )
                 )
-            outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=app_uid,
-                    action=change.kind.value,
-                    details={
-                        "dry_run": False,
-                        "family": AI_TOKEN_FAMILY,
-                        "native": "KSMCommand.add_client",
-                        "ksm_app_uid": app_uid,
-                        "client_name": client_name,
-                        "ttl_minutes": ttl_min,
-                        "scopes": scopes,
-                    },
-                )
-            )
-        return outcomes
+            return outcomes
+        except CapabilityError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            known_secrets = extract_structured_secrets([(c.before, c.after) for c in plan.changes])
+            clean_exc = redact_command_output(None, str(exc), extra_secrets=known_secrets)
+            raise CapabilityError(
+                reason=f"ai-token.v1 KSM apply failed: {type(exc).__name__}: {clean_exc}",
+                next_action="verify Commander login and KSM application write permissions",
+            ) from exc
 
     def _endpoint(self, *, read: bool) -> str:
         return endpoint_from_env_or_override(

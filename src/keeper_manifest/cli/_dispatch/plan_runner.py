@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any, cast
 import click
 
 from keeper_manifest.core import (
-    CapabilityError,
     Change,
+    ChangeKind,
     compute_diff,
     compute_msp_diff,
 )
@@ -56,6 +56,8 @@ _PLAN_STATE_ATTRS: dict[str, str] = {
 
 
 def _plan_state_arg(bundle: PlanLoadBundle, attr: str) -> Any:
+    if attr in getattr(bundle, "family_live_state", {}):
+        return bundle.family_live_state[attr]
     if attr in _PLAN_EMPTY_STATE_ATTRS:
         return {}
     state_attr = _PLAN_STATE_ATTRS.get(attr)
@@ -73,11 +75,31 @@ def _dispatch_registered_plan_changes(
     manifest = getattr(bundle, attr)
     registry = DispatchRegistry()
     fn = cast("Callable[..., list[Change]]", registry.plan_dispatch[attr])
+    extra_kwargs: dict[str, Any] = {}
+    if attr == "gateway_ha":
+        obs = getattr(bundle, "live_gateway_ha_observation", None)
+        if obs is not None:
+            import time  # noqa: PLC0415
+
+            extra_kwargs["observation"] = obs
+            extra_kwargs["now_monotonic"] = time.monotonic()
+            provider_obj = getattr(bundle, "provider", None)
+            ctx_fn = getattr(provider_obj, "_context_identity_for_params", None)
+            if callable(ctx_fn):
+                get_params_fn = getattr(provider_obj, "_get_keeper_params", None)
+                active_params = getattr(provider_obj, "_keeper_params", None)
+                if callable(get_params_fn):
+                    try:
+                        active_params = get_params_fn()
+                    except Exception:  # noqa: BLE001
+                        active_params = getattr(provider_obj, "_keeper_params", None)
+                extra_kwargs["expected_context"] = ctx_fn(active_params)
     changes = fn(
         manifest,
         _plan_state_arg(bundle, attr),
         manifest_name=bundle.manifest_name,
         allow_delete=allow_delete,
+        **extra_kwargs,
     )
     return changes, manifest
 
@@ -106,11 +128,21 @@ def _dispatch_plan_changes(
             )
             return changes, bundle.epm_policy
         if attr in registry.plan_dispatch:
-            return _dispatch_registered_plan_changes(
-                bundle,
-                attr,
-                allow_delete=allow_delete,
+            changes, manifest = _dispatch_registered_plan_changes(
+                bundle, attr, allow_delete=allow_delete
             )
+            if (
+                ctx.obj.get("provider", "mock") != "mock"
+                and attr in {"nhi", "ai_agent", "pipeline_env", "spiffe"}
+                and any(change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE) for change in changes)
+            ):
+                from keeper_manifest.core.errors import CapabilityError
+
+                raise CapabilityError(
+                    reason=f"{attr} UPDATE/DELETE lifecycle lacks verified native identity/readback",
+                    next_action="use keeper-ksm.v1 for managed client lifecycle or mock mode for offline rehearsal",
+                )
+            return changes, manifest
         if attr == "pam":
             assert bundle.pam is not None
             return (
@@ -184,7 +216,23 @@ def _dispatch_plan_changes(
         if attr == "terraform":
             assert bundle.terraform is not None
             workdir = ctx.obj.get("_manifest_workdir") or manifest_path.parent
-            tf_plan = TerraformProvider(workdir=workdir).plan(bundle.terraform)
+            offline = str(ctx.obj.get("provider", "mock")) == "mock"
+            initialized = (Path(workdir) / ".terraform").exists()
+            if offline or not initialized:
+                tf_plan = TerraformProvider.offline_plan(bundle.terraform, workdir=workdir)
+            elif not ctx.obj.get("_allow_terraform_execution", False):
+                raise click.ClickException(
+                    "Refusing to execute Terraform workspace code during planning. "
+                    "Only pass --allow-terraform-execution for a trusted workspace."
+                )
+            else:
+                tf_plan = TerraformProvider(
+                    workdir=workdir,
+                    allow_execution=True,
+                ).plan(
+                    bundle.terraform,
+                    offline=False,
+                )
             return list(tf_plan.changes), bundle.terraform
         if attr == "k8s_eso":
             assert bundle.k8s_eso is not None
@@ -192,6 +240,9 @@ def _dispatch_plan_changes(
                 k8s_plan = K8sEsoProvider.offline_plan(bundle.k8s_eso)
             else:
                 k8s_plan = K8sEsoProvider().plan(bundle.k8s_eso)
+            ctx.obj["_k8s_eso_live_bindings"] = dict(
+                getattr(k8s_plan, "_k8s_eso_live_bindings", None) or {}
+            )
             return list(k8s_plan.changes), bundle.k8s_eso
         if attr == "rotation":
             from keeper_manifest.cli.main import _build_rotation_policy_changes
@@ -208,6 +259,21 @@ def _dispatch_plan_changes(
             from keeper_manifest.cli.main import _build_jit_policy_changes
 
             assert bundle.jit is not None
+            provider_name = str(ctx.obj.get("provider") or "mock")
+            if provider_name != "mock" and not callable(
+                getattr(bundle.provider, "jit_bindings_snapshot", None)
+            ):
+                raise CapabilityError(
+                    reason=(
+                        f"jit-access.v1 native planning/apply on provider {provider_name!r} "
+                        "is unsupported without verified live readback"
+                    ),
+                    resource_type="jit-access.v1",
+                    next_action=(
+                        "use --provider mock for offline validation, or compose live JIT "
+                        "controls with keeper-workflow.v1 and keeper-privileged-access.v1"
+                    ),
+                )
             return _build_jit_policy_changes(bundle.jit, bundle.provider), bundle.jit
         break
     raise CapabilityError(

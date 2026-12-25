@@ -30,6 +30,8 @@ If a secret is detected, the commit is refused. Move the value into KSM and refe
 ### Safety
 
 * The hook refuses to overwrite a pre-existing hook it did not install.
+* `pre-commit scan` invokes `git diff` with deterministic flags (`--no-pager`, `-c core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, `--text`, `--no-color`, explicit `a/` and `b/` prefixes, and a `--` terminator), and rejects `--from`/`--to` values starting with `-`.
+* Because `--text` inspects binary blobs as text (roughly 1.00× diff size for typical images), staged diffs above the 10 MiB scan limit fail closed with exit code `1`. Typical assets under ~9.96 MiB remain under the limit.
 * Pair it with `migrate` to relocate secrets already in your codebase.
 
 ### Gotchas

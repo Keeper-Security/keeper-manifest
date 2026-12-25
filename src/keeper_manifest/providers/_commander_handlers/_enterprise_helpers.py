@@ -29,6 +29,7 @@ class _EnterpriseApplyCtx:
     external_role_uids: set[str]
     external_node_uids: set[str]
     node_uid_to_name: dict[str, str] = field(default_factory=dict)
+    created_team_uids: dict[str, str] = field(default_factory=dict)
 
 
 def _build_enforcement_flags(
@@ -50,8 +51,21 @@ def _build_enforcement_flags(
     return flags
 
 
-def _team_create_execute_kwargs(team_name: str, payload_after: dict[str, Any]) -> dict[str, Any]:
+def _team_create_execute_kwargs(
+    team_name: str,
+    payload_after: dict[str, Any],
+    *,
+    manifest: Any = None,
+    node_map: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    raw_node_ref = str(payload_after.get("node_uid_ref") or "").strip()
+    resolved_node = ""
+    if raw_node_ref:
+        resolved_node = _resolve_node_ref_to_display_name(
+            manifest, raw_node_ref, node_map=node_map
+        ) or _strip_node_ref(raw_node_ref)
     return {
+        **({"node": resolved_node} if resolved_node else {}),
         "add": True,
         "team": [team_name],
         "team_name": team_name,
@@ -66,9 +80,12 @@ def _team_update_execute_kwargs(
     team_name: str,
     payload_after: dict[str, Any],
 ) -> dict[str, Any]:
-    team_id = str(
-        (change.before or {}).get("name") or change.keeper_uid or change.uid_ref or team_name
-    )
+    team_id = str(change.keeper_uid or "").strip()
+    if not team_id:
+        raise CapabilityError(
+            reason="enterprise team update requires a planned native UID",
+            uid_ref=change.uid_ref,
+        )
     upd_kwargs: dict[str, Any] = {"team": [team_id], "force": True}
     new_name = payload_after.get("name")
     if new_name and new_name != (change.before or {}).get("name"):
@@ -76,7 +93,46 @@ def _team_update_execute_kwargs(
     for flag in ("restrict_edit", "restrict_share", "restrict_view"):
         if flag in payload_after:
             upd_kwargs[flag] = _commander_on_off(bool(payload_after[flag]))
+    if "node_uid_ref" in payload_after:
+        upd_kwargs["node"] = _strip_node_ref(str(payload_after["node_uid_ref"]))
     return upd_kwargs
+
+
+def _verify_enterprise_team_target(enterprise: Any, team_uid: str, *, uid_ref: str | None) -> None:
+    """Preflight Commander's shared UID/name lookup against a fresh native snapshot."""
+    if not team_uid or not isinstance(enterprise, Mapping):
+        raise CapabilityError(
+            reason="enterprise team mutation requires an exact native UID and readback",
+            uid_ref=uid_ref,
+        )
+    active = enterprise.get("teams")
+    queued = enterprise.get("queued_teams", [])
+    if (
+        not isinstance(active, list)
+        or not isinstance(queued, list)
+        or any(not isinstance(row, Mapping) for row in [*active, *queued])
+    ):
+        raise CapabilityError(
+            reason="enterprise team native UID readback is unavailable",
+            uid_ref=uid_ref,
+        )
+    rows = [*active, *queued]
+    if sum(str(row.get("team_uid") or "") == team_uid for row in rows) != 1:
+        raise CapabilityError(
+            reason="enterprise team native UID is missing or ambiguous",
+            uid_ref=uid_ref,
+        )
+    # Pinned Commander adds both UID and lowercased name to one lookup. A
+    # second team's name can shadow even an exact UID, depending on row order.
+    if any(
+        str(row.get("team_uid") or "") != team_uid
+        and str(row.get("name") or "").casefold() == team_uid.casefold()
+        for row in rows
+    ):
+        raise CapabilityError(
+            reason="enterprise team native UID is ambiguous with another team name",
+            uid_ref=uid_ref,
+        )
 
 
 def _raise_if_scim_role_legacy_enforcement_flags(
@@ -154,13 +210,17 @@ def _build_enterprise_role_command_kwargs(
         role_kwargs["add"] = True
         if node_ref:
             role_kwargs["node"] = node_ref
+        if "visible_below" in payload_after:
+            role_kwargs["visible_below"] = "on" if payload_after["visible_below"] else "off"
         new_user = payload_after.get("new_user_inherit")
         if new_user is not None:
             role_kwargs["new_user"] = "on" if new_user else "off"
         return role_kwargs
     before_name = str((change.before or {}).get("name") or "").strip()
-    role_id = before_name if before_name else role_name
+    role_id = str(change.keeper_uid or before_name or role_name)
     role_kwargs["role"] = [role_id]
+    if node_ref:
+        role_kwargs["node"] = node_ref
     new_role_name = payload_after.get("name")
     if new_role_name and new_role_name != before_name:
         role_kwargs["name"] = str(new_role_name)
@@ -181,12 +241,12 @@ def _enterprise_user_membership_kwargs(
     email: str,
 ) -> dict[str, Any]:
     before_roles = set(payload_before.get("role_uid_refs") or [])
-    after_roles = set(payload_after.get("role_uid_refs") or [])
+    after_roles = set(payload_after.get("role_uid_refs", payload_before.get("role_uid_refs")) or [])
     add_roles = sorted(after_roles - before_roles)
     remove_roles = sorted(before_roles - after_roles)
 
     before_teams = set(payload_before.get("team_uid_refs") or [])
-    after_teams = set(payload_after.get("team_uid_refs") or [])
+    after_teams = set(payload_after.get("team_uid_refs", payload_before.get("team_uid_refs")) or [])
     add_teams = sorted(after_teams - before_teams)
     remove_teams = sorted(before_teams - after_teams)
 
@@ -237,7 +297,9 @@ def _enterprise_user_alias_diff(
         str(alias) for alias in (payload_before.get("aliases") or []) if str(alias)
     }
     after_user_aliases = {
-        str(alias) for alias in (payload_after.get("aliases") or []) if str(alias)
+        str(alias)
+        for alias in (payload_after.get("aliases", payload_before.get("aliases")) or [])
+        if str(alias)
     }
     return (
         sorted(after_user_aliases - before_user_aliases),
@@ -256,6 +318,17 @@ def _enterprise_user_update_plan(
     user_update_kwargs = _enterprise_user_membership_kwargs(
         manifest, payload_after, payload_before, email=email
     )
+    for source, dest in (
+        ("name", "displayname"),
+        ("display_name", "displayname"),
+        ("job_title", "jobtitle"),
+        ("node_uid_ref", "node"),
+    ):
+        if source in payload_after:
+            value = payload_after[source]
+            user_update_kwargs[dest] = (
+                _strip_node_ref(str(value)) if source == "node_uid_ref" else value
+            )
     _apply_enterprise_user_account_state_kwargs(user_update_kwargs, payload_after, payload_before)
     add_user_aliases, delete_user_aliases = _enterprise_user_alias_diff(
         payload_before, payload_after

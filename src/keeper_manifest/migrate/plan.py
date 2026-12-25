@@ -23,16 +23,26 @@ earlier versions has been retired in favour of one consistent name end-to-end.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import textwrap
-from dataclasses import asdict, dataclass
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+import yaml
+
+from keeper_manifest.core.resource_limits import read_bytes_limited
+from keeper_manifest.migrate.output import publish_migration_bundle, reject_symlink_path
 from keeper_manifest.migrate.scanner import CredentialCandidate, deduplicate, group_by_file
 
 # ── Data model ────────────────────────────────────────────────────────────────
+
+
+PRESERVE_SOURCE_LINE_SENTINEL = "__KSM_PRESERVE_SOURCE_LINE__"
 
 
 @dataclass
@@ -45,6 +55,9 @@ class LineRewrite:
     uid_ref: str  # vault record uid_ref this ref resolves to
     ref_notation: str  # e.g. "env:DATABASE_PASSWORD" or "UID:password"
     note: str = ""  # human-readable explanation
+    substitutions: dict[str, str] = field(default_factory=dict)
+    line_sha256: str = ""
+    preserve_source_line: bool = False
 
 
 @dataclass
@@ -58,6 +71,7 @@ class FileMigrationPlan:
     extra_files: dict[str, str]  # extra files to write (e.g. ksm-env.sh) path→content
     notes: list[str]
     manual_steps: list[str]  # steps the human must take (can't automate)
+    source_sha256: str = ""
 
 
 @dataclass
@@ -98,6 +112,7 @@ def build_plan(
     *,
     app_name: str = "my-app",
     vault_folder: str = "ksm-migrated",
+    include_file_plans: bool = True,
 ) -> MigrationPlan:
     """Build a complete migration plan from scan results.
 
@@ -107,6 +122,8 @@ def build_plan(
         app_name:      Short name used in vault record titles and uid_refs.
         vault_folder:  Folder uid_ref for all generated KSM records.
     """
+    _disambiguate_candidate_identifiers(candidates)
+    _validate_environment_references(candidates)
     unique = deduplicate(candidates)
 
     # Build the vault manifest
@@ -117,11 +134,12 @@ def build_plan(
     env_var_map = {c.key_name.upper().replace("-", "_"): c.suggested_env_var for c in unique}
 
     # Build per-file plans
-    by_file = group_by_file(candidates)
+    by_file = group_by_file(candidates) if include_file_plans else {}
     file_plans: list[FileMigrationPlan] = []
     for file_path, file_candidates in sorted(by_file.items()):
         plan = _build_file_plan(file_path, file_candidates, uid_map, env_var_map, source_root)
         file_plans.append(plan)
+    _merge_generated_artifacts(file_plans, by_file)
 
     return MigrationPlan(
         source_root=source_root,
@@ -134,15 +152,29 @@ def build_plan(
     )
 
 
-def save_plan(plan: MigrationPlan, output_dir: Path) -> None:
-    """Write all migration artifacts to *output_dir*."""
-    output_dir.mkdir(parents=True, exist_ok=True)
+def save_plan(
+    plan: MigrationPlan,
+    output_dir: Path,
+    *,
+    extra_manifests: Mapping[str, Mapping[str, Any]] | None = None,
+    converter: str = "migrate-plan",
+) -> None:
+    """Validate, stage, and atomically publish all migration artifacts to *output_dir*."""
+    from keeper_manifest.migrate.rewriter import _prepare_extra_files  # noqa: PLC0415
 
-    import yaml  # noqa: PLC0415
+    reject_symlink_path(output_dir, check_children=True)
+    _validate_environment_references(plan.candidates)
+    serialized_file_plans = [_serialize_file_plan(fp) for fp in plan.file_plans]
+    resolved_out = output_dir.expanduser().resolve(strict=False)
+    extras = _prepare_extra_files(serialized_file_plans, output_dir)
+
+    artifacts: dict[str, str] = {}
+    executable_paths: set[str] = set()
 
     # vault-import.yaml
-    vault_path = output_dir / "vault-import.yaml"
-    vault_path.write_text(
+    if not isinstance(plan.vault_manifest, dict):
+        raise ValueError("MigrationPlan.vault_manifest must be a mapping")
+    artifacts["vault-import.yaml"] = (
         "# ── KSM Migration: Vault Import ──────────────────────────────────────────────\n"
         "# This manifest creates KSM records for all migrated credentials.\n"
         "# Credentials are auto-generated (generate: true) - no values in this file.\n"
@@ -153,10 +185,9 @@ def save_plan(plan: MigrationPlan, output_dir: Path) -> None:
         "# STEP 2: Fill in uid-map.yaml with UIDs from KSM, then:\n"
         "#   keeper-manifest migrate apply ./ --uid-map uid-map.yaml\n"
         "# ────────────────────────────────────────────────────────────────────────────\n\n"
-        + yaml.dump(
+        + yaml.safe_dump(
             plan.vault_manifest, default_flow_style=False, sort_keys=False, allow_unicode=True
-        ),
-        encoding="utf-8",
+        )
     )
 
     # rewrite-plan.json
@@ -164,15 +195,11 @@ def save_plan(plan: MigrationPlan, output_dir: Path) -> None:
         "source_root": str(plan.source_root),
         "uid_map": plan.uid_map,
         "env_var_map": plan.env_var_map,
-        "file_plans": [_serialize_file_plan(fp) for fp in plan.file_plans],
+        "file_plans": serialized_file_plans,
     }
-    (output_dir / "rewrite-plan.json").write_text(
-        json.dumps(plan_data, indent=2),
-        encoding="utf-8",
-    )
+    artifacts["rewrite-plan.json"] = json.dumps(plan_data, indent=2)
 
-    # uid-map.yaml - emitted with PASTE_UID_HERE placeholders. load_uid_map()
-    # strips those template values before rewriting, leaving only real UIDs.
+    # uid-map.yaml - emitted with PASTE_UID_HERE placeholders.
     uid_template_lines = [
         "# ── UID Map ─────────────────────────────────────────────────────────────────\n",
         "# After applying vault-import.yaml, replace every PASTE_UID_HERE below with\n",
@@ -183,30 +210,24 @@ def save_plan(plan: MigrationPlan, output_dir: Path) -> None:
         "# ────────────────────────────────────────────────────────────────────────────\n\n",
     ]
     uid_template: dict[str, str] = {}
-    for key_upper, uid_ref in plan.uid_map.items():
+    for _key_upper, uid_ref in plan.uid_map.items():
         uid_template[uid_ref] = "PASTE_UID_HERE"
-    uid_template_lines.append(yaml.dump(uid_template, default_flow_style=False, sort_keys=True))
-    (output_dir / "uid-map.yaml").write_text("".join(uid_template_lines), encoding="utf-8")
+    uid_template_lines.append(
+        yaml.safe_dump(uid_template, default_flow_style=False, sort_keys=True)
+    )
+    artifacts["uid-map.yaml"] = "".join(uid_template_lines)
 
-    # Extra files from file plans (e.g. ksm-env.sh)
-    for fp in plan.file_plans:
-        for rel_path, content in fp.extra_files.items():
-            extra = output_dir / rel_path
-            extra.parent.mkdir(parents=True, exist_ok=True)
-            extra.write_text(content, encoding="utf-8")
-            extra.chmod(0o755)
+    # Extra files from file plans (e.g. ksm-env.sh, .env.ksm-template)
+    for extra_path, content in extras.items():
+        rel_extra = extra_path.relative_to(resolved_out).as_posix()
+        artifacts[rel_extra] = content
+        if extra_path.suffix == ".sh":
+            executable_paths.add(rel_extra)
 
     # vault-folders.yaml - companion `keeper-vault-sharing.v1` manifest.
-    # The migrated records in vault-import.yaml land at the operator's
-    # declarative folder (auto-created `keeper-manifest` if neither
-    # ``--folder-uid`` nor ``KEEPER_DECLARATIVE_FOLDER`` is set). This
-    # companion creates a named shared folder and places every migrated
-    # record into it via ``share_folders[].kind=record`` - records appear
-    # grouped under the named folder immediately after apply, with no
-    # manual browser step required.
     folders_manifest = _build_folders_manifest(plan)
     if folders_manifest is not None:
-        (output_dir / "vault-folders.yaml").write_text(
+        artifacts["vault-folders.yaml"] = (
             "# ── KSM Migration: Vault Folders (companion) ────────────────────────────\n"
             "# Optional companion to vault-import.yaml. Validates against\n"
             "# keeper-vault-sharing.v1 (folders[] block; sharing_folder resource\n"
@@ -221,23 +242,158 @@ def save_plan(plan: MigrationPlan, output_dir: Path) -> None:
             "# folder via share_folders[].kind=record - no manual Vault browser\n"
             "# step required. Records are visible to all granted users immediately.\n"
             "# ────────────────────────────────────────────────────────────────────────\n\n"
-            + yaml.dump(
+            + yaml.safe_dump(
                 folders_manifest,
                 default_flow_style=False,
                 sort_keys=False,
                 allow_unicode=True,
-            ),
-            encoding="utf-8",
+            )
         )
 
+    # Optional companion manifests (e.g. secret-scanner-bridge.yaml from --from-keeper-ss)
+    if extra_manifests:
+        for rel_name, doc in extra_manifests.items():
+            if not isinstance(doc, Mapping):
+                raise ValueError(f"extra manifest {rel_name!r} must be a mapping")
+            artifacts[rel_name] = yaml.safe_dump(
+                dict(doc),
+                default_flow_style=False,
+                sort_keys=False,
+                allow_unicode=True,
+            )
+
     # MIGRATION-GUIDE.md
-    (output_dir / "MIGRATION-GUIDE.md").write_text(
-        _render_guide(plan),
-        encoding="utf-8",
+    artifacts["MIGRATION-GUIDE.md"] = _render_guide(plan)
+
+    records_list = plan.vault_manifest.get("records")
+    rec_count = len(records_list) if isinstance(records_list, list) else 0
+    publish_migration_bundle(
+        output_dir,
+        artifacts,
+        converter=converter,
+        record_count=rec_count,
+        requires_plaintext_consent=False,
+        allow_plaintext=True,
+        executable_paths=executable_paths,
     )
 
 
 # ── Vault manifest builder ────────────────────────────────────────────────────
+
+
+def _disambiguate_candidate_identifiers(candidates: list[CredentialCandidate]) -> None:
+    """Deterministically disambiguate colliding auto-derived uid_ref / env_var identifiers."""
+    from keeper_manifest.migrate.scanner import _remediation_for  # noqa: PLC0415
+
+    groups: dict[str, list[CredentialCandidate]] = {}
+    for candidate in candidates:
+        norm_key = candidate.key_name.upper().replace("-", "_")
+        groups.setdefault(norm_key, []).append(candidate)
+
+    # Disambiguate uid_ref collisions (and >128-char refs) across distinct deduplicated groups.
+    group_uid_bases: dict[str, str] = {}
+    for norm_key, members in groups.items():
+        group_uid_bases[norm_key] = members[0].suggested_uid_ref
+    uid_counts = Counter(group_uid_bases.values())
+
+    for norm_key, members in groups.items():
+        base_uid = group_uid_bases[norm_key]
+        if any(getattr(m, "_explicit_uid_ref", False) for m in members):
+            continue
+        if uid_counts[base_uid] == 1 and len(base_uid) <= 128:
+            continue
+        suffix = hashlib.sha256(norm_key.encode("utf-8")).hexdigest()[:12]
+        max_prefix_len = 128 - 1 - len(suffix)
+        prefix = base_uid[:max_prefix_len].rstrip("._:-") or "vault.migrated"
+        new_uid = f"{prefix}.{suffix}"
+        for member in members:
+            member.suggested_uid_ref = new_uid
+
+    # Disambiguate auto-derived env_var collisions across distinct deduplicated groups.
+    group_env_bases: dict[str, str] = {}
+    for norm_key, members in groups.items():
+        group_env_bases[norm_key] = members[0].suggested_env_var
+    env_counts = Counter(group_env_bases.values())
+
+    for norm_key, members in groups.items():
+        base_env = group_env_bases[norm_key]
+        if any(getattr(m, "_explicit_env_var", False) for m in members):
+            continue
+        if env_counts[base_env] == 1:
+            continue
+        env_suffix = hashlib.sha256(norm_key.encode("utf-8")).hexdigest()[:8].upper()
+        new_env = f"{base_env}_{env_suffix}"
+        for member in members:
+            member.suggested_env_var = new_env
+            member.remediation = _remediation_for(
+                member.pattern_type,
+                member.key_name,
+                member.file_type,
+                new_env,
+            )
+
+
+def _validate_environment_references(candidates: list[CredentialCandidate]) -> None:
+    references: dict[str, str] = {}
+    for candidate in candidates:
+        previous = references.setdefault(candidate.suggested_env_var, candidate.suggested_uid_ref)
+        if previous != candidate.suggested_uid_ref:
+            raise ValueError("environment name conflicts with a different secret reference")
+
+
+def _merge_generated_artifacts(
+    file_plans: list[FileMigrationPlan], by_file: dict[Path, list[CredentialCandidate]]
+) -> None:
+    """Render each shared helper once from all sources that contribute to it."""
+    from keeper_manifest.migrate.transformers.docker_compose import (
+        _render_compose_override,
+        _render_env_template,
+    )
+    from keeper_manifest.migrate.transformers.dotenv import _render_ksm_env_sh
+    from keeper_manifest.migrate.transformers.github_actions import (
+        _render_ksm_action_step,
+        _render_rotate_script,
+    )
+    from keeper_manifest.migrate.transformers.python_code import _render_ksm_init_py
+    from keeper_manifest.migrate.transformers.terraform import _render_ksm_terraform
+
+    owners: dict[str, list[FileMigrationPlan]] = {}
+    for fp in file_plans:
+        for path in fp.extra_files:
+            owners.setdefault(path, []).append(fp)
+    for path, plans in owners.items():
+        kinds = {fp.file_type for fp in plans}
+        rows = [candidate for fp in plans for candidate in by_file[fp.source_file]]
+        pairs = list(dict.fromkeys((c.suggested_env_var, c.suggested_uid_ref) for c in rows))
+        # Repeated findings for one field must not duplicate Terraform blocks
+        # or action operations; Compose can map distinct source keys to one env.
+        unique_rows = list(
+            {(c.key_name, c.suggested_env_var, c.suggested_uid_ref): c for c in rows}.values()
+        )
+        if path == "ksm-env.sh" and kinds <= {"dotenv", "shell"}:
+            content = _render_ksm_env_sh([pair[0] for pair in pairs], [pair[1] for pair in pairs])
+        elif Path(path).name == "ksm_init.py" and kinds == {"python"}:
+            content = _render_ksm_init_py(pairs)
+        elif path == "ksm-action-step.yml" and kinds == {"github_actions"}:
+            content = _render_ksm_action_step(list({c.suggested_env_var: c for c in rows}.values()))
+        elif path == "scripts/rotate-github-secrets.sh" and kinds == {"github_actions"}:
+            content = _render_rotate_script(list({c.suggested_env_var: c for c in rows}.values()))
+        elif path == "docker-compose.ksm-override.yml" and kinds == {"docker_compose"}:
+            content = _render_compose_override(unique_rows)
+        elif path == ".env.ksm-template" and kinds == {"docker_compose"}:
+            content = _render_env_template(unique_rows)
+        elif path == "ksm-provider.tf" and kinds == {"terraform"}:
+            content = _render_ksm_terraform(list({c.suggested_uid_ref: c for c in rows}.values()))
+        else:
+            contents = {fp.extra_files[path] for fp in plans}
+            if len(contents) > 1:
+                raise ValueError(f"generated artifact conflict at {path!r}")
+            content = contents.pop()
+        for fp in plans:
+            if fp.sdk_snippet == fp.extra_files[path]:
+                fp.sdk_snippet = content
+            del fp.extra_files[path]
+        plans[0].extra_files[path] = content
 
 
 def _build_vault_manifest(
@@ -343,13 +499,29 @@ def _build_file_plan(
     from keeper_manifest.migrate.transformers import get_transformer  # noqa: PLC0415
 
     transformer = get_transformer(file_type)
-    return transformer.build_file_plan(file_path, candidates, uid_map, env_var_map, source_root)
+    fp = transformer.build_file_plan(file_path, candidates, uid_map, env_var_map, source_root)
+    if file_path.is_file() and not file_path.is_symlink():
+        raw_bytes = read_bytes_limited(
+            file_path,
+            max_bytes=10 * 1024 * 1024,
+            label="migration source file",
+            limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+        )
+        fp.source_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        raw_lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+        for rw in fp.line_rewrites:
+            if not rw.line_sha256 and 1 <= rw.line_number <= len(raw_lines):
+                rw.line_sha256 = hashlib.sha256(
+                    raw_lines[rw.line_number - 1].encode("utf-8")
+                ).hexdigest()
+    return fp
 
 
 def _serialize_file_plan(fp: FileMigrationPlan) -> dict[str, Any]:
     return {
         "source_file": str(fp.source_file),
         "file_type": fp.file_type,
+        "source_sha256": fp.source_sha256,
         "line_rewrites": [asdict(r) for r in fp.line_rewrites],
         "sdk_snippet": fp.sdk_snippet,
         "extra_files": fp.extra_files,
@@ -369,7 +541,11 @@ def _render_guide(plan: MigrationPlan) -> str:
     manual_steps = []
     for fp in plan.file_plans:
         for step in fp.manual_steps:
-            manual_steps.append(f"  - [{fp.source_file.name}] {step}")
+            summary, separator, code = step.partition("\n")
+            rendered = f"  - [{fp.source_file.name}] {summary}"
+            if separator:
+                rendered += f"\n\n```python\n{code.rstrip()}\n```\n"
+            manual_steps.append(rendered)
 
     return textwrap.dedent(f"""\
         # KSM Migration Guide
@@ -426,7 +602,10 @@ def _render_guide(plan: MigrationPlan) -> str:
         keeper-manifest migrate apply ./ --uid-map uid-map.yaml
         ```
 
-        This updates each source file to reference KSM instead of embedding values.
+        This applies supported replacements. Python files receive comments only:
+        hardcoded literals remain until you manually integrate the sibling helper
+        and replace those literals with environment reads. Python is not fully
+        migrated by this rewrite command.
 
         ### Step 4 (optional): Inject KSM SDK into your code
 
@@ -440,7 +619,7 @@ def _render_guide(plan: MigrationPlan) -> str:
 
         Some changes cannot be automated safely:
 
-        {"".join(manual_steps) or "  *(none - all changes can be automated)*"}
+        {chr(10).join(manual_steps) or "  *(none - all changes can be automated)*"}
 
         ---
 

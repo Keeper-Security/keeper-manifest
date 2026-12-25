@@ -103,6 +103,15 @@ def test_cli_doctor_accepts_ksm_creds_record_uid_flag(
     surface to confirm the option threads through Click correctly.
     """
     _clear_ksm_env(monkeypatch)
+    seen: dict[str, str | None] = {}
+    orig_activate = cli_main._activate_ksm_login_helper
+
+    def _spy_activate(record_uid: str, *, ctx: click.Context | None = None) -> None:
+        orig_activate(record_uid, ctx=ctx)
+        seen["helper"] = os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER")
+        seen["uid"] = os.environ.get("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID")
+
+    monkeypatch.setattr(cli_main, "_activate_ksm_login_helper", _spy_activate)
 
     runner = CliRunner()
     result = runner.invoke(
@@ -116,8 +125,9 @@ def test_cli_doctor_accepts_ksm_creds_record_uid_flag(
 
     if result.exit_code != 0:
         raise AssertionError(f"doctor exited with {result.exit_code}\nstdout:\n{result.output}\n")
-    assert os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER") == "ksm"
-    assert os.environ.get("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID") == "UID_FROM_CLI_FLAG"
+    assert seen == {"helper": "ksm", "uid": "UID_FROM_CLI_FLAG"}
+    assert "KEEPER_MANIFEST_LOGIN_HELPER" not in os.environ
+    assert "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" not in os.environ
 
 
 def test_cli_apply_accepts_ksm_creds_record_uid_flag(
@@ -130,6 +140,15 @@ def test_cli_apply_accepts_ksm_creds_record_uid_flag(
     must be accepted by the top-level group regardless of subcommand.
     """
     _clear_ksm_env(monkeypatch)
+    seen: dict[str, str | None] = {}
+    orig_activate = cli_main._activate_ksm_login_helper
+
+    def _spy_activate(record_uid: str, *, ctx: click.Context | None = None) -> None:
+        orig_activate(record_uid, ctx=ctx)
+        seen["helper"] = os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER")
+        seen["uid"] = os.environ.get("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID")
+
+    monkeypatch.setattr(cli_main, "_activate_ksm_login_helper", _spy_activate)
     manifest_path = tmp_path / "noop.yaml"
     manifest_path.write_text(
         "schema: keeper-vault.v1\nname: noop\nrecords: []\n",
@@ -150,11 +169,10 @@ def test_cli_apply_accepts_ksm_creds_record_uid_flag(
         ],
     )
 
-    # The apply outcome itself (exit 0/2/etc.) is not what we lock here -
-    # the manifest body may evolve. What we lock is: the top-level flag
-    # parses cleanly + env vars are set before any subcommand body runs.
-    assert os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER") == "ksm"
-    assert os.environ.get("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID") == "UID_FROM_CLI_FLAG"
+    # Env vars are active during the invocation and restored when the CLI context closes.
+    assert seen == {"helper": "ksm", "uid": "UID_FROM_CLI_FLAG"}
+    assert "KEEPER_MANIFEST_LOGIN_HELPER" not in os.environ
+    assert "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" not in os.environ
 
 
 def test_dispatch_main_accepts_ksm_creds_record_uid_kwarg(
@@ -176,10 +194,12 @@ def test_dispatch_main_accepts_ksm_creds_record_uid_kwarg(
             "FOLDER_UID",
             ksm_creds_record_uid="UID_FROM_DISPATCH",
         )
+        assert ctx.obj["ksm_creds_record_uid"] == "UID_FROM_DISPATCH"
+        assert os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER") == "ksm"
+        assert os.environ.get("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID") == "UID_FROM_DISPATCH"
 
-    assert ctx.obj["ksm_creds_record_uid"] == "UID_FROM_DISPATCH"
-    assert os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER") == "ksm"
-    assert os.environ.get("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID") == "UID_FROM_DISPATCH"
+    assert "KEEPER_MANIFEST_LOGIN_HELPER" not in os.environ
+    assert "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" not in os.environ
 
 
 def test_dispatch_main_without_flag_does_not_touch_env(

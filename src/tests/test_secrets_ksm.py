@@ -19,6 +19,40 @@ def _config_file(tmp_path: Path) -> Path:
     return path
 
 
+def test_km20_standalone_field_and_get_record_remain_fresh(monkeypatch, tmp_path) -> None:
+    from tests._fakes.ksm import FakeSecretsManager
+
+    uid = "AbCdEfGhIjKlMnOpQrStUv"
+    records = {
+        uid: FakeRecord(uid=uid, fields=[{"type": "password", "value": ["synthetic-first"]}])
+    }
+    install_fake_ksm_core(monkeypatch, records)
+    store = KsmSecretStore(config_path=_config_file(tmp_path))
+    assert store.field(uid, "password") == "synthetic-first"
+    FakeSecretsManager.records = {
+        uid: FakeRecord(uid=uid, fields=[{"type": "password", "value": ["synthetic-next"]}])
+    }
+    assert store.get_record(uid).field("password") == "synthetic-next"
+    assert store.field(uid, "password") == "synthetic-next"
+    assert FakeSecretsManager.get_secrets_calls == 3
+
+
+@pytest.mark.parametrize("problem", ["wrong-uid", "duplicate"])
+def test_km20_standalone_record_identity_is_checked(monkeypatch, tmp_path, problem) -> None:
+    uid = "AbCdEfGhIjKlMnOpQrStUv"
+    client_class = install_fake_ksm_core(monkeypatch, {})
+    wrong = FakeRecord(
+        uid="ZyXwVuTsRqPoNmLkJiHgFe", fields=[{"type": "password", "value": ["synthetic-wrong"]}]
+    )
+    correct = FakeRecord(uid=uid, fields=[{"type": "password", "value": ["synthetic-correct"]}])
+    response = [wrong] if problem == "wrong-uid" else [correct, correct]
+    monkeypatch.setattr(client_class, "get_secrets", lambda self, uids=None: response)
+    store = KsmSecretStore(config_path=_config_file(tmp_path))
+
+    with pytest.raises(CapabilityError):
+        store.field(uid, "password")
+
+
 def test_config_path_explicit_path_returned_and_missing_raises(tmp_path: Path) -> None:
     config_path = _config_file(tmp_path)
 
@@ -235,3 +269,107 @@ def test_load_keeper_login_from_ksm_missing_field_raises(
 
     with pytest.raises(CapabilityError):
         load_keeper_login_from_ksm(uid, config_path=config_path)
+
+
+def test_b2_02_ksm_sdk_exceptions_wrap_into_redacted_capability_error_preserving_cause(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import types
+
+    ksm_token_canary = "a" * 32  # pragma: allowlist secret
+    cfg_path = tmp_path / "ksm-config.json"
+    cfg_path.write_text(
+        json.dumps({"hostname": "keepersecurity.com", "privateKey": ksm_token_canary}),
+        encoding="utf-8",
+    )
+
+    class FailingSecretsManager:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def get_secrets(self, _uids: list[str]) -> list[object]:
+            raise RuntimeError(f"KSM signature error using key {ksm_token_canary}")
+
+    core_mod = types.ModuleType("keeper_secrets_manager_core")
+    core_mod.SecretsManager = FailingSecretsManager  # type: ignore[attr-defined]
+    storage_mod = types.ModuleType("keeper_secrets_manager_core.storage")
+    storage_mod.FileKeyValueStorage = lambda p: p  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keeper_secrets_manager_core", core_mod)
+    monkeypatch.setitem(sys.modules, "keeper_secrets_manager_core.storage", storage_mod)
+
+    store = KsmSecretStore(config_path=cfg_path)
+    with pytest.raises(CapabilityError) as exc_info:
+        store.get_record("RecUid1234567890abcdef")
+
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert ksm_token_canary not in str(exc_info.value)
+
+
+def test_c1b_03_ksm_default_probes_and_env_base64_scrub_secrets_without_explicit_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import base64
+    from types import SimpleNamespace
+
+    low_entropy_pk = "synthetic-low-entropy-secret-for-offline-review"  # pragma: allowlist secret
+    high_entropy_pk = (
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSyntheticKey99"  # pragma: allowlist secret
+    )
+    probe_cfg = tmp_path / "default-ksm-config.json"
+    probe_cfg.write_text(
+        json.dumps(
+            {
+                "hostname": "keepersecurity.example.test",
+                "privateKey": low_entropy_pk,
+                "clientKey": high_entropy_pk,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    for env_key in ("KEEPER_MANIFEST_KSM_CONFIG", "KSM_CONFIG", "KSM_CONFIG_BASE64"):
+        monkeypatch.delenv(env_key, raising=False)
+    monkeypatch.setattr(ksm_module, "DEFAULT_CONFIG_PROBES", (probe_cfg,))
+
+    # Direct _ksm_known_secrets(None) must include auto-discovered DEFAULT_CONFIG_PROBES secrets.
+    discovered_secrets = ksm_module._ksm_known_secrets(None)
+    assert low_entropy_pk in discovered_secrets
+    assert high_entropy_pk in discovered_secrets
+
+    class FailingSdk:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def get_secrets(self, *_args: object) -> list[object]:
+            raise RuntimeError(f"KSM rejected key {low_entropy_pk} / {high_entropy_pk}")
+
+    monkeypatch.setattr(
+        ksm_module,
+        "_import_ksm_core",
+        lambda: (SimpleNamespace(SecretsManager=FailingSdk), lambda path: path),
+    )
+
+    store = KsmSecretStore()
+    with pytest.raises(CapabilityError) as exc_info:
+        store.get_record("AbCdEfGhIjKlMnOpQrStUv")
+
+    exc = exc_info.value
+    assert store._resolved_config_path == probe_cfg
+    assert isinstance(exc.__cause__, RuntimeError)
+    for secret in (low_entropy_pk, high_entropy_pk):
+        assert secret not in exc.reason
+        assert secret not in json.dumps(exc.context, default=str)
+        assert secret not in (exc.next_action or "")
+        assert secret not in str(exc)
+
+    # KSM_CONFIG_BASE64 carrying base64-encoded JSON must also contribute decoded privateKey.
+    b64_pk = "synthetic-b64-private-key-canary-value"  # pragma: allowlist secret
+    b64_blob = base64.b64encode(
+        json.dumps({"hostname": "keepersecurity.example.test", "privateKey": b64_pk}).encode(
+            "utf-8"
+        )
+    ).decode("ascii")
+    monkeypatch.setenv("KSM_CONFIG_BASE64", b64_blob)
+    assert b64_pk in ksm_module._ksm_known_secrets(None)

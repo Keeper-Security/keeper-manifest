@@ -24,12 +24,23 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from keeper_manifest.core.redact import _redact_argv
+from keeper_manifest.core.redact import _redact_argv, redact_command_output
 from keeper_manifest.core.url_guard import safe_urlopen, validate_outbound_url
+
+PRE_EXEC_AUDIT_PHASE = "pre_exec_intent"
+
+
+def _normalize_extra_secrets(extra_secrets: Iterable[str | None]) -> tuple[str, ...]:
+    seen: dict[str, None] = {}
+    for item in extra_secrets:
+        if isinstance(item, str) and item:
+            seen.setdefault(item, None)
+    return tuple(seen)
 
 
 def build_audit_record(
@@ -40,20 +51,32 @@ def build_audit_record(
     scope_resolved: list[str],
     expires_at: str | None,
     child_argv: list[str],
+    extra_secrets: Iterable[str | None] = (),
 ) -> dict[str, Any]:
     """Return the pre-exec audit record with ``exit_code`` and ``duration_seconds`` as null.
 
     ``child_argv`` values following sensitive flags (``--password``, ``--token``,
-    etc.) are replaced with ``<redacted>`` before the record is written.
+    etc.) as well as any provenance-bounded ``extra_secrets`` (both high-entropy
+    tokens and low-entropy passphrases) are replaced with ``<redacted>`` before
+    the record is written, while preserving benign paths and metadata.
     """
+    secrets_tuple = _normalize_extra_secrets(extra_secrets)
+    redacted_argv = _redact_argv(child_argv)
+    if secrets_tuple:
+        redacted_argv = [
+            redact_command_output(child_argv, arg, extra_secrets=secrets_tuple)
+            for arg in redacted_argv
+        ]
+
     return {
         "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+        "audit_phase": PRE_EXEC_AUDIT_PHASE,
         "identity_id": identity_id,
         "manifest_sha256": manifest_sha256,
         "bound_principal": bound_principal,
-        "scope_resolved": scope_resolved,
+        "scope_resolved": list(scope_resolved),
         "expires_at": expires_at,
-        "child_argv": _redact_argv(child_argv),
+        "child_argv": redacted_argv,
         "exit_code": None,
         "duration_seconds": None,
     }
@@ -74,6 +97,7 @@ def write_audit_record(
     record: dict[str, Any],
     *,
     sink: str | None = None,
+    extra_secrets: Iterable[str | None] = (),
 ) -> None:
     """Write ``record`` to the configured sink.
 
@@ -85,6 +109,9 @@ def write_audit_record(
         Audit sink specification.  ``None`` or empty → stderr (best-effort
         write).  A URL (``http://`` / ``https://``) → HTTP POST. Anything
         else → file append.
+    extra_secrets:
+        Provenance-bounded secret values scrubbed from sink paths/URLs and
+        error diagnostics on failure.
 
     Behaviour:
         - **Default (no sink)**: write to stderr; failure is logged + swallowed
@@ -94,20 +121,29 @@ def write_audit_record(
           so the caller can abort the run with a non-zero exit and a precise
           error message.  This is the fail-closed contract for compliance.
     """
+    secrets_tuple = _normalize_extra_secrets(extra_secrets)
     if not sink:
         try:
             _write(record, sink=None)
         except Exception as exc:  # noqa: BLE001
-            sys.stderr.write(f"[keeper-manifest run] audit write failed (best-effort): {exc}\n")
+            safe_err = redact_command_output(None, str(exc), extra_secrets=secrets_tuple)
+            try:
+                sys.stderr.write(
+                    f"[keeper-manifest run] audit write failed (best-effort): {safe_err}\n"
+                )
+            except Exception:  # noqa: BLE001
+                pass
         return
 
     try:
         _write(record, sink=sink)
     except Exception as exc:  # noqa: BLE001
+        safe_sink = redact_command_output(None, sink, extra_secrets=secrets_tuple)
+        safe_err = redact_command_output(None, str(exc), extra_secrets=secrets_tuple)
         raise AuditSinkError(
-            f"explicit audit sink {sink!r} failed: {exc}; "
+            f"explicit audit sink {safe_sink!r} failed: {safe_err}; "
             "child process not executed (fail-closed for compliance)"
-        ) from exc
+        ) from None
 
 
 def _write(record: dict[str, Any], *, sink: str | None) -> None:
@@ -129,25 +165,45 @@ def _write(record: dict[str, Any], *, sink: str | None) -> None:
     # Audit records can carry redacted-but-sensitive child argv, so create the sink
     # owner-only rather than at the ambient umask (commonly 0o644), and refuse to
     # follow a symlink planted at the operator-supplied sink path on a shared host.
+    if not hasattr(os, "O_NOFOLLOW") and dest.is_symlink():
+        raise ValueError("audit sink path must not be a symlink")
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(dest, flags, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(line + "\n")
 
 
-def _require_http_url(url: str) -> None:
-    """Raise ValueError when *url* is not a safe outbound http/https URL."""
+def _scrub_url_for_error(url: str) -> str:
+    """Strip userinfo, query parameters, and fragment from a URL before erroring."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return "<invalid-url>"
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    if not parsed.scheme or not netloc:
+        return redact_command_output(None, url, extra_secrets=())
+    return urllib.parse.urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
+
+
+def _require_http_url(url: str) -> bool:
+    """Validate *url* for outbound audit POST (HTTPS public endpoints only)."""
     validate_outbound_url(
         url,
-        allow_http=True,
+        allow_http=False,
         allow_localhost=False,
         allow_private_targets=False,
         context="audit sink URL",
     )
+    return False
 
 
 def _http_post(url: str, body: str) -> None:
-    _require_http_url(url)
+    is_loopback = _require_http_url(url)
     data = body.encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -156,7 +212,9 @@ def _http_post(url: str, body: str) -> None:
         method="POST",
     )
     try:
-        with safe_urlopen(req, timeout=5) as resp:
+        with safe_urlopen(req, timeout=5, allow_localhost=is_loopback) as resp:
             _ = resp.read()
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"audit HTTP POST to {url} failed: {exc}") from exc
+        safe_url = _scrub_url_for_error(url)
+        safe_exc = redact_command_output(None, str(exc), extra_secrets=())
+        raise RuntimeError(f"audit HTTP POST to {safe_url} failed: {safe_exc}") from None

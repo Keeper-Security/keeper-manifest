@@ -41,18 +41,39 @@ def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
 def _install_fake_discoveryrotation(
     monkeypatch: pytest.MonkeyPatch,
     calls: list[tuple[str, object, dict[str, Any]]],
-) -> None:
-    """Monkeypatch keepercommander.commands.discoveryrotation with fake add/remove commands."""
+    initial_rules: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Monkeypatch keepercommander.commands.discoveryrotation with fake add/remove/list commands."""
+    import json
+
+    rules: list[dict[str, Any]] = [dict(r) for r in (initial_rules or [])]
+
+    class _FakeRuleList:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            print(json.dumps({"rules": rules}))
 
     class _FakeRuleAdd:
         def execute(self, params: object, **kwargs: Any) -> None:
             calls.append(("rule_add", params, kwargs))
+            new_id = f"RULE-ADDED-{len(rules) + 1}"
+            rules.append(
+                {
+                    "rule_id": new_id,
+                    "name": str(kwargs.get("name") or ""),
+                    "action": str(kwargs.get("rule_action") or "add"),
+                    "priority": kwargs.get("priority", 1),
+                    "statement": str(kwargs.get("statement") or ""),
+                }
+            )
 
     class _FakeRuleRemove:
         def execute(self, params: object, **kwargs: Any) -> None:
             calls.append(("rule_remove", params, kwargs))
+            rid = str(kwargs.get("rule_id") or "")
+            rules[:] = [r for r in rules if str(r.get("rule_id") or "") != rid]
 
     fake_dr = types.SimpleNamespace(
+        PAMGatewayActionDiscoverRuleListCommand=_FakeRuleList,
         PAMGatewayActionDiscoverRuleAddCommand=_FakeRuleAdd,
         PAMGatewayActionDiscoverRuleRemoveCommand=_FakeRuleRemove,
     )
@@ -62,17 +83,59 @@ def _install_fake_discoveryrotation(
     fake_api = types.SimpleNamespace(sync_down=lambda params: None)
     monkeypatch.setitem(sys.modules, "keepercommander", types.SimpleNamespace(api=fake_api))
     monkeypatch.setitem(sys.modules, "keepercommander.api", fake_api)
+    return rules
 
 
 def _install_fake_rule_update(
     monkeypatch: pytest.MonkeyPatch,
     calls: list[tuple[str, object, dict[str, Any]]],
-) -> None:
-    """Monkeypatch keepercommander.commands.discover.rule_update with fake update command."""
+    rules: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Monkeypatch keepercommander.commands.discover.rule_update with fake update + list commands."""
+    import json
+
+    live_rules: list[dict[str, Any]] = (
+        rules
+        if rules is not None
+        else [
+            {
+                "rule_id": "RULE-123",
+                "name": "SSH hosts",
+                "action": "ignore",
+                "priority": 2,
+                "statement": "recordType == 'pamMachine' and ip in ['10.0.0.0/24']",
+            }
+        ]
+    )
+
+    class _FakeRuleList:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            print(json.dumps({"rules": live_rules}))
 
     class _FakeRuleUpdate:
         def execute(self, params: object, **kwargs: Any) -> None:
             calls.append(("rule_update", params, kwargs))
+            rid = str(kwargs.get("rule_id") or "")
+            for r in live_rules:
+                if str(r.get("rule_id") or "") == rid:
+                    if "rule_action" in kwargs:
+                        r["action"] = kwargs["rule_action"]
+                    if "priority" in kwargs:
+                        r["priority"] = kwargs["priority"]
+                    if "name" in kwargs:
+                        r["name"] = kwargs["name"]
+                    if "statement" in kwargs:
+                        r["statement"] = kwargs["statement"]
+
+    fake_dr = sys.modules.get("keepercommander.commands.discoveryrotation")
+    if fake_dr is None or not hasattr(fake_dr, "PAMGatewayActionDiscoverRuleListCommand"):
+        monkeypatch.setitem(
+            sys.modules,
+            "keepercommander.commands.discoveryrotation",
+            types.SimpleNamespace(PAMGatewayActionDiscoverRuleListCommand=_FakeRuleList),
+        )
+    else:
+        monkeypatch.setattr(fake_dr, "PAMGatewayActionDiscoverRuleListCommand", _FakeRuleList)
 
     fake_update = types.SimpleNamespace(PAMGatewayActionDiscoverRuleUpdateCommand=_FakeRuleUpdate)
     monkeypatch.setitem(sys.modules, "keepercommander.commands.discover.rule_update", fake_update)
@@ -80,6 +143,7 @@ def _install_fake_rule_update(
     fake_api = types.SimpleNamespace(sync_down=lambda params: None)
     monkeypatch.setitem(sys.modules, "keepercommander", types.SimpleNamespace(api=fake_api))
     monkeypatch.setitem(sys.modules, "keepercommander.api", fake_api)
+    return live_rules
 
 
 # ---------------------------------------------------------------------------
@@ -401,20 +465,48 @@ def test_discovery_rule_update_without_rule_id(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_discovery_rule_delete_removes_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """DELETE still removes discovery rules by name."""
+    """DELETE requires rule_id (refuses name-only delete) and plan.allow_delete=True."""
     calls: list[tuple[str, object, dict[str, Any]]] = []
-    _install_fake_discoveryrotation(monkeypatch, calls)
+    _install_fake_discoveryrotation(
+        monkeypatch,
+        calls,
+        initial_rules=[{"rule_id": "RULE-DEL-1", "name": "SSH hosts"}],
+    )
     provider = _provider(monkeypatch)
     params = provider._keeper_params
-    plan = Plan(
+    no_id_plan = Plan(
         manifest_name="keeper-pam-extended",
         order=["disc.ssh"],
+        allow_delete=True,
         changes=[
             Change(
                 kind=ChangeKind.DELETE,
                 uid_ref="disc.ssh",
                 resource_type="pam_extended_discovery_rule",
                 title="SSH hosts",
+                before={
+                    "name": "SSH hosts",
+                    "credential_uid_ref": "CRED",
+                    "gateway_uid_ref": "GW-TEST-01",
+                },
+            )
+        ],
+    )
+    with pytest.raises(CapabilityError, match="requires rule_id"):
+        provider.apply_pam_extended_plan(no_id_plan)
+    assert calls == []
+
+    plan = Plan(
+        manifest_name="keeper-pam-extended",
+        order=["disc.ssh"],
+        allow_delete=True,
+        changes=[
+            Change(
+                kind=ChangeKind.DELETE,
+                uid_ref="disc.ssh",
+                resource_type="pam_extended_discovery_rule",
+                title="SSH hosts",
+                keeper_uid="RULE-DEL-1",
                 before={
                     "name": "SSH hosts",
                     "credential_uid_ref": "CRED",
@@ -432,7 +524,7 @@ def test_discovery_rule_delete_removes_by_name(monkeypatch: pytest.MonkeyPatch) 
         (
             "rule_remove",
             params,
-            {"gateway": "GW-TEST-01", "name": "SSH hosts"},
+            {"gateway": "GW-TEST-01", "rule_id": "RULE-DEL-1"},
         )
     ]
 
@@ -440,9 +532,13 @@ def test_discovery_rule_delete_removes_by_name(monkeypatch: pytest.MonkeyPatch) 
 def test_rule_delete_calls_discoveryrotation_remove_command(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """DELETE routes to PAMGatewayActionDiscoverRuleRemoveCommand."""
+    """DELETE routes to PAMGatewayActionDiscoverRuleRemoveCommand with rule_id."""
     calls: list[tuple[str, object, dict[str, Any]]] = []
-    _install_fake_discoveryrotation(monkeypatch, calls)
+    _install_fake_discoveryrotation(
+        monkeypatch,
+        calls,
+        initial_rules=[{"rule_id": "RULE-DEL-2", "name": "SSH hosts"}],
+    )
     provider = _provider(monkeypatch)
     params = provider._keeper_params
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
@@ -450,12 +546,14 @@ def test_rule_delete_calls_discoveryrotation_remove_command(
     plan = Plan(
         manifest_name="keeper-pam-extended",
         order=["disc.ssh"],
+        allow_delete=True,
         changes=[
             Change(
                 kind=ChangeKind.DELETE,
                 uid_ref="disc.ssh",
                 resource_type="pam_extended_discovery_rule",
                 title="SSH hosts",
+                keeper_uid="RULE-DEL-2",
                 before={
                     "name": "SSH hosts",
                     "credential_uid_ref": "CRED",
@@ -473,7 +571,7 @@ def test_rule_delete_calls_discoveryrotation_remove_command(
     assert action == "rule_remove"
     assert call_params is params
     assert kwargs["gateway"] == "GW-TEST-01"
-    assert kwargs["name"] == "SSH hosts"
+    assert kwargs["rule_id"] == "RULE-DEL-2"
 
 
 def test_pam_extended_apply_rejects_unknown_resource_type(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -521,6 +619,7 @@ def test_discover_pam_extended_queries_rule_list_and_update_uses_keeper_uid(
                                 "name": "SSH hosts",
                                 "action": "ADD",
                                 "priority": 1,
+                                "rule": "recordType == 'pamMachine' and ip in ['192.168.0.0/16']",
                             }
                         ],
                     }
@@ -549,10 +648,23 @@ def test_discover_pam_extended_queries_rule_list_and_update_uses_keeper_uid(
     live = provider.discover_pam_extended(manifest_source)
     assert len(live["discovery_rules"]) == 1
     assert live["discovery_rules"][0]["keeper_uid"] == "RULE-LIVE-99"
+    assert live["discovery_rules"][0].get("target_cidr") == "192.168.0.0/16"
 
     # Verify UPDATE falls back to keeper_uid when rule_id is not hardcoded in manifest
     calls: list[tuple[str, object, dict[str, Any]]] = []
-    _install_fake_rule_update(monkeypatch, calls)
+    _install_fake_rule_update(
+        monkeypatch,
+        calls,
+        rules=[
+            {
+                "rule_id": "RULE-LIVE-99",
+                "name": "SSH hosts",
+                "action": "add",
+                "priority": 1,
+                "statement": "recordType == 'pamMachine' and ip in ['192.168.0.0/16']",
+            }
+        ],
+    )
     plan = Plan(
         manifest_name="keeper-pam-extended",
         order=["disc.ssh"],

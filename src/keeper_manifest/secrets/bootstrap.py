@@ -12,9 +12,11 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 import os
+import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,6 +30,7 @@ from keeper_manifest.secrets.ksm import KsmSecretStore
 KSMCommand = None
 RecordAddCommand = None
 commander_api = None
+LOGGER = logging.getLogger(__name__)
 
 
 def _ksm_command_cls() -> Any:
@@ -247,6 +250,12 @@ def _resolve_admin_record(
                 next_action="verify --admin-record-uid belongs to the authenticated Keeper account",
                 context=dict(partial),
             )
+        if not _record_is_owned(params, admin_record_uid):
+            raise CapabilityError(
+                reason=f"admin record {admin_record_uid[:6]}... is not proven owned by this account",
+                next_action="use an admin record owned by the logged-in account",
+                context=dict(partial),
+            )
         return admin_record_uid, False
 
     if not create_admin_record:
@@ -273,11 +282,41 @@ def _create_or_reuse_app(*, params: Any, app_name: str, partial: dict[str, Any])
     ksm_command = _ksm_command_cls()
 
     _sync_down(params=params, partial=partial)
-    existing = ksm_command.get_app_record(params, app_name)
-    if existing:
-        uid = existing.get("record_uid")
-        if uid:
-            return str(uid)
+    app_candidates = getattr(ksm_command, "_app_record_candidates", None)
+    if callable(app_candidates):
+        matching_uids = {str(uid) for uid, *_ in app_candidates(params, app_name) if uid}
+    else:
+        matching_uids = {
+            str(entry.get("record_uid") or uid)
+            for uid, entry in (getattr(params, "record_cache", {}) or {}).items()
+            if isinstance(entry, dict)
+            and entry.get("version") == 5
+            and _record_data(entry).get("title", "").casefold() == app_name.casefold()
+        }
+    if len(matching_uids) > 1:
+        raise CapabilityError(
+            reason=f"multiple KSM applications match {app_name!r}",
+            next_action="choose a unique application name and retry bootstrap",
+            context=dict(partial),
+        )
+    if matching_uids:
+        uid = next(iter(matching_uids))
+        if not _record_is_owned(params, uid):
+            raise CapabilityError(
+                reason=f"KSM application {app_name!r} is not proven owned by this account",
+                next_action="use an application owned by the logged-in account",
+                context=dict(partial),
+            )
+        LOGGER.info("KSM bootstrap selected uid=%s type=app owner=current-account", uid)
+        return uid
+    # Commander may resolve an app from an inventory this cache cannot inspect.
+    # Never treat that as proof the name is available or belongs to this account.
+    if ksm_command.get_app_record(params, app_name):
+        raise CapabilityError(
+            reason=f"KSM application {app_name!r} cannot be ownership-verified",
+            next_action="inspect application ownership in Keeper and use a unique name",
+            context=dict(partial),
+        )
 
     try:
         result = _quiet_call(
@@ -297,17 +336,14 @@ def _create_or_reuse_app(*, params: Any, app_name: str, partial: dict[str, Any])
 
     app_uid = _app_uid_from_create_result(result)
     if not app_uid:
-        _sync_down(params=params, partial=partial)
-        created = ksm_command.get_app_record(params, app_name)
-        app_uid = str(created.get("record_uid")) if created and created.get("record_uid") else ""
-    if not app_uid:
         raise CapabilityError(
-            reason=f"KSM application {app_name!r} was not created and could not be found",
-            next_action="verify Commander KSM app create support for this tenant",
+            reason=f"KSM application {app_name!r} create did not return an application UID",
+            next_action="inspect the new application in Keeper; never resolve a created app by name",
             context=dict(partial),
         )
 
     _sync_down(params=params, partial={**partial, "app_uid": app_uid})
+    LOGGER.info("KSM bootstrap created uid=%s type=app owner=current-account", app_uid)
     return app_uid
 
 
@@ -543,18 +579,118 @@ def _verify_budget_seconds() -> float:
     return value
 
 
-def _create_record(*, params: Any, record_data: dict[str, Any], partial: dict[str, Any]) -> str:
-    record_add_command = _record_add_command_cls()
+_BOOTSTRAP_FOLDER_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
 
+
+def _validate_owned_user_folder(
+    params: Any,
+    folder_uid: str,
+    *,
+    partial: dict[str, Any],
+) -> str:
+    candidate = folder_uid.strip()
+    if not _BOOTSTRAP_FOLDER_UID_RE.fullmatch(candidate):
+        raise CapabilityError(
+            reason="KSM bootstrap folder_uid must be a canonical 22-character Keeper UID",
+            next_action="pass an owned user folder UID or omit folder_uid to create at vault root",
+            context=dict(partial),
+        )
+    shared_cache = getattr(params, "shared_folder_cache", None) or {}
+    folder_cache = getattr(params, "folder_cache", None)
+    if (
+        not isinstance(folder_cache, Mapping)
+        or candidate not in folder_cache
+        or (isinstance(shared_cache, Mapping) and candidate in shared_cache)
+    ):
+        raise CapabilityError(
+            reason=f"KSM bootstrap folder {candidate[:6]}... is not an owned user folder",
+            next_action="use an owned user folder UID or omit folder_uid to create at vault root",
+            context=dict(partial),
+        )
+    seen: set[str] = set()
+    cur: str | None = candidate
+    while cur:
+        if cur in seen:
+            raise CapabilityError(
+                reason="KSM bootstrap folder hierarchy contains a cycle",
+                next_action="inspect the vault folder hierarchy before retrying bootstrap",
+                context=dict(partial),
+            )
+        seen.add(cur)
+        node = folder_cache.get(cur)
+        node_type = getattr(node, "type", None)
+        if node is None or node_type != "user_folder":
+            raise CapabilityError(
+                reason=f"KSM bootstrap folder {candidate[:6]}... is inside a shared or non-user folder",
+                next_action="use an owned user folder at vault root or omit folder_uid",
+                context=dict(partial),
+            )
+        if isinstance(shared_cache, Mapping) and cur in shared_cache:
+            raise CapabilityError(
+                reason=f"KSM bootstrap folder {candidate[:6]}... resolves inside a shared folder",
+                next_action="use an owned user folder at vault root or omit folder_uid",
+                context=dict(partial),
+            )
+        parent = getattr(node, "parent_uid", None)
+        cur = str(parent) if parent not in (None, "") else None
+    return candidate
+
+
+def _record_is_in_shared_folder(params: Any, record_uid: str) -> bool:
+    shared_cache = getattr(params, "shared_folder_cache", None)
+    if isinstance(shared_cache, Mapping):
+        for sf_uid, sf_entry in shared_cache.items():
+            if isinstance(sf_entry, Mapping):
+                for rec in sf_entry.get("records") or ():
+                    r_uid = rec.get("record_uid") if isinstance(rec, Mapping) else rec
+                    if r_uid == record_uid:
+                        return True
+            sub_records = (getattr(params, "subfolder_record_cache", None) or {}).get(sf_uid)
+            if sub_records and record_uid in sub_records:
+                return True
+    folder_cache = getattr(params, "folder_cache", None)
+    sub_cache = getattr(params, "subfolder_record_cache", None)
+    if isinstance(folder_cache, Mapping) and isinstance(sub_cache, Mapping):
+        for f_uid, rec_uids in sub_cache.items():
+            if not f_uid or not rec_uids or record_uid not in rec_uids:
+                continue
+            node = folder_cache.get(f_uid)
+            if getattr(node, "type", None) in {"shared_folder", "shared_folder_folder"}:
+                return True
+    return False
+
+
+def _create_record(
+    *,
+    params: Any,
+    record_data: dict[str, Any],
+    partial: dict[str, Any],
+    folder_uid: str | None = None,
+) -> str:
+    record_add_command = _record_add_command_cls()
+    target_folder = (
+        _validate_owned_user_folder(params, folder_uid, partial=partial)
+        if folder_uid is not None
+        else None
+    )
+
+    had_current_folder = hasattr(params, "current_folder")
+    prev_current_folder = getattr(params, "current_folder", None)
     try:
+        # Never inherit an ambient `params.current_folder` (which may point at a
+        # shared folder and encrypt bootstrap records under the shared folder key).
+        if had_current_folder or prev_current_folder is not None:
+            params.current_folder = None
         uid = _quiet_call(
             record_add_command().execute,
             params,
             data=json.dumps(record_data),
             force=False,
-            folder=None,
+            folder=target_folder,
             attach=[],
         )
+    except CapabilityError:
+        raise
     except Exception as exc:
         raise _bootstrap_error(
             "creating Keeper vault record failed",
@@ -562,14 +698,27 @@ def _create_record(*, params: Any, record_data: dict[str, Any], partial: dict[st
             partial,
             exc,
         ) from exc
+    finally:
+        if had_current_folder:
+            params.current_folder = prev_current_folder
+        elif hasattr(params, "current_folder"):
+            with contextlib.suppress(AttributeError):
+                delattr(params, "current_folder")
     if not uid:
         raise CapabilityError(
             reason=f"Commander did not return a UID for record {record_data.get('title')!r}",
             next_action="verify keepercommander record-add support for this tenant",
             context=dict(partial),
         )
-    _sync_down(params=params, partial={**partial, "record_uid": str(uid)})
-    return str(uid)
+    uid_str = str(uid)
+    _sync_down(params=params, partial={**partial, "record_uid": uid_str})
+    if _record_is_in_shared_folder(params, uid_str):
+        raise CapabilityError(
+            reason=f"bootstrap record {uid_str[:6]}... was placed inside a shared folder",
+            next_action="remove the shared bootstrap record and rerun with a clean root session",
+            context={**partial, "record_uid": uid_str},
+        )
+    return uid_str
 
 
 def _sync_down(*, params: Any, partial: dict[str, Any]) -> None:
@@ -597,13 +746,38 @@ def _record_cache_entry(params: Any, uid: str) -> Any | None:
 
 
 def _find_record_uid_by_title(params: Any, title: str) -> str | None:
+    matches: set[str] = set()
     for entry in (getattr(params, "record_cache", {}) or {}).values():
         if not isinstance(entry, dict) or entry.get("version") == 5:
             continue
         data = _record_data(entry)
         if data.get("title") == title:
-            return str(entry.get("record_uid") or "")
-    return None
+            uid = str(entry.get("record_uid") or "")
+            if uid:
+                matches.add(uid)
+    if len(matches) > 1:
+        raise CapabilityError(
+            reason=f"multiple records match bootstrap title {title!r}",
+            next_action="use a unique bus directory title before sharing records",
+        )
+    match_uid = next(iter(matches), None)
+    if match_uid and not _record_is_owned(params, match_uid):
+        raise CapabilityError(
+            reason=f"bootstrap record {title!r} is not proven owned by this account",
+            next_action="use a record owned by the logged-in account",
+        )
+    if match_uid:
+        LOGGER.info(
+            "KSM bootstrap selected uid=%s type=encryptedNotes owner=current-account", match_uid
+        )
+    return match_uid
+
+
+def _record_is_owned(params: Any, uid: str) -> bool:
+    """An app/record title is not ownership proof; require server cache evidence."""
+    owner_cache = getattr(params, "record_owner_cache", {}) or {}
+    owner_info = owner_cache.get(uid) if isinstance(owner_cache, dict) else None
+    return getattr(owner_info, "owner", None) is True
 
 
 def _record_data(entry: dict[str, Any]) -> dict[str, Any]:

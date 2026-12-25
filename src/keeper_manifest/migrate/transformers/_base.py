@@ -2,14 +2,45 @@
 
 from __future__ import annotations
 
-import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from keeper_manifest.core.resource_limits import read_text_limited
+
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite
     from keeper_manifest.migrate.scanner import CredentialCandidate
+
+DEFAULT_MIGRATE_MAX_FILE_BYTES = 10 * 1024 * 1024
+
+
+def _read_text_limited(
+    file_path: Path,
+    *,
+    max_bytes: int = DEFAULT_MIGRATE_MAX_FILE_BYTES,
+    label: str = "migration source file",
+) -> str:
+    """Read a regular non-symlink migration source file under a byte cap."""
+    is_junction = getattr(file_path, "is_junction", None)
+    if file_path.is_symlink() or (callable(is_junction) and is_junction()):
+        raise ValueError(f"Refusing symlink or junction {label}: {file_path}")
+    return read_text_limited(
+        file_path,
+        max_bytes=max_bytes,
+        label=label,
+        limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+    )
+
+
+def _read_lines_limited(
+    file_path: Path,
+    *,
+    max_bytes: int = DEFAULT_MIGRATE_MAX_FILE_BYTES,
+    label: str = "migration source file",
+) -> list[str]:
+    """Read lines from a regular non-symlink migration source file under a byte cap."""
+    return _read_text_limited(file_path, max_bytes=max_bytes, label=label).splitlines()
 
 
 class BaseTransformer(ABC):
@@ -38,20 +69,9 @@ class BaseTransformer(ABC):
 
         Writes a backup to <file_path>.ksm-backup before modifying.
         """
-        if backup:
-            shutil.copy2(file_path, str(file_path) + ".ksm-backup")
+        from keeper_manifest.migrate.rewriter import _apply_file_rewrites  # noqa: PLC0415
 
-        lines = file_path.read_text(encoding="utf-8").splitlines(keepends=True)
-        rewrite_map = {r["line_number"]: r["replacement"] for r in line_rewrites}
-
-        new_lines: list[str] = []
-        for i, line in enumerate(lines, start=1):
-            if i in rewrite_map:
-                new_lines.append(rewrite_map[i] + "\n")
-            else:
-                new_lines.append(line)
-
-        file_path.write_text("".join(new_lines), encoding="utf-8")
+        _apply_file_rewrites(file_path, line_rewrites, backup=backup)
 
     def sdk_snippet(self, env_vars: list[str], *, config_path: str = "ksm-config.json") -> str:
         return ""

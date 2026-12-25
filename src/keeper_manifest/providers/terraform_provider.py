@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -21,27 +24,121 @@ GENERATED_TF = "keeper_pam_generated.tf"
 _TERRAFORM_TIMEOUT_SECONDS = 300
 
 
+def _terraform_child_env() -> dict[str, str]:
+    """Copy the current environment without ``KEEPER_*`` or ``TF_CLI_ARGS*`` variables."""
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith("KEEPER_") and not k.upper().startswith("TF_CLI_ARGS")
+    }
+
+
+def _resolve_terraform_bin(workdir: Path) -> str:
+    """Resolve ``terraform`` from absolute non-CWD/non-workdir ``PATH`` entries."""
+    raw_path = os.environ.get("PATH", "")
+    blocked_dirs = {
+        os.path.realpath(os.getcwd()),
+        os.path.realpath(str(workdir)),
+    }
+    safe_entries: list[str] = []
+    for entry in raw_path.split(os.pathsep):
+        if not entry or entry == "." or not os.path.isabs(entry):
+            continue
+        if os.path.realpath(entry) in blocked_dirs:
+            continue
+        safe_entries.append(entry)
+    if safe_entries:
+        resolved = shutil.which("terraform", path=os.pathsep.join(safe_entries))
+        if resolved:
+            return resolved
+    raise CapabilityError(
+        reason="terraform not found",
+        next_action="install terraform on a trusted PATH directory (not the workspace or CWD)",
+        resource_type=TERRAFORM_FAMILY,
+    )
+
+
 class TerraformProvider(Provider):
     """Render Keeper Manifest/Terraform mapping HCL and run Terraform."""
 
-    def __init__(self, workdir: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        workdir: str | Path | None = None,
+        *,
+        allow_execution: bool = False,
+    ) -> None:
         self.workdir = Path(workdir) if workdir is not None else Path.cwd()
+        self.allow_execution = allow_execution
 
     def discover(self) -> list[LiveRecord]:
         """Keeper Manifest plan routing uses :meth:`plan`; generic discovery is empty."""
         return []
 
-    def plan(self, manifest: TerraformIntegrationManifestV1) -> Plan:
-        """Build a Terraform delivery plan for the manifest mappings."""
-        if not (self.workdir / ".terraform").exists():
+    @staticmethod
+    def offline_plan(
+        manifest: TerraformIntegrationManifestV1,
+        *,
+        workdir: str | Path | None = None,
+    ) -> Plan:
+        """Build a Terraform plan from generated HCL on disk without invoking ``terraform``."""
+        resolved_workdir = Path(workdir) if workdir is not None else Path.cwd()
+        desired_hcl = render_terraform_hcl(manifest)
+        target = resolved_workdir / GENERATED_TF
+        _reject_generated_symlink(target)
+        file_missing = not target.is_file()
+        hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
+        if file_missing:
             plan = _create_plan(manifest)
-            plan._terraform_manifest = manifest
-            return plan
+        elif hcl_changed:
+            plan = _mapping_plan(
+                manifest,
+                ChangeKind.UPDATE,
+                reason=f"generated HCL file {GENERATED_TF} differs from desired mappings",
+            )
+        else:
+            plan = _mapping_plan(
+                manifest,
+                ChangeKind.NOOP,
+                reason=f"generated HCL file {GENERATED_TF} matches desired mappings",
+            )
+        plan._terraform_manifest = manifest
+        return plan
 
+    def plan(
+        self,
+        manifest: TerraformIntegrationManifestV1,
+        *,
+        offline: bool = False,
+    ) -> Plan:
+        """Build a Terraform delivery plan for the manifest mappings.
+
+        Renders desired HCL in memory and diffs it byte-for-byte against the
+        generated file on disk BEFORE running ``terraform plan`` so edits to
+        ``resource_mappings`` always emit CREATE/UPDATE rather than being masked
+        as a permanent NOOP in an initialized workspace.
+        """
+        initialized = (self.workdir / ".terraform").exists()
+        if offline or not initialized:
+            return self.offline_plan(manifest, workdir=self.workdir)
+        if not self.allow_execution:
+            raise CapabilityError(
+                reason="refusing to execute Terraform workspace code during planning",
+                next_action="set allow_execution=True only for a trusted workspace",
+                resource_type=TERRAFORM_FAMILY,
+            )
+
+        desired_hcl = render_terraform_hcl(manifest)
+        target = self.workdir / GENERATED_TF
+        _reject_generated_symlink(target)
+        file_missing = not target.is_file()
+        hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
+
+        terraform_bin = _resolve_terraform_bin(self.workdir)
         try:
             result = subprocess.run(
-                ["terraform", "plan", "-json"],
+                [terraform_bin, "plan", "-json"],
                 cwd=self.workdir,
+                env=_terraform_child_env(),
                 check=False,
                 capture_output=True,
                 text=True,
@@ -66,6 +163,24 @@ class TerraformProvider(Provider):
                 resource_type=TERRAFORM_FAMILY,
             )
 
+        if file_missing:
+            plan = _mapping_plan(
+                manifest,
+                ChangeKind.CREATE,
+                reason=f"generated HCL file {GENERATED_TF} is missing; will be created",
+            )
+            plan._terraform_manifest = manifest
+            return plan
+
+        if hcl_changed:
+            plan = _mapping_plan(
+                manifest,
+                ChangeKind.UPDATE,
+                reason=f"generated HCL file {GENERATED_TF} differs from desired mappings",
+            )
+            plan._terraform_manifest = manifest
+            return plan
+
         has_changes = _terraform_plan_has_changes(result.stdout)
         plan = _mapping_plan(
             manifest,
@@ -87,16 +202,33 @@ class TerraformProvider(Provider):
         if not plan.changes:
             return []
         target = self.workdir / GENERATED_TF
-        target.write_text(render_terraform_hcl(manifest), encoding="utf-8")
-        commands = [["terraform", "plan"]]
-        if not dry_run:
-            commands.append(["terraform", "apply", "-auto-approve"])
+        _reject_generated_symlink(target)
+        if dry_run:
+            return [
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid="",
+                    action=change.kind.value,
+                    details={"dry_run": True, "file": str(target), "tool": "terraform"},
+                )
+                for change in _outcome_changes(plan)
+            ]
+        if not self.allow_execution:
+            raise CapabilityError(
+                reason="refusing to execute Terraform workspace code during apply",
+                next_action="set allow_execution=True only for a trusted workspace",
+                resource_type=TERRAFORM_FAMILY,
+            )
+        _write_generated_hcl(target, render_terraform_hcl(manifest))
+        terraform_bin = _resolve_terraform_bin(self.workdir)
+        commands = [[terraform_bin, "plan"], [terraform_bin, "apply", "-auto-approve"]]
 
         try:
             for command in commands:
                 subprocess.run(
                     command,
                     cwd=self.workdir,
+                    env=_terraform_child_env(),
                     check=True,
                     text=True,
                     timeout=_TERRAFORM_TIMEOUT_SECONDS,
@@ -158,6 +290,32 @@ def render_terraform_hcl(manifest: TerraformIntegrationManifestV1) -> str:
     )
 
 
+def _reject_generated_symlink(target: Path) -> None:
+    if target.is_symlink():
+        raise CapabilityError(
+            reason=f"refusing symbolic link for generated Terraform file {target.name}",
+            next_action="remove the symbolic link and retry with a regular generated file",
+            resource_type=TERRAFORM_FAMILY,
+        )
+
+
+def _write_generated_hcl(target: Path, content: str) -> None:
+    """Replace atomically so a raced symlink cannot redirect the generated file."""
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=target.parent, prefix=f".{target.name}.", delete=False
+    ) as temporary:
+        temp_path = Path(temporary.name)
+        try:
+            temporary.write(content)
+        except BaseException:
+            temp_path.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temp_path, target)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
 def _render_mapping(row: TerraformResourceMapping) -> str:
     return (
         "    {\n"
@@ -169,7 +327,24 @@ def _render_mapping(row: TerraformResourceMapping) -> str:
 
 
 def _hcl_string(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"')
+    escaped: list[str] = []
+    for ch in value:
+        code = ord(ch)
+        if ch == "\\":
+            escaped.append("\\\\")
+        elif ch == '"':
+            escaped.append('\\"')
+        elif ch == "\n":
+            escaped.append("\\n")
+        elif ch == "\r":
+            escaped.append("\\r")
+        elif ch == "\t":
+            escaped.append("\\t")
+        elif code < 0x20 or code == 0x7F or (0x80 <= code <= 0x9F):
+            escaped.append(f"\\u{code:04x}")
+        else:
+            escaped.append(ch)
+    return "".join(escaped).replace("${", "$${").replace("%{", "%%{")
 
 
 def _create_plan(manifest: TerraformIntegrationManifestV1) -> Plan:

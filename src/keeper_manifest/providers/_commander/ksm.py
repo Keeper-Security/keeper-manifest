@@ -6,12 +6,14 @@ Not a public API.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.enterprise import _enterprise_bool
 from keeper_manifest.providers.commander_cli import _ref_leaf
@@ -27,36 +29,36 @@ def _looks_like_keeper_uid(value: str) -> bool:
 
 _KSM_UPSTREAM_GAP_NEXT_ACTIONS = {
     "ksm_client_access": (
-        "Commander 18.0.0 has no `secrets-manager client update --lock-ip`, "
-        "`secrets-manager client update --unlock-ip`, or "
+        "Commander 18.2.0 added `secrets-manager client lock`/`unlock`, but still has no "
+        "`secrets-manager client update --lock-ip`, `--unlock-ip`, or "
         "`secrets-manager access update --allowed-ip` verb; use the Secrets Manager "
         "console or recreate the client device with `secrets-manager client add --unlock-ip`"
     ),
     "ksm_access_record": (
-        "Commander 18.0.0 has no `secrets-manager access update --allowed-ip` or "
+        "Commander 18.2.0 has no `secrets-manager access update --allowed-ip` or "
         "`secrets-manager access lock/unlock` verb; use the Secrets Manager console"
     ),
     "ksm_secret_metadata": (  # nosec B105
-        "Commander 18.0.0 has no `secrets-manager secret move` or "
+        "Commander 18.2.0 has no `secrets-manager secret move` or "
         "`secrets-manager secret folder update` verb; manage vault folder placement "
         "through keeper-vault manifests or the Keeper UI"
     ),
     "ksm_secret_folder_placement": (  # nosec B105
-        "Commander 18.0.0 has no `secrets-manager secret move` or "
+        "Commander 18.2.0 has no `secrets-manager secret move` or "
         "`secrets-manager secret folder update` verb; manage vault folder placement "
         "through keeper-vault manifests or the Keeper UI"
     ),
     "ksm_master_key_rotation": (
-        "Commander 18.0.0 has no `secrets-manager app rotate-key` or "
+        "Commander 18.2.0 has no `secrets-manager app rotate-key` or "
         "`secrets-manager master-key rotate` verb; use the Secrets Manager console"
     ),
     "ksm_event_query": (
-        "Commander 18.0.0 has no `secrets-manager event list --format json` or "
+        "Commander 18.2.0 has no `secrets-manager event list --format json` or "
         "`secrets-manager audit list --format json` verb; use Keeper reporting APIs "
         "outside declarative apply"
     ),
     "ksm_audit_query": (
-        "Commander 18.0.0 has no `secrets-manager event list --format json` or "
+        "Commander 18.2.0 has no `secrets-manager event list --format json` or "
         "`secrets-manager audit list --format json` verb; use Keeper reporting APIs "
         "outside declarative apply"
     ),
@@ -123,24 +125,71 @@ def _ksm_client_app_uid(change: Change) -> str:
     return ""
 
 
+_KSM_CLIENT_FULL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{22,128}$")
+
+
+def _require_ksm_client_delete_id(value: str) -> str:
+    """Require a single canonical base64url physical KSM client ID (>=16 bytes); reject names/all/*."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.strip() != value
+        or value.casefold() in {"all", "*"}
+        or "*" in value
+        or not _KSM_CLIENT_FULL_ID_RE.fullmatch(value)
+    ):
+        raise CapabilityError.from_command(
+            family="keeper-ksm.v1",
+            command="KSMCommand.remove_client",
+            reason=(
+                "KSM client deletion requires an exact validated full client_id; "
+                "display names, short prefixes, and 'all'/'*' are refused"
+            ),
+            next_action=(
+                "refresh live KSM state so change.keeper_uid is `<app_uid>|<client_id>` "
+                "with the full physical client_id"
+            ),
+        ) from None
+    padded = value + "=" * (-len(value) % 4)
+    try:
+        decoded = base64.urlsafe_b64decode(padded)
+        canonical = base64.urlsafe_b64encode(decoded).decode("ascii").rstrip("=")
+    except Exception:  # noqa: BLE001
+        decoded = b""
+        canonical = ""
+    if len(decoded) < 16 or canonical != value:
+        raise CapabilityError.from_command(
+            family="keeper-ksm.v1",
+            command="KSMCommand.remove_client",
+            reason=(
+                "KSM client deletion requires a canonical base64url full client_id; "
+                "names and non-canonical selectors are refused"
+            ),
+            next_action=(
+                "refresh live KSM state so change.keeper_uid is `<app_uid>|<client_id>` "
+                "with the full physical client_id"
+            ),
+        ) from None
+    return value
+
+
 def _ksm_client_identifiers(change: Change) -> list[str]:
+    """Extract only physical client IDs (never display names) for KSM client mutations."""
     values: list[Any] = []
-    for payload in (change.after, change.before):
-        for key in ("client_ids", "client_names", "clients"):
-            raw = payload.get(key)
-            if isinstance(raw, list):
-                values.extend(raw)
-            elif raw not in (None, ""):
-                values.append(raw)
-        for key in ("client_id", "client_name", "name"):
-            raw = payload.get(key)
-            if raw not in (None, ""):
-                values.append(raw)
     keeper_uid = str(change.keeper_uid or "")
     if "|" in keeper_uid:
         _, client_uid = keeper_uid.split("|", 1)
         if client_uid:
             values.append(client_uid)
+    for payload in (change.after, change.before):
+        raw_list = payload.get("client_ids")
+        if isinstance(raw_list, list):
+            values.extend(raw_list)
+        elif raw_list not in (None, ""):
+            values.append(raw_list)
+        raw_single = payload.get("client_id")
+        if raw_single not in (None, ""):
+            values.append(raw_single)
     return list(dict.fromkeys(str(value) for value in values if str(value).strip()))
 
 

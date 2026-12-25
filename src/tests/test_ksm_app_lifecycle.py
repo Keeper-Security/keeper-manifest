@@ -29,7 +29,7 @@ def test_keeper_ksm_schema_only_validate_has_no_lifecycle_graph(tmp_path: Path) 
     payload = json.loads(result.output)
     assert payload["family"] == "keeper-ksm.v1"
     assert payload["mode"] == "schema_only"
-    assert payload["stages_completed"] == ["json_schema", "semantic_rules"]
+    assert payload["stages_completed"] == ["json_schema", "semantic_rules", "typed_model"]
     assert "uid_ref_count" not in payload
 
 
@@ -67,6 +67,7 @@ def test_keeper_ksm_empty_plan_is_clean_for_mock_provider(tmp_path: Path) -> Non
         "delete": 0,
         "conflict": 0,
         "noop": 0,
+        "skip": 0,
     }
 
 
@@ -115,3 +116,25 @@ def test_keeper_ksm_apply_mock_empty_manifest_is_noop(tmp_path: Path) -> None:
 
     assert apply_result.exit_code == 0, apply_result.output
     assert "nothing to do" in apply_result.output.lower()
+
+
+def test_km11_keeper_ksm_validate_rejects_duplicate_uid_refs_at_typed_model_stage(
+    tmp_path: Path,
+) -> None:
+    manifest = tmp_path / "ksm-dup.yaml"
+    manifest.write_text(
+        """\
+schema: keeper-ksm.v1
+apps:
+  - uid_ref: app.dup
+    name: App One
+  - uid_ref: app.dup
+    name: App Two
+""",
+        encoding="utf-8",
+    )
+
+    result = _run(["validate", str(manifest)])
+
+    assert result.exit_code == EXIT_SCHEMA, result.output
+    assert "duplicate" in result.output.lower()

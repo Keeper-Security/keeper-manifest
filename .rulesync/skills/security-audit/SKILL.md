@@ -88,8 +88,8 @@ has a passing regression test, not just a comment claiming it does:
   `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1`.
 - The MCP server dispatches typed tool handlers only - no arbitrary OS
   command execution.
-  opt-in; bearer auth on exposed sessions.
 - Inbound webhooks fail closed when `*_WEBHOOK_SECRET` is unset.
+- **What runs because of the directory we are in?** Check every subprocess launch, module invocation (`-P -m`), config/helper loader, and workspace tool (`terraform`, etc.) for behavior that changes when invoked inside an untrusted checkout (with or without `.git`).
 
 `grep` for the guarding code and its test, not just the doc claim. A
 fail-closed default with no test is a finding even if the code looks right

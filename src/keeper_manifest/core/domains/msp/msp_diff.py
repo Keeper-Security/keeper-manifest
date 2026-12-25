@@ -13,9 +13,15 @@ integer before equality checks.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
+from keeper_manifest.core.metadata import is_accepted_manager
 from keeper_manifest.core.msp_models import MspManifestV1
 
 _MANAGED_COMPANY_RESOURCE = "managed_company"
@@ -67,7 +73,7 @@ def compute_msp_diff(
 ) -> list[Change]:
     """Classify desired managed-company state against raw live MSP rows."""
     desired_by_key = _desired_managed_companies(manifest)
-    live_by_key, duplicate_live = _index_live_managed_companies(live_mcs)
+    live_by_key, duplicate_live, live_markers_by_key = _index_live_managed_companies(live_mcs)
     manifest_manager = _manifest_manager(manifest)
 
     changes: list[Change] = []
@@ -171,7 +177,24 @@ def compute_msp_diff(
         if key in desired_by_key or key in duplicate_live:
             continue
         live_manager = _live_manager(live)
-        owned = live_manager is not None and live_manager == manifest_manager
+        raw_marker = live_markers_by_key.get(key)
+        if isinstance(raw_marker, Mapping) and raw_marker:
+            if "version" in raw_marker or is_accepted_manager(raw_marker.get("manager")):
+                owned = _owned_by_current_manifest(
+                    raw_marker,
+                    uid_ref=live["name"],
+                    manifest_name=manifest_manager,
+                    resource_type=_MANAGED_COMPANY_RESOURCE,
+                ) and (live_manager is None or live_manager == manifest_manager)
+            else:
+                mk_mgr = str(raw_marker.get("manager") or "").strip()
+                owned = (
+                    bool(mk_mgr)
+                    and mk_mgr == manifest_manager
+                    and (live_manager is None or live_manager == manifest_manager)
+                )
+        else:
+            owned = live_manager is not None and live_manager == manifest_manager
         if not owned:
             # Core invariant: unmarked or foreign-managed MC is NEVER a delete
             # candidate, even under allow_delete.
@@ -227,19 +250,25 @@ def _desired_managed_companies(manifest: MspManifestV1) -> dict[str, dict[str, A
 
 def _index_live_managed_companies(
     live_mcs: list[dict[str, Any]],
-) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+) -> tuple[
+    dict[str, dict[str, Any]],
+    dict[str, list[dict[str, Any]]],
+    dict[str, dict[str, Any] | None],
+]:
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in live_mcs:
         grouped[_name_key(row["name"])].append(row)
 
     live_by_key: dict[str, dict[str, Any]] = {}
     duplicate_live: dict[str, list[dict[str, Any]]] = {}
+    live_markers_by_key: dict[str, dict[str, Any] | None] = {}
     for key, rows in grouped.items():
         if len(rows) > 1:
             duplicate_live[key] = rows
         else:
+            live_markers_by_key[key] = _extract_live_marker(rows[0])
             live_by_key[key] = _normalise_managed_company(rows[0], include_live_id=True)
-    return live_by_key, duplicate_live
+    return live_by_key, duplicate_live, live_markers_by_key
 
 
 def _normalise_plan(value: Any) -> str:
@@ -319,9 +348,15 @@ def _diff_fields(live: dict[str, Any], desired: dict[str, Any]) -> list[str]:
             ):
                 fields.append(field_name)
             continue
+        if field_name == "file_plan" and desired_val is None:
+            # Omitting file_plan in the manifest means unmanaged (don't drift against Keeper default).
+            continue
         if live_val != desired_val:
             fields.append(field_name)
     return fields
+
+
+_FLAT_RATE_ADDONS: frozenset[str] = frozenset({"compliance_report", "secrets_manager"})
 
 
 def _addons_drift(
@@ -345,7 +380,17 @@ def _addons_drift(
     for key, desired_addon in desired_by_name.items():
         if key not in live_by_name:
             return True
-        if live_by_name[key].get("seats") != desired_addon.get("seats"):
+        live_seats = live_by_name[key].get("seats")
+        desired_seats = desired_addon.get("seats")
+        if live_seats != desired_seats:
+            # Flat-rate / org-wide addons report seats=0 live regardless of manifest seats >= 0.
+            if (
+                key in _FLAT_RATE_ADDONS
+                and live_seats == 0
+                and isinstance(desired_seats, int)
+                and desired_seats >= 0
+            ):
+                continue
             return True
 
     # Extra live addons not in manifest: strict mode counts as drift,

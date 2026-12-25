@@ -9,7 +9,12 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
-from keeper_manifest.core.metadata import MANAGER_NAME
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _marker_value,
+    _owned_by_current_manifest,
+)
+from keeper_manifest.core.metadata import MANAGER_NAME, is_accepted_manager
 
 _BLOCK_ORDER = ("nodes", "users", "roles", "teams", "enforcements", "aliases")
 _RESOURCE_BY_BLOCK = {
@@ -55,9 +60,11 @@ def compute_enterprise_diff(
     live_role_by_name = _index_roles_by_name(live)
     manifest_name = manifest_name or "keeper-enterprise"
     node_ref_remap = _build_node_ref_remap(desired, live)
+    live_root_refs = _live_root_node_refs(live, node_ref_remap)
     matched_live_keys: set[str] = set()
 
     changes: list[Change] = []
+    matched_pairs: list[tuple[_EnterpriseObject, _EnterpriseObject]] = []
     for key, desired_obj in desired.items():
         if key in duplicate_live:
             continue
@@ -85,10 +92,55 @@ def compute_enterprise_diff(
             changes.append(conflict)
             continue
 
+        if desired_obj.block in {"nodes", "teams"} and not desired_obj.is_external:
+            name_key = str(desired_obj.payload.get("name") or "").strip().casefold()
+            candidates = [
+                candidate
+                for candidate in live.values()
+                if candidate.block == desired_obj.block
+                and str(candidate.payload.get("name") or "").strip().casefold() == name_key
+                and (candidate.uid_ref not in desired or candidate.uid_ref == desired_obj.uid_ref)
+            ]
+            if (
+                len(candidates) > 1
+                or (
+                    live_obj is not None
+                    and candidates
+                    and candidates[0].uid_ref != live_obj.uid_ref
+                )
+                or (live_obj is None and candidates and candidates[0].uid_ref in matched_live_keys)
+            ):
+                matched_live_keys.update(candidate.uid_ref for candidate in candidates)
+                if live_obj is not None:
+                    matched_live_keys.add(live_obj.uid_ref)
+                changes.append(
+                    Change(
+                        kind=ChangeKind.CONFLICT,
+                        uid_ref=desired_obj.uid_ref,
+                        resource_type=desired_obj.resource_type,
+                        title=desired_obj.title,
+                        after=desired_obj.payload,
+                        reason="ambiguous enterprise identity or a live object already claimed by another desired row",
+                        manifest_name=manifest_name,
+                    )
+                )
+                continue
+            if live_obj is None and candidates:
+                live_obj = candidates[0]
+            if live_obj is not None:
+                matched_live_keys.add(live_obj.uid_ref)
+
         if live_obj is None:
             changes.append(_change_for_desired_without_live(desired_obj, manifest_name))
             continue
 
+        if desired_obj.block in {"nodes", "users", "roles", "teams"}:
+            node_ref_remap[f"keeper-enterprise:{desired_obj.block}:{live_obj.uid_ref}"] = (
+                f"keeper-enterprise:{desired_obj.block}:{desired_obj.uid_ref}"
+            )
+        matched_pairs.append((desired_obj, live_obj))
+
+    for desired_obj, live_obj in matched_pairs:
         changes.append(
             _change_for_desired_with_live(
                 desired_obj,
@@ -96,6 +148,7 @@ def compute_enterprise_diff(
                 adopt=adopt,
                 manifest_name=manifest_name,
                 node_ref_remap=node_ref_remap,
+                live_root_refs=live_root_refs,
             )
         )
 
@@ -115,9 +168,17 @@ def compute_enterprise_diff(
 
 
 class _EnterpriseObject:
-    def __init__(self, *, block: str, payload: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        *,
+        block: str,
+        payload: dict[str, Any],
+        marker: dict[str, Any] | None = None,
+    ) -> None:
         self.block = block
         keeper_uid = payload.get("keeper_uid")
+        raw_marker = marker or _extract_live_marker(payload)
+        self.marker = dict(raw_marker) if raw_marker else None
         self.manager = _manager_from_payload(payload)
         # ``external`` is read from the raw payload before normalisation strips
         # ``None``-valued fields. Default ``False`` matches the schema default.
@@ -158,11 +219,22 @@ def _index_live(
     payload: Mapping[str, Any],
 ) -> tuple[dict[str, _EnterpriseObject], dict[str, list[_EnterpriseObject]]]:
     grouped: dict[str, list[_EnterpriseObject]] = defaultdict(list)
+    top_markers = payload.get("_markers") if isinstance(payload.get("_markers"), Mapping) else {}
     for block in _BLOCK_ORDER:
         for row in payload.get(block) or []:
             if not isinstance(row, Mapping):
                 continue
-            obj = _EnterpriseObject(block=block, payload=dict(row))
+            raw_uid_ref = str(row.get("uid_ref") or "")
+            fallback_marker = (
+                _marker_value(top_markers.get(f"{block}:{raw_uid_ref}"))
+                if top_markers and raw_uid_ref
+                else None
+            )
+            obj = _EnterpriseObject(
+                block=block,
+                payload=dict(row),
+                marker=_extract_live_marker(row) or fallback_marker,
+            )
             grouped[obj.uid_ref].append(obj)
 
     live: dict[str, _EnterpriseObject] = {}
@@ -380,10 +452,11 @@ def _change_for_desired_with_live(
     adopt: bool,
     manifest_name: str,
     node_ref_remap: dict[str, str],
+    live_root_refs: frozenset[str] = frozenset(),
 ) -> Change:
     live_manager = live_obj.manager
     if live_manager is not None:
-        if live_manager != MANAGER_NAME:
+        if not is_accepted_manager(live_manager):
             return Change(
                 kind=ChangeKind.CONFLICT,
                 uid_ref=desired_obj.uid_ref,
@@ -421,7 +494,12 @@ def _change_for_desired_with_live(
             manifest_name=manifest_name,
         )
 
-    live_payload = _apply_node_ref_remap(live_obj.payload, node_ref_remap)
+    live_payload = _apply_node_ref_remap(
+        live_obj.payload,
+        node_ref_remap,
+        desired_payload=desired_obj.payload,
+        live_root_refs=live_root_refs,
+    )
     before, after = _field_delta(live_payload, desired_obj.payload)
     if before or after:
         return Change(
@@ -459,6 +537,29 @@ def _orphan_live_changes(
     changes: list[Change] = []
     for key, live_obj in live.items():
         if key in desired or key in duplicate_live or key in matched_live_keys:
+            continue
+        owned = _owned_by_current_manifest(
+            live_obj.marker,
+            uid_ref=live_obj.uid_ref,
+            manifest_name=manifest_name,
+            resource_type=live_obj.resource_type,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=live_obj.uid_ref,
+                    resource_type=live_obj.resource_type,
+                    title=live_obj.title,
+                    keeper_uid=live_obj.keeper_uid,
+                    before=live_obj.payload,
+                    reason=(
+                        f"unmanaged {live_obj.resource_type} "
+                        "(no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
             continue
         kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
         changes.append(
@@ -555,52 +656,120 @@ def _build_node_ref_remap(
     remap: dict[str, str] = {}
     _NODE_PREFIX = "keeper-enterprise:nodes:"
 
-    # Index live nodes by name (case-insensitive) for fast lookup.
+    # Index live nodes by name (case-insensitive) for fast lookup, and find root node(s).
     live_nodes_by_name: dict[str, str] = {}
+    live_roots: list[str] = []
     for live_ref, live_obj in live.items():
         if live_obj.block != "nodes":
             continue
         name = (live_obj.payload.get("name") or "").strip().casefold()
         if name:
             live_nodes_by_name[name] = live_ref
+        if not live_obj.payload.get("parent_uid_ref"):
+            live_roots.append(live_ref)
+
+    single_live_root = live_roots[0] if len(live_roots) == 1 else None
 
     for manifest_ref, desired_obj in desired.items():
         if desired_obj.block != "nodes" or not desired_obj.is_external:
             continue
         name = (desired_obj.payload.get("name") or "").strip().casefold()
-        if not name:
-            continue
-        matched_live_ref = live_nodes_by_name.get(name)
+        matched_live_ref = live_nodes_by_name.get(name) if name else None
+        if (
+            matched_live_ref is None
+            and single_live_root is not None
+            and not desired_obj.payload.get("parent_uid_ref")
+        ):
+            matched_live_ref = single_live_root
         if matched_live_ref is not None:
-            # Full ref form used in node_uid_ref values of roles/users.
+            # Full ref form used in node_uid_ref / parent_uid_ref values.
             remap[f"{_NODE_PREFIX}{matched_live_ref}"] = f"{_NODE_PREFIX}{manifest_ref}"
 
     return remap
 
 
+def _live_root_node_refs(
+    live: Mapping[str, _EnterpriseObject],
+    node_ref_remap: Mapping[str, str],
+) -> frozenset[str]:
+    _NODE_PREFIX = "keeper-enterprise:nodes:"
+    roots: set[str] = set()
+    for live_ref, live_obj in live.items():
+        if live_obj.block == "nodes" and not live_obj.payload.get("parent_uid_ref"):
+            full = f"{_NODE_PREFIX}{live_ref}"
+            roots.add(full)
+            if full in node_ref_remap:
+                roots.add(node_ref_remap[full])
+    return frozenset(roots)
+
+
 def _apply_node_ref_remap(
     payload: dict[str, Any],
     remap: dict[str, str],
+    *,
+    desired_payload: Mapping[str, Any] | None = None,
+    live_root_refs: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    """Return a copy of *payload* with ``node_uid_ref`` normalised via *remap*.
+    """Return a copy of *payload* with enterprise ref fields normalised to manifest uid_refs."""
+    updated: dict[str, Any] | None = None
+    for ref_key in ("node_uid_ref", "parent_uid_ref", "role_uid_ref", "user_uid_ref"):
+        val = payload.get(ref_key)
+        if isinstance(val, str) and val in remap:
+            if updated is None:
+                updated = dict(payload)
+            updated[ref_key] = remap[val]
+    for list_key in ("role_uid_refs", "team_uid_refs", "user_uid_refs", "managed_node_uid_refs"):
+        val_list = payload.get(list_key)
+        if isinstance(val_list, list) and val_list:
+            mapped = [remap.get(item, item) if isinstance(item, str) else item for item in val_list]
+            if mapped != val_list:
+                if updated is None:
+                    updated = dict(payload)
+                updated[list_key] = (
+                    sorted(mapped) if all(isinstance(x, str) for x in mapped) else mapped
+                )
+    # When a desired node omits parent_uid_ref (implicit root parent), normalise
+    # a live parent_uid_ref pointing at the enterprise root node to None so
+    # top-level nodes do not perpetually drift.
+    if (
+        desired_payload is not None
+        and desired_payload.get("parent_uid_ref") is None
+        and live_root_refs
+    ):
+        current_parent = (updated if updated is not None else payload).get("parent_uid_ref")
+        if isinstance(current_parent, str) and current_parent in live_root_refs:
+            if updated is None:
+                updated = dict(payload)
+            updated.pop("parent_uid_ref", None)
+    return updated if updated is not None else payload
 
-    All other fields are returned unchanged. Returns the original dict when
-    *remap* is empty or ``node_uid_ref`` is absent / not a remapped key.
-    """
-    if not remap:
-        return payload
-    node_ref = payload.get("node_uid_ref")
-    if node_ref is None or node_ref not in remap:
-        return payload
-    return {**payload, "node_uid_ref": remap[node_ref]}
 
-
-# Boolean fields on enterprise roles that Commander always materialises as
+# Boolean fields on enterprise roles and teams that Commander always materialises as
 # ``False`` even when not configured. Manifest omission results in ``None``
 # (excluded by exclude_none in model_dump). Without special-casing, the
 # comparison ``live=False`` vs ``desired=None`` drives a perpetual UPDATE.
 # Both ``False`` and ``None/absent`` mean "use default" for these fields.
-_ENTERPRISE_DEFAULT_FALSE_FIELDS = frozenset({"manage_nodes", "visible_below", "new_user_inherit"})
+_ENTERPRISE_DEFAULT_FALSE_FIELDS = frozenset(
+    {
+        "manage_nodes",
+        "cascade_node_management",
+        "visible_below",
+        "new_user_inherit",
+        "restrict_view",
+        "restrict_edit",
+        "restrict_share",
+    }
+)
+
+_ENTERPRISE_UNORDERED_STRING_LIST_FIELDS = frozenset(
+    {
+        "role_uid_refs",
+        "team_uid_refs",
+        "user_uid_refs",
+        "managed_node_uid_refs",
+        "privileges",
+    }
+)
 
 
 def _field_delta(
@@ -625,6 +794,17 @@ def _field_delta(
             _des_default = des_val is None or des_val is False
             if _live_default and _des_default:
                 continue
+        # Commander's ``enterprise-info -r`` derives ``admin`` (mapped to ``manage_nodes``)
+        # automatically as True whenever a role has managed_nodes. When the manifest omits
+        # ``manage_nodes`` (declaring ``managed_node_uid_refs`` instead), live=True is
+        # derived state, not drift.
+        if (
+            key == "manage_nodes"
+            and des_val is None
+            and live_val is True
+            and bool(desired_payload.get("managed_node_uid_refs"))
+        ):
+            continue
         if key == "enforcements" and (
             isinstance(live_val, Mapping) or isinstance(des_val, Mapping)
         ):
@@ -638,6 +818,21 @@ def _field_delta(
             continue
         if _is_empty(live_val) and _is_empty(des_val):
             continue
+        if (
+            key in _ENTERPRISE_UNORDERED_STRING_LIST_FIELDS
+            and isinstance(live_val, list)
+            and isinstance(des_val, list)
+            and all(isinstance(item, str) for item in live_val)
+            and all(isinstance(item, str) for item in des_val)
+        ):
+            norm_live = sorted(
+                item.strip().lower() if key == "privileges" else item for item in live_val
+            )
+            norm_des = sorted(
+                item.strip().lower() if key == "privileges" else item for item in des_val
+            )
+            if norm_live == norm_des:
+                continue
         before[key] = live_val
         after[key] = des_val
     return before, after
@@ -657,6 +852,8 @@ def _role_enforcement_delta(
             continue
         if _bool_enforcement_values_match(live_val, desired_val):
             continue
+        if _int_enforcement_values_match(live_val, desired_val):
+            continue
         if _is_empty(live_val) and _is_empty(desired_val):
             continue
         before[key] = live_val
@@ -673,12 +870,36 @@ def _bool_enforcement_values_match(live_val: Any, desired_val: Any) -> bool:
     return _normalise_bool_enforcement(live_val) == _normalise_bool_enforcement(desired_val)
 
 
+def _int_enforcement_values_match(live_val: Any, desired_val: Any) -> bool:
+    """Treat Commander stringified integers (e.g. '14') and YAML ints (14) as equal."""
+    if isinstance(live_val, bool) or isinstance(desired_val, bool):
+        return False
+    if live_val is None or desired_val is None:
+        return False
+    if not (isinstance(live_val, (int, str)) and isinstance(desired_val, (int, str))):
+        return False
+    try:
+        return int(str(live_val).strip()) == int(str(desired_val).strip())
+    except ValueError:
+        return False
+
+
 def _is_bool_enforcement_default(value: Any) -> bool:
-    return value is None or isinstance(value, bool)
+    if value is None or isinstance(value, bool):
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "false")
+    return False
 
 
 def _normalise_bool_enforcement(value: Any) -> bool:
-    return bool(value) if value is not None else False
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() == "true"
+    return bool(value)
 
 
 def _is_empty(v: Any) -> bool:
@@ -700,6 +921,9 @@ def _change_sort_key(change: Change) -> tuple[int, int, str]:
     block_rank = {
         resource: index for index, resource in enumerate(_RESOURCE_BY_BLOCK.values())
     }.get(change.resource_type, len(_RESOURCE_BY_BLOCK))
+    if change.kind is ChangeKind.DELETE:
+        # Delete dependent objects (aliases, enforcements, teams, roles, users) before parent nodes.
+        block_rank = len(_RESOURCE_BY_BLOCK) - block_rank
     return (_KIND_ORDER[change.kind], block_rank, change.uid_ref or change.title)
 
 

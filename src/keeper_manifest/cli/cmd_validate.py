@@ -95,12 +95,14 @@ def validate(
       3  reference error
       5  capability/provider error
     """
-    manifest_path = _prepare_validate_manifest_path(ctx, manifest_path, include_paths)
+    manifest_path = _prepare_validate_manifest_path(
+        ctx, manifest_path, include_paths, as_json=as_json
+    )
 
     for warning_path in include_paths or (manifest_path,):
         _warn_credential_leakage(warning_path, quiet=as_json)
 
-    document, family = _load_validated_family(ctx, manifest_path)
+    document, family = _load_validated_family(ctx, manifest_path, as_json=as_json)
     inputs = _ValidateInputs(
         ctx=ctx,
         manifest_path=manifest_path,

@@ -100,11 +100,11 @@ run_case vault_record_types "${REPO_ROOT}/examples/vault-record-types.yaml"
 run_case pam_machine "${REPO_ROOT}/examples/pamMachine.yaml"
 
 # --- alignment probes (release-tip wiring + pin hygiene) ---
-run_pytest_case align_kc1361 tests/test_sharing_kc1361_owner.py
-run_pytest_case align_tree_json tests/test_tree_share_discovery.py tests/test_commander_tree_json_probe.py
-run_pytest_case align_property_file tests/test_vault_property_file_schema.py
-run_pytest_case align_service_429 tests/test_service_mode_429_next_action.py
-run_pytest_case align_nsf_fixtures tests/test_nsf_pam_action_fixture.py tests/test_sharing_nsf_fixtures.py
+run_pytest_case align_kc1361 src/tests/test_sharing_kc1361_owner.py
+run_pytest_case align_tree_json src/tests/test_tree_share_discovery.py src/tests/test_commander_tree_json_probe.py
+run_pytest_case align_property_file src/tests/test_vault_property_file_schema.py
+run_pytest_case align_service_429 src/tests/test_service_mode_429_next_action.py
+run_pytest_case align_nsf_fixtures src/tests/test_nsf_pam_action_fixture.py src/tests/test_sharing_nsf_fixtures.py
 
 
 {

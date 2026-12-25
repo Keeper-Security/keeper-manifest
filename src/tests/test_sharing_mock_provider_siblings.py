@@ -155,7 +155,16 @@ def _live_row(record: LiveRecord) -> dict[str, Any]:
         "keeper_uid": record.keeper_uid,
         "resource_type": record.resource_type,
         "title": record.title,
-        "payload": dict(record.payload),
+        # MockProvider has a synthetic owned vault. This adapter models the
+        # provider discovery sideband; real Commander proof has separate tests.
+        "payload": {
+            **record.payload,
+            **(
+                {"_native_owner_verified": True}
+                if record.resource_type in {_SHARING_FOLDER_RESOURCE, _SHARED_FOLDER_RESOURCE}
+                else {}
+            ),
+        },
         "marker": dict(record.marker) if record.marker else None,
     }
 

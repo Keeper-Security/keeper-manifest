@@ -18,22 +18,28 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import io
 import json
 import logging
 import os
 import re
 import stat
 import sys
-from pathlib import Path, PurePosixPath
+import tempfile
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
+from functools import wraps
+from pathlib import Path
+from types import MappingProxyType
 from typing import IO, Any, cast
 
 from rich.console import Console
 
 from keeper_manifest._obs import get_logger
-from keeper_manifest.cli.audit_chain import (
-    verify_audit_log,
-)
 from keeper_manifest.core.resource_limits import (
+    CheckedInput,
     ResourceLimitError,
     json_loads_limited,
     positive_int_env,
@@ -61,7 +67,193 @@ DEFAULT_COMMANDER_SERVER_ALLOWLIST = (
 )
 _LOG = get_logger(__name__)
 _SOURCE_UID_PATTERN = re.compile("^[A-Za-z0-9_-]{1,64}$")
-_SHA256SUMS_PATH_PATTERN = re.compile("^[A-Za-z0-9_./-]+$")
+_SHA256SUMS_PATH_PATTERN = re.compile("^[A-Za-z0-9_./ -]+$")
+
+
+@dataclass(frozen=True)
+class VerifiedArtifactSet:
+    """Confined immutable bytes and their verification status for one command."""
+
+    root: Path
+    inputs: Mapping[Path, CheckedInput]
+    digests: Mapping[Path, str]
+    verified_paths: frozenset[Path] = frozenset()
+    signed: bool = False
+    require_coverage: bool = False
+    external_paths: frozenset[Path] = frozenset()
+    logical_paths: Mapping[Path, Path] = field(default_factory=lambda: MappingProxyType({}))
+    export_directories: frozenset[Path] = frozenset()
+
+    def read(self, path: Path) -> bytes:
+        canonical = self.logical_paths.get(Path(os.path.abspath(path)))
+        if (
+            canonical is None
+            or canonical not in self.inputs
+            or (not canonical.is_relative_to(self.root) and canonical not in self.external_paths)
+        ):
+            raise ImportError(
+                f"{path.name} missing from captured input artifacts; refusing to read"
+            )
+        return self.inputs[canonical].raw
+
+
+_ARTIFACTS: ContextVar[VerifiedArtifactSet | None] = ContextVar("verified_artifacts", default=None)
+
+
+def artifact_path(path: Path) -> Path:
+    """Keep captured logical names independent of later filesystem aliases."""
+    return Path(os.path.abspath(path)) if _ARTIFACTS.get() is not None else path.resolve()
+
+
+def artifact_exists(path: Path) -> bool:
+    artifacts = _ARTIFACTS.get()
+    if artifacts is not None:
+        return artifact_path(path) in artifacts.logical_paths
+    return path.is_file()
+
+
+def _artifact_is_dir(path: Path) -> bool:
+    artifacts = _ARTIFACTS.get()
+    if artifacts is not None:
+        return artifact_path(path) in artifacts.export_directories
+    return path.is_dir()
+
+
+@contextmanager
+def _artifact_operation(
+    run_dir: Path,
+    *,
+    require_coverage: bool,
+    use_checksums: bool,
+    verify_audit: bool,
+    external_paths: tuple[Path, ...] = (),
+) -> Iterator[None]:
+    root = run_dir.resolve()
+    captured: dict[Path, CheckedInput] = {}
+    logical_paths: dict[Path, Path] = {}
+    directories: set[Path] = set()
+    for dirname in _RECORDS_EXPORT_DIR_NAMES:
+        directory = run_dir / dirname
+        if directory.is_dir():
+            directories.update((Path(os.path.abspath(directory)), root / dirname))
+    export_directories = frozenset(directories)
+    external = frozenset(path.resolve() for path in external_paths)
+    total = 0
+    token = _ARTIFACTS.set(None)
+
+    def capture(path: Path) -> None:
+        nonlocal total
+        canonical = path.resolve()
+        if path.is_symlink():
+            raise ImportError(f"{path.name} is a symlink; refusing to read input artifact")
+        logical_paths[Path(os.path.abspath(path))] = canonical
+        logical_paths[canonical] = canonical
+        if canonical in captured:
+            return
+        if not canonical.is_relative_to(root) and canonical not in external:
+            raise ImportError(f"{path.name} resolves outside run-dir; refusing to read")
+        with _safe_open(path, "rb", encoding=None) as handle:
+            raw = handle.read(_max_artifact_bytes() + 1)
+        total += len(raw)
+        if total > _max_artifact_bytes() or len(captured) >= 100_000:
+            raise ImportError(
+                "captured artifacts exceed KEEPER_MANIFEST_MAX_ARTIFACT_BYTES or document budget"
+            )
+        captured[canonical] = CheckedInput(raw)
+
+    def snapshot() -> VerifiedArtifactSet:
+        return VerifiedArtifactSet(
+            root,
+            MappingProxyType(dict(captured)),
+            MappingProxyType(
+                {path: hashlib.sha256(value.raw).hexdigest() for path, value in captured.items()}
+            ),
+            require_coverage=require_coverage,
+            external_paths=external,
+            logical_paths=MappingProxyType(dict(logical_paths)),
+            export_directories=export_directories,
+        )
+
+    try:
+        for path in external_paths:
+            capture(path)
+        names = ["manifest.csv", "inventory.json"]
+        if use_checksums:
+            names.extend(
+                (
+                    "SHA256SUMS.txt",
+                    "SHA256SUMS.txt.minisig",
+                    "manifest.csv.sha256",
+                    "records_import.json",
+                )
+            )
+        if verify_audit:
+            names.extend(("audit.log", "records_export/audit.log"))
+        for name in names:
+            path = run_dir / name
+            if path.exists():
+                capture(path)
+        sha_file = run_dir / "SHA256SUMS.txt"
+        if use_checksums and sha_file.exists():
+            _ARTIFACTS.set(snapshot())
+            entries = _iter_sha256sum_entries(run_dir, sha_file)
+            _ARTIFACTS.set(None)
+            for _hash, _name, path in entries:
+                if path.exists():
+                    capture(path)
+        for dirname in _RECORDS_EXPORT_DIR_NAMES:
+            for path in (run_dir / dirname).glob("*.json"):
+                capture(path)
+        _ARTIFACTS.set(snapshot())
+        yield
+    finally:
+        _ARTIFACTS.reset(token)
+        captured.clear()
+        logical_paths.clear()
+
+
+def verified_artifact_operation(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Keep legacy command/helper signatures while binding their input reads."""
+
+    @wraps(func)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        run_dir = Path(kwargs["run_dir"] if "run_dir" in kwargs else args[0])
+        config = kwargs.get("commander_config")
+        try:
+            with _artifact_operation(
+                run_dir,
+                require_coverage=bool(
+                    kwargs.get("strict") or kwargs.get("require_output_signature")
+                ),
+                use_checksums=not kwargs.get("skip_sha256", False),
+                verify_audit=not kwargs.get("skip_audit_verify", False),
+                external_paths=(Path(config),) if config is not None else (),
+            ):
+                return func(*args, **kwargs)
+        except ImportError as exc:
+            from keeper_manifest.core.safe_text import safe_rich_text  # noqa: PLC0415
+
+            Console().print(f"[red]error:[/] {safe_rich_text(exc)}", soft_wrap=True)
+            raise SystemExit(EXIT_CAPABILITY) from exc
+
+    return wrapped
+
+
+@contextmanager
+def _protected_artifacts(paths: tuple[Path, ...]) -> Iterator[Path | None]:
+    artifacts = _ARTIFACTS.get()
+    if artifacts is None:
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix=".km-verified-") as directory:
+        protected = Path(directory)
+        os.chmod(protected, 0o700)
+        for path in paths:
+            raw = artifacts.read(path)
+            fd = os.open(protected / path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+        yield protected
 
 
 def _max_artifact_bytes() -> int:
@@ -112,6 +304,12 @@ def _safe_open(
     """Open an input artifact after symlink, mode, and size checks."""
     if not set(mode) & {"r", "+"}:
         raise ValueError("_safe_open is only for reading existing input artifacts")
+    artifacts = _ARTIFACTS.get()
+    if artifacts is not None:
+        raw = artifacts.read(path)
+        if "b" in mode:
+            return io.BytesIO(raw)
+        return io.StringIO(raw.decode(encoding or "utf-8"), newline=newline)
     try:
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(path, flags)
@@ -158,6 +356,24 @@ def _read_json_artifact(path: Path) -> Any:
 def _read_text_artifact(path: Path) -> str:
     with _safe_open(path, "r", encoding="utf-8") as fh:
         return cast(str, fh.read())
+
+
+def _artifact_present(path: Path) -> bool:
+    artifacts = _ARTIFACTS.get()
+    if artifacts is not None:
+        abs_path = Path(os.path.abspath(path))
+        canonical = artifacts.logical_paths.get(abs_path)
+        if canonical is not None and canonical in artifacts.inputs:
+            return True
+        if abs_path in artifacts.inputs:
+            return True
+        try:
+            if path.resolve() in artifacts.inputs:
+                return True
+        except OSError:
+            pass
+        return False
+    return path.exists()
 
 
 def _read_bytes_artifact(path: Path) -> bytes:
@@ -222,20 +438,22 @@ def _verify_audit_log(log_path: Path) -> None:
     verify_audit_log(log_path)
 
 
+def verify_audit_log(log_path: Path) -> None:
+    """Keep the patchable boundary without importing the CLI during module boot."""
+    from keeper_manifest.cli.audit_chain import verify_audit_log as verify
+
+    with _protected_artifacts((log_path,)) as protected:
+        verify(protected / log_path.name if protected is not None else log_path)
+
+
 def _sanitize_artifact_path(file_path: str) -> str | None:
-    """Return a checksum artifact path, or None when a known-safe skip applies."""
+    """Return a safe checksum artifact path; malformed rows never disappear."""
     if file_path.startswith("/"):
         raise ImportError(f"SHA256SUMS path {file_path!r} is absolute; refusing to read")
     if ".." in file_path:
         raise ImportError(f"SHA256SUMS path {file_path!r} contains '..'; refusing to read")
     if _SHA256SUMS_PATH_PATTERN.fullmatch(file_path):
         return file_path
-    basename = PurePosixPath(file_path).name
-    if " " in basename:
-        logging.warning(
-            "skipping SHA256SUMS path %r (unsupported characters in basename)", file_path
-        )
-        return None
     raise ImportError(
         f"SHA256SUMS path {file_path!r} contains unsupported characters; refusing to read"
     )
@@ -274,13 +492,14 @@ def _iter_sha256sum_entries(run_dir: Path, sha_file: Path) -> list[tuple[str, st
     except OSError as exc:
         raise ImportError(f"cannot read SHA256SUMS.txt: {type(exc).__name__}") from exc
     entries: list[tuple[str, str, Path]] = []
+    seen: set[Path] = set()
     for line in lines:
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         parts = line.split(None, 1)
-        if len(parts) != 2:
-            continue
+        if len(parts) != 2 or re.fullmatch(r"[A-Fa-f0-9]{64}", parts[0]) is None:
+            raise ImportError("SHA256SUMS contains a malformed checksum row")
         expected_hash, file_path = parts
         file_path = file_path.lstrip("*")
         sanitized_path = _sanitize_artifact_path(file_path)
@@ -288,7 +507,10 @@ def _iter_sha256sum_entries(run_dir: Path, sha_file: Path) -> list[tuple[str, st
             continue
         file_path = sanitized_path
         abs_path = _validate_sha256sum_path(run_dir, file_path, sha_parent=sha_file.parent)
-        entries.append((expected_hash, file_path, abs_path))
+        if abs_path in seen:
+            raise ImportError(f"SHA256SUMS contains duplicate artifact row: {file_path}")
+        seen.add(abs_path)
+        entries.append((expected_hash.lower(), file_path, abs_path))
     return entries
 
 
@@ -328,7 +550,7 @@ def _verify_manifest_csv_sidecar(run_dir: Path, console: Console, verbose: bool)
     """Check manifest.csv.sha256 sidecar (migration tool v1.1+). Returns True if ok or absent."""
     sidecar = run_dir / "manifest.csv.sha256"
     csv_path = run_dir / "manifest.csv"
-    if not sidecar.exists():
+    if not _artifact_present(sidecar):
         if verbose:
             console.print(
                 "[dim]manifest.csv.sha256 sidecar absent - pre-v1.1 migration tool, skipping sidecar check[/dim]"
@@ -386,7 +608,59 @@ def _verify_sha256sums(
             "[red]sha256 fail:[/] SHA256SUMS.txt missing required row(s): " + ", ".join(missing)
         )
         return False
+    covered = {path.resolve() for _hash, _name, path in entries}
+    uncovered_exports = []
+    artifacts_snapshot = _ARTIFACTS.get()
+    if artifacts_snapshot is not None:
+        export_roots = {(run_dir / dirname).resolve() for dirname in _RECORDS_EXPORT_DIR_NAMES}
+        run_root = run_dir.resolve()
+        for candidate in artifacts_snapshot.inputs:
+            resolved = candidate.resolve()
+            if (
+                resolved.suffix == ".json"
+                and resolved.parent in export_roots
+                and (not resolved.is_relative_to(run_root) or resolved not in covered)
+            ):
+                uncovered_exports.append(
+                    str(resolved.relative_to(run_root))
+                    if resolved.is_relative_to(run_root)
+                    else str(resolved)
+                )
+    else:
+        for dirname in _RECORDS_EXPORT_DIR_NAMES:
+            directory = run_dir / dirname
+            if directory.is_dir():
+                for path in directory.glob("*.json"):
+                    resolved = path.resolve()
+                    if not resolved.is_relative_to(run_dir.resolve()) or resolved not in covered:
+                        uncovered_exports.append(str(path.relative_to(run_dir)))
+    if uncovered_exports:
+        console.print(
+            "[red]sha256 fail:[/] per-record exports missing checksum coverage: "
+            + ", ".join(sorted(uncovered_exports))
+        )
+        return False
     ok = _sha256_python_fallback(run_dir, sha_file, console, entries)
+    artifacts = _ARTIFACTS.get()
+    if ok and artifacts is not None:
+        verified = frozenset(path.resolve() for _hash, _name, path in entries)
+        if artifacts.require_coverage:
+            consumed = (
+                set(artifacts.inputs)
+                - artifacts.external_paths
+                - {
+                    (run_dir / "SHA256SUMS.txt").resolve(),
+                    (run_dir / "SHA256SUMS.txt.minisig").resolve(),
+                }
+            )
+            uncovered = consumed - verified
+            if uncovered:
+                console.print(
+                    "[red]sha256 fail:[/] consumed artifacts missing checksum coverage: "
+                    + ", ".join(sorted(path.name for path in uncovered))
+                )
+                return False
+        _ARTIFACTS.set(replace(artifacts, verified_paths=verified))
     if ok and verbose:
         console.print("[green]sha256 (python fallback):[/] all entries verified")
     return ok
@@ -425,7 +699,15 @@ def _verify_output_signature(
 ) -> None:
     try:
         pubkey = _load_signature_pubkey(signature_pubkey, signature_pubkey_keeper_record)
-        result = verify_sha256sums_signature(run_dir, pubkey)
+        with _protected_artifacts(
+            (run_dir / "SHA256SUMS.txt", run_dir / "SHA256SUMS.txt.minisig")
+        ) as protected:
+            result = verify_sha256sums_signature(
+                protected if protected is not None else run_dir, pubkey
+            )
+        artifacts = _ARTIFACTS.get()
+        if artifacts is not None:
+            _ARTIFACTS.set(replace(artifacts, signed=True))
     except MinisignVerificationError as exc:
         console.print(f"[red]signature error:[/] {exc.code}: {exc}")
         sys.exit(EXIT_CAPABILITY)

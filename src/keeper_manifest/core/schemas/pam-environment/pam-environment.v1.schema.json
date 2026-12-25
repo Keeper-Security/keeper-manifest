@@ -114,7 +114,7 @@
         },
         {
           "type": "string",
-          "pattern": "^[0-9]{1,5}$"
+          "pattern": "^(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
         }
       ]
     },
@@ -198,6 +198,15 @@
       "properties": {
         "uid_ref": {
           "$ref": "#/$defs/uid_ref"
+        },
+        "keeper_uid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional live Keeper shared folder UID."
+        },
+        "subfolder_path": {
+          "type": "string",
+          "description": "Optional default nested subfolder path (e.g. 'Prod/Servers') under this shared folder."
         },
         "name": {
           "type": "string",
@@ -725,6 +734,21 @@
         },
         "reuse_port": {
           "type": "boolean"
+        },
+        "use_specified_local_port": {
+          "type": "boolean"
+        },
+        "local_port": {
+          "$ref": "#/$defs/port"
+        },
+        "allow_keeper_db_proxy": {
+          "type": "boolean"
+        },
+        "allow_keeper_rdp_proxy": {
+          "type": "boolean"
+        },
+        "allow_keeper_ssh_proxy": {
+          "type": "boolean"
         }
       }
     },
@@ -918,6 +942,9 @@
         "disable_paste": {
           "type": "boolean"
         },
+        "ignore_server_cert": {
+          "type": "boolean"
+        },
         "sftp": {
           "$ref": "#/$defs/sftp_block"
         },
@@ -928,7 +955,8 @@
             "rdp",
             "nla",
             "tls",
-            "vmconnect"
+            "vmconnect",
+            "default"
           ]
         },
         "disable_authentication": {
@@ -1056,6 +1084,29 @@
         "private_pem_key": {
           "type": "string"
         },
+        "private_key_ksm_ref": {
+          "type": "string",
+          "description": "Tier-2 credential ref for the PEM private key field. Format: '<record_uid>', '<record_uid>:<field_type>', or '<record_uid>:<field_type>:<label>'."
+        },
+        "private_key_env_ref": {
+          "type": "string",
+          "description": "Tier-2 env-var ref for the PEM private key field (e.g. 'SSH_PRIVATE_KEY' or 'env:SSH_PRIVATE_KEY')."
+        },
+        "private_pem_key_ksm_ref": {
+          "type": "string",
+          "description": "Alias for private_key_ksm_ref."
+        },
+        "private_pem_key_env_ref": {
+          "type": "string",
+          "description": "Alias for private_key_env_ref."
+        },
+        "shared_folder": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subfolder_path": {
+          "type": "string"
+        },
         "distinguished_name": {
           "type": "string"
         },
@@ -1156,6 +1207,13 @@
         "otp_env_ref": {
           "type": "string",
           "description": "Tier-2 env-var ref for the OTP/TOTP field."
+        },
+        "shared_folder": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subfolder_path": {
+          "type": "string"
         }
       }
     },
@@ -1191,6 +1249,9 @@
             "users",
             "resources"
           ]
+        },
+        "subfolder_path": {
+          "type": "string"
         },
         "otp": {
           "type": "string"
@@ -1439,6 +1500,9 @@
             "resources"
           ]
         },
+        "subfolder_path": {
+          "type": "string"
+        },
         "attachments": {
           "type": "array",
           "items": {
@@ -1482,7 +1546,14 @@
                     {
                       "type": "array",
                       "items": {
-                        "type": "string"
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "object"
+                          }
+                        ]
                       }
                     }
                   ]

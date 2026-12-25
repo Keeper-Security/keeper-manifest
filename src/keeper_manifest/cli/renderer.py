@@ -12,6 +12,7 @@ from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import redact
+from keeper_manifest.core.safe_text import safe_rich_text, safe_text, safe_value
 
 _STYLES = {
     ChangeKind.CREATE: "green",
@@ -34,7 +35,7 @@ class RichRenderer:
 
     def render_plan(self, plan: Plan) -> str:
         console = _console()
-        table = Table(title=f"Plan: {redact(plan.manifest_name)}")
+        table = Table(title=f"Plan: {safe_rich_text(redact(plan.manifest_name))}")
         table.add_column("Action")
         table.add_column("Type")
         table.add_column("uid_ref")
@@ -45,12 +46,14 @@ class RichRenderer:
         for change in plan.ordered():
             style = _STYLES[change.kind]
             table.add_row(
-                Text(change.kind.value, style=style),
-                str(redact(change.resource_type)),
-                str(redact(change.uid_ref)) if change.uid_ref else "-",
-                str(redact(change.title)),
-                str(redact(change.keeper_uid)) if change.keeper_uid else "-",
-                str(redact(change.reason)) if change.reason else "",
+                Text(safe_text(change.kind.value, mode="terminal"), style=style),
+                Text(safe_text(redact(change.resource_type), mode="terminal")),
+                Text(safe_text(redact(change.uid_ref), mode="terminal")) if change.uid_ref else "-",
+                Text(safe_text(redact(change.title), mode="terminal")),
+                Text(safe_text(redact(change.keeper_uid), mode="terminal"))
+                if change.keeper_uid
+                else "-",
+                Text(safe_text(redact(change.reason), mode="terminal")) if change.reason else "",
             )
         console.print(table)
         console.print(
@@ -63,26 +66,32 @@ class RichRenderer:
         from keeper_manifest.core.uid_continuity import plan_recreate_warnings
 
         for warning in plan_recreate_warnings(plan):
-            console.print(f"[yellow]warning:[/] {warning['message']}")
+            console.print(f"[yellow]warning:[/] {safe_rich_text(redact(warning['message']))}")
         return _flush(console)
 
     def render_diff(self, plan: Plan) -> str:
         console = _console()
-        console.print(f"[bold]Diff for {redact(plan.manifest_name)}[/]")
+        console.print(f"[bold]Diff for {safe_rich_text(redact(plan.manifest_name))}[/]")
         for change in plan.changes:
             if change.kind is ChangeKind.NOOP:
                 continue
             console.rule(
-                f"{change.kind.value} · {redact(change.resource_type)} · {redact(change.title)}"
+                f"{safe_rich_text(change.kind.value)} · "
+                f"{safe_rich_text(redact(change.resource_type))} · "
+                f"{safe_rich_text(redact(change.title))}"
             )
             if change.before:
                 console.print("[dim]before:[/]")
-                console.print(redact(change.before))
+                console.print(
+                    safe_value(redact(change.before), mode="terminal", allow_newlines=True)
+                )
             if change.after:
                 console.print("[dim]after:[/]")
-                console.print(redact(change.after))
+                console.print(
+                    safe_value(redact(change.after), mode="terminal", allow_newlines=True)
+                )
             if change.reason:
-                console.print(f"[yellow]{redact(change.reason)}[/]")
+                console.print(f"[yellow]{safe_rich_text(redact(change.reason))}[/]")
         return _flush(console)
 
     def render_outcomes(self, outcomes: list[ApplyOutcome]) -> str:
@@ -94,11 +103,17 @@ class RichRenderer:
         table.add_column("Details")
         for outcome in outcomes:
             redacted_details = redact(outcome.details)
+            details_text = ", ".join(
+                f"{safe_text(k, mode='terminal')}={safe_text(v, mode='terminal')}"
+                for k, v in redacted_details.items()
+            )
             table.add_row(
-                outcome.action,
-                outcome.uid_ref,
-                outcome.keeper_uid or "-",
-                ", ".join(f"{k}={v}" for k, v in redacted_details.items()),
+                Text(safe_text(redact(outcome.action), mode="terminal")),
+                Text(safe_text(redact(outcome.uid_ref), mode="terminal")),
+                Text(safe_text(redact(outcome.keeper_uid), mode="terminal"))
+                if outcome.keeper_uid
+                else "-",
+                Text(details_text),
             )
         console.print(table)
         return _flush(console)

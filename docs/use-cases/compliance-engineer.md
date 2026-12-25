@@ -15,8 +15,8 @@ Start from [`examples/compliance/compliance-bundle.yaml`](https://github.com/Kee
 Compliance engineers rarely mutate PAM directly; they **bind manifests to live reports**:
 
 ```
-python3 -m keeper_manifest.cli bundle examples/compliance/compliance-bundle.yaml --dry-run
-python3 -m keeper_manifest.cli bundle examples/compliance/compliance-bundle.yaml --output-dir /tmp/acme-soc2-evidence
+python3 -P -m keeper_manifest.cli bundle examples/compliance/compliance-bundle.yaml --dry-run
+python3 -P -m keeper_manifest.cli bundle examples/compliance/compliance-bundle.yaml --output-dir /tmp/acme-soc2-evidence
 ```
 
 Manifests declare `output_dir:` plus `controls[]` rows mapping SOC2/CC controls to **`keeper-manifest report` subcommands** (see [`../../examples/compliance/compliance-bundle.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/compliance/compliance-bundle.yaml) `controls` section). Override directories with `--output-dir` when auditors demand immutable storage targets.
@@ -24,14 +24,14 @@ Manifests declare `output_dir:` plus `controls[]` rows mapping SOC2/CC controls 
 Pair bundle definitions with operational reports:
 
 ```
-python3 -m keeper_manifest.cli report compliance-report --sanitize-uids --quiet
+python3 -P -m keeper_manifest.cli report compliance-report --sanitize-uids --quiet
 ```
 
 ## A first apply (controls-first)
 
 ```
-python3 -m keeper_manifest.cli validate compliance/acme-fedramp.yaml
-python3 -m keeper_manifest.cli plan compliance/acme-fedramp.yaml --json
+python3 -P -m keeper_manifest.cli validate compliance/acme-fedramp.yaml
+python3 -P -m keeper_manifest.cli plan compliance/acme-fedramp.yaml --json
 ```
 
 Expect Commander apply to generate evidence for `compliance-bundle.v1` and to raise capability errors for policy/attestation ownership until upstream surfaces land. Use outputs for architecture review and internal risk registers.
@@ -42,7 +42,7 @@ Expect Commander apply to generate evidence for `compliance-bundle.v1` and to ra
 
 **Profiles + bundle.** Reference `cmmc-profile.v1` / `dora-profile.v1` / `ai-act-profile.v1` blocks inside the same Git directory as `compliance-bundle.v1` so bundle generation fans out to the correct report list. Tag Git directories by audit window (`audit/soc2/2026-05`) - bundle outputs intentionally embed UTC envelopes from each `keeper-manifest report` pass.
 
-**Posture explainers.** After automated collection, run `python3 -m keeper_manifest.cli audit explain examples/01-verify-existing-rundir/fixtures/demo-run-dir/audit.log --summary` whenever migration rehearsal artefacts exist, then fold summaries into your SOC2 workbook. That path parallels integrity guidance in [`../integrations/migration-from-raw-migrate.md`](../integrations/migration-from-raw-migrate.md).
+**Posture explainers.** After automated collection, run `python3 -P -m keeper_manifest.cli audit explain examples/01-verify-existing-rundir/fixtures/demo-run-dir/audit.log --summary` whenever migration rehearsal artefacts exist, then fold summaries into your SOC2 workbook. That path parallels integrity guidance in [`../integrations/migration-from-raw-migrate.md`](../integrations/migration-from-raw-migrate.md).
 
 **PQC policy rehearsal.** `pqc-policy.v1` documents quantum-safe expectations even when enforcement is mock-only - pair with [`../security/PQC_POLICY.md`](../security/PQC_POLICY.md).
 

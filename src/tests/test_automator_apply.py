@@ -15,6 +15,7 @@ from keeper_manifest.core.automator_diff import (
     _normalise_row,
     compute_automator_diff,
 )
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_automator import AutomatorEntry, AutomatorManifestV1
 from keeper_manifest.core.schema import validate_manifest
 from keeper_manifest.providers._commander_handlers.automator import AutomatorHandler
@@ -51,6 +52,22 @@ def _manifest(automators: list[dict[str, Any]] | None = None) -> AutomatorManife
         ]
     return AutomatorManifestV1.model_validate(
         {"schema": "keeper-automator.v1", "automators": automators}
+    )
+
+
+def _pinned_manifest(automator_id: int = 99) -> AutomatorManifestV1:
+    return _manifest(
+        [
+            {
+                "uid_ref": "auto.device",
+                "automator_id": automator_id,
+                "name": "Device Automator",
+                "node_id": 100,
+                "url": "https://example.com/api",
+                "enabled": True,
+                "skills": ["device"],
+            }
+        ]
     )
 
 
@@ -149,14 +166,14 @@ def test_automator_diff_create_when_no_live() -> None:
 
 
 def test_automator_diff_noop_when_live_matches() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     changes = compute_automator_diff(m, live=[_live_row()])
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.NOOP
 
 
 def test_automator_diff_update_when_url_drifts() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     live = [_live_row(url="https://old.example.com/api")]
     changes = compute_automator_diff(m, live=live)
     assert len(changes) == 1
@@ -164,7 +181,7 @@ def test_automator_diff_update_when_url_drifts() -> None:
 
 
 def test_automator_diff_update_when_enabled_drifts() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     live = [_live_row(enabled=False)]
     changes = compute_automator_diff(m, live=live)
     assert len(changes) == 1
@@ -172,7 +189,7 @@ def test_automator_diff_update_when_enabled_drifts() -> None:
 
 
 def test_automator_diff_update_when_skills_drift() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     live = [_live_row(skills=["team"])]
     changes = compute_automator_diff(m, live=live)
     assert len(changes) == 1
@@ -189,21 +206,33 @@ def test_automator_diff_skip_orphan_by_default() -> None:
 
 def test_automator_diff_delete_orphan_with_allow_delete() -> None:
     m = AutomatorManifestV1.model_validate({"schema": "keeper-automator.v1", "automators": []})
-    live = [_live_row()]
+    unmarked = compute_automator_diff(m, live=[_live_row()], allow_delete=True)
+    assert len(unmarked) == 1
+    assert unmarked[0].kind is ChangeKind.SKIP
+
+    live = [
+        _live_row(
+            marker=encode_marker(
+                uid_ref="Device Automator",
+                manifest="keeper-automator",
+                resource_type="automator",
+            )
+        )
+    ]
     changes = compute_automator_diff(m, live=live, allow_delete=True)
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.DELETE
 
 
 def test_automator_diff_accepts_list_live_input() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     live = [_live_row()]
     changes = compute_automator_diff(m, live=live)
     assert changes[0].kind is ChangeKind.NOOP
 
 
 def test_automator_diff_accepts_dict_live_input() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     live = {"automators": [_live_row()]}
     changes = compute_automator_diff(m, live=live)
     assert changes[0].kind is ChangeKind.NOOP
@@ -283,7 +312,7 @@ def test_mock_apply_automator_dry_run() -> None:
 
 
 def test_mock_apply_automator_noop() -> None:
-    m = _manifest()
+    m = _pinned_manifest()
     changes = compute_automator_diff(m, live=[_live_row()])
     plan = _plan(changes)
     # A fully-NOOP plan is clean; no apply outcomes are produced
@@ -295,7 +324,16 @@ def test_mock_apply_automator_noop() -> None:
 
 def test_mock_apply_automator_delete() -> None:
     m = AutomatorManifestV1.model_validate({"schema": "keeper-automator.v1", "automators": []})
-    changes = compute_automator_diff(m, live=[_live_row()], allow_delete=True)
+    live = [
+        _live_row(
+            marker=encode_marker(
+                uid_ref="Device Automator",
+                manifest="keeper-automator",
+                resource_type="automator",
+            )
+        )
+    ]
+    changes = compute_automator_diff(m, live=live, allow_delete=True)
     plan = _plan(changes)
     provider = MockProvider("automator-test")
     outcomes = provider.apply_automator_plan(plan, dry_run=False)
@@ -347,7 +385,9 @@ def test_cli_plan_automator_mock() -> None:
     )
 
 
-def test_cli_apply_automator_mock() -> None:
+def test_cli_apply_automator_mock(tmp_path: Path) -> None:
+    manifest_copy = tmp_path / EXAMPLE_PATH.name
+    manifest_copy.write_text(EXAMPLE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
     result = subprocess.run(
         [
             sys.executable,
@@ -357,7 +397,7 @@ def test_cli_apply_automator_mock() -> None:
             "--provider",
             "mock",
             "--yes",
-            str(EXAMPLE_PATH),
+            str(manifest_copy),
         ],
         capture_output=True,
         text=True,

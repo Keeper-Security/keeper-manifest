@@ -64,7 +64,7 @@ resources:
     shared_folder: resources
     host: 10.16.10.11
     port: 3389
-    ssl_verification: false
+    ssl_verification: true
     operating_system: Windows
     pam_settings:
       options:
@@ -84,7 +84,7 @@ resources:
     shared_folder: resources
     host: 10.16.10.12
     port: "5900"
-    ssl_verification: false
+    ssl_verification: true
     operating_system: macOS
     pam_settings:
       options:

@@ -9,6 +9,10 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _field_delta, _normalise_value
 from keeper_manifest.core.domains.pam.models_pam_extended import PamExtendedManifestV1
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
 
 _BLOCK_ORDER = (
     "resources",
@@ -99,6 +103,29 @@ def compute_pam_extended_diff(
     for key, live_obj in live.items():
         if key in desired or key in duplicate_live:
             continue
+        owned = _owned_by_current_manifest(
+            live_obj.marker,
+            uid_ref=live_obj.uid_ref,
+            manifest_name=manifest_name,
+            resource_type=live_obj.resource_type,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=live_obj.uid_ref,
+                    resource_type=live_obj.resource_type,
+                    title=live_obj.title,
+                    keeper_uid=live_obj.keeper_uid,
+                    before=live_obj.payload,
+                    reason=(
+                        f"unmanaged {live_obj.resource_type} "
+                        "(no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
         changes.append(
             Change(
@@ -133,14 +160,16 @@ def compute_pam_extended_diff(
 class _PamExtendedObject:
     def __init__(self, *, block: str, payload: dict[str, Any]) -> None:
         self.block = block
+        raw_keeper_uid = payload.get("keeper_uid")
+        raw_marker = _extract_live_marker(payload)
+        self.marker = dict(raw_marker) if raw_marker else None
         self.payload = _normalise_payload(block, payload)
         self.resource_type = _RESOURCE_BY_BLOCK[block]
         self.key_field = _key_field_for(block)
         self.key = _key_for(block, self.payload)
         self.uid_ref = _uid_ref_for(block, self.payload)
         self.title = _title_for(block, self.payload)
-        keeper_uid = self.payload.get("keeper_uid")
-        self.keeper_uid = str(keeper_uid) if keeper_uid is not None else None
+        self.keeper_uid = str(raw_keeper_uid) if raw_keeper_uid is not None else None
 
 
 def _payload_from_manifest(manifest: PamExtendedManifestV1) -> dict[str, Any]:
@@ -192,6 +221,8 @@ def _index_live(
 def _normalise_payload(block: str, payload: dict[str, Any]) -> dict[str, Any]:
     out = {key: _normalise_value(value) for key, value in payload.items() if value is not None}
     out.pop("keeper_uid", None)
+    out.pop("marker", None)
+    out.pop("manager", None)
     if block == "resources":
         out.setdefault("tags", {})
     if block == "gateway_configs":

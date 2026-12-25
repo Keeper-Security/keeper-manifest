@@ -9,9 +9,9 @@ Validate / plan / apply the sharing manifest **before** records if you mirror Co
 Offline CLI accepts either order.
 
 ```bash
-python3 -m keeper_manifest.cli validate acme-vault-sharing.yaml
-python3 -m keeper_manifest.cli plan acme-vault-sharing.yaml --provider mock --json
-python3 -m keeper_manifest.cli apply acme-vault-sharing.yaml --provider mock --dry-run
+python3 -P -m keeper_manifest.cli validate acme-vault-sharing.yaml
+python3 -P -m keeper_manifest.cli plan acme-vault-sharing.yaml --provider mock --json
+python3 -P -m keeper_manifest.cli apply acme-vault-sharing.yaml --provider mock --dry-run
 ```
 
 ## Evidence

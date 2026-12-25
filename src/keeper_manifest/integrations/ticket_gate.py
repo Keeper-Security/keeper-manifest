@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Protocol
 
+from keeper_manifest.core.url_guard import _is_localhost, safe_urlopen
 from keeper_manifest.core.url_guard import require_safe_url as _require_safe_url
-from keeper_manifest.core.url_guard import safe_urlopen
 
 # Hardening: prevent SSRF / scheme-abuse via JIRA_BASE_URL / SNOW_INSTANCE,
 # AND block cloud IMDS endpoints (169.254.169.254 etc.).
@@ -30,8 +31,16 @@ TICKET_GATE_REQUEST_TIMEOUT_SECONDS = 10
 
 
 def _require_http_url(url: str, *, env_var: str) -> str:
+    parsed_ticket = urllib.parse.urlparse(url)
+    is_loopback_ticket = _is_localhost(parsed_ticket.hostname or "")
     try:
-        _require_safe_url(url, context=env_var)
+        _require_safe_url(
+            url,
+            context=env_var,
+            allow_http=is_loopback_ticket,
+            allow_localhost=True,
+            allow_private_targets=True,
+        )
     except ValueError as exc:
         raise TicketGateError(str(exc)) from exc
     return url
@@ -66,16 +75,25 @@ def _jira_check(ticket_id: str, required_status: str = "Approved") -> bool:
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     req = urllib.request.Request(url, headers=headers)
     try:
-        with safe_urlopen(req, timeout=TICKET_GATE_REQUEST_TIMEOUT_SECONDS) as resp:
+        with safe_urlopen(
+            req,
+            timeout=TICKET_GATE_REQUEST_TIMEOUT_SECONDS,
+            allow_localhost=True,
+            allow_private_targets=True,
+        ) as resp:
             data = _read_json_response(resp, label="Jira")
         status = str(data.get("fields", {}).get("status", {}).get("name", ""))
         return status.lower() == required_status.lower()
     except urllib.error.HTTPError as exc:
         raise TicketGateError(f"Jira API error for {ticket_id}: {exc.code}") from exc
+    except (urllib.error.URLError, ValueError) as exc:
+        raise TicketGateError(f"Jira API error for {ticket_id}: {exc}") from exc
 
 
 def _servicenow_check(ticket_id: str, required_state: str = "approved") -> bool:
     """Return True if ServiceNow change_request is in required_state."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ticket_id):
+        raise TicketGateError(f"ServiceNow: invalid ticket_id {ticket_id!r}")
     instance = os.environ.get("SNOW_INSTANCE", "").rstrip("/")
     token = os.environ.get("SNOW_TOKEN", "")
     if not instance or not token:
@@ -84,20 +102,29 @@ def _servicenow_check(ticket_id: str, required_state: str = "approved") -> bool:
     safe_ticket = urllib.parse.quote(ticket_id, safe="")
     url = (
         f"{instance}/api/now/table/change_request"
-        f"?sysparm_query=number={safe_ticket}&sysparm_fields=state,approval"
+        f"?sysparm_query=number={safe_ticket}&sysparm_fields=number,state,approval"
     )
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     req = urllib.request.Request(url, headers=headers)
     try:
-        with safe_urlopen(req, timeout=TICKET_GATE_REQUEST_TIMEOUT_SECONDS) as resp:
+        with safe_urlopen(
+            req,
+            timeout=TICKET_GATE_REQUEST_TIMEOUT_SECONDS,
+            allow_localhost=True,
+            allow_private_targets=True,
+        ) as resp:
             data = _read_json_response(resp, label="ServiceNow")
         records = data.get("result", [])
         if not records:
             raise TicketGateError(f"ServiceNow: ticket {ticket_id} not found")
+        if len(records) != 1 or str(records[0].get("number", "")) != ticket_id:
+            raise TicketGateError(f"ServiceNow: expected single exact match for ticket {ticket_id}")
         approval = str(records[0].get("approval", ""))
         return approval.lower() == required_state.lower()
     except urllib.error.HTTPError as exc:
         raise TicketGateError(f"ServiceNow API error for {ticket_id}: {exc.code}") from exc
+    except (urllib.error.URLError, ValueError) as exc:
+        raise TicketGateError(f"ServiceNow API error for {ticket_id}: {exc}") from exc
 
 
 def check_ticket(ticket_id: str, system: str = "jira", required_status: str = "Approved") -> None:

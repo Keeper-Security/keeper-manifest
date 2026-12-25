@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import re
 import textwrap
+from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from keeper_manifest.migrate.transformers._base import BaseTransformer
+from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan
@@ -26,13 +29,24 @@ class TerraformTransformer(BaseTransformer):
     ) -> FileMigrationPlan:
         from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite  # noqa: PLC0415
 
-        lines = file_path.read_text(encoding="utf-8").splitlines()
+        lines = _read_lines_limited(file_path, label="terraform source file")
         rewrites: list[LineRewrite] = []
 
+        by_line: dict[int, list[CredentialCandidate]] = defaultdict(list)
         for c in candidates:
-            if c.line_number < 1 or c.line_number > len(lines):
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", c.key_name) is None:
+                raise ValueError("Terraform source key is not an assignment identifier")
+            by_line[c.line_number].append(c)
+
+        for line_number, rows in sorted(by_line.items()):
+            if len(rows) > 1:
+                raise ValueError(
+                    f"Terraform line {line_number} contains multiple credentials on one line"
+                )
+            c = rows[0]
+            if line_number < 1 or line_number > len(lines):
                 continue
-            original = lines[c.line_number - 1]
+            original = lines[line_number - 1]
             uid_ref = c.suggested_uid_ref
             _env_var = c.suggested_env_var  # noqa: F841
 
@@ -91,7 +105,7 @@ def _render_ksm_terraform(candidates: list[CredentialCandidate]) -> str:
     )
     variables = "\n\n".join(
         f'variable "{c.suggested_uid_ref.replace(".", "_")}_uid" {{\n'
-        f'  description = "KSM record UID for {c.suggested_title}"\n'
+        f"  description = {_hcl_string('KSM record UID for ' + c.suggested_title)}\n"
         f"  type        = string\n"
         f"  sensitive   = true\n"
         f"}}"
@@ -129,3 +143,7 @@ def _render_ksm_terraform(candidates: list[CredentialCandidate]) -> str:
 
         {data_sources}
     """)
+
+
+def _hcl_string(value: str) -> str:
+    return json.dumps(value).replace("${", "$${").replace("%{", "%%{")

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-test -f docs/SEMVER.md
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+test -f "$ROOT/docs/reference/SEMVER.md"

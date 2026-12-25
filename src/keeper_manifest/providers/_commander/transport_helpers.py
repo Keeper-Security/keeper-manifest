@@ -19,6 +19,8 @@ import tempfile
 from collections.abc import Callable
 from typing import Any
 
+import keeper_manifest._obs as _obs
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.errors import CapabilityError
 
 _BATCH_CONTROL_CHAR_RE = re.compile(
@@ -63,6 +65,7 @@ _SILENT_FAIL_MARKERS = (
 _IN_PROCESS_VAULT_COMMANDS = {
     "mkdir",
     "mv",
+    "record-update",
     "rmdir",
     "rm",
     "share-folder",
@@ -88,25 +91,38 @@ def _bounded_subprocess_run(
 ) -> subprocess.CompletedProcess[str]:
     """Run Commander with file-backed output and an explicit output ceiling."""
     effective_timeout = timeout if timeout is not None else timeout_seconds
-    effective_env = os.environ.copy() if env is None else env
+    effective_env = child_env_for_private_cwd(env)
     runner = run_fn or run_callable or subprocess.run
-    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
-        result = runner(
-            args,
-            input=None if input_text is None else input_text.encode("utf-8"),
-            check=False,
-            stdout=stdout_file,
-            stderr=stderr_file,
-            stdin=subprocess.DEVNULL if input_text is None else None,
-            env=effective_env,
-            timeout=effective_timeout,
-        )
+    with (
+        _obs.phase_span("transport"),
+        tempfile.TemporaryFile() as stdout_file,
+        tempfile.TemporaryFile() as stderr_file,
+    ):
+        _obs.record_metric("commander_subprocess_calls", 1, stage="transport", outcome="ok")
+        with private_child_cwd() as cwd:
+            result = runner(
+                args,
+                input=None if input_text is None else input_text.encode("utf-8"),
+                check=False,
+                stdout=stdout_file,
+                stderr=stderr_file,
+                stdin=subprocess.DEVNULL if input_text is None else None,
+                env=effective_env,
+                timeout=effective_timeout,
+                cwd=cwd,
+            )
 
         def read_output(handle: Any, label: str) -> str:
             handle.flush()
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
+            metric_name = "stdout_bytes" if label == "stdout" else "stderr_bytes"
+            _obs.record_metric(metric_name, size, stage="transport", outcome="ok")
             if size > max_output_bytes:
+                _obs.record_metric(
+                    "output_truncated_count", 1, stage="transport", outcome="truncated"
+                )
+                _obs.record_metric("errors_count", 1, stage="transport", outcome="truncated")
                 raise CapabilityError(
                     reason=f"keeper {label} output exceeded {max_output_bytes} bytes",
                     next_action="reduce Commander output or configure a narrower command",
@@ -114,12 +130,20 @@ def _bounded_subprocess_run(
             handle.seek(0)
             return handle.read(max_output_bytes + 1).decode("utf-8", errors="replace")
 
-        stdout = (
-            result.stdout if isinstance(result.stdout, str) else read_output(stdout_file, "stdout")
-        )
-        stderr = (
-            result.stderr if isinstance(result.stderr, str) else read_output(stderr_file, "stderr")
-        )
+        if isinstance(result.stdout, str):
+            stdout = result.stdout
+            _obs.record_metric(
+                "stdout_bytes", len(stdout.encode("utf-8")), stage="transport", outcome="ok"
+            )
+        else:
+            stdout = read_output(stdout_file, "stdout")
+        if isinstance(result.stderr, str):
+            stderr = result.stderr
+            _obs.record_metric(
+                "stderr_bytes", len(stderr.encode("utf-8")), stage="transport", outcome="ok"
+            )
+        else:
+            stderr = read_output(stderr_file, "stderr")
         return subprocess.CompletedProcess(
             args,
             result.returncode,
@@ -204,21 +228,155 @@ def _build_batch_stdin_payload(command_lines: list[list[str]]) -> str:
     return "\n".join(lines_to_feed) + "\n"
 
 
+_VAULT_CMD_FLAG_ARITY: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "mkdir": (
+        frozenset(
+            {
+                "-h",
+                "--help",
+                "-sf",
+                "--shared-folder",
+                "-uf",
+                "--user-folder",
+                "-a",
+                "--all",
+                "-u",
+                "--manage-users",
+                "-r",
+                "--manage-records",
+                "-s",
+                "--can-share",
+                "-e",
+                "--can-edit",
+            }
+        ),
+        frozenset({"--color"}),
+    ),
+    "mv": (
+        frozenset(
+            {
+                "-h",
+                "--help",
+                "-f",
+                "--force",
+                "-s",
+                "--can-reshare",
+                "-e",
+                "--can-edit",
+                "--shared-folder",
+                "--user-folder",
+            }
+        ),
+        frozenset(),
+    ),
+    "rmdir": (frozenset({"-h", "--help", "-f", "--force", "-q", "--quiet"}), frozenset()),
+    "rm": (frozenset({"-h", "--help", "-f", "--force", "--purge"}), frozenset()),
+    "share-folder": (
+        frozenset({"-h", "--help", "-roe", "--rotate-on-expiration", "-f", "--force"}),
+        frozenset(
+            {
+                "-a",
+                "--action",
+                "-e",
+                "--email",
+                "-p",
+                "--manage-records",
+                "-o",
+                "--manage-users",
+                "--expire-at",
+                "--expire-in",
+                "-r",
+                "--record",
+                "-s",
+                "--can-share",
+                "-d",
+                "--can-edit",
+            }
+        ),
+    ),
+    "share-record": (
+        frozenset(
+            {
+                "-h",
+                "--help",
+                "--contacts-only",
+                "-f",
+                "--force",
+                "-s",
+                "--share",
+                "-w",
+                "--write",
+                "-R",
+                "--recursive",
+                "--dry-run",
+                "-roe",
+                "--rotate-on-expiration",
+            }
+        ),
+        frozenset({"-e", "--email", "-a", "--action", "--expire-at", "--expire-in"}),
+    ),
+    "record-add": (
+        frozenset({"-h", "--help", "--syntax-help", "-f", "--force"}),
+        frozenset(
+            {
+                "-t",
+                "--title",
+                "-rt",
+                "--record-type",
+                "--labels",
+                "-n",
+                "--notes",
+                "--folder",
+                "--self-destruct",
+                "--pam-config",
+                "--send-email",
+                "--email-config",
+                "--email-message",
+                "--format",
+            }
+        ),
+    ),
+    "record-update": (
+        frozenset({"-h", "--help", "--syntax-help", "-f", "--force"}),
+        frozenset({"-t", "--title", "-rt", "--record-type", "-n", "--notes", "-r", "--record"}),
+    ),
+}
+_DEFAULT_VAULT_CMD_FLAG_ARITY: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
+
+
 def _prepare_share_or_vault_argv(args: list[str]) -> list[str]:
-    """Insert ``--`` before 22-char dash-prefixed Keeper UIDs in vault/share argv."""
-    share_argv: list[str] = []
-    for index, token in enumerate(args[1:]):
+    """Separate known Commander flags from positionals and insert ``--`` before positionals."""
+    if len(args) <= 1:
+        return []
+    bool_flags, value_flags = _VAULT_CMD_FLAG_ARITY.get(args[0], _DEFAULT_VAULT_CMD_FLAG_ARITY)
+    raw_args = args[1:]
+    flags: list[str] = []
+    positionals: list[str] = []
+    index = 0
+    while index < len(raw_args):
+        token = raw_args[index]
         if token == "--":  # nosec B105 - POSIX option terminator, not a password
-            share_argv.extend(args[1 + index :])
+            positionals.extend(raw_args[index + 1 :])
             break
-        if token.startswith("-") and len(token) == _KEEPER_UID_LEN:
-            share_argv.append("--")
-            share_argv.extend(args[1 + index :])
-            break
-        share_argv.append(token)
-    else:
-        share_argv = list(args[1:])
-    return share_argv
+        if token in value_flags:
+            if index + 1 < len(raw_args):
+                flags.extend([token, raw_args[index + 1]])
+                index += 2
+            else:
+                flags.append(token)
+                index += 1
+            continue
+        if "=" in token and token.split("=", 1)[0] in value_flags:
+            flags.append(token)
+            index += 1
+            continue
+        if token in bool_flags:
+            flags.append(token)
+            index += 1
+            continue
+        positionals.append(token)
+        index += 1
+    return flags + (["--"] + positionals if positionals else [])
 
 
 def _parse_secrets_manager_share_argv(args: list[str]) -> tuple[str, str, str, bool]:
@@ -313,6 +471,10 @@ def _make_vault_command_instance(command_name: str) -> Any:
         from keepercommander.commands.record import RecordRemoveCommand
 
         return RecordRemoveCommand()
+    if command_name == "record-update":
+        from keepercommander.commands.record_edit import RecordUpdateCommand
+
+        return RecordUpdateCommand()
     if command_name == "share-folder":
         from keepercommander.commands.register import ShareFolderCommand
 

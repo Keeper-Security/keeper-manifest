@@ -37,7 +37,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.errors import SchemaError
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
+from keeper_manifest.core.errors import OwnershipError, SchemaError
+from keeper_manifest.core.metadata import MARKER_VERSION
 
 KEEPER_MANIFEST_SPEC_FAMILY: Literal["keeper-manifest-spec.v1"] = "keeper-manifest-spec.v1"
 KEEPER_MANIFEST_SPEC_RESOURCE_TYPE: Literal["keeper_manifest_spec"] = "keeper_manifest_spec"
@@ -130,20 +135,33 @@ def canonical_sha256(text: str) -> str:
 
 def resolve_source_path(source_path: str, trusted_root: Path) -> Path:
     """Resolve a pull destination beneath an explicit, symlink-safe root."""
+    if not source_path:
+        raise ValueError("source_path cannot be empty")
     raw = Path(source_path)
     if raw.is_absolute() or ".." in raw.parts:
         raise ValueError("source_path must be relative and must not contain '..'")
+
+    for segment in source_path.split("/"):
+        if segment.startswith("."):
+            raise ValueError("source_path cannot contain hidden segments")
+
+    suffix = raw.suffix.lower()
+    if suffix not in (".yaml", ".yml"):
+        raise ValueError("source_path must have a .yaml or .yml extension")
+
     root = trusted_root.resolve()
     target = (root / raw).resolve(strict=False)
     if not target.is_relative_to(root):
         raise ValueError("source_path resolves outside the trusted pull root")
+
     current = root
     for part in raw.parts:
         current = current / part
-        if current.exists() and current.is_symlink():
+        if current.is_symlink():
             raise ValueError("source_path traverses a symlink")
-    if target.exists() and target.is_symlink():
+    if target.is_symlink():
         raise ValueError("source_path targets a symlink")
+
     return target
 
 
@@ -225,10 +243,20 @@ def compute_keeper_manifest_spec_diff(
     changes: list[Change] = []
 
     live_by_uid_ref: dict[str, dict[str, Any]] = {}
+    live_markers_by_uid_ref: dict[str, dict[str, Any] | None] = {}
     if live is not None:
         for row in live.get("specs") or []:
             if isinstance(row, Mapping) and row.get("uid_ref"):
-                live_by_uid_ref[str(row["uid_ref"])] = dict(row)
+                row_uid_ref = str(row["uid_ref"])
+                if row_uid_ref in live_by_uid_ref:
+                    raise OwnershipError(
+                        reason="ambiguous live manifest spec uid_ref",
+                        uid_ref=row_uid_ref,
+                        next_action="resolve duplicate spec records before planning",
+                    )
+                live_markers_by_uid_ref[row_uid_ref] = _extract_live_marker(row)
+                clean_row = {k: v for k, v in row.items() if k != "marker"}
+                live_by_uid_ref[row_uid_ref] = clean_row
 
     manifest_uid_refs: set[str] = set()
     for entry in manifest.specs:
@@ -248,6 +276,24 @@ def compute_keeper_manifest_spec_diff(
                 )
             )
             continue
+        marker = live_markers_by_uid_ref.get(entry.uid_ref)
+        if not (
+            _owned_by_current_manifest(
+                marker,
+                uid_ref=entry.uid_ref,
+                manifest_name=plan_name,
+                resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+            )
+            and marker is not None
+            and marker.get("version") == MARKER_VERSION
+            and marker.get("uid_ref") == entry.uid_ref
+            and marker.get("resource_type") == KEEPER_MANIFEST_SPEC_RESOURCE_TYPE
+        ):
+            raise OwnershipError(
+                reason="live manifest spec ownership marker does not match desired entry",
+                uid_ref=entry.uid_ref,
+                next_action="resolve the marker conflict before updating or adopting the record",
+            )
         live_sha = str(live_row.get("sha256") or "").lower()
         wanted_sha = str(payload["sha256"]).lower()
         if live_sha == wanted_sha:
@@ -280,6 +326,34 @@ def compute_keeper_manifest_spec_diff(
 
     for live_uid_ref, live_row in live_by_uid_ref.items():
         if live_uid_ref in manifest_uid_refs:
+            continue
+        owned = _owned_by_current_manifest(
+            live_markers_by_uid_ref.get(live_uid_ref),
+            uid_ref=live_uid_ref,
+            manifest_name=plan_name,
+            resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+        )
+        owned = (
+            owned
+            and (marker := live_markers_by_uid_ref.get(live_uid_ref)) is not None
+            and marker.get("version") == MARKER_VERSION
+            and marker.get("uid_ref") == live_uid_ref
+            and marker.get("resource_type") == KEEPER_MANIFEST_SPEC_RESOURCE_TYPE
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=live_uid_ref,
+                    resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+                    title=str(live_row.get("title") or live_uid_ref),
+                    keeper_uid=str(live_row.get("keeper_uid") or "") or None,
+                    before=dict(live_row),
+                    after={},
+                    reason="unmanaged manifest spec (no keeper-manifest ownership marker); never deleted",
+                    manifest_name=plan_name,
+                )
+            )
             continue
         if allow_delete:
             changes.append(

@@ -56,6 +56,50 @@ from keeper_manifest.providers.commander_cli import CommanderCliProvider
 from keeper_manifest.providers.mock import MockProvider
 
 
+def _build_smoke_envs(
+    *,
+    base_env: dict[str, str],
+    admin_config_path: str,
+    admin_password: str,
+    sf_uid: str,
+    login_helper: str,
+    profile: identity.SmokeProfile,
+) -> tuple[dict[str, str], dict[str, str], str]:
+    """Build separate environments for keeper_manifest.cli and keeper CLI subprocesses."""
+    sdk_env = dict(base_env)
+    sdk_env["KEEPER_CONFIG"] = admin_config_path
+    sdk_env["KEEPER_DECLARATIVE_FOLDER"] = sf_uid
+    keeper_env = dict(sdk_env)
+    keeper_env["KEEPER_PASSWORD"] = admin_password
+    if login_helper == "env":
+        email, _password, totp_secret = _load_admin_creds(profile)
+        sdk_env["KEEPER_EMAIL"] = email
+        sdk_env["KEEPER_PASSWORD"] = admin_password
+        sdk_env["KEEPER_TOTP_SECRET"] = totp_secret
+        for var in (
+            "KEEPER_MANIFEST_LOGIN_HELPER",
+            "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
+            "KEEPER_MANIFEST_KSM_CONFIG",
+        ):
+            sdk_env.pop(var, None)
+        auth_path = _auth_path_message("env")
+    else:
+        for var in ("KEEPER_EMAIL", "KEEPER_PASSWORD", "KEEPER_TOTP_SECRET"):
+            sdk_env.pop(var, None)
+        helper_path = (
+            str(profile.login_helper_path) if profile.login_helper_path is not None else None
+        )
+        if helper_path:
+            sdk_env["KEEPER_MANIFEST_LOGIN_HELPER"] = helper_path
+        else:
+            sdk_env["KEEPER_MANIFEST_LOGIN_HELPER"] = "ksm"
+            sdk_env["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] = profile.default_admin_record_uid
+            sdk_env["KEEPER_MANIFEST_KSM_CONFIG"] = str(profile.ksm_config)
+        sdk_env["KEEPER_SERVER"] = profile.keeper_server
+        auth_path = _auth_path_message("profile", helper_path=helper_path)
+    return sdk_env, keeper_env, auth_path
+
+
 def run_smoke(
     *,
     keep_sf: bool = True,
@@ -139,7 +183,11 @@ def run_smoke(
         return 0
 
     try:
-        manifest_path = _write_manifest(sf_uid, context=run_context)
+        manifest_path = _write_manifest(
+            sf_uid,
+            context=run_context,
+            gateway_uid=sb.get("gateway_uid"),
+        )
         empty_manifest_path = _write_empty_manifest(
             sf_uid,
             context=run_context,
@@ -162,37 +210,14 @@ def run_smoke(
     if not admin_password:
         admin_password = _load_admin_password(run_context.profile)
     argv_prefix = ["keeper", "--config", admin_config_path]
-    env = dict(os.environ)
-    env["KEEPER_CONFIG"] = admin_config_path
-    env["KEEPER_DECLARATIVE_FOLDER"] = sf_uid
-    env["KEEPER_PASSWORD"] = admin_password
-    if login_helper == "env":
-        email, _password, totp_secret = _load_admin_creds(run_context.profile)
-        env["KEEPER_EMAIL"] = email
-        env["KEEPER_TOTP_SECRET"] = totp_secret
-        env.pop("KEEPER_MANIFEST_LOGIN_HELPER", None)
-        env.pop("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID", None)
-        env.pop("KEEPER_MANIFEST_KSM_CONFIG", None)
-        os.environ.pop("KEEPER_MANIFEST_LOGIN_HELPER", None)
-        os.environ.pop("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID", None)
-        os.environ.pop("KEEPER_MANIFEST_KSM_CONFIG", None)
-        auth_path = _auth_path_message("env")
-    else:
-        helper_path = (
-            str(run_context.profile.login_helper_path)
-            if run_context.profile.login_helper_path is not None
-            else None
-        )
-        if helper_path:
-            env["KEEPER_MANIFEST_LOGIN_HELPER"] = helper_path
-        else:
-            env["KEEPER_MANIFEST_LOGIN_HELPER"] = "ksm"
-            env["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] = (
-                run_context.profile.default_admin_record_uid
-            )
-            env["KEEPER_MANIFEST_KSM_CONFIG"] = str(run_context.profile.ksm_config)
-        env["KEEPER_SERVER"] = run_context.profile.keeper_server
-        auth_path = _auth_path_message("profile", helper_path=helper_path)
+    env, keeper_env, auth_path = _build_smoke_envs(
+        base_env=dict(os.environ),
+        admin_config_path=admin_config_path,
+        admin_password=admin_password,
+        sf_uid=sf_uid,
+        login_helper=login_helper,
+        profile=run_context.profile,
+    )
     for key in (
         "KEEPER_CONFIG",
         "KEEPER_PASSWORD",
@@ -205,13 +230,15 @@ def run_smoke(
     ):
         if key in env:
             os.environ[key] = env[key]
+        else:
+            os.environ.pop(key, None)
     log.info(auth_path)
     state["sdk_auth_path"] = auth_path
     _mark(state, auth_path)
     state["keeper_args"] = argv_prefix
     state["admin_config_path"] = admin_config_path
     if _state._ACTIVE_SCENARIO_FAMILY == PAM_FAMILY:
-        _remove_project_tree(argv_prefix, env=env, project_name=run_context.project_name)
+        _remove_project_tree(argv_prefix, env=keeper_env, project_name=run_context.project_name)
         _mark(state, "project tree pre-clean complete")
     else:
         _mark(state, "vault folder pre-clean complete")
@@ -390,7 +417,7 @@ def run_smoke(
             f"destroy failed - {len(still_ours)} records still marked SDK-owned: {_live_summary(still_ours)}"
         )
     if _state._ACTIVE_SCENARIO_FAMILY == PAM_FAMILY:
-        _remove_project_tree(argv_prefix, env=env, project_name=run_context.project_name)
+        _remove_project_tree(argv_prefix, env=keeper_env, project_name=run_context.project_name)
         _mark(state, "project tree cleanup OK")
     else:
         _mark(state, "vault folder cleanup OK")

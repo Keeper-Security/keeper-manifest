@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -119,48 +119,107 @@ def test_refusal_runner_rejects_non_mapping_manifest_path(tmp_path) -> None:
         RefusalRunner([]).check_manifest_path(str(path))
 
 
-def test_policy_check_surfaces_refusals_and_policy_engine_allowed(monkeypatch) -> None:
-    import keeper_manifest.governance.refusal as refusal_module
-    import keeper_manifest.policy.engine as policy_engine
+def test_policy_check_surfaces_refusals_and_four_state_external_contract(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import json
+    from unittest.mock import MagicMock
 
+    import keeper_manifest.governance.refusal as refusal_module
+
+    monkeypatch.delenv("KEEPER_MANIFEST_POLICY_PATH", raising=False)
+    monkeypatch.delenv("KEEPER_MANIFEST_POLICY_ENGINE", raising=False)
     monkeypatch.setattr(
         refusal_module,
         "evaluate_refusal_pack",
         lambda manifest: {
             "status": "refused",
-            "violations": [{"uid_ref": "machine.1"}],
+            "violations": [{"uid_ref": "machine.1", "reason": "wildcard scope"}],
             "count": 1,
         },
     )
-    monkeypatch.setattr(
-        policy_engine,
-        "validate_policy",
-        lambda manifest, policy_path: SimpleNamespace(allowed=False),
+
+    unconfigured = policy_check({"schema": "pam-environment.v1"})
+    assert unconfigured["status"] == "refused"
+    assert unconfigured.get("decision") == "refused"
+    assert unconfigured["violations"] == [{"uid_ref": "machine.1", "reason": "wildcard scope"}]
+    assert unconfigured["count"] == 1
+    assert unconfigured["opa_result"] is None
+    assert unconfigured["cedar_result"] is None
+    assert unconfigured["mutation"] is False
+    assert unconfigured.get("external_policy", {}).get("configured") is False
+    assert unconfigured.get("external_policy", {}).get("evaluated") is False
+    assert unconfigured.get("external_policy", {}).get("decision") == "unavailable"
+
+    rego = tmp_path / "policy.rego"
+    rego.write_text("package keeper.pam\n", encoding="utf-8")
+    opa_proc = MagicMock(
+        returncode=0,
+        stderr="",
+        stdout=json.dumps({"result": [{"expressions": [{"value": []}]}]}),
     )
+    opa_caps = MagicMock(returncode=0, stderr="", stdout='{"builtins": []}')
+    monkeypatch.setattr(
+        "keeper_manifest.policy.engine.subprocess.run",
+        lambda cmd, *a, **k: (
+            opa_caps if isinstance(cmd, list) and cmd[:2] == ["opa", "capabilities"] else opa_proc
+        ),
+    )
+    monkeypatch.setenv("KEEPER_MANIFEST_POLICY_PATH", str(rego))
 
-    result = policy_check({"schema": "pam-environment.v1"})
+    configured = policy_check({"schema": "pam-environment.v1"})
+    assert configured["status"] == "refused"
+    assert configured.get("decision") == "refused"
+    assert configured["mutation"] is False
+    assert configured.get("external_policy", {}).get("configured") is True
+    assert configured.get("external_policy", {}).get("evaluated") is True
+    assert configured.get("external_policy", {}).get("decision") == "allowed"
+    assert isinstance(configured["opa_result"], dict)
+    assert configured["opa_result"].get("decision") == "allowed"
+    assert configured["opa_result"].get("passed") is True
 
-    assert result == {
-        "status": "refused",
-        "violations": [{"uid_ref": "machine.1"}],
-        "count": 1,
-        "opa_result": {"allowed": False},
-        "cedar_result": None,
-        "mutation": False,
-    }
 
-
-def test_policy_check_error_path_is_structured(monkeypatch) -> None:
+def test_policy_check_error_path_is_structured_and_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import keeper_manifest.governance.refusal as refusal_module
 
-    def boom(manifest: dict[str, Any]) -> dict[str, Any]:
-        raise RuntimeError("bad refusal config")
+    canary = "km28-core-refusal-canary-91"
 
+    def boom(manifest: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError(f"bad refusal config password={canary}")
+
+    monkeypatch.delenv("KEEPER_MANIFEST_POLICY_PATH", raising=False)
     monkeypatch.setattr(refusal_module, "evaluate_refusal_pack", boom)
 
     result = policy_check({"schema": "pam-environment.v1"})
 
     assert result["status"] == "error"
-    assert result["error"] == "bad refusal config"
+    assert result.get("decision") == "error"
+    assert "bad refusal config" in result["error"]
+    assert canary not in result["error"]
     assert result["violations"] == []
     assert result["mutation"] is False
+
+
+@pytest.mark.parametrize(
+    "rotation_settings",
+    [
+        {},
+        {"enabled": False},
+        {"enabled": "false"},
+        {"enabled": "no"},
+        {"enabled": "off"},
+        {"enabled": None},
+    ],
+)
+def test_refuse_unrotated_age_flags_empty_or_falsey_enabled(
+    rotation_settings: dict[str, Any],
+) -> None:
+    from keeper_manifest.core.refusal import refuse_unrotated_age
+
+    doc = {"users": [{"uid_ref": "u1", "type": "pamUser", "rotation_settings": rotation_settings}]}
+    violations = refuse_unrotated_age(doc)
+    assert len(violations) == 1
+    assert violations[0].predicate == "refuse_unrotated_age"

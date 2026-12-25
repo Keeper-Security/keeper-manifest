@@ -9,6 +9,8 @@ from pathlib import Path
 import click
 import yaml
 
+from keeper_manifest.core.path_guard import atomic_write_text
+
 EXIT_OK = 0
 EXIT_GENERIC = 1
 
@@ -122,7 +124,11 @@ def emit_cmd(locations: str, out_path: str | None) -> None:
     output = yaml.dump(manifest, default_flow_style=False, allow_unicode=True, sort_keys=False)
 
     if out_path:
-        Path(out_path).write_text(output, encoding="utf-8")
+        dest = Path(out_path)
+        if dest.is_symlink():
+            click.echo(f"Refusing to write to symlinked path: {out_path}", err=True)
+            sys.exit(EXIT_GENERIC)
+        atomic_write_text(dest, output, mode=0o600)
         click.echo(f"Manifest written to: {out_path}")
     else:
         click.echo(output, nl=False)

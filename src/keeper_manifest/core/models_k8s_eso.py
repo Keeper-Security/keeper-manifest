@@ -31,11 +31,36 @@ class _K8sEsoModel(BaseModel):
 
 
 class EsoStore(_K8sEsoModel):
-    """One ESO ``ClusterSecretStore`` backed by a Keeper KSM config secret."""
+    """One ESO ``ClusterSecretStore`` backed by a Keeper KSM config secret.
+
+    By default, stores must declare a non-empty ``allowed_namespaces`` allowlist
+    to prevent cross-namespace ``ExternalSecret`` access. Set
+    ``allow_cluster_wide: true`` (without ``allowed_namespaces``) only when
+    every namespace in the cluster is intentionally permitted to consume
+    records reachable by the store's KSM credential.
+    """
 
     name: NonEmptyString
     ks_uid: NonEmptyString
     namespace: NonEmptyString
+    allowed_namespaces: list[NonEmptyString] | None = None
+    allow_cluster_wide: bool = False
+
+    @model_validator(mode="after")
+    def _namespace_scope_is_explicit(self) -> EsoStore:
+        if self.allow_cluster_wide:
+            if self.allowed_namespaces is not None:
+                raise ValueError(
+                    f"eso_store {self.name!r} cannot set both allowed_namespaces "
+                    "and allow_cluster_wide=True"
+                )
+            return self
+        if not self.allowed_namespaces:
+            raise ValueError(
+                f"eso_store {self.name!r} must specify a non-empty allowed_namespaces "
+                "list or explicitly set allow_cluster_wide: true"
+            )
+        return self
 
 
 class ExternalSecretData(_K8sEsoModel):
@@ -52,6 +77,7 @@ class ExternalSecret(_K8sEsoModel):
     name: NonEmptyString
     store_ref: NonEmptyString
     target_k8s_secret: NonEmptyString
+    namespace: NonEmptyString | None = None
     data: list[ExternalSecretData] = Field(min_length=1)
 
 

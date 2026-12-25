@@ -197,6 +197,7 @@ def test_redact_string_patterns(value: str, expected: str) -> None:
         ("license_key='XXXX-YYYY-ZZZZ'", "license_key='***'"),
         ("card_number=4111111111111111", "card_number=***"),
         ("cvv=123", "cvv=***"),
+        ("Authorization: Basic abcdefghijklmnop", "Authorization: Basic abcd***"),
     ],
 )
 def test_redact_string_patterns_cover_secret_field_assignments(value: str, expected: str) -> None:
@@ -207,7 +208,8 @@ def test_redact_string_patterns_cover_secret_field_assignments(value: str, expec
     "value",
     [
         "Record UID ABC123def456GHI789jkl0 is shareable",
-        "Authorization: Basic abcdefghijklmnop",
+        # "Authorization: Basic ..." moved to positive cases: HTTP Basic headers
+        # carry base64-encoded credentials and must be redacted.
         "bearer",
         # "token=abcd1234567890" moved to positive cases: 14-char value >= MIN_SECRET_LENGTH=4
         # and is now correctly redacted as a potential credential.
@@ -357,3 +359,119 @@ def test_nested_dict_preserves_non_secret_scalars() -> None:
     # ...real secret material still redacted at every depth.
     assert out["details"]["otp_seed"] == REDACTED
     assert out["details"]["password"] == REDACTED
+
+
+def test_b2_01_rej_08_structural_command_secret_redaction_without_entropy_guessing() -> None:
+    import json
+
+    from keeper_manifest.core.redact import _redact_argv, redact_command_output
+
+    low_entropy_repeat = "a" * 32  # pragma: allowlist secret
+    low_entropy_phrase = "correct-horse-battery-staple-battery-staple"  # pragma: allowlist secret
+    low_entropy_word = "passwordpasswordpassword"  # pragma: allowlist secret
+    high_entropy_uid = "AbCdEfGhIjKlMnOpQrStUv"
+    leading_hyphen_uid = "-dLUua1seJKPQnUMOsvM1Q"
+
+    record_json = json.dumps(
+        {
+            "type": "login",
+            "title": "Prod App",
+            "fields": [
+                {"type": "login", "value": ["svc-user"]},
+                {"type": "password", "value": [low_entropy_word]},
+            ],
+        }
+    )
+    argv = [
+        "record-update",
+        "--record",
+        high_entropy_uid,
+        "--folder",
+        leading_hyphen_uid,
+        "--passphrase",
+        low_entropy_phrase,
+        f"f.password={low_entropy_repeat}",
+        f"c.secret.api={low_entropy_word}",
+        "--data",
+        record_json,
+    ]
+
+    redacted_argv = _redact_argv(argv)
+    joined_argv = " ".join(redacted_argv)
+    assert low_entropy_repeat not in joined_argv
+    assert low_entropy_phrase not in joined_argv
+    assert low_entropy_word not in joined_argv
+    assert high_entropy_uid in joined_argv
+    assert leading_hyphen_uid in joined_argv
+
+    raw_error = (
+        f"Record {high_entropy_uid} in folder {leading_hyphen_uid} rejected values: "
+        f"{low_entropy_repeat} | {low_entropy_phrase} | {low_entropy_word}"
+    )
+    scrubbed = redact_command_output(argv, raw_error)
+    assert low_entropy_repeat not in scrubbed
+    assert low_entropy_phrase not in scrubbed
+    assert low_entropy_word not in scrubbed
+    # REJ-08: high-entropy non-secret UIDs must NOT be corrupted by entropy heuristics.
+    assert high_entropy_uid in scrubbed
+    assert leading_hyphen_uid in scrubbed
+
+
+def test_redact_sibling_secret_key_and_mapping_proxy() -> None:
+    from types import MappingProxyType
+
+    from keeper_manifest_mcp_server.redact import redact as mcp_redact
+
+    field = {
+        "type": "password",
+        "value": ["super-secret-pw"],
+        "api_key": "sibling-api-key",  # pragma: allowlist secret
+    }
+    core_out = redact(MappingProxyType(field))
+    assert core_out["value"] == ["***redacted***"]
+    assert core_out["api_key"] == "***redacted***"
+
+    mcp_out = mcp_redact(field)
+    assert mcp_out["value"] == "[REDACTED]"
+    assert mcp_out["api_key"] == "[REDACTED]"
+
+
+def test_redact_extended_token_and_secret_patterns() -> None:
+    samples = [
+        ("ghp_" + "A" * 24, "ghp_" + "A" * 24),
+        ("github_pat_" + "B" * 24, "github_pat_" + "B" * 24),
+        ("xoxb-" + "1234567890-abcdef", "xoxb-" + "1234567890-abcdef"),
+        ("sk-ant-" + "C" * 24, "sk-ant-" + "C" * 24),
+        ("https://alice:s3cr3tpw@db.example.com/app", "s3cr3tpw"),  # pragma: allowlist secret
+        ("https://hooks.slack.com/services/T00/B00/XXXX", "T00/B00/XXXX"),
+        ('password="my multi word secret"', "my multi word secret"),  # pragma: allowlist secret
+        (
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nsecret-body\n-----END PGP PRIVATE KEY BLOCK-----",  # pragma: allowlist secret
+            "secret-body",
+        ),
+        ("sk-proj-" + "D" * 24, "sk-proj-" + "D" * 24),
+        ("https://:emptytoken@db.example.com/app", "emptytoken"),  # pragma: allowlist secret
+    ]
+    for raw, leaked in samples:
+        out = redact(raw)
+        assert leaked not in out, f"leaked {leaked!r} in {out!r}"
+
+
+def test_plan_explainer_and_markdown_redact_mapping_before_scalar() -> None:
+    from keeper_manifest.cli.plan_output import _markdown_change_details
+    from keeper_manifest.core.diff import Change, ChangeKind
+    from keeper_manifest.core.plan_explainer import explain
+
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        resource_type="vault_record",
+        uid_ref="rec-1",
+        title="App",
+        before={"value": "old-secret-val", "type": "password"},
+        after={"value": "new-secret-val", "type": "password"},
+    )
+    md = _markdown_change_details(change)
+    why = explain(change)
+    for leaked in ("old-secret-val", "new-secret-val"):
+        assert leaked not in md
+        assert leaked not in why

@@ -43,6 +43,23 @@ def _provider(
     return CommanderCliProvider(folder_uid="folder-uid"), calls
 
 
+def _acl_provider(
+    monkeypatch: pytest.MonkeyPatch, *, stdout: str = ""
+) -> tuple[CommanderCliProvider, list[list[str]]]:
+    from keepercommander.commands.register import ShareFolderCommand
+
+    from tests.sharing_native_fixtures import share_folder_args_from_parsed
+
+    provider, calls = _provider(monkeypatch, stdout=stdout)
+    _bind_owned_acl_target(provider, monkeypatch)
+    monkeypatch.setattr(
+        ShareFolderCommand,
+        "execute",
+        lambda _command, active, **parsed: calls.append(share_folder_args_from_parsed(parsed)),
+    )
+    return provider, calls
+
+
 def test_create_user_folder_uses_mkdir_user_folder_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, calls = _provider(monkeypatch)
 
@@ -82,10 +99,6 @@ def test_create_shared_folder_defaults_to_all_default_permissions(
         [
             "mkdir",
             "-sf",
-            "--manage-records",
-            "--manage-users",
-            "--can-edit",
-            "--can-share",
             "/Customers/Acme Shared",
         ],
     ]
@@ -128,26 +141,66 @@ def test_move_folder_uses_selector_flags(monkeypatch: pytest.MonkeyPatch) -> Non
     )
 
     assert calls == [
-        ["mv", "--user-folder", "/Customers/Acme", "/Customers/Archive"],
-        ["mv", "--shared-folder", "/Customers/Acme Shared", "/Customers/Archive"],
+        ["mv", "--user-folder", "--", "/Customers/Acme", "/Customers/Archive"],
+        ["mv", "--shared-folder", "--", "/Customers/Acme Shared", "/Customers/Archive"],
     ]
 
 
 def test_delete_folder_uses_forced_rmdir(monkeypatch: pytest.MonkeyPatch) -> None:
+    from base64 import urlsafe_b64encode
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers import _commander_cli_helpers
+
+    acct_bytes = b"owner-account-uid"
+    acct_uid = urlsafe_b64encode(acct_bytes).rstrip(b"=").decode()
     provider, calls = _provider(monkeypatch)
+    provider._keeper_params = SimpleNamespace(
+        account_uid_bytes=acct_bytes,
+        root_folder=SimpleNamespace(type="/", uid=None, subfolders=["FOLDER_UID"]),
+        folder_cache={
+            "FOLDER_UID": SimpleNamespace(
+                uid="FOLDER_UID",
+                type="shared_folder",
+                parent_uid=None,
+                subfolders=[],
+            )
+        },
+        subfolder_record_cache={"FOLDER_UID": set()},
+        shared_folder_cache={"FOLDER_UID": {"shared_folder_uid": "FOLDER_UID", "records": []}},
+    )
+    monkeypatch.setattr(
+        _commander_cli_helpers,
+        "_pam_shared_folder_owner_uids",
+        lambda _params: {"FOLDER_UID": acct_uid},
+    )
 
     provider._delete_folder(path_or_uid="FOLDER_UID")
 
     assert calls == [["rmdir", "-f", "FOLDER_UID"]]
 
 
+def _bind_owned_record_target(
+    provider: CommanderCliProvider, monkeypatch: pytest.MonkeyPatch, record_uid: str
+) -> None:
+    from types import SimpleNamespace
+
+    provider._keeper_params = SimpleNamespace(
+        record_cache={record_uid: {"record_uid": record_uid}},
+        record_owner_cache={record_uid: SimpleNamespace(owner=True)},
+    )
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+
+
 def test_share_record_to_user_grants_permissions_and_expiration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     provider, calls = _provider(monkeypatch)
+    _bind_owned_record_target(provider, monkeypatch, rec_uid)
 
     provider._share_record_to_user(
-        record_uid="REC_UID",
+        record_uid=rec_uid,
         user_email="user@example.com",
         can_edit=True,
         can_share=True,
@@ -170,7 +223,7 @@ def test_share_record_to_user_grants_permissions_and_expiration(
             "-R",
             "--expire-at",
             "2026-05-01 12:00:00",
-            "REC_UID",
+            rec_uid,
         ]
     ]
 
@@ -178,30 +231,34 @@ def test_share_record_to_user_grants_permissions_and_expiration(
 def test_share_record_to_user_omits_false_permission_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     provider, calls = _provider(monkeypatch)
+    _bind_owned_record_target(provider, monkeypatch, rec_uid)
 
     provider._share_record_to_user(
-        record_uid="REC_UID",
+        record_uid=rec_uid,
         user_email="user@example.com",
         can_edit=False,
         can_share=False,
     )
 
-    assert calls == [["share-record", "-a", "grant", "-e", "user@example.com", "-f", "REC_UID"]]
+    assert calls == [["share-record", "-a", "grant", "-e", "user@example.com", "-f", rec_uid]]
 
 
 def test_revoke_record_share_from_user_uses_revoke_action(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     provider, calls = _provider(monkeypatch)
+    _bind_owned_record_target(provider, monkeypatch, rec_uid)
 
-    provider._revoke_record_share_from_user(record_uid="REC_UID", user_email="user@example.com")
+    provider._revoke_record_share_from_user(record_uid=rec_uid, user_email="user@example.com")
 
-    assert calls == [["share-record", "-a", "revoke", "-e", "user@example.com", "REC_UID"]]
+    assert calls == [["share-record", "-a", "revoke", "-e", "user@example.com", rec_uid]]
 
 
 def test_share_folder_to_user_grantee_sets_manage_flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider, calls = _provider(monkeypatch)
+    provider, calls = _acl_provider(monkeypatch)
 
     provider._share_folder_to_grantee(
         shared_folder_uid="SF_UID",
@@ -216,9 +273,9 @@ def test_share_folder_to_user_grantee_sets_manage_flags(monkeypatch: pytest.Monk
             "share-folder",
             "-a",
             "grant",
+            "-f",
             "-e",
             "user@example.com",
-            "-f",
             "-p",
             "on",
             "-o",
@@ -229,40 +286,24 @@ def test_share_folder_to_user_grantee_sets_manage_flags(monkeypatch: pytest.Monk
 
 
 def test_share_folder_to_user_grantee_passes_expiration(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider, calls = _provider(monkeypatch)
+    provider, calls = _acl_provider(monkeypatch)
 
-    provider._share_folder_to_grantee(
-        shared_folder_uid="SF_UID",
-        grantee_kind="user",
-        identifier="user@example.com",
-        manage_records=True,
-        manage_users=False,
-        expiration_iso="2026-05-01 12:00:00",
-    )
-
-    assert calls == [
-        [
-            "share-folder",
-            "-a",
-            "grant",
-            "-e",
-            "user@example.com",
-            "-f",
-            "-p",
-            "on",
-            "-o",
-            "off",
-            "--expire-at",
-            "2026-05-01 12:00:00",
-            "SF_UID",
-        ]
-    ]
+    with pytest.raises(CapabilityError, match="expiration cannot be safely bound"):
+        provider._share_folder_to_grantee(
+            shared_folder_uid="SF_UID",
+            grantee_kind="user",
+            identifier="user@example.com",
+            manage_records=True,
+            manage_users=False,
+            expiration_iso="2026-05-01 12:00:00",
+        )
+    assert calls == []
 
 
 def test_share_folder_to_team_grantee_uses_email_parser_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider, calls = _provider(monkeypatch)
+    provider, calls = _acl_provider(monkeypatch)
 
     provider._share_folder_to_grantee(
         shared_folder_uid="SF_UID",
@@ -272,27 +313,26 @@ def test_share_folder_to_team_grantee_uses_email_parser_slot(
         manage_users=True,
     )
 
-    assert calls == [
-        [
-            "share-folder",
-            "-a",
-            "grant",
-            "-e",
-            "TEAM_UID",
-            "-f",
-            "-p",
-            "off",
-            "-o",
-            "on",
-            "SF_UID",
-        ]
+    expected_cmd = [
+        "share-folder",
+        "-a",
+        "grant",
+        "-f",
+        "-e",
+        "TEAM_UID",
+        "-p",
+        "off",
+        "-o",
+        "on",
+        "SF_UID",
     ]
+    assert calls == [expected_cmd]
 
 
 def test_share_folder_to_default_grantee_uses_star_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider, calls = _provider(monkeypatch)
+    provider, calls = _acl_provider(monkeypatch)
 
     provider._share_folder_to_grantee(
         shared_folder_uid="SF_UID",
@@ -302,7 +342,7 @@ def test_share_folder_to_default_grantee_uses_star_account(
     )
 
     assert calls == [
-        ["share-folder", "-a", "grant", "-e", "*", "-f", "-p", "on", "-o", "on", "SF_UID"]
+        ["share-folder", "-a", "grant", "-f", "-e", "*", "-p", "on", "-o", "on", "SF_UID"]
     ]
 
 
@@ -376,7 +416,7 @@ def test_sharing_resolve_ref_missing_sidecar_raises(monkeypatch: pytest.MonkeyPa
         )
 
     assert "could not resolve manifest:sf.main" in exc.value.reason
-    assert exc.value.uid_ref == "sf.main"
+    assert exc.value.uid_ref == "manifest:sf.main"
 
 
 def test_discover_sharing_sidecars_parses_payload_and_ignores_other_markers(
@@ -441,7 +481,7 @@ def test_sharing_apply_share_folder_acl_rejects_unknown_default_target(
 
 
 def test_revoke_folder_grantee_uses_remove_action(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider, calls = _provider(monkeypatch)
+    provider, calls = _acl_provider(monkeypatch)
 
     provider._revoke_folder_grantee(
         shared_folder_uid="SF_UID",
@@ -451,15 +491,15 @@ def test_revoke_folder_grantee_uses_remove_action(monkeypatch: pytest.MonkeyPatc
     provider._revoke_folder_grantee(shared_folder_uid="SF_UID", grantee_kind="default")
 
     assert calls == [
-        ["share-folder", "-a", "remove", "-e", "user@example.com", "-f", "SF_UID"],
-        ["share-folder", "-a", "remove", "-e", "*", "-f", "SF_UID"],
+        ["share-folder", "-a", "remove", "-f", "-e", "user@example.com", "SF_UID"],
+        ["share-folder", "-a", "remove", "-f", "-e", "*", "SF_UID"],
     ]
 
 
 def test_share_record_to_shared_folder_sets_record_permissions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider, calls = _provider(monkeypatch)
+    provider, calls = _acl_provider(monkeypatch)
 
     provider._share_record_to_shared_folder(
         shared_folder_uid="SF_UID",
@@ -469,44 +509,28 @@ def test_share_record_to_shared_folder_sets_record_permissions(
     )
 
     assert calls == [
-        ["share-folder", "-a", "grant", "-r", "REC_UID", "-f", "-d", "on", "-s", "off", "SF_UID"]
+        ["share-folder", "-a", "grant", "-f", "-r", "REC_UID", "-d", "on", "-s", "off", "SF_UID"]
     ]
 
 
 def test_share_record_to_shared_folder_passes_expiration(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider, calls = _provider(monkeypatch)
+    provider, calls = _acl_provider(monkeypatch)
 
-    provider._share_record_to_shared_folder(
-        shared_folder_uid="SF_UID",
-        record_uid="REC_UID",
-        can_edit=True,
-        can_share=False,
-        expiration_iso="2026-05-01 12:00:00",
-    )
-
-    assert calls == [
-        [
-            "share-folder",
-            "-a",
-            "grant",
-            "-r",
-            "REC_UID",
-            "-f",
-            "-d",
-            "on",
-            "-s",
-            "off",
-            "--expire-at",
-            "2026-05-01 12:00:00",
-            "SF_UID",
-        ]
-    ]
+    with pytest.raises(CapabilityError, match="expiration cannot be safely bound"):
+        provider._share_record_to_shared_folder(
+            shared_folder_uid="SF_UID",
+            record_uid="REC_UID",
+            can_edit=True,
+            can_share=False,
+            expiration_iso="2026-05-01 12:00:00",
+        )
+    assert calls == []
 
 
 def test_set_shared_folder_default_record_share_uses_star_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider, calls = _provider(monkeypatch)
+    provider, calls = _acl_provider(monkeypatch)
 
     provider._set_shared_folder_default_record_share(
         shared_folder_uid="SF_UID",
@@ -515,7 +539,7 @@ def test_set_shared_folder_default_record_share_uses_star_record(
     )
 
     assert calls == [
-        ["share-folder", "-a", "grant", "-r", "*", "-f", "-d", "off", "-s", "on", "SF_UID"]
+        ["share-folder", "-a", "grant", "-f", "-r", "*", "-d", "off", "-s", "on", "SF_UID"]
     ]
 
 
@@ -750,8 +774,9 @@ def test_payload_expiration_argv_update_with_expiry_passes_offset_aware_iso() ->
 def test_apply_share_folder_acl_update_clears_expiration_on_wire(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """E2E: UPDATE grantee row without expires_at emits --expire-at never."""
+    """An UPDATE clearing expiration cannot bypass the native owner boundary."""
     provider, calls = _provider(monkeypatch)
+    _bind_owned_acl_target(provider, monkeypatch)
     monkeypatch.setattr(
         CommanderCliProvider,
         "_sharing_resolve_ref",
@@ -765,32 +790,17 @@ def test_apply_share_folder_acl_update_clears_expiration_on_wire(
         "manage_records": True,
         "manage_users": False,
     }
-    provider._sharing_apply_share_folder_acl(payload, change=_acl_change(ChangeKind.UPDATE))
-
-    assert calls == [
-        [
-            "share-folder",
-            "-a",
-            "grant",
-            "-e",
-            "user@example.com",
-            "-f",
-            "-p",
-            "on",
-            "-o",
-            "off",
-            "--expire-at",
-            "never",
-            "SF_UID",
-        ]
-    ]
+    with pytest.raises(CapabilityError, match="expiration cannot be safely bound"):
+        provider._sharing_apply_share_folder_acl(payload, change=_acl_change(ChangeKind.UPDATE))
+    assert calls == [["get", "SF_UID", "--format", "json"]]
 
 
 def test_apply_share_folder_acl_passes_manifest_iso_to_wire(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """E2E: manifest ISO expires_at reaches argv offset-aware."""
+    """An expiring grantee grant fails closed before any wire call."""
     provider, calls = _provider(monkeypatch)
+    _bind_owned_acl_target(provider, monkeypatch)
     monkeypatch.setattr(
         CommanderCliProvider,
         "_sharing_resolve_ref",
@@ -805,6 +815,52 @@ def test_apply_share_folder_acl_passes_manifest_iso_to_wire(
         "manage_users": False,
         "expires_at": "2026-12-31T23:59:59Z",
     }
-    provider._sharing_apply_share_folder_acl(payload, change=_acl_change(ChangeKind.CREATE))
+    with pytest.raises(CapabilityError, match="expiration cannot be safely bound"):
+        provider._sharing_apply_share_folder_acl(payload, change=_acl_change(ChangeKind.CREATE))
+    assert calls == []
 
-    assert calls[-1][-3:] == ["--expire-at", "2026-12-31T23:59:59+00:00", "SF_UID"]
+
+@pytest.mark.parametrize("expires", [None, 1798761599000])
+def test_acl_update_omits_clear_only_for_native_unexpired_grantee(
+    monkeypatch: pytest.MonkeyPatch, expires: int | None
+) -> None:
+    native = {
+        "folder_uid": "SF_UID",
+        "users": [{"username": "user@example.com", **({"expiration": expires} if expires else {})}],
+    }
+    provider, calls = _acl_provider(monkeypatch, stdout=json.dumps(native))
+    monkeypatch.setattr(
+        provider,
+        "_sharing_resolve_ref",
+        lambda ref, expected_resource_type=None: "SF_UID",
+    )
+    payload = {
+        "kind": "grantee",
+        "shared_folder_uid_ref": "sf.customers",
+        "grantee": {"kind": "user", "user_email": "user@example.com"},
+        "manage_records": True,
+        "manage_users": False,
+    }
+    if expires:
+        with pytest.raises(CapabilityError, match="expiration cannot be safely bound"):
+            provider._sharing_apply_share_folder_acl(payload, change=_acl_change(ChangeKind.UPDATE))
+        assert calls == [["get", "SF_UID", "--format", "json"]]
+    else:
+        provider._sharing_apply_share_folder_acl(payload, change=_acl_change(ChangeKind.UPDATE))
+        assert calls[0] == ["get", "SF_UID", "--format", "json"]
+        assert calls[1][0] == "share-folder"
+        assert "--expire-at" not in calls[1]
+
+
+def _bind_owned_acl_target(provider, monkeypatch):
+    from tests.sharing_native_fixtures import (
+        add_owned_folder,
+        install_owner_reader,
+        native_params,
+    )
+
+    params = native_params()
+    add_owned_folder(params, "SF_UID", "Customers", shared=True)
+    install_owner_reader(monkeypatch)
+    provider._get_keeper_params = lambda: params
+    provider._with_keeper_session_refresh = lambda fn: fn()

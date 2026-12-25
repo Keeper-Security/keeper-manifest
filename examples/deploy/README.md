@@ -1,6 +1,6 @@
 # Keeper Manifest Deployment Package
 
-Lockstep: Keeper Manifest < - > keepercommander 18.1.9 (this package).
+Lockstep: Keeper Manifest < - > keepercommander 18.1.12 (this package).
 
 ## Quick install (host)
 

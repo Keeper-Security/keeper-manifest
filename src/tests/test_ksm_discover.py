@@ -4,7 +4,10 @@ import json
 from copy import deepcopy
 from typing import Any
 
+import pytest
+
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.errors import CapabilityError, SchemaError
 from keeper_manifest.core.ksm_diff import compute_ksm_diff
 from keeper_manifest.core.models_ksm import load_ksm_manifest
 from keeper_manifest.core.planner import Plan
@@ -297,7 +300,7 @@ def test_ksm_diff_updates_existing_client_by_name_instead_of_create() -> None:
     )
 
 
-def test_ksm_client_update_uses_client_edit(monkeypatch) -> None:
+def test_ksm_client_update_refuses_unsupported_edit_before_any_write(monkeypatch) -> None:
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
     provider._ksm_app_rows_cache = None
@@ -328,24 +331,13 @@ def test_ksm_client_update_uses_client_edit(monkeypatch) -> None:
         },
     )
 
-    outcomes = provider.apply_ksm_plan(Plan("ksm", [change], []))
-
-    assert outcomes[0].action == "update"
-    assert calls == [
-        [
-            "secrets-manager",
-            "client",
-            "edit",
-            "--app",
-            "APP_UID",
-            "--client",
-            "CLIENT_ID",
-            "--unlock-ip",
-        ]
-    ]
+    # The pinned native client dispatcher supports add/remove, not edit.
+    with pytest.raises(CapabilityError, match="client update/edit is unsupported"):
+        provider.apply_ksm_plan(Plan("ksm", [change], []))
+    assert calls == []
 
 
-def test_ksm_client_update_passes_allowed_ips_to_client_edit(monkeypatch) -> None:
+def test_ksm_client_update_refuses_unsupported_allowed_ips_before_any_write(monkeypatch) -> None:
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
     provider._ksm_app_rows_cache = None
@@ -376,24 +368,10 @@ def test_ksm_client_update_passes_allowed_ips_to_client_edit(monkeypatch) -> Non
         },
     )
 
-    outcomes = provider.apply_ksm_plan(Plan("ksm", [change], []))
-
-    assert outcomes[0].action == "update"
-    assert calls == [
-        [
-            "secrets-manager",
-            "client",
-            "edit",
-            "--app",
-            "APP_UID",
-            "--client",
-            "CLIENT_ID",
-            "--allowed-ip",
-            "203.0.113.10/32",
-            "--allowed-ip",
-            "198.51.100.7/32",
-        ]
-    ]
+    # The pinned native client dispatcher supports add/remove, not edit.
+    with pytest.raises(CapabilityError, match="client update/edit is unsupported"):
+        provider.apply_ksm_plan(Plan("ksm", [change], []))
+    assert calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -440,3 +418,29 @@ def test_ksm_app_detail_returns_empty_on_capability_error_from_run_cmd() -> None
     provider = FakeProvider()
     result = provider._ksm_app_detail("APP_UID")
     assert result == {}
+
+
+def test_ksm_discovery_refuses_two_visible_apps_with_same_name() -> None:
+    provider = _provider_with_ksm_json(_manifest_doc())
+    provider._ksm_app_rows = lambda: [
+        {"app_uid": "APP_ONE", "app_title": "API Service"},
+        {"app_uid": "APP_TWO", "app_title": "api service"},
+    ]
+    provider.ksm_app_marker = lambda _uid: None
+    provider.ksm_app_detail = lambda _uid: {}
+    provider._ksm_app_share_rows = lambda _uid, *, app_uid_ref: []
+    with pytest.raises(CapabilityError, match="ambiguous KSM application name"):
+        provider.discover_ksm_state()
+
+
+def test_ksm_manifest_rejects_duplicate_application_names() -> None:
+    with pytest.raises(SchemaError, match="duplicate application name"):
+        load_ksm_manifest(
+            {
+                "schema": "keeper-ksm.v1",
+                "apps": [
+                    {"uid_ref": "app.one", "name": "API Service"},
+                    {"uid_ref": "app.two", "name": "api service"},
+                ],
+            }
+        )

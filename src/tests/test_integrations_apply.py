@@ -15,6 +15,7 @@ from keeper_manifest.core.diff import Change
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.integrations_events_diff import compute_events_diff
 from keeper_manifest.core.integrations_identity_diff import compute_identity_diff
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_integrations_events import (
     EVENTS_FAMILY,
     EventsAutomationRule,
@@ -27,6 +28,10 @@ from keeper_manifest.core.models_integrations_identity import (
     IdentityManifestV1,
     load_identity_manifest,
 )
+from keeper_manifest.providers._commander_handlers import (
+    _integrations_helpers as integration_helpers,
+)
+from keeper_manifest.providers._commander_handlers.integrations import IntegrationsHandler
 from keeper_manifest.providers._commander_mixins import integrations as integrations_mixin
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
@@ -106,6 +111,13 @@ def test_commander_apply_events_route_calls_audit_alert(
             recipient_calls.append({"params": params, **kwargs})
 
     module = types.ModuleType("keepercommander.commands.audit_alerts")
+    module.AuditSettingMixin = types.SimpleNamespace(
+        load_settings=lambda params, reload=False: {
+            "AuditAlertFilter": [{"id": 43, "alertUid": 901, "name": "Splunk webhook"}]
+            if add_calls
+            else []
+        }
+    )
     module.AuditAlertAdd = FakeAuditAlertAdd
     module.AuditAlertRecipients = FakeAuditAlertRecipients
     monkeypatch.setitem(sys.modules, "keepercommander.commands.audit_alerts", module)
@@ -144,7 +156,7 @@ def test_commander_apply_events_route_calls_audit_alert(
     assert recipient_calls == [
         {
             "params": "PARAMS",
-            "target": "Splunk webhook",
+            "target": "43",
             "action": "add",
             "name": "Splunk webhook",
             "webhook": "https://splunk.example.com/services/collector",
@@ -205,6 +217,7 @@ def test_commander_apply_events_dry_run_update_delete_and_conflict_paths(
         "audit_event": ["login_failed"],
         "active": "off",
         "target": "Splunk webhook",
+        "name": "Splunk webhook",
     }
     assert outcomes[1].details["would"] == "audit_alert_delete"
     assert outcomes[1].details["kwargs"] == {"target": "Old alert", "force": True}
@@ -282,6 +295,11 @@ def test_events_diff_noops_when_alert_exists_in_live_state() -> None:
         "audit_alerts": {
             "Splunk webhook": {
                 "uid_ref": "route.splunk",
+                "marker": encode_marker(
+                    uid_ref="route.splunk",
+                    manifest="acme-events",
+                    resource_type="events_event_route",
+                ),
                 "name": "Splunk webhook",
                 "event_types": ["login_failed"],
                 "webhook_url": "https://splunk.example.com/services/collector",
@@ -317,7 +335,18 @@ def test_events_diff_duplicate_live_and_allow_delete_paths() -> None:
         ]
     }
     live_orphan = {
-        "event_routes": [{"uid_ref": "route.old", "name": "Old", "webhook_url": "https://old.test"}]
+        "event_routes": [
+            {
+                "uid_ref": "route.old",
+                "name": "Old",
+                "webhook_url": "https://old.test",
+                "marker": encode_marker(
+                    uid_ref="route.old",
+                    manifest="empty",
+                    resource_type="events_event_route",
+                ),
+            }
+        ]
     }
 
     duplicate_changes = compute_events_diff(manifest, live_duplicate)
@@ -554,7 +583,7 @@ def test_commander_apply_identity_calls_domain_scim_and_api_key(
         {
             "params": "PARAMS",
             "name": "Okta API",
-            "roles": "SIEM:1",
+            "integrations": "SIEM:1",
             "expires": "30d",
             "format": "json",
         }
@@ -788,6 +817,154 @@ def test_commander_apply_identity_scim_create_without_node_raises_capability_err
         provider.apply_identity_plan(plan, dry_run=False)
 
 
+def _install_fake_scim_edit(
+    monkeypatch: pytest.MonkeyPatch,
+    scim_calls: list[dict[str, Any]],
+) -> CommanderCliProvider:
+    params = types.SimpleNamespace(enterprise={"scims": [{"scim_id": 456, "node_id": 100}]})
+
+    def _qe(p: Any, tree_key: Any = None) -> None:
+        del tree_key
+        p.enterprise = {"scims": [{"scim_id": 456, "node_id": 100}]}
+
+    class FakeScimEdit:
+        def execute(self, p: object, **kwargs: Any) -> dict[str, Any]:
+            scim_calls.append({"params": p, **kwargs})
+            return {"scim_id": 456}
+
+    scim_module = types.ModuleType("keepercommander.commands.scim")
+    scim_module.api = types.SimpleNamespace(qe=_qe)
+    scim_module.find_scim = lambda p, _target: p.enterprise["scims"][0]
+    scim_module.ScimEditCommand = FakeScimEdit
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.scim", scim_module)
+    provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    return provider
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_commander_apply_identity_scim_edit_clears_removed_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+) -> None:
+    scim_calls: list[dict[str, Any]] = []
+    provider = _install_fake_scim_edit(monkeypatch, scim_calls)
+    plan = build_plan(
+        "acme-identity",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="id.scim.okta",
+                resource_type="identity_scim",
+                title="Okta workforce",
+                keeper_uid="456",
+                # _field_delta emits None for keys removed from the desired manifest.
+                before={"prefix": "role_"},
+                after={"prefix": None},
+            )
+        ],
+        ["id.scim.okta"],
+    )
+
+    outcomes = provider.apply_identity_plan(plan, dry_run=dry_run)
+
+    assert len(outcomes) == 1
+    assert outcomes[0].details["kwargs"]["prefix"] == ""
+    assert outcomes[0].details["kwargs"]["target"] == "456"
+    if dry_run:
+        assert scim_calls == []
+    else:
+        assert len(scim_calls) == 1
+        assert scim_calls[0]["target"] == "456"
+        assert scim_calls[0]["prefix"] == ""
+
+
+def test_commander_apply_identity_scim_edit_unique_groups_preserves_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scim_calls: list[dict[str, Any]] = []
+    provider = _install_fake_scim_edit(monkeypatch, scim_calls)
+    plan = build_plan(
+        "acme-identity",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="id.scim.okta",
+                resource_type="identity_scim",
+                title="Okta workforce",
+                keeper_uid="456",
+                before={"prefix": "role_", "unique_groups": False},
+                after={"unique_groups": True},
+            )
+        ],
+        ["id.scim.okta"],
+    )
+
+    provider.apply_identity_plan(plan, dry_run=False)
+
+    assert len(scim_calls) == 1
+    assert scim_calls[0]["target"] == "456"
+    assert scim_calls[0]["unique_groups"] == "on"
+    assert scim_calls[0]["prefix"] == "role_"
+
+
+def test_commander_apply_identity_scim_edit_unique_groups_does_not_inject_empty_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scim_calls: list[dict[str, Any]] = []
+    provider = _install_fake_scim_edit(monkeypatch, scim_calls)
+    plan = build_plan(
+        "acme-identity",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="id.scim.okta",
+                resource_type="identity_scim",
+                title="Okta workforce",
+                keeper_uid="456",
+                before={"unique_groups": False},
+                after={"unique_groups": True},
+            )
+        ],
+        ["id.scim.okta"],
+    )
+
+    provider.apply_identity_plan(plan, dry_run=False)
+
+    assert len(scim_calls) == 1
+    assert scim_calls[0]["target"] == "456"
+    assert scim_calls[0]["unique_groups"] == "on"
+    assert "prefix" not in scim_calls[0]
+
+
+def test_commander_apply_identity_scim_edit_passes_non_empty_prefix_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scim_calls: list[dict[str, Any]] = []
+    provider = _install_fake_scim_edit(monkeypatch, scim_calls)
+    plan = build_plan(
+        "acme-identity",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="id.scim.okta",
+                resource_type="identity_scim",
+                title="Okta workforce",
+                keeper_uid="456",
+                before={"prefix": "old_"},
+                after={"prefix": "new_"},
+            )
+        ],
+        ["id.scim.okta"],
+    )
+
+    provider.apply_identity_plan(plan, dry_run=False)
+
+    assert len(scim_calls) == 1
+    assert scim_calls[0]["target"] == "456"
+    assert scim_calls[0]["prefix"] == "new_"
+
+
 def test_commander_apply_identity_missing_domain_module_raises_capability_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -961,7 +1138,8 @@ def test_discover_events_configuration_normalises_alerts_and_api_keys(
             {
               "alerts": {
                 "1": {
-                  "alertUid": 321,
+                  "id": 321,
+                  "alertUid": 901,
                   "name": "Splunk webhook",
                   "events": "login_failed\\nrecord_shared",
                   "frequency": "5:minute",
@@ -1028,9 +1206,14 @@ def test_commander_apply_identity_automator_create_edit_and_delete(
 ) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
 
+    live_automators: list[Any] = [types.SimpleNamespace(automatorId=777, name="Old automator")]
+
     class FakeCreate:
         def execute(self, params: object, **kwargs: Any) -> None:
             calls.append(("create", {"params": params, **kwargs}))
+            live_automators.append(
+                types.SimpleNamespace(automatorId=778, name=str(kwargs.get("name") or ""))
+            )
 
     class FakeEdit:
         def execute(self, params: object, **kwargs: Any) -> None:
@@ -1039,11 +1222,18 @@ def test_commander_apply_identity_automator_create_edit_and_delete(
     class FakeDelete:
         def execute(self, params: object, **kwargs: Any) -> None:
             calls.append(("delete", {"params": params, **kwargs}))
+            live_automators[:] = [
+                row for row in live_automators if str(row.automatorId) != str(kwargs.get("target"))
+            ]
 
+    params = types.SimpleNamespace(automators=live_automators)
     automator_module = types.ModuleType("keepercommander.commands.automator")
     automator_module.AutomatorCreateCommand = FakeCreate
     automator_module.AutomatorEditCommand = FakeEdit
     automator_module.AutomatorDeleteCommand = FakeDelete
+    automator_module.AutomatorMixin = types.SimpleNamespace(
+        ensure_loaded=lambda p, reload=False: None
+    )
     monkeypatch.setitem(sys.modules, "keepercommander.commands.automator", automator_module)
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_mixins.integrations."
@@ -1052,6 +1242,7 @@ def test_commander_apply_identity_automator_create_edit_and_delete(
     )
 
     provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     plan = build_plan(
         "acme-identity",
         [
@@ -1072,28 +1263,29 @@ def test_commander_apply_identity_automator_create_edit_and_delete(
                 uid_ref="id.auto.old",
                 resource_type="identity_automator",
                 title="Old automator",
-                keeper_uid="auto-777",
+                keeper_uid="777",
                 before={"name": "Old automator"},
             ),
         ],
         ["id.auto.device", "id.auto.old"],
     )
+    plan.allow_delete = True
 
     outcomes = provider.apply_identity_plan(plan, dry_run=False)
 
     assert calls == [
-        ("create", {"params": "PARAMS", "name": "Device automator", "node": "12345"}),
+        ("create", {"params": params, "name": "Device automator", "node": "12345"}),
         (
             "edit",
             {
-                "params": "PARAMS",
-                "target": "Device automator",
+                "params": params,
+                "target": "778",
                 "name": "Device automator",
                 "url": "https://automator.example.test",
                 "skill": ["device", "team"],
             },
         ),
-        ("delete", {"params": "PARAMS", "target": "auto-777", "force": True}),
+        ("delete", {"params": params, "target": "777", "force": True}),
     ]
     assert [outcome.action for outcome in outcomes] == ["create", "delete"]
 
@@ -1113,6 +1305,13 @@ def test_commander_apply_events_audit_alert_live_create_adds_notify_emails(
             recipient_calls.append({"params": params, **kwargs})
 
     module = types.ModuleType("keepercommander.commands.audit_alerts")
+    module.AuditSettingMixin = types.SimpleNamespace(
+        load_settings=lambda params, reload=False: {
+            "AuditAlertFilter": [{"id": 43, "alertUid": 901, "name": "Admin changes"}]
+            if add_calls
+            else []
+        }
+    )
     module.AuditAlertAdd = FakeAuditAlertAdd
     module.AuditAlertRecipients = FakeAuditAlertRecipients
     monkeypatch.setitem(sys.modules, "keepercommander.commands.audit_alerts", module)
@@ -1150,14 +1349,14 @@ def test_commander_apply_events_audit_alert_live_create_adds_notify_emails(
     assert recipient_calls == [
         {
             "params": "PARAMS",
-            "target": "Admin changes",
+            "target": "43",
             "action": "add",
             "name": "soc@example.com",
             "email": "soc@example.com",
         },
         {
             "params": "PARAMS",
-            "target": "Admin changes",
+            "target": "43",
             "action": "add",
             "name": "admin@example.com",
             "email": "admin@example.com",
@@ -1193,7 +1392,7 @@ def test_commander_apply_identity_dry_run_remaining_domain_scim_automator_paths(
                 uid_ref="id.auto.old",
                 resource_type="identity_automator",
                 title="Old automator",
-                keeper_uid="auto-777",
+                keeper_uid="777",
                 before={"name": "Old automator"},
             ),
             Change(
@@ -1201,7 +1400,7 @@ def test_commander_apply_identity_dry_run_remaining_domain_scim_automator_paths(
                 uid_ref="id.auto.device",
                 resource_type="identity_automator",
                 title="Device automator",
-                keeper_uid="auto-888",
+                keeper_uid="888",
                 after={
                     "name": "Device automator",
                     "url": "https://automator.example.test",
@@ -1228,11 +1427,11 @@ def test_commander_apply_identity_dry_run_remaining_domain_scim_automator_paths(
     }
     assert by_would["scim_delete"].details["kwargs"] == {"target": "456", "force": True}
     assert by_would["automator_delete"].details["kwargs"] == {
-        "target": "auto-777",
+        "target": "777",
         "force": True,
     }
     assert by_would["automator_edit"].details["kwargs"] == {
-        "target": "auto-888",
+        "target": "888",
         "name": "Device automator",
         "url": "https://automator.example.test",
         "skill": ["device"],
@@ -1297,6 +1496,23 @@ def test_commander_apply_events_live_delete_paths_and_audit_alert_update_dry_run
             delete_calls.append({"params": params, **kwargs})
 
     module = types.ModuleType("keepercommander.commands.audit_alerts")
+    module.AuditSettingMixin = types.SimpleNamespace(
+        get_alert_configuration=lambda params, target: {
+            "id": int(target),
+            "alertUid": 901,
+            "marker": encode_marker(
+                uid_ref="route.old" if target == "12" else "events.alert.old",
+                manifest="acme-events",
+                resource_type="events_event_route" if target == "12" else "events_audit_alert",
+            ),
+        }
+    )
+    module.AuditSettingMixin.load_settings = lambda params, reload=False: {
+        "AuditAlertFilter": [
+            module.AuditSettingMixin.get_alert_configuration(params, target)
+            for target in ("12", "13")
+        ]
+    }
     module.AuditAlertDelete = FakeAuditAlertDelete
     monkeypatch.setitem(sys.modules, "keepercommander.commands.audit_alerts", module)
     monkeypatch.setattr(
@@ -1313,6 +1529,8 @@ def test_commander_apply_events_live_delete_paths_and_audit_alert_update_dry_run
                 uid_ref="route.old",
                 resource_type="events_event_route",
                 title="Old route",
+                keeper_uid="12",
+                manifest_name="acme-events",
                 before={"name": "Old route"},
             ),
             Change(
@@ -1320,17 +1538,20 @@ def test_commander_apply_events_live_delete_paths_and_audit_alert_update_dry_run
                 uid_ref="events.alert.old",
                 resource_type="events_audit_alert",
                 title="Old alert",
+                keeper_uid="13",
+                manifest_name="acme-events",
                 before={"name": "Old alert"},
             ),
         ],
         ["route.old", "events.alert.old"],
     )
+    delete_plan.allow_delete = True
 
     outcomes = provider.apply_events_plan(delete_plan, dry_run=False)
 
     assert sorted(delete_calls, key=lambda call: call["target"]) == [
-        {"params": "PARAMS", "target": "Old alert", "force": True},
-        {"params": "PARAMS", "target": "Old route", "force": True},
+        {"params": "PARAMS", "target": "12", "force": True},
+        {"params": "PARAMS", "target": "13", "force": True},
     ]
     assert [outcome.action for outcome in outcomes] == ["delete", "delete"]
 
@@ -1354,9 +1575,8 @@ def test_commander_apply_events_live_delete_paths_and_audit_alert_update_dry_run
         "dry_run": True,
         "would": "audit_alert_edit",
         "kwargs": {
-            "frequency": "1:event",
             "audit_event": ["enterprise_setting_change"],
-            "active": "on",
+            "name": "Admin changes",
             "target": "Admin changes",
         },
     }
@@ -1376,6 +1596,11 @@ def test_commander_apply_identity_live_domain_and_scim_delete_edit_paths(
     class FakeScimDelete:
         def execute(self, params: object, **kwargs: Any) -> None:
             scim_delete_calls.append({"params": params, **kwargs})
+            native_enterprise["scims"] = [
+                row
+                for row in native_enterprise["scims"]
+                if str(row.get("scim_id")) != str(kwargs.get("target"))
+            ]
 
     class FakeScimEdit:
         def execute(self, params: object, **kwargs: Any) -> None:
@@ -1391,6 +1616,16 @@ def test_commander_apply_identity_live_domain_and_scim_delete_edit_paths(
     scim_module = types.ModuleType("keepercommander.commands.scim")
     scim_module.ScimDeleteCommand = FakeScimDelete
     scim_module.ScimEditCommand = FakeScimEdit
+    from keepercommander.commands.scim import find_scim
+
+    params = types.SimpleNamespace(
+        enterprise={"scims": [{"scim_id": 456, "node_id": 100}, {"scim_id": 457, "node_id": 101}]}
+    )
+    native_enterprise = params.enterprise
+    scim_module.api = types.SimpleNamespace(
+        qe=lambda p, tree_key=None: setattr(p, "enterprise", native_enterprise)
+    )
+    scim_module.find_scim = find_scim
     monkeypatch.setitem(sys.modules, "keepercommander.commands.scim", scim_module)
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_mixins.integrations."
@@ -1398,6 +1633,7 @@ def test_commander_apply_identity_live_domain_and_scim_delete_edit_paths(
         lambda: None,
     )
     provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     plan = build_plan(
         "acme-identity",
         [
@@ -1413,7 +1649,7 @@ def test_commander_apply_identity_live_domain_and_scim_delete_edit_paths(
                 uid_ref="id.scim.old",
                 resource_type="identity_scim",
                 title="Old SCIM",
-                keeper_uid="scim-old",
+                keeper_uid="456",
                 before={"name": "Old SCIM"},
             ),
             Change(
@@ -1421,29 +1657,30 @@ def test_commander_apply_identity_live_domain_and_scim_delete_edit_paths(
                 uid_ref="id.scim.okta",
                 resource_type="identity_scim",
                 title="Okta",
-                keeper_uid="scim-edit",
+                keeper_uid="457",
                 after={"prefix": "OKTA-", "unique_groups": True},
             ),
         ],
         ["old.example.com", "id.scim.old", "id.scim.okta"],
     )
+    plan.allow_delete = True
 
     outcomes = provider.apply_identity_plan(plan, dry_run=False)
 
     assert domain_calls == [
         {
-            "params": "PARAMS",
+            "params": params,
             "action": "delete",
             "domain": "old.example.com",
             "format": "json",
             "force": True,
         }
     ]
-    assert scim_delete_calls == [{"params": "PARAMS", "target": "scim-old", "force": True}]
+    assert scim_delete_calls == [{"params": params, "target": "456", "force": True}]
     assert scim_edit_calls == [
         {
-            "params": "PARAMS",
-            "target": "scim-edit",
+            "params": params,
+            "target": "457",
             "prefix": "OKTA-",
             "unique_groups": "on",
         }
@@ -1460,8 +1697,14 @@ def test_commander_apply_identity_live_automator_update(
         def execute(self, params: object, **kwargs: Any) -> None:
             edit_calls.append({"params": params, **kwargs})
 
+    params = types.SimpleNamespace(
+        automators=[types.SimpleNamespace(automatorId=888, name="Device automator")]
+    )
     automator_module = types.ModuleType("keepercommander.commands.automator")
     automator_module.AutomatorEditCommand = FakeAutomatorEdit
+    automator_module.AutomatorMixin = types.SimpleNamespace(
+        ensure_loaded=lambda p, reload=False: None
+    )
     monkeypatch.setitem(sys.modules, "keepercommander.commands.automator", automator_module)
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_mixins.integrations."
@@ -1469,6 +1712,7 @@ def test_commander_apply_identity_live_automator_update(
         lambda: None,
     )
     provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     plan = build_plan(
         "acme-identity",
         [
@@ -1477,7 +1721,7 @@ def test_commander_apply_identity_live_automator_update(
                 uid_ref="id.auto.device",
                 resource_type="identity_automator",
                 title="Device automator",
-                keeper_uid="auto-888",
+                keeper_uid="888",
                 after={
                     "name": "Device automator",
                     "url": "https://automator.example.test",
@@ -1492,8 +1736,8 @@ def test_commander_apply_identity_live_automator_update(
 
     assert edit_calls == [
         {
-            "params": "PARAMS",
-            "target": "auto-888",
+            "params": params,
+            "target": "888",
             "name": "Device automator",
             "url": "https://automator.example.test",
             "skill": ["device"],
@@ -1527,6 +1771,7 @@ def test_commander_apply_integration_api_key_delete_dispatches_enterprise_helper
         ],
         ["events.api.old"],
     )
+    plan.allow_delete = True
 
     outcomes = provider.apply_events_plan(plan, dry_run=False)
 
@@ -1687,7 +1932,8 @@ def test_integration_discovery_normalisation_edge_cases() -> None:
     alert = integrations_mixin._normalise_events_alert_row(
         {
             "name": "Alert Desired",
-            "alertUid": 321,
+            "id": 321,
+            "alertUid": 901,
             "events": ["login_failed", "", "record_shared"],
             "active": "disabled",
             "status": "paused",
@@ -1765,7 +2011,7 @@ def test_integration_run_command_wraps_runtime_failure(
         title="Broken",
     )
 
-    with pytest.raises(CapabilityError, match="fake apply failed: RuntimeError: boom"):
+    with pytest.raises(CapabilityError, match="fake apply failed: RuntimeError"):
         integrations_mixin._run_command(
             provider,
             module_name="keepercommander.commands.integration_broken",
@@ -1777,7 +2023,7 @@ def test_integration_run_command_wraps_runtime_failure(
         )
 
 
-def test_integration_discover_and_run_command_capability_error_passthrough(
+def test_integration_discover_and_run_command_sanitizes_capability_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = _provider(monkeypatch)
@@ -1802,7 +2048,7 @@ def test_integration_discover_and_run_command_capability_error_passthrough(
         "keepercommander.commands.integration_discover_wrapped",
         discover_module,
     )
-    with pytest.raises(CapabilityError, match="discover already wrapped"):
+    with pytest.raises(CapabilityError, match="failed: CapabilityError"):
         integrations_mixin._discover_command_rows(
             provider,
             module_name="keepercommander.commands.integration_discover_wrapped",
@@ -1833,7 +2079,7 @@ def test_integration_discover_and_run_command_capability_error_passthrough(
         resource_type="identity_scim",
         title="Wrapped",
     )
-    with pytest.raises(CapabilityError, match="apply already wrapped"):
+    with pytest.raises(CapabilityError, match="failed: CapabilityError"):
         integrations_mixin._run_command(
             provider,
             module_name="keepercommander.commands.integration_apply_wrapped",
@@ -1843,3 +2089,722 @@ def test_integration_discover_and_run_command_capability_error_passthrough(
             failure_label="fake apply",
             next_action="upgrade",
         )
+
+
+@pytest.mark.parametrize(
+    "helper,desired,row",
+    [
+        (
+            "_normalise_api_key_row",
+            [{"uid_ref": "api.one", "name": "API", "expires": "30d"}],
+            {"name": "API", "token_id": "1"},
+        ),
+        (
+            "_normalise_scim_row",
+            [{"uid_ref": "scim.one", "node_id": "2", "prefix": "P", "unique_groups": True}],
+            {"scim_id": "1", "node_id": "2", "prefix": "P"},
+        ),
+    ],
+)
+def test_discovery_does_not_invent_live_settings(
+    helper: str, desired: list[dict[str, Any]], row: dict[str, Any]
+) -> None:
+    result = getattr(integration_helpers, helper)(row, desired=desired)
+    assert "expires" not in result
+    assert "unique_groups" not in result
+
+
+@pytest.mark.parametrize(
+    "helper,args",
+    [
+        (
+            "_find_desired_by_name",
+            ([{"uid_ref": "a", "name": "Same"}, {"uid_ref": "b", "name": "SAME"}], "Same"),
+        ),
+    ],
+)
+def test_discovery_rejects_ambiguous_names(helper: str, args: tuple[Any, ...]) -> None:
+    with pytest.raises(CapabilityError, match="ambiguous"):
+        getattr(integration_helpers, helper)(*args)
+
+
+def test_discovery_rejects_ambiguous_scim_prefix() -> None:
+    with pytest.raises(CapabilityError, match="ambiguous"):
+        integration_helpers._find_desired_scim(
+            [{"uid_ref": "a", "prefix": "P"}, {"uid_ref": "b", "prefix": "P"}],
+            node_id=None,
+            prefix="P",
+        )
+
+
+def test_discovery_does_not_match_scim_prefix_on_different_node() -> None:
+    assert (
+        integration_helpers._find_desired_scim(
+            [{"uid_ref": "a", "node_id": "1", "prefix": "P"}], node_id="2", prefix="P"
+        )
+        is None
+    )
+
+
+def test_discovery_rejects_duplicate_index_keys() -> None:
+    with pytest.raises(CapabilityError, match="duplicate"):
+        integrations_mixin._index_rows(
+            [{"name": "Same", "id": "1"}, {"name": "Same", "id": "2"}], key_fields=("name",)
+        )
+
+
+@pytest.mark.parametrize(
+    "helper,row,desired",
+    [
+        ("_normalise_api_key_row", {"name": "API", "keeper_uid": "1", "token_id": "2"}, []),
+        ("_normalise_scim_row", {"keeper_uid": "1", "scim_id": "2"}, []),
+        ("_normalise_events_alert_row", {"name": "Alert", "keeper_uid": "1", "id": "2"}, {}),
+    ],
+)
+def test_discovery_rejects_uid_mismatch(helper: str, row: dict[str, Any], desired: Any) -> None:
+    with pytest.raises(CapabilityError, match="UID mismatch"):
+        getattr(integration_helpers, helper)(row, desired=desired)
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        None,
+        {"manager": "someone-else"},
+        encode_marker(uid_ref="other", manifest="acme-events", resource_type="events_event_route"),
+    ],
+)
+def test_events_diff_does_not_adopt_non_owner_or_mismatched_marker(marker: Any) -> None:
+    manifest = EventsManifestV1.model_validate(
+        {
+            "name": "acme-events",
+            "event_routes": [
+                {"uid_ref": "route.one", "name": "Route", "webhook_url": "https://new.test"}
+            ],
+        }
+    )
+    changes = compute_events_diff(
+        manifest,
+        {
+            "event_routes": [
+                {
+                    "uid_ref": "route.one",
+                    "name": "Route",
+                    "webhook_url": "https://old.test",
+                    "marker": marker,
+                }
+            ]
+        },
+    )
+    assert [c.kind for c in changes] == [ChangeKind.CONFLICT]
+
+
+def test_events_diff_rejects_ambiguous_name_even_with_duplicate_keys() -> None:
+    manifest = EventsManifestV1.model_validate(
+        {
+            "name": "acme-events",
+            "event_routes": [
+                {"uid_ref": "route.one", "name": "Route", "webhook_url": "https://new.test"}
+            ],
+        }
+    )
+    changes = compute_events_diff(
+        manifest,
+        {
+            "audit_alerts": [
+                {"uid_ref": "other", "name": "Route", "id": "1"},
+                {"uid_ref": "other", "name": "Route", "id": "2"},
+            ]
+        },
+    )
+    assert changes
+    assert all(c.kind is ChangeKind.CONFLICT for c in changes)
+    assert any(c.uid_ref == "route.one" for c in changes)
+
+
+def test_audit_alert_update_keeps_rename_and_targets_uid(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _provider(monkeypatch)
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="alert.one",
+        resource_type="events_audit_alert",
+        title="New",
+        keeper_uid="12",
+        before={"name": "Old"},
+        after={"name": "New"},
+    )
+    result = provider.apply_events_plan(
+        build_plan("acme-events", [change], ["alert.one"]), dry_run=True
+    )
+    assert result[0].details["kwargs"] == {"target": "12", "name": "New"}
+
+
+@pytest.mark.parametrize(
+    "keeper_uid,before,after",
+    [
+        ("1", {"scim_id": "2"}, {"prefix": "P"}),
+        (None, {}, {"prefix": "P"}),
+    ],
+)
+def test_scim_update_does_not_fallback_or_ignore_uid_mismatch(
+    keeper_uid: str | None, before: dict[str, Any], after: dict[str, Any]
+) -> None:
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="logical.ref",
+        resource_type="identity_scim",
+        title="SCIM",
+        keeper_uid=keeper_uid,
+        before=before,
+        after=after,
+    )
+    with pytest.raises(CapabilityError):
+        integration_helpers._scim_target(change)
+
+
+@pytest.mark.parametrize("block", ["event_routes", "audit_alerts"])
+def test_events_diff_owned_rename_uses_stable_uid(block: str) -> None:
+    row = {"uid_ref": "route.one", "name": "New", "webhook_url": "https://new.test"}
+    manifest = EventsManifestV1.model_validate({"name": "acme-events", "event_routes": [row]})
+    live = {
+        **row,
+        "name": "Old",
+        "keeper_uid": "12",
+        "id": "12",
+        "marker": encode_marker(
+            uid_ref="route.one", manifest="acme-events", resource_type="events_event_route"
+        ),
+    }
+    changes = compute_events_diff(manifest, {block: [live]})
+    assert len(changes) == 1
+    assert changes[0].kind is ChangeKind.UPDATE
+    assert changes[0].keeper_uid == "12"
+    assert changes[0].after["name"] == "New"
+
+
+@pytest.mark.parametrize("resource_type", ["events_event_route", "events_audit_alert"])
+def test_alert_update_rejects_planned_uid_mismatch_before_command(
+    monkeypatch: pytest.MonkeyPatch, resource_type: str
+) -> None:
+    provider = _provider(monkeypatch)
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="alert.one",
+        resource_type=resource_type,
+        title="New",
+        keeper_uid="1",
+        before={"id": "2", "name": "Old"},
+        after={"name": "New"},
+    )
+    with pytest.raises(CapabilityError, match="UID mismatch"):
+        provider.apply_events_plan(
+            build_plan("acme-events", [change], ["alert.one"]), dry_run=False
+        )
+
+
+def test_discovery_preserves_live_marker_not_desired_marker() -> None:
+    marker = encode_marker(uid_ref="api.one", manifest="other", resource_type="events_api_key")
+    result = integration_helpers._normalise_api_key_row(
+        {"name": "API", "token_id": "1", "marker": marker},
+        desired=[{"uid_ref": "api.one", "name": "API", "marker": {"manager": "desired"}}],
+    )
+    assert result["marker"] == marker
+
+
+def test_audit_alert_update_executes_rename_with_stable_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class FakeEdit:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            assert params == "PARAMS"
+            calls.append(kwargs)
+
+    class FakeSettings:
+        @staticmethod
+        def get_alert_configuration(params: Any, target: str) -> dict[str, Any]:
+            assert target == "12"
+            return {
+                "id": 12,
+                "alertUid": 901,
+                "name": "Old",
+                "marker": encode_marker(
+                    uid_ref="alert.one",
+                    manifest="acme-events",
+                    resource_type="events_audit_alert",
+                ),
+            }
+
+    module = types.ModuleType("keepercommander.commands.audit_alerts")
+    FakeSettings.load_settings = staticmethod(
+        lambda params, reload=False: {
+            "AuditAlertFilter": [FakeSettings.get_alert_configuration(params, "12")]
+        }
+    )
+    module.AuditAlertEdit = FakeEdit
+    module.AuditSettingMixin = FakeSettings
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins.integrations."
+        "_ensure_keepercommander_version_for_apply",
+        lambda: None,
+    )
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="alert.one",
+        resource_type="events_audit_alert",
+        title="New",
+        keeper_uid="12",
+        before={"name": "Old"},
+        after={"name": "New"},
+        manifest_name="acme-events",
+    )
+    result = _provider(monkeypatch).apply_events_plan(
+        build_plan("acme-events", [change], ["alert.one"])
+    )
+    assert calls == [{"target": "12", "name": "New"}]
+    assert result[0].action == "update"
+
+
+def test_discovery_rejects_casefold_name_collision_with_distinct_ids() -> None:
+    with pytest.raises(CapabilityError, match="ambiguous"):
+        integration_helpers._index_rows(
+            [{"name": "API", "token_id": "1"}, {"name": "api", "token_id": "2"}],
+            key_fields=("token_id", "name"),
+        )
+
+
+def test_scim_discovery_preserves_observed_unique_groups() -> None:
+    result = integration_helpers._normalise_scim_row(
+        {"scim_id": "1", "node_id": "2", "unique_groups": False},
+        desired=[{"uid_ref": "scim.one", "node_id": "2", "unique_groups": True}],
+    )
+    assert result["unique_groups"] is False
+
+
+def test_events_readback_missing_writable_field_is_not_invented_from_desired() -> None:
+    manifest = EventsManifestV1.model_validate(
+        {
+            "name": "acme-events",
+            "event_routes": [
+                {"uid_ref": "route.one", "name": "Route", "webhook_url": "https://new.test"}
+            ],
+        }
+    )
+    live = {
+        "uid_ref": "route.one",
+        "name": "Route",
+        "id": "12",
+        "marker": encode_marker(
+            uid_ref="route.one", manifest="acme-events", resource_type="events_event_route"
+        ),
+    }
+    changes = compute_events_diff(manifest, {"audit_alerts": [live]})
+    assert changes[0].kind is ChangeKind.UPDATE
+    assert changes[0].before["webhook_url"] is None
+    assert changes[0].after["webhook_url"] == "https://new.test"
+
+
+@pytest.mark.parametrize("resource_type", ["events_event_route", "events_audit_alert"])
+def test_alert_update_rejects_replacement_uid(
+    monkeypatch: pytest.MonkeyPatch, resource_type: str
+) -> None:
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="alert.one",
+        resource_type=resource_type,
+        title="New",
+        keeper_uid="1",
+        before={"name": "Old"},
+        after={"name": "New", "keeper_uid": "2"},
+    )
+    with pytest.raises(CapabilityError, match="UID mismatch"):
+        _provider(monkeypatch).apply_events_plan(
+            build_plan("acme-events", [change], ["alert.one"]), dry_run=True
+        )
+
+
+@pytest.mark.parametrize("resource_type", ["events_event_route", "events_audit_alert"])
+def test_alert_rename_requires_physical_uid(
+    monkeypatch: pytest.MonkeyPatch, resource_type: str
+) -> None:
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="alert.one",
+        resource_type=resource_type,
+        title="New",
+        before={"name": "Old"},
+        after={"name": "New"},
+    )
+    with pytest.raises(CapabilityError, match="rename requires"):
+        _provider(monkeypatch).apply_events_plan(
+            build_plan("acme-events", [change], ["alert.one"]), dry_run=True
+        )
+
+
+@pytest.mark.parametrize(
+    "readback",
+    [
+        {"id": 12, "name": "Old"},
+        {
+            "id": 99,
+            "name": "Old",
+            "marker": encode_marker(
+                uid_ref="alert.one", manifest="acme-events", resource_type="events_audit_alert"
+            ),
+        },
+        {
+            "id": 12,
+            "name": "Old",
+            "marker": encode_marker(
+                uid_ref="alert.one", manifest="other", resource_type="events_audit_alert"
+            ),
+        },
+    ],
+)
+def test_alert_update_revalidates_owner_and_uid_before_write(
+    monkeypatch: pytest.MonkeyPatch, readback: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class FakeEdit:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append(kwargs)
+
+    class FakeSettings:
+        @staticmethod
+        def get_alert_configuration(params: Any, target: str) -> dict[str, Any]:
+            assert target == "12"
+            return readback
+
+    module = types.ModuleType("keepercommander.commands.audit_alerts")
+    module.AuditAlertEdit = FakeEdit
+    module.AuditSettingMixin = FakeSettings
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins.integrations."
+        "_ensure_keepercommander_version_for_apply",
+        lambda: None,
+    )
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="alert.one",
+        resource_type="events_audit_alert",
+        title="New",
+        keeper_uid="12",
+        before={"name": "Old"},
+        after={"name": "New"},
+        manifest_name="acme-events",
+    )
+    with (
+        caplog.at_level(
+            "INFO", logger="keeper_manifest.providers._commander_handlers.integrations"
+        ),
+        pytest.raises(CapabilityError),
+    ):
+        _provider(monkeypatch).apply_events_plan(build_plan("acme-events", [change], ["alert.one"]))
+    assert calls == []
+    assert "integration target verified" not in caplog.text
+
+
+@pytest.mark.parametrize("resource_type", ["events_event_route", "events_audit_alert"])
+@pytest.mark.parametrize(
+    ("owner", "logged_owner"),
+    [("acme-events", "acme-events"), ("sensitive-auth-sentinel", "<redacted>")],
+)
+def test_alert_update_logs_only_verified_safe_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    resource_type: str,
+    owner: str,
+    logged_owner: str,
+) -> None:
+    alert = {
+        "id": 12,
+        "name": "private-alert-title-sentinel",
+        "password": "private-password-sentinel",  # pragma: allowlist secret
+        "recipients": [{"webhook": {"url": "https://private.example/secret-hook"}}],
+        "marker": encode_marker(uid_ref="alert.one", manifest=owner, resource_type=resource_type),
+    }
+    module = types.ModuleType("keepercommander.commands.audit_alerts")
+    module.AuditSettingMixin = types.SimpleNamespace(
+        get_alert_configuration=lambda params, target: alert
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    handler = IntegrationsHandler.__new__(IntegrationsHandler)
+    handler._get_keeper_params = lambda: "PARAMS"
+    handler._with_keeper_session_refresh = lambda fn: fn()
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="alert.one",
+        resource_type=resource_type,
+        title="private-alert-title-sentinel",
+        keeper_uid="12",
+        manifest_name=owner,
+        after={"auth_header": "sensitive-auth-sentinel"},
+    )
+
+    with caplog.at_level(
+        "INFO", logger="keeper_manifest.providers._commander_handlers.integrations"
+    ):
+        handler._validate_alert_update(change, "12", dry_run=False)
+
+    assert caplog.messages == [
+        f"integration target verified uid=12 type={resource_type} "
+        f"owner_manifest={logged_owner!r} owner_verified=true"
+    ]
+    for secret in (
+        "sensitive-auth-sentinel",
+        "private-password-sentinel",
+        "private-alert-title-sentinel",
+        "https://private.example/secret-hook",
+    ):
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize("resource_type", ["events_event_route", "events_audit_alert"])
+def test_alert_create_numeric_name_uses_new_native_id(
+    monkeypatch: pytest.MonkeyPatch, resource_type: str
+) -> None:
+    rows = [{"id": 42, "alertUid": 900, "name": "Existing"}]
+    recipients: list[dict[str, Any]] = []
+
+    class Settings:
+        @staticmethod
+        def load_settings(params: Any, reload: bool = False) -> dict[str, Any]:
+            assert reload is True
+            return {"AuditAlertFilter": list(rows)}
+
+    class Add:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            rows.append({"id": 43, "alertUid": 901, "name": kwargs["name"]})
+
+    class Recipients:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            recipients.append(kwargs)
+
+    module = types.ModuleType("keepercommander.commands.audit_alerts")
+    module.AuditSettingMixin = Settings
+    module.AuditAlertAdd = Add
+    module.AuditAlertRecipients = Recipients
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="route.numeric",
+        resource_type=resource_type,
+        title="42",
+        after={
+            "name": "42",
+            "webhook_url": "https://example.com/hook",
+            "notify_emails": ["soc@example.com"],
+        },
+        manifest_name="acme-events",
+    )
+    result = _provider(monkeypatch).apply_events_plan(build_plan("acme-events", [change], []))
+    assert recipients and all(row["target"] == "43" for row in recipients)
+    assert result[0].keeper_uid == "43"
+
+
+def test_alert_discovery_distinguishes_command_id_from_alert_uid() -> None:
+    row = integration_helpers._normalise_events_alert_row(
+        {"id": 43, "alertUid": 901, "name": "42"}, desired={}
+    )
+    assert row["keeper_uid"] == "43"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("discovery", [False, True])
+def test_integration_command_never_emits_sensitive_streams(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fails: bool,
+    discovery: bool,
+) -> None:
+    secret = "https://private.example/hook/secret-sentinel"  # pragma: allowlist secret
+
+    class Command:
+        def execute(self, params: Any, **kwargs: Any) -> Any:
+            print(secret)
+            print(secret, file=sys.stderr)
+            if fails:
+                raise RuntimeError(secret)
+            return "[]"
+
+    module = types.ModuleType("fake_integration_output")
+    module.Command = Command
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    provider = _provider(monkeypatch)
+    kwargs: dict[str, Any] = dict(module_name=module.__name__, command_name="Command", kwargs={})
+    if discovery:
+
+        def invoke() -> Any:
+            return integration_helpers._discover_command_rows(provider, **kwargs, headers=())
+    else:
+        change = Change(
+            kind=ChangeKind.CREATE, uid_ref="a", resource_type="events_event_route", title="a"
+        )
+
+        def invoke() -> Any:
+            return integration_helpers._run_command(
+                provider, **kwargs, change=change, failure_label="test", next_action="inspect"
+            )
+
+    if fails:
+        with pytest.raises(CapabilityError) as exc:
+            invoke()
+        assert secret not in str(exc.value)
+    else:
+        invoke()
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+def test_native_alert_create_readback_without_marker_cannot_converge() -> None:
+    manifest = EventsManifestV1.model_validate(
+        {
+            "name": "acme-events",
+            "event_routes": [
+                {"uid_ref": "route.one", "name": "Route", "webhook_url": "https://example.com/hook"}
+            ],
+        }
+    )
+    changes = compute_events_diff(
+        manifest,
+        {"audit_alerts": [{"id": 43, "alertUid": 901, "name": "Route", "uid_ref": "route.one"}]},
+    )
+    assert len(changes) == 1 and changes[0].kind is ChangeKind.CONFLICT
+    assert "does not persist manifest markers" in (changes[0].reason or "")
+
+
+@pytest.mark.parametrize("mode", ["missing", "ambiguous", "alias_only", "reused_id", "read_error"])
+def test_alert_create_refuses_unproven_post_create_identity(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    created = False
+    calls: list[dict[str, Any]] = []
+
+    class Settings:
+        @staticmethod
+        def load_settings(params: Any, reload: bool = False) -> dict[str, Any]:
+            if not created:
+                return {"AuditAlertFilter": [{"id": 42, "name": "Existing"}]}
+            if mode == "read_error":
+                raise RuntimeError("secret-readback-error")
+            rows: list[dict[str, Any]] = []
+            if mode == "ambiguous":
+                rows = [{"id": 43, "name": "42"}, {"id": 44, "name": "42"}]
+            elif mode == "alias_only":
+                rows = [{"alertUid": 43, "name": "42"}]
+            elif mode == "reused_id":
+                rows = [{"id": 42, "name": "42"}]
+            return {"AuditAlertFilter": rows}
+
+    class Add:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            nonlocal created
+            created = True
+
+    class Recipients:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append(kwargs)
+
+    module = types.ModuleType("keepercommander.commands.audit_alerts")
+    module.AuditSettingMixin = Settings
+    module.AuditAlertAdd = Add
+    module.AuditAlertRecipients = Recipients
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="route.one",
+        resource_type="events_event_route",
+        title="42",
+        after={"name": "42"},
+    )
+    with pytest.raises(CapabilityError) as exc:
+        _provider(monkeypatch).apply_events_plan(build_plan("acme-events", [change], []))
+    assert created and not calls
+    assert "secret-readback-error" not in str(exc.value)
+
+
+def test_real_sdk_numeric_alert_name_does_not_capture_existing_alert(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import copy
+
+    sdk = pytest.importorskip("keepercommander.commands.audit_alerts")
+    rows = [{"id": 42, "alertUid": 900, "name": "Existing", "filter": {}}]
+    requests: list[dict[str, Any]] = []
+
+    def load_settings(params: Any, reload: bool = False) -> dict[str, Any]:
+        return {"AuditAlertFilter": copy.deepcopy(rows)}
+
+    def communicate(params: Any, request: dict[str, Any]) -> dict[str, Any]:
+        requests.append(copy.deepcopy(request))
+        assert request["command"] == "put_enterprise_setting"
+        assert request["type"] == "AuditAlertFilter"
+        row = copy.deepcopy(request["settings"])
+        rows[:] = [existing for existing in rows if existing["id"] != row["id"]] + [row]
+        return {}
+
+    monkeypatch.setattr(sdk.AuditSettingMixin, "load_settings", staticmethod(load_settings))
+    monkeypatch.setattr(sdk.AuditSettingMixin, "SETTINGS", None)
+    monkeypatch.setattr(sdk.api, "communicate", communicate)
+    # Fix only randomness, retaining real Add/Recipients/View and numeric lookup.
+    monkeypatch.setattr(sdk.secrets, "randbelow", lambda n: 901)
+    provider = _provider(monkeypatch)
+    params = types.SimpleNamespace(enterprise={})
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="route.one",
+        resource_type="events_event_route",
+        title="42",
+        after={"name": "42", "webhook_url": "https://example.com/secret-hook"},
+    )
+    outcomes = provider.apply_events_plan(build_plan("acme-events", [change], []))
+    assert outcomes[0].keeper_uid == "43"
+    assert [request["settings"]["id"] for request in requests] == [43, 43]
+    assert "recipients" not in rows[0]
+    assert rows[1]["recipients"][0]["webhook"]["url"] == "https://example.com/secret-hook"
+    assert "marker" not in rows[1]
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+@pytest.mark.parametrize("kind", [ChangeKind.UPDATE, ChangeKind.DELETE])
+def test_numeric_alert_name_without_planned_id_cannot_authorize_update(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: ChangeKind,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    module = types.ModuleType("keepercommander.commands.audit_alerts")
+    module.AuditSettingMixin = types.SimpleNamespace(
+        get_alert_configuration=lambda params, target: {
+            "id": 42,
+            "name": "Different alert",
+            "marker": encode_marker(
+                uid_ref="route.one", manifest="acme-events", resource_type="events_event_route"
+            ),
+        }
+    )
+
+    class Edit:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append(kwargs)
+
+    module.AuditAlertEdit = Edit
+    module.AuditAlertDelete = Edit
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    change = Change(
+        kind=kind,
+        uid_ref="route.one",
+        resource_type="events_event_route",
+        title="42",
+        before={"name": "42"},
+        after={"frequency": "5:minute"},
+        manifest_name="acme-events",
+    )
+    with pytest.raises(CapabilityError, match="physical UID"):
+        _provider(monkeypatch).apply_events_plan(build_plan("acme-events", [change], []))
+    assert not calls

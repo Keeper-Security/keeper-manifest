@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 import time
+import urllib.parse
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -20,10 +21,41 @@ from typing import Any
 from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1, SpiffeIdentityRule
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
-    ensure_payload_within_limit,
     positive_int_env,
 )
-from keeper_manifest.core.url_guard import require_safe_url
+from keeper_manifest.core.url_guard import _is_localhost, require_safe_url, safe_urlopen
+
+_TRUST_DOMAIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$")
+
+
+def _validate_trust_domain(trust_domain: str) -> str:
+    """Validate that *trust_domain* is a safe single path segment (no injection)."""
+    if (
+        not isinstance(trust_domain, str)
+        or not _TRUST_DOMAIN_RE.fullmatch(trust_domain)
+        or ".." in trust_domain
+    ):
+        raise SpiffeRuntimeError(
+            "invalid SPIFFE trust domain",
+            next_action="set trust_domain to a valid domain segment (letters, digits, '.', '-', '_')",
+        )
+    return trust_domain
+
+
+def _scrub_url_for_error(url: str) -> str:
+    """Strip userinfo, query parameters, and fragment from a URL before logging/erroring."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return "<invalid-url>"
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    if not parsed.scheme or not netloc:
+        return "<redacted-url>"
+    return urllib.parse.urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
+
 
 try:
     import jwt
@@ -118,60 +150,43 @@ class SpiffeRuntime:
         now = time.monotonic()
         if self._jwks_cache is not None and now < self._jwks_cache_expires_at:
             return self._jwks_cache
-        if requests is None:
-            raise SpiffeRuntimeError(
-                "requests is not installed",
-                next_action=(
-                    "install requests or use --offline; for local SPIRE run "
-                    "`cd scripts/spire && bash bootstrap.sh`"
-                ),
-            )
 
-        url = f"{self.jwks_url}/v1/jwks/{self.trust_domain}"
+        trust_domain = _validate_trust_domain(self.trust_domain)
+        quoted_domain = urllib.parse.quote(trust_domain, safe="")
+        url = f"{self.jwks_url}/v1/jwks/{quoted_domain}"
+        safe_url = _scrub_url_for_error(url)
+        parsed_jwks = urllib.parse.urlparse(url)
+        is_loopback_jwks = _is_localhost(parsed_jwks.hostname or "")
         try:
-            require_safe_url(url, context="SPIRE JWKS URL")
+            require_safe_url(
+                url,
+                context="SPIRE JWKS URL",
+                allow_http=is_loopback_jwks,
+                allow_localhost=is_loopback_jwks,
+                allow_private_targets=False,
+            )
         except ValueError as exc:
+            detail = str(exc).replace(url, safe_url)
+            if self.trust_domain and self.trust_domain != quoted_domain:
+                detail = detail.replace(self.trust_domain, quoted_domain)
             raise SpiffeRuntimeError(
                 "unsafe SPIRE JWKS URL",
-                next_action=str(exc),
+                next_action=detail,
             ) from exc
         try:
             max_bytes = positive_int_env("KEEPER_MANIFEST_MAX_SPIRE_JWKS_BYTES", 1 * 1024 * 1024)
-            response = requests.get(
+            with safe_urlopen(
                 url,
                 timeout=self.timeout_seconds,
-                stream=True,
-                allow_redirects=False,
-            )
-            raise_for_status = getattr(response, "raise_for_status", None)
-            if callable(raise_for_status):
-                raise_for_status()
-            chunks: list[bytes] = []
-            iter_content = getattr(response, "iter_content", None)
-            if callable(iter_content):
-                total = 0
-                for chunk in iter_content(chunk_size=64 * 1024):
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise ResourceLimitError(
-                            f"SPIRE JWKS response exceeds KEEPER_MANIFEST_MAX_SPIRE_JWKS_BYTES={max_bytes}"
-                        )
-                    chunks.append(bytes(chunk))
-                raw_content = b"".join(chunks)
-            else:
-                raw_content = getattr(response, "content", b"")
-                ensure_payload_within_limit(
-                    raw_content,
-                    max_bytes=max_bytes,
-                    label="SPIRE JWKS response",
-                    limit_name="KEEPER_MANIFEST_MAX_SPIRE_JWKS_BYTES",
-                )
+                allow_localhost=is_loopback_jwks,
+                allow_private_targets=False,
+            ) as response:
+                raw_content = response.read(max_bytes + 1)
+                if len(raw_content) > max_bytes:
+                    raise ResourceLimitError(
+                        f"SPIRE JWKS response exceeds KEEPER_MANIFEST_MAX_SPIRE_JWKS_BYTES={max_bytes}"
+                    )
             data = json.loads(raw_content.decode("utf-8"))
-            close = getattr(response, "close", None)
-            if callable(close):
-                close()
         except ResourceLimitError as exc:
             raise SpiffeRuntimeError(
                 "SPIRE JWKS response exceeds the configured size limit",
@@ -182,7 +197,7 @@ class SpiffeRuntime:
                 "failed to fetch SPIRE JWKS",
                 next_action=(
                     f"start local SPIRE with `cd scripts/spire && bash bootstrap.sh`; "
-                    f"verify JWKS URL {url}"
+                    f"verify JWKS URL {safe_url}"
                 ),
             ) from exc
 
@@ -190,7 +205,7 @@ class SpiffeRuntime:
             raise SpiffeRuntimeError(
                 "SPIRE JWKS response is not a JWKS document",
                 next_action=(
-                    f"check {url}; for local SPIRE run `cd scripts/spire && bash bootstrap.sh`"
+                    f"check {safe_url}; for local SPIRE run `cd scripts/spire && bash bootstrap.sh`"
                 ),
             )
 

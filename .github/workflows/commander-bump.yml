@@ -1,0 +1,264 @@
+name: Bump Keeper Commander
+
+on:
+  schedule:
+    - cron: "0 13 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: commander-bump
+  cancel-in-progress: false
+
+jobs:
+  # Unprivileged: holds only contents:read (zero write tokens, zero secrets).
+  # Resolves upstream release, runs uv lock + sync_upstream.py, and stages ONLY
+  # allowlisted changed files + structured metadata as an artifact.
+  prepare:
+    if: github.repository == 'Keeper-Security/keeper-manifest' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.upstream.outputs.changed }}
+      version: ${{ steps.upstream.outputs.version }}
+      sha: ${{ steps.upstream.outputs.sha }}
+    steps:
+      - name: Check out main without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          enable-cache: false
+          python-version: "3.12"
+
+      - name: Resolve upstream release and published wheel
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="$(gh api repos/Keeper-Security/Commander/releases/latest --jq .tag_name)"
+          VERSION="${TAG#v}"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid upstream version"; exit 1; }
+          refs="$(git ls-remote https://github.com/Keeper-Security/Commander.git "refs/tags/${TAG}^{}" "refs/tags/${TAG}")"
+          SHA="$(awk '$2 ~ /\^\{\}$/ {print $1; found=1; exit} END {if (!found) print ""}' <<< "$refs")"
+          if [[ -z "$SHA" ]]; then
+            SHA="$(awk 'NR == 1 {print $1}' <<< "$refs")"
+          fi
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid upstream SHA"; exit 1; }
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "https://pypi.org/pypi/keepercommander/${VERSION}/json")"
+          [[ "$status" == 200 ]] || { echo "::error::Upstream version is not on PyPI (HTTP $status)"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          pin="$(tr -d '[:space:]' < .commander-pin)"
+          if [[ "$pin" == "$SHA" ]] && grep -Fq "\"keepercommander==${VERSION}\"" pyproject.toml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Clone exact upstream source and write provenance
+        if: steps.upstream.outputs.changed == 'true'
+        env:
+          EXPECTED_PIN: ${{ steps.upstream.outputs.sha }}
+          COMMANDER_DIR: ${{ runner.temp }}/Commander
+        run: |
+          set -euo pipefail
+          git init "$COMMANDER_DIR"
+          git -C "$COMMANDER_DIR" fetch --depth=1 https://github.com/Keeper-Security/Commander.git "$EXPECTED_PIN"
+          git -C "$COMMANDER_DIR" switch --detach FETCH_HEAD
+          [[ "$(git -C "$COMMANDER_DIR" rev-parse HEAD)" == "$EXPECTED_PIN" ]]
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ["COMMANDER_DIR"]).resolve()
+          (path / "provenance.json").write_text(json.dumps({"pin": os.environ["EXPECTED_PIN"], "sdk_path": str(path)}, indent=2) + "\n")
+          PY
+
+      - name: Update pin and regenerate capability contracts
+        if: steps.upstream.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+          VERSION: ${{ steps.upstream.outputs.version }}
+          SHA: ${{ steps.upstream.outputs.sha }}
+          COMMANDER_DIR: ${{ runner.temp }}/Commander
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
+          python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          version, sha = os.environ["VERSION"], os.environ["SHA"]
+          old_sha = Path(".commander-pin").read_text().strip()
+          deps = tomllib.loads(Path("pyproject.toml").read_text())["project"]["dependencies"]
+          old_version = next(dep.split("==", 1)[1] for dep in deps if dep.startswith("keepercommander=="))
+          for filename in ("pyproject.toml", "examples/deploy/requirements-pinned.txt", "mkdocs.yml", "docs/documentation-index.md", "docs/capabilities/COMMANDER.md", "docs/capabilities/COMPATIBILITY.md"):
+              path = Path(filename)
+              lines = path.read_text().splitlines(keepends=True)
+              updated = []
+              for line in lines:
+                  # Preserve historical delta links and release-note paragraphs.
+                  if "_DELTA.md" not in line:
+                      line = line.replace(old_sha, sha).replace(old_sha[:8], sha[:8])
+                      line = re.sub(rf"(?<![\d.]){re.escape(old_version)}(?![\d.])", version, line)
+                  updated.append(line)
+              path.write_text("".join(updated))
+          Path(".commander-pin").write_text(sha + "\n")
+          PY
+          env -i PATH="$PATH" HOME="$HOME" uv lock
+          env -i PATH="$PATH" HOME="$HOME" PYTHONPATH="$COMMANDER_DIR" uv run python scripts/sync_upstream.py --commander "$COMMANDER_DIR"
+          python3 - <<'PY_BUNDLE'
+          import json
+          import os
+          import shutil
+          import subprocess
+          from pathlib import Path
+
+          tracked_paths = (
+              ".commander-pin",
+              "pyproject.toml",
+              "examples/deploy/requirements-pinned.txt",
+              "mkdocs.yml",
+              "docs/documentation-index.md",
+              "docs/capabilities/COMMANDER.md",
+              "docs/capabilities/COMPATIBILITY.md",
+              "uv.lock",
+              ".internal/capability-snapshot.json",
+              "docs/capabilities/CAPABILITY_MATRIX.md",
+          )
+          base_sha = subprocess.run(
+              ["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+          ).stdout.strip()
+          diff = subprocess.run(
+              ["git", "diff", "--name-only", "--", *tracked_paths],
+              check=True,
+              capture_output=True,
+              text=True,
+          )
+          changed = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+          if not changed:
+              raise SystemExit("No allowlisted files changed for Commander bump.")
+
+          bundle_dir = Path(os.environ["RUNNER_TEMP"]) / "commander-bump-bundle"
+          if bundle_dir.exists():
+              shutil.rmtree(bundle_dir)
+          (bundle_dir / "files").mkdir(parents=True, exist_ok=True)
+          for rel in changed:
+              src = Path(rel)
+              if not src.is_file() or src.is_symlink():
+                  raise SystemExit(f"Refusing non-regular changed path: {rel}")
+              dest = bundle_dir / "files" / rel
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(src, dest)
+
+          metadata = {
+              "schema": "keeper-commander-bump-bundle.v1",
+              "base_sha": base_sha,
+              "tag": os.environ["TAG"],
+              "version": os.environ["VERSION"],
+              "sha": os.environ["SHA"],
+              "changed_files": changed,
+          }
+          (bundle_dir / "metadata.json").write_text(
+              json.dumps(metadata, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          PY_BUNDLE
+
+      - name: Upload allowlisted Commander bump bundle
+        if: steps.upstream.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: commander-bump-bundle
+          path: ${{ runner.temp }}/commander-bump-bundle
+          if-no-files-found: error
+          retention-days: 5
+
+  # Privileged: runs ONLY trusted main automation. Never clones or executes upstream Commander code.
+  # Validates allowlisted paths + TOML/JSON/lock integrity before GraphQL commit & PR creation.
+  publish:
+    needs: prepare
+    if: github.repository == 'Keeper-Security/keeper-manifest' && github.ref == 'refs/heads/main' && needs.prepare.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out trusted main automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up uv for trusted bundle validator
+        uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          enable-cache: false
+          python-version: "3.12"
+
+      - name: Download Commander bump bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: commander-bump-bundle
+          path: ${{ runner.temp }}/commander-bump-in
+
+      - name: Validate allowlisted files and lock/schema integrity
+        id: validate
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$HOME" uv run --no-project --with packaging python scripts/security/mitigate_dependency_cves.py \
+            validate-commander-bump \
+            --bundle-dir "$RUNNER_TEMP/commander-bump-in" \
+            --repo-root . \
+            --repo "$GH_REPO" \
+            --output-dir "$RUNNER_TEMP/commander-bump-validated" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Commit bump via GraphQL (verified signature) and create or update PR
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.validate.outputs.version }}
+          BRANCH_NAME: ${{ steps.validate.outputs.branch }}
+          BASE_SHA: ${{ steps.validate.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          branch="$BRANCH_NAME"
+          PAYLOAD_FILE="$RUNNER_TEMP/commander-bump-validated/commit-payload.json"
+          BODY_FILE="$RUNNER_TEMP/commander-bump-validated/pr-body.md"
+          # Repeated schedules retain the existing branch and manual review work.
+          # Use /branches/{branch} (exact match) rather than /git/ref/heads/{branch}.
+          if ! gh api "repos/${GH_REPO}/branches/${branch}" >/dev/null 2>&1; then
+            gh api -X POST "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/heads/${branch}" \
+              -f sha="$BASE_SHA" >/dev/null
+            commit_oid=""
+            if ! commit_oid="$(gh api graphql --input "$PAYLOAD_FILE" --jq '.data.createCommitOnBranch.commit.oid')" || [[ ! "$commit_oid" =~ ^[0-9a-f]{40}$ ]]; then
+              gh api -X DELETE "repos/${GH_REPO}/git/refs/heads/${branch}" >/dev/null 2>&1 || true
+              echo "::error::createCommitOnBranch failed for ${branch}; rolled back empty branch ref."
+              exit 1
+            fi
+            echo "Created verified commit ${commit_oid} on ${branch}"
+          fi
+          if gh pr view "$branch" --json number --jq .number >/dev/null 2>&1; then
+            gh pr edit "$branch" --add-reviewer msawczynk --body-file "$BODY_FILE"
+          else
+            gh pr create --base main --head "$branch" --title "chore(upstream): bump Keeper Commander to ${VERSION}" --reviewer msawczynk --body-file "$BODY_FILE"
+          fi

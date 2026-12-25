@@ -3,6 +3,7 @@
   "packages": {
     ".": {
       "release-type": "python",
+      "prerelease": false,
       "package-name": "keeper-manifest",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
@@ -15,7 +16,9 @@
           "type": "toml",
           "path": "src/keeper-manifest-drift-watch/pyproject.toml",
           "jsonpath": "$.project.version"
-        }
+        },
+        "src/keeper_manifest/__init__.py",
+        "src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/__init__.py"
       ]
     }
   }

@@ -191,6 +191,13 @@ class EnterpriseManifestV1(_EnterpriseModel):
         default=ENTERPRISE_FAMILY,
         alias="schema",
     )
+    name: NonEmptyString | None = Field(
+        default=None,
+        description=(
+            "Optional logical manifest name used to scope enterprise ownership "
+            "sidecars (defaults to the manifest filename stem when omitted)."
+        ),
+    )
     target_mc: str | int | None = Field(
         default=None,
         description=(
@@ -207,6 +214,7 @@ class EnterpriseManifestV1(_EnterpriseModel):
     enforcements: list[Enforcement] = Field(default_factory=lambda: list())
     aliases: list[Alias] = Field(default_factory=lambda: list())
     role_assignments: list[RoleAssignment] = Field(default_factory=lambda: list())
+    enterprise_pushes: list[Any] = Field(default_factory=list, max_length=0)
 
     @model_validator(mode="after")
     def _uid_refs_are_unique(self) -> EnterpriseManifestV1:

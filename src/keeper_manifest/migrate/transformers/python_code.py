@@ -10,10 +10,11 @@ Instead we:
 
 from __future__ import annotations
 
+from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from keeper_manifest.migrate.transformers._base import BaseTransformer
+from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan
@@ -31,40 +32,49 @@ class PythonTransformer(BaseTransformer):
         env_var_map: dict[str, str],
         source_root: Path,
     ) -> FileMigrationPlan:
-        from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite  # noqa: PLC0415
+        from keeper_manifest.migrate.plan import (  # noqa: PLC0415
+            PRESERVE_SOURCE_LINE_SENTINEL,
+            FileMigrationPlan,
+            LineRewrite,
+        )
 
-        lines = file_path.read_text(encoding="utf-8").splitlines()
+        lines = _read_lines_limited(file_path, label="python source file")
         rewrites: list[LineRewrite] = []
-
+        by_line: dict[int, list[CredentialCandidate]] = defaultdict(list)
         for c in candidates:
-            if c.line_number < 1 or c.line_number > len(lines):
-                continue
-            original = lines[c.line_number - 1]
-            uid_ref = c.suggested_uid_ref
-            env_var = c.suggested_env_var
+            by_line[c.line_number].append(c)
 
-            # Add a KSM comment above the line + suggest os.environ replacement
+        for line_number, rows in sorted(by_line.items()):
+            if line_number < 1 or line_number > len(lines):
+                continue
+            original = lines[line_number - 1]
             indent = len(original) - len(original.lstrip())
             spaces = " " * indent
-            replacement_suggestion = (
-                f'{spaces}{c.key_name} = os.environ["{env_var}"]  # KSM-managed'
-            )
-
+            comment_lines: list[str] = []
+            substitutions: dict[str, str] = {}
+            for c in rows:
+                comment_lines.append(f"{spaces}# ⚠  MIGRATE TO KSM: {c.suggested_uid_ref}")
+                comment_lines.append(
+                    f'{spaces}# Replace {c.key_name} with: {c.key_name} = os.environ["{c.suggested_env_var}"]  # KSM-managed'
+                )
+                substitutions["${" + c.suggested_env_var + "}"] = c.suggested_uid_ref
+            pending_refs = ", ".join(c.suggested_uid_ref for c in rows)
             replacement = (
-                f"{spaces}# ⚠  MIGRATE TO KSM: {uid_ref}\n"
-                f"{spaces}# Replace this line with:\n"
-                f"{spaces}# {replacement_suggestion.lstrip()}\n"
-                f"{original}  # KSM-MIGRATION-PENDING: {uid_ref}"
+                "\n".join(comment_lines)
+                + f"\n{PRESERVE_SOURCE_LINE_SENTINEL}  # KSM-MIGRATION-PENDING: {pending_refs}"
             )
-
+            first = rows[0]
+            keys_label = ", ".join(c.key_name for c in rows)
             rewrites.append(
                 LineRewrite(
-                    line_number=c.line_number,
-                    original_preview=c.context,
+                    line_number=line_number,
+                    original_preview=first.context,
                     replacement=replacement,
-                    uid_ref=uid_ref,
-                    ref_notation=f"env:{env_var}",
-                    note=f"Add os.environ read for {c.key_name}; load via ksm_init.py",
+                    uid_ref=first.suggested_uid_ref,
+                    ref_notation=f"env:{first.suggested_env_var}",
+                    note=f"Add os.environ read for {keys_label}; load via ksm_init.py",
+                    substitutions=substitutions,
+                    preserve_source_line=True,
                 )
             )
 
@@ -74,12 +84,13 @@ class PythonTransformer(BaseTransformer):
         rel_init = str(file_path.parent.relative_to(source_root) / "ksm_init.py")
 
         notes = [
-            "Python files receive comment annotations only (safe mode)",
-            "ksm_init.py is generated - import it at the top of your entry point",
+            "Python integration requires manual edits; annotations leave hardcoded literals in place",
+            "ksm_init.py checks environment readiness; it does not fetch credentials or replace literals",
             "Run: keeper-manifest migrate inject-sdk . --language python for full injection",
         ]
         manual_steps = [
-            f"Add `import ksm_init` at the top of your entry point (before {file_path.name})",
+            f"Manually add this sibling-file loader at the top of {file_path.name}:\n"
+            + _sibling_init_loader(),
             "Replace hardcoded strings with os.environ reads as shown in the comments",
             "Remove the KSM migration comments after migration is verified",
         ]
@@ -95,6 +106,19 @@ class PythonTransformer(BaseTransformer):
         )
 
 
+def _sibling_init_loader() -> str:
+    return (
+        "import importlib.util as _ksm_importlib\n"
+        "from pathlib import Path as _KsmPath\n"
+        '_ksm_path = _KsmPath(__file__).resolve().with_name("ksm_init.py")\n'
+        '_ksm_spec = _ksm_importlib.spec_from_file_location("_keeper_manifest_sibling_init", _ksm_path)\n'
+        "if _ksm_spec is None or _ksm_spec.loader is None:\n"
+        '    raise ImportError("Cannot load sibling ksm_init.py")\n'
+        "_ksm_module = _ksm_importlib.module_from_spec(_ksm_spec)\n"
+        "_ksm_spec.loader.exec_module(_ksm_module)\n"
+    )
+
+
 def _render_ksm_init_py(env_vars: list[tuple[str, str]]) -> str:
     """Render a generated ``ksm_init.py`` module string.
 
@@ -102,7 +126,7 @@ def _render_ksm_init_py(env_vars: list[tuple[str, str]]) -> str:
     nested triple-quoted Python literals inside another triple-quoted
     f-string (which is a recurring source of ``SyntaxError``).
     """
-    env_block_lines = [f'    "{var}",  # KSM: {uid_ref}' for var, uid_ref in env_vars]
+    env_block_lines = [f"    {var!r},  # KSM: {uid_ref}" for var, uid_ref in env_vars]
     env_block = "\n".join(env_block_lines) if env_block_lines else "    # (no env vars)"
 
     triple = '"""'
@@ -115,7 +139,7 @@ def _render_ksm_init_py(env_vars: list[tuple[str, str]]) -> str:
     parts.append("Usage::\n")
     parts.append("\n")
     parts.append("    # In your entry point (main.py / app.py / wsgi.py / manage.py):\n")
-    parts.append("    import ksm_init  # noqa: F401 -- must be first import\n")
+    parts.append("    # Add the sibling-file loader shown in MIGRATION-GUIDE.md.\n")
     parts.append("\n")
     parts.append("    # Then your normal imports:\n")
     parts.append("    from myapp import create_app\n")
@@ -144,7 +168,7 @@ def _render_ksm_init_py(env_vars: list[tuple[str, str]]) -> str:
         '    print("[ksm_init] Missing KSM-managed env vars: " + ", ".join(missing), file=sys.stderr)\n'
     )
     parts.append(
-        '    print("[ksm_init]    Run your app via: keeper-manifest run -- python " + sys.argv[0], file=sys.stderr)\n'
+        '    print("[ksm_init]    Load these values before startup; see MIGRATION-GUIDE.md", file=sys.stderr)\n'
     )
     parts.append("\n")
     parts.append("\n")

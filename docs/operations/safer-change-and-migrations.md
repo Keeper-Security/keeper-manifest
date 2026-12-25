@@ -47,11 +47,49 @@ Manifest-scope blast radius covers declared dependencies and grants. Live
 consumer hints (when available) add share / app linkages that still point at a
 Keeper UID.
 
+## Transactional migration publication and receipts (`KM-38`)
+
+All `keeper-manifest migrate plan` and `keeper-manifest migrate from-*` converters
+(`from-1password`, `from-aws`, `from-azure`, `from-gcp`, `from-vault`,
+`from-kubernetes`, `from-env`, `from-keeper-ss`, and `from-cyberark`) publish
+artifacts through a single staged transaction:
+
+1. **Symlink and consent preflight**: Symlinked destination directories, parent
+   segments, or in-directory entries are rejected before path resolution.
+   Value-bearing converters require explicit `--allow-plaintext-output` consent
+   before any directory or file is created.
+2. **Private sibling staging (`0700`)**: Artifacts are rendered into a sibling
+   `.km-migrate-stage-<token>` directory (`0700` directories, `0600` manifests
+   and metadata, `0700` generated `.sh` helpers).
+3. **Pre-publish schema and plan verification**: Every generated Keeper Manifest
+   document (`keeper-vault.v1`, `keeper-vault-sharing.v1`,
+   `secret-scanner-bridge.v1`, `pam-environment.v1`, and manifest extras) is
+   validated via `validate_manifest(...)`, and `rewrite-plan.json` is
+   structurally verified before visible publication. On any failure, staging is
+   removed and the target path stays absent or untouched.
+4. **Redacted receipt (`migration-receipt.json`)**: Each published bundle
+   includes a `0600` `keeper-migration-receipt.v1` JSON receipt recording the
+   converter name, UTC timestamp, record/artifact counts, and per-artifact
+   SHA-256 digests (`redacted: true`, zero secret values).
+5. **Backup and rollback**: Overwriting an existing directory backs up prior
+   files into `.km-migrate-backup-<token>` (`0700`) and restores them
+   automatically if a mid-commit write fails. Source-file rewrites (`migrate apply`)
+   verify `source_sha256` and `line_sha256` across the whole plan before editing
+   and automatically restore mutated files from `.ksm-backup` copies on mid-batch
+   I/O failure.
+6. **Scanner triage sanitization (`S3C-CT-03`)**: `from-keeper-ss` constrains
+   `ai_triage_verdict` to an allowlist of safe classification tokens (mapping
+   untrusted free-text to `unknown`) and rejects path traversal, control
+   characters, or credential tokens inside `findings_file`.
+
 ## Commander-first migrations
 
 ### CyberArk PAM
 
-1. Run Commander `pam project cyberark-import` (or cleanup) as documented by Keeper.
+1. Preview or delegate via `keeper-manifest migrate from-cyberark` (emits a
+   schema-validated `pam-environment.v1` stub with `version: "1"` and a `0600`
+   `migration-receipt.json`, while keeping `keepercommander` imports lazy for MCP
+   isolation), or run Commander `pam project cyberark-import` directly.
 2. `keeper-manifest discover` / `import` to adopt unmanaged rows and write
    ownership markers.
 3. Manage ongoing drift with `plan` / `apply`.

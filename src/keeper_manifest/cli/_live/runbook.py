@@ -28,7 +28,7 @@ DEFAULT_PHASES = ("bootstrap", "login", "apply", "diff", "cleanup")
 
 def _km_exe() -> list[str]:
     found = shutil.which("keeper-manifest")
-    return [found] if found else [sys.executable, "-m", "keeper_manifest"]
+    return [found] if found else [sys.executable, "-P", "-m", "keeper_manifest"]
 
 
 def _run(

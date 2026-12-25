@@ -87,6 +87,7 @@ def test_ksm_app_create_plans_then_apply_mock_rc_zero(
         "delete": 0,
         "conflict": 0,
         "noop": 1,
+        "skip": 0,
     }
 
 
@@ -116,7 +117,20 @@ def test_commander_apply_ksm_plan_calls_add_new_v5_app(monkeypatch) -> None:
     params = FakeKeeperParams()
     markers: list[tuple[str, dict[str, Any]]] = []
     FakeKsmCommand.reset()
-    _install_fake_ksm_module(monkeypatch, FakeKsmCommand)
+    from keepercommander.params import RecordOwner
+
+    app_uid = "AAAAAAAAAAAAAAAAAAAAAA"
+
+    class NativeCreate(FakeKsmCommand):
+        @classmethod
+        def add_new_v5_app(cls, params, app_name, *, format_type):
+            assert format_type == "json"
+            FakeKsmCommand.add_app_calls.append(app_name)
+            params.add_app(uid=app_uid, title=app_name)
+            params.record_owner_cache = {app_uid: RecordOwner(True, b"self")}
+            return json.dumps({"app_uid": app_uid})
+
+    _install_fake_ksm_module(monkeypatch, NativeCreate)
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda operation: operation())
@@ -137,8 +151,8 @@ def test_commander_apply_ksm_plan_calls_add_new_v5_app(monkeypatch) -> None:
 
     assert FakeKsmCommand.add_app_calls == ["API Service"]
     assert [outcome.action for outcome in outcomes] == ["create"]
-    assert outcomes[0].keeper_uid == "APP000000001"
-    assert markers[0][0] == "APP000000001"
+    assert outcomes[0].keeper_uid == app_uid
+    assert markers[0][0] == app_uid
     assert markers[0][1]["uid_ref"] == "app.api"
     assert markers[0][1]["resource_type"] == "ksm_app"
 

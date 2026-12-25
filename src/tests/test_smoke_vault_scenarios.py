@@ -141,7 +141,7 @@ def test_vault_one_login_verifier_pass_and_fail(tmp_path: Path) -> None:
     record = manifest.records[0]
     marker = encode_marker(
         uid_ref=record.uid_ref,
-        manifest="vaultOneLogin",
+        manifest="sdk-smoke-vaultOneLogin",
         resource_type="login",
     )
     live = LiveRecord(

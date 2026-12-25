@@ -1,137 +1,135 @@
-name: 'Keeper Manifest - Declarative PAM'
-description: 'Run keeper-manifest validate / plan / apply against a Keeper PAM manifest'
+name: 'Keeper Manifest - Offline Review'
+description: 'Validate, plan, or diff a manifest with the mock provider; never accesses live Keeper credentials'
 author: 'keeper-manifest'
 
 inputs:
   manifest-path:
-    description: 'Path to the Keeper Manifest manifest YAML/JSON file'
+    description: 'Path to the Keeper Manifest YAML/JSON file'
     required: true
   command:
-    description: 'Keeper Manifest command to run: validate | plan | apply | diff'
+    description: 'Offline command: validate | plan | diff'
     required: false
     default: 'plan'
-  dry-run:
-    description: 'Pass --dry-run to apply (ignored for validate/plan/diff)'
-    required: false
-    default: 'true'
-  keeper-email:
-    description: 'Keeper account email (for live provider; leave empty for offline/mock)'
-    required: false
-    default: ''
-  keeper-password:
-    description: 'Keeper account password'
-    required: false
-    default: ''
-  keeper-totp-secret:
-    description: 'Keeper TOTP secret (base32)'
-    required: false
-    default: ''
   python-version:
     description: 'Python version to use'
     required: false
     default: '3.11'
-  keeper-manifest-version:
-    description: 'Keeper Manifest version to install (immutable tag or commit; never use latest)'
+  requirements-lock-path:
+    description: 'Reviewed hash-locked requirements containing keeper-manifest and all dependencies'
     required: false
-    default: 'v0.1.0'
+    default: 'keeper-manifest-requirements.lock'
 
 outputs:
   plan-summary:
-    description: 'JSON plan summary (create/update/delete/conflict/noop counts)'
+    description: 'Safe numeric plan counts only'
     value: ${{ steps.run-keeper-manifest.outputs.plan-summary }}
   exit-code:
-    description: 'Keeper Manifest exit code (0=clean, 2=changes, 3=ref-error, 4=conflict, 5=provider-error)'
+    description: 'Keeper Manifest exit code'
     value: ${{ steps.run-keeper-manifest.outputs.exit-code }}
 
 runs:
   using: 'composite'
   steps:
+    - name: Enforce offline boundary
+      shell: bash
+      run: |
+        set -euo pipefail
+        for env_name in ${!KEEPER_@} KSM_CONFIG; do
+          [ -z "${!env_name-}" ] || { echo "::error::Offline action must not receive Keeper credentials"; exit 1; }
+        done
+
     - name: Set up Python
       uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
       with:
         python-version: ${{ inputs.python-version }}
 
-    - name: Install Keeper Manifest
+    - name: Install reviewed Keeper Manifest release
       shell: bash
       env:
-        INPUT_KEEPER_MANIFEST_VERSION: ${{ inputs.keeper-manifest-version }}
+        REQUIREMENTS_LOCK_PATH: ${{ inputs.requirements-lock-path }}
       run: |
-        if [[ -n "$INPUT_KEEPER_MANIFEST_VERSION" ]]; then
-          pip install --quiet "git+https://github.com/Keeper-Security/keeper-manifest.git@${INPUT_KEEPER_MANIFEST_VERSION}"
-        else
-          pip install --quiet "keeper-manifest==0.1.0"
+        set -euo pipefail
+        test -f "$REQUIREMENTS_LOCK_PATH" || { echo "::error::Hash-locked requirements required"; exit 1; }
+        umask 077
+        INSTALL_LOG="$(mktemp)"
+        trap 'rm -f "$INSTALL_LOG"' EXIT
+        if ! env -i PATH="$PATH" HOME="$HOME" PIP_CONFIG_FILE=/dev/null pip install --require-hashes -r "$REQUIREMENTS_LOCK_PATH" > "$INSTALL_LOG" 2>&1; then
+          echo "::error::Reviewed dependency installation failed"
+          exit 1
         fi
-        keeper-manifest --version
 
-    - name: Run Keeper Manifest
+    - name: Run offline Keeper Manifest
       id: run-keeper-manifest
       shell: bash
       env:
-        KEEPER_EMAIL: ${{ inputs.keeper-email }}
-        KEEPER_PASSWORD: ${{ inputs.keeper-password }}
-        KEEPER_TOTP_SECRET: ${{ inputs.keeper-totp-secret }}
         INPUT_COMMAND: ${{ inputs.command }}
         INPUT_MANIFEST_PATH: ${{ inputs.manifest-path }}
-        INPUT_DRY_RUN: ${{ inputs.dry-run }}
       run: |
-        set +e
+        set -euo pipefail
         case "$INPUT_COMMAND" in
-          validate|plan|apply|diff) ;;
+          validate|plan|diff) ;;
           *)
-            echo "::error::command must be one of: validate, plan, apply, diff"
+            echo "::error::This action only supports offline validate, plan, and diff"
             exit 1
             ;;
         esac
-        CMD="$INPUT_COMMAND"
-        MANIFEST="$INPUT_MANIFEST_PATH"
-        EXTRA=""
-        if [[ "$CMD" == "apply" && "$INPUT_DRY_RUN" == "true" ]]; then
-          EXTRA="--dry-run"
+        umask 077
+        OUTPUT_FILE="$(mktemp)"
+        ERROR_FILE="$(mktemp)"
+        trap 'rm -f "$OUTPUT_FILE" "$ERROR_FILE"' EXIT
+        set +e
+        if [[ "$INPUT_COMMAND" == "plan" ]]; then
+          keeper-manifest --provider mock plan "$INPUT_MANIFEST_PATH" --json > "$OUTPUT_FILE" 2> "$ERROR_FILE"
+        else
+          keeper-manifest --provider mock "$INPUT_COMMAND" "$INPUT_MANIFEST_PATH" > "$OUTPUT_FILE" 2> "$ERROR_FILE"
         fi
-        if [[ "$CMD" == "plan" ]]; then
-          EXTRA="--json"
-        fi
-
-        OUTPUT=$(keeper-manifest "$CMD" "$MANIFEST" $EXTRA 2>&1)
         EXIT_CODE=$?
-
-        echo "$OUTPUT"
-        echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
-
-        # Extract plan summary JSON if available
-        SUMMARY=$(echo "$OUTPUT" | python3 -c "
-        import sys, json, re
-        text = sys.stdin.read()
-        m = re.search(r'(\{[^{}]*\"summary\"[^{}]*\})', text, re.DOTALL)
-        if m:
-            try:
-                data = json.loads(m.group(1))
-                print(json.dumps(data.get('summary', {})))
-            except Exception:
-                print('{}')
-        else:
-            print('{}')
-        " 2>/dev/null || echo '{}')
-
-        echo "plan-summary=$SUMMARY" >> "$GITHUB_OUTPUT"
-
-        # Write step summary
-        echo "## Keeper Manifest \`$CMD\` result" >> "$GITHUB_STEP_SUMMARY"
-        echo "" >> "$GITHUB_STEP_SUMMARY"
-        echo "| Field | Value |" >> "$GITHUB_STEP_SUMMARY"
-        echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
-        echo "| Manifest | \`$MANIFEST\` |" >> "$GITHUB_STEP_SUMMARY"
-        echo "| Command | \`keeper-manifest $CMD\` |" >> "$GITHUB_STEP_SUMMARY"
-        echo "| Exit code | \`$EXIT_CODE\` |" >> "$GITHUB_STEP_SUMMARY"
-        if [[ "$SUMMARY" != "{}" ]]; then
-          echo "| Plan summary | \`$SUMMARY\` |" >> "$GITHUB_STEP_SUMMARY"
+        set -e
+        if [[ "$INPUT_COMMAND" == "plan" ]]; then
+          if [[ "$EXIT_CODE" != "0" && "$EXIT_CODE" != "2" ]]; then
+            echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+            echo "::error::Offline Keeper Manifest plan failed (exit $EXIT_CODE); details suppressed"
+            exit "$EXIT_CODE"
+          fi
+          SUMMARY="$(python3 - "$OUTPUT_FILE" <<'PY'
+        import json
+        import sys
+        try:
+            with open(sys.argv[1], encoding="utf-8") as stream:
+                data = json.load(stream)
+            if not isinstance(data, dict) or not isinstance(data.get("summary"), dict):
+                raise ValueError("missing summary object")
+            raw = data["summary"]
+            required = ("create", "update", "delete", "conflict")
+            optional = ("noop", "skip")
+            if any(key not in raw for key in required):
+                raise ValueError("missing required count fields")
+            summary = {}
+            for key in (*required, *optional):
+                if key in raw:
+                    val = raw[key]
+                    if type(val) is not int or not 0 <= val <= 1_000_000_000:
+                        raise ValueError("invalid count")
+                    summary[key] = val
+            if summary["conflict"] > 0:
+                raise ValueError("conflicts require non-zero conflict exit")
+            print(json.dumps(summary, separators=(",", ":")))
+        except (OSError, ValueError, TypeError, AttributeError):
+            sys.exit(1)
+        PY
+          )" || {
+            echo "::error::Offline Keeper Manifest plan output missing or malformed; details suppressed"
+            exit 1
+          }
+          echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          echo "plan-summary=$SUMMARY" >> "$GITHUB_OUTPUT"
+          printf 'Offline Keeper Manifest plan: exit %s; summary %s\n' "$EXIT_CODE" "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+          exit "$EXIT_CODE"
         fi
-        echo "" >> "$GITHUB_STEP_SUMMARY"
-        echo "<details><summary>Full output</summary>" >> "$GITHUB_STEP_SUMMARY"
-        echo "" >> "$GITHUB_STEP_SUMMARY"
-        echo '```' >> "$GITHUB_STEP_SUMMARY"
-        echo "$OUTPUT" >> "$GITHUB_STEP_SUMMARY"
-        echo '```' >> "$GITHUB_STEP_SUMMARY"
-        echo "</details>" >> "$GITHUB_STEP_SUMMARY"
 
-        exit $EXIT_CODE
+        echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+        printf 'Offline Keeper Manifest %s: exit %s\n' "$INPUT_COMMAND" "$EXIT_CODE" >> "$GITHUB_STEP_SUMMARY"
+        if [[ "$EXIT_CODE" != "0" && "$EXIT_CODE" != "2" ]]; then
+          echo "::error::Offline Keeper Manifest command failed (exit $EXIT_CODE)"
+        fi
+        exit "$EXIT_CODE"

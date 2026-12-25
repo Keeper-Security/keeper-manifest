@@ -182,7 +182,7 @@ def audit_capability_gap_cmd(fmt: str, only_gaps: bool) -> None:
       0  all methods live (no gaps)
       5  one or more stub/not-implemented methods found
     """
-    from scripts.coverage.capability_audit import build_discover_gap_report  # noqa: PLC0415
+    from keeper_manifest.core.discover_gap import build_discover_gap_report  # noqa: PLC0415
 
     console = Console()
     err_console = Console(stderr=True)
@@ -240,6 +240,12 @@ def audit_capability_gap_cmd(fmt: str, only_gaps: bool) -> None:
     help="Target NHI license/tier limit.",
 )
 @click.option(
+    "--created",
+    default="year_to_date",
+    show_default=True,
+    help="Commander nhi-report date window (today, last_30_days, year_to_date, etc.).",
+)
+@click.option(
     "--format",
     "fmt",
     type=click.Choice(["table", "json"]),
@@ -247,24 +253,54 @@ def audit_capability_gap_cmd(fmt: str, only_gaps: bool) -> None:
     show_default=True,
     help="Output format.",
 )
+@click.option("--json", "as_json", is_flag=True, help="Emit JSON envelope (compatibility flag).")
+@click.option("--quiet", is_flag=True, help="Fingerprint nhi_id values in output.")
+@click.option(
+    "--sanitize-uids",
+    is_flag=True,
+    help="Fingerprint UID-like substrings in string fields (live-transcript mode).",
+)
+@click.option(
+    "--keeper-bin",
+    default=None,
+    envvar="KEEPER_BIN",
+    help="Path to keeper CLI (default: keeper on PATH).",
+)
 @click.pass_context
 def audit_nhi_cmd(
     ctx: click.Context,
     manifest_paths: tuple[Path, ...],
     tier_limit: int | None,
+    created: str,
     fmt: str,
+    as_json: bool,
+    quiet: bool,
+    sanitize_uids: bool,
+    keeper_bin: str | None,
 ) -> None:
     """Audit Non-Human Identities (NHIs) for exact counts, tier compliance, and license optimization."""
-    from keeper_manifest.cli._report.common import serialize_report_payload
+    import os  # noqa: PLC0415
+
+    from keeper_manifest.cli._report.common import (
+        ReportOutputLeakError,
+        enforce_report_output_safety,
+        serialize_report_payload,
+    )
     from keeper_manifest.cli._report.nhi_audit import (
         render_nhi_audit_table,
         run_nhi_audit_report,
     )
-    from keeper_manifest.cli.cmd_report import KsmMockProvider, _make_provider_from_ctx
+    from keeper_manifest.cli.cmd_report import (
+        EXIT_CAPABILITY,
+        EXIT_GENERIC,
+        KsmMockProvider,
+        _make_provider_from_ctx,
+    )
+    from keeper_manifest.core.errors import CapabilityError
 
     provider_mode = (ctx.obj or {}).get("provider", "mock")
     provider_inst: Any | None = None
-    if provider_mode == "commander":
+    if provider_mode in {"commander", "service"}:
         try:
             provider_inst = _make_provider_from_ctx(ctx)
         except Exception:
@@ -272,13 +308,28 @@ def audit_nhi_cmd(
     elif provider_mode == "mock" and not manifest_paths:
         provider_inst = KsmMockProvider("nhi-audit")
 
-    payload = run_nhi_audit_report(
-        provider=provider_inst,
-        manifest_paths=manifest_paths,
-        tier_limit=tier_limit,
-    )
-    if fmt == "json":
-        click.echo(serialize_report_payload(payload))
-    else:
-        click.echo(render_nhi_audit_table(payload))
+    try:
+        payload = run_nhi_audit_report(
+            provider=provider_inst,
+            manifest_paths=manifest_paths,
+            tier_limit=tier_limit,
+            created=created,
+            sanitize_uids=sanitize_uids,
+            quiet=quiet,
+            keeper_bin=keeper_bin,
+            config_file=os.environ.get("KEEPER_CONFIG"),
+            password=os.environ.get("KEEPER_PASSWORD"),
+        )
+    except CapabilityError as exc:
+        click.echo(str(exc), err=True)
+        sys.exit(EXIT_CAPABILITY)
+
+    try:
+        if as_json or fmt == "json":
+            click.echo(serialize_report_payload(payload))
+        else:
+            click.echo(enforce_report_output_safety(render_nhi_audit_table(payload)))
+    except ReportOutputLeakError as exc:
+        click.echo(f"report refused: output failed leak check: {exc.warnings!r}", err=True)
+        sys.exit(EXIT_GENERIC)
     sys.exit(EXIT_OK)

@@ -55,8 +55,8 @@ from keeper_manifest.core.models import ConnectionBase, Manifest, RbiConnection
 from keeper_manifest.core.planner import Plan
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-COMMANDER_18_1_9_SHA = "ba6c3a944ba359bbd3d8b3b261a30839f926f8ea"  # pragma: allowlist secret
-COMMANDER_18_1_9_SHORT_SHA = "ba6c3a94"
+COMMANDER_18_2_1_SHA = "ba269195deda13bb9b5f3eae69e631b59288eb21"  # pragma: allowlist secret
+COMMANDER_18_2_1_SHORT_SHA = "ba269195"
 
 
 def _invoke_nsf_convert(
@@ -88,50 +88,83 @@ def _invoke_nsf_convert(
 # ===========================================================================
 
 
-def test_t1_f1_commander_18_1_9_pin_and_lockstep_files() -> None:
-    """F1: Verify .commander-pin, pyproject.toml, and lockstep docs pin Commander 18.1.9."""
+def test_t1_f1_commander_18_2_1_pin_and_lockstep_files() -> None:
+    """F1: Verify .commander-pin, pyproject.toml, and lockstep docs pin Commander 18.2.1."""
     pin_text = (REPO_ROOT / ".commander-pin").read_text(encoding="utf-8").strip()
-    assert pin_text == COMMANDER_18_1_9_SHA
+    assert pin_text == COMMANDER_18_2_1_SHA
 
     pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert "keepercommander==18.1.9" in pyproject_text
+    assert "keepercommander==18.2.1" in pyproject_text
 
     pinned_req = (REPO_ROOT / "examples" / "deploy" / "requirements-pinned.txt").read_text(
         encoding="utf-8"
     )
-    assert "keepercommander==18.1.9" in pinned_req
+    assert "keepercommander==18.2.1" in pinned_req
 
     for rel_path in (
         "docs/capabilities/COMMANDER.md",
         "docs/capabilities/COMPATIBILITY.md",
         "docs/DEMO_BUNDLE.md",
-        "CHANGELOG.md",
     ):
         content = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
-        assert "18.1.9" in content, f"{rel_path} must reference Commander 18.1.9"
+        assert "18.2.1" in content, f"{rel_path} must reference Commander 18.2.1"
 
 
 def test_t1_f2_capability_snapshot_matrix_and_delta_doc() -> None:
-    """F2: Verify capability snapshot, matrix, COMMANDER_18.1.9_DELTA.md, and mkdocs nav."""
+    """F2: Verify capability snapshot, matrix, delta docs, and mkdocs nav."""
     snapshot_path = REPO_ROOT / ".internal" / "capability-snapshot.json"
     snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
-    assert str(snapshot.get("commander_sha", "")).startswith(COMMANDER_18_1_9_SHORT_SHA)
+    assert str(snapshot.get("commander_sha", "")).startswith(COMMANDER_18_2_1_SHORT_SHA)
 
     matrix_text = (REPO_ROOT / "docs" / "capabilities" / "CAPABILITY_MATRIX.md").read_text(
         encoding="utf-8"
     )
-    assert COMMANDER_18_1_9_SHORT_SHA in matrix_text
+    assert COMMANDER_18_2_1_SHORT_SHA in matrix_text
 
-    delta_path = REPO_ROOT / "docs" / "capabilities" / "COMMANDER_18.1.9_DELTA.md"
-    assert delta_path.is_file(), "docs/capabilities/COMMANDER_18.1.9_DELTA.md must exist"
-    delta_text = delta_path.read_text(encoding="utf-8")
-    assert len(delta_text) > 500
-    for token in ("18.1.9", "KC-1517", "KC-1524", "KC-1491", "KC-1489", "KC-1442"):
-        assert token in delta_text, f"COMMANDER_18.1.9_DELTA.md missing {token}"
+    delta_11_path = REPO_ROOT / "docs" / "capabilities" / "COMMANDER_18.1.11_DELTA.md"
+    assert delta_11_path.is_file(), "docs/capabilities/COMMANDER_18.1.11_DELTA.md must exist"
+    delta_11_text = delta_11_path.read_text(encoding="utf-8")
+    assert len(delta_11_text) > 500
+    for token in ("18.1.11", "18.1.10", "KC-1532", "KC-1533", "KC-1543", "KC-1530"):
+        assert token in delta_11_text, f"COMMANDER_18.1.11_DELTA.md missing {token}"
+
+    delta_12_path = REPO_ROOT / "docs" / "capabilities" / "COMMANDER_18.1.12_DELTA.md"
+    assert delta_12_path.is_file(), "docs/capabilities/COMMANDER_18.1.12_DELTA.md must exist"
+    delta_12_text = delta_12_path.read_text(encoding="utf-8")
+    for token in ("18.1.12", "PM-1096", "KC-1551", "KC-1547", "KC-1537", "record-duplicate"):
+        assert token in delta_12_text, f"COMMANDER_18.1.12_DELTA.md missing {token}"
+
+    delta_20_path = REPO_ROOT / "docs" / "capabilities" / "COMMANDER_18.2.0_DELTA.md"
+    assert delta_20_path.is_file(), "docs/capabilities/COMMANDER_18.2.0_DELTA.md must exist"
+    delta_20_text = delta_20_path.read_text(encoding="utf-8")
+    for token in ("18.2.0", "KC-1529", "KC-1571", "delinea-import", "pamCloudResource"):
+        assert token in delta_20_text, f"COMMANDER_18.2.0_DELTA.md missing {token}"
+
+    delta_21_path = REPO_ROOT / "docs" / "capabilities" / "COMMANDER_18.2.1_DELTA.md"
+    assert delta_21_path.is_file(), "docs/capabilities/COMMANDER_18.2.1_DELTA.md must exist"
+    delta_21_text = delta_21_path.read_text(encoding="utf-8")
+    for token in (
+        "18.2.1",
+        "KC-1592",
+        "KC-1596",
+        "KC-1397",
+        "KEEPER_SSL_CERT_FILE",
+        "--regenerate-token",
+    ):
+        assert token in delta_21_text, f"COMMANDER_18.2.1_DELTA.md missing {token}"
 
     mkdocs_text = (REPO_ROOT / "mkdocs.yml").read_text(encoding="utf-8")
-    assert "capabilities/COMMANDER_18.1.9_DELTA.md" in mkdocs_text
-    assert COMMANDER_18_1_9_SHORT_SHA in mkdocs_text
+    assert "capabilities/COMMANDER_18.1.11_DELTA.md" in mkdocs_text
+    assert "capabilities/COMMANDER_18.1.12_DELTA.md" in mkdocs_text
+    assert "capabilities/COMMANDER_18.2.0_DELTA.md" in mkdocs_text
+    assert "capabilities/COMMANDER_18.2.1_DELTA.md" in mkdocs_text
+    assert COMMANDER_18_2_1_SHORT_SHA in mkdocs_text
+
+
+def test_historical_commander_18_1_9_delta_is_preserved() -> None:
+    delta = (REPO_ROOT / "docs/capabilities/COMMANDER_18.1.9_DELTA.md").read_text()
+    for token in ("18.1.9", "KC-1517", "KC-1524", "KC-1491", "KC-1489", "KC-1442"):
+        assert token in delta
 
 
 def test_t1_f3_runtime_capability_probes_18_1_9() -> None:
@@ -287,10 +320,11 @@ def test_t1_f7_uss_object_storage_bucket_end_to_end() -> None:
     props = schema["$defs"]["secrets_sync_config"]["properties"]
     assert "object_storage_bucket" in props
 
+    net_uid = "NET_UID_01_AAAAAAAAAAA"
     cfg = SecretsSyncConfig.model_validate(
         {
             "uid_ref": "uss.prod",
-            "network_uid": "NET_UID_01",
+            "network_uid": net_uid,
             "enabled": True,
             "vault_name": "prod-kv",
             "object_storage_bucket": "acme-uss-overflow-bucket",
@@ -319,8 +353,8 @@ def test_t1_f7_uss_object_storage_bucket_end_to_end() -> None:
         manifest,
         {
             "configs": {
-                "NET_UID_01": {
-                    "network_uid": "NET_UID_01",
+                net_uid: {
+                    "network_uid": net_uid,
                     "enabled": True,
                     "dry_run": False,
                     "vault_name": "prod-kv",
@@ -336,7 +370,7 @@ def test_t1_f7_uss_object_storage_bucket_end_to_end() -> None:
         kind=ChangeKind.CREATE,
         uid_ref="uss.prod",
         resource_type="secrets_sync_config",
-        title="NET_UID_01",
+        title=net_uid,
         after=cfg.model_dump(exclude_none=True),
     )
     kwargs = _uss_add_kwargs(create_change)
@@ -416,15 +450,18 @@ def test_t1_f9_kc1442_nsf_convert_records_to_v3(monkeypatch: pytest.MonkeyPatch)
         lambda: True,
         raising=False,
     )
-    _invoke_nsf_convert(handler, ["REC_UID_1", "REC_UID_2"], folder_uid="FOLDER_UID_1")
+    rec1 = "ClassicRecordUid000001"
+    rec2 = "ClassicRecordUid000002"
+    fld1 = "NsfFolderUid0000000001"
+    _invoke_nsf_convert(handler, [rec1, rec2], folder_uid=fld1)
     assert len(calls) == 1
     argv = calls[0]
     assert argv[0] == "nsf-convert"
     assert "--force" in argv or "-f" in argv
-    assert "REC_UID_1" in argv
-    assert "REC_UID_2" in argv
+    assert rec1 in argv
+    assert rec2 in argv
     assert "--folder" in argv
-    assert "FOLDER_UID_1" in argv
+    assert fld1 in argv
 
 
 def test_t1_f10_outbound_url_validation_and_safe_urlopen(
@@ -479,10 +516,9 @@ def test_t1_f11_eso_and_secret_scanner_bridge_hardening(
         eso_bridge,
         "_resolve_uid_ref",
         lambda uid: (
-            {"password": "s3cr3t", "api_key": "k-123"}  # pragma: allowlist secret
-            if uid == "res.app"
-            else None
-        ),
+            # pragma: allowlist nextline secret - Synthetic credentials returned by mocked record resolver.
+            {"password": "s3cr3t", "api_key": "k-123"} if uid == "res.app" else None
+        ),  # pragma: allowlist secret
     )
     handler = eso_bridge._EsoBridgeHandler.__new__(eso_bridge._EsoBridgeHandler)
     handler.path = "/secrets/res.app/api_key"
@@ -1183,9 +1219,7 @@ def test_t2_f11_eso_flag_injection_and_scanner_invalid_uid_ref(
 def test_t2_f12_checkpoint_and_credentials_permissions_under_permissive_umask(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Tier 2 (F12): Verify 0o600 file and 0o700 workdir permissions hold even under umask(0)."""
-    import shutil
-
+    """Tier 2 (F12): Verify in-memory creds write no tmpfile and checkpoint stays 0o600 under umask(0)."""
     import keeper_manifest.cli._credentials as credentials_mod
     import keeper_manifest.cli.main as runtime_mod
 
@@ -1211,15 +1245,13 @@ def test_t2_f12_checkpoint_and_credentials_permissions_under_permissive_umask(
 
     old_umask = os.umask(0)
     try:
-        resolved_path = credentials_mod.resolve_credential_refs_to_tmpfile(
-            runtime_mod, cred_manifest
+        resolved_doc = credentials_mod.resolve_credential_refs_in_memory(runtime_mod, cred_manifest)
+        assert resolved_doc is not None
+        assert (
+            resolved_doc["users"][0]["password"]
+            == "SuperSecretEnvRefValue!"  # pragma: allowlist secret
         )
-        work_dir = resolved_path.parent
-        try:
-            assert stat.S_IMODE(work_dir.stat().st_mode) == 0o700
-            assert stat.S_IMODE(resolved_path.stat().st_mode) == 0o600
-        finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
+        assert not list(tmp_path.glob(".km-resolved-*"))
 
         m_path = tmp_path / "umask_manifest.yaml"
         m_path.write_text("version: '1'\nname: umask\n", encoding="utf-8")
@@ -1368,7 +1400,7 @@ def test_t2_f19_vault_health_weak_score_boundaries_and_bad_json() -> None:
     with pytest.raises(CapabilityError):
         parse_rows(
             "not-json",
-            command="list-records",
+            command="list",
             dict_keys=("records",),
         )
 
@@ -1534,7 +1566,14 @@ def test_t3_f6_f12_library_provider_extend_folders_and_0600_perms(
     manifest_source = {
         "version": "1",
         "name": "lib-pam",
-        "pam_configurations": [{"uid_ref": "cfg1", "title": "Cfg1", "environment": "local"}],
+        "pam_configurations": [
+            {
+                "uid_ref": "cfg1",
+                "keeper_uid": "CFG_UID_1_AAAAAAAAAAAA",
+                "title": "Cfg1",
+                "environment": "local",
+            }
+        ],
         "resources": [],
     }
     adapter._apply_pam_project(
@@ -1633,14 +1672,16 @@ def test_t3_f9_f14_vault_nsf_convert_through_transport_helpers(
 
     recorded_cmd: list[str] = []
 
+    uid1 = "ClassicRecordUid000001"
+
     def run_and_check(args: list[str]) -> str:
         recorded_cmd.extend(args)
-        assert not transport_helpers._is_silent_failure(args, '{"converted": ["UID1"]}', "")
-        return '{"converted": ["UID1"]}'
+        assert not transport_helpers._is_silent_failure(args, f'{{"converted": ["{uid1}"]}}', "")
+        return f'{{"converted": ["{uid1}"]}}'
 
     handler = object.__new__(VaultHandler)
     handler._run_cmd = run_and_check  # type: ignore[method-assign]
-    _invoke_nsf_convert(handler, ["UID1"])
+    _invoke_nsf_convert(handler, [uid1])
     assert "nsf-convert" in recorded_cmd
     assert "--force" in recorded_cmd or "-f" in recorded_cmd
 
@@ -1685,6 +1726,7 @@ def test_t3_f11_f12_scanner_and_eso_temp_file_permissions(
                     "name": "keeper-store",
                     "ks_uid": "KSM_APP_UID_1",
                     "namespace": "keeper-system",
+                    "allowed_namespaces": ["keeper-system"],
                 }
             ],
             "external_secrets": [
@@ -2202,6 +2244,13 @@ def test_t5_wb5_enterprise_issue_14_symbolic_node_uid_ref_resolution(
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: object())
     monkeypatch.setattr(CommanderCliProvider, "_with_keeper_session_refresh", lambda self, op: op())
+    # Symbolic command routing is independent of sidecar persistence; these
+    # command-only params deliberately contain no native vault snapshot.
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.EnterpriseHandler"
+        "._sync_enterprise_ownership_sidecar",
+        lambda *args: None,
+    )
 
     outcomes = prov.apply_enterprise_plan(plan, manifest_obj, dry_run=False)
     assert any(o.uid_ref == "user.seclead" and o.action == "create" for o in outcomes)

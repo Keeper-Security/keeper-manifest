@@ -8,10 +8,10 @@ from typing import Any
 from keeper_manifest.core.diff_helpers import _marker_value
 from keeper_manifest.core.errors import OwnershipError
 from keeper_manifest.core.metadata import (
-    MANAGER_NAME,
     MARKER_FIELD_LABEL,
     MARKER_VERSION,
     encode_marker,
+    is_accepted_manager,
 )
 
 _DEFAULT_WRAPPER_KEYS: frozenset[str] = frozenset(
@@ -73,7 +73,7 @@ def _check_marker_supported(
     require_manager: bool = True,
 ) -> None:
     """Raise :class:`OwnershipError` when *marker* uses an unsupported marker version."""
-    if require_manager and marker.get("manager") != MANAGER_NAME:
+    if require_manager and not is_accepted_manager(marker.get("manager")):
         return
     if marker.get("version") not in (None, MARKER_VERSION):
         raise OwnershipError(
@@ -96,10 +96,37 @@ def _managed_by_manifest(
     if not marker:
         return False
     _check_marker_supported(marker, uid_ref=uid_ref, resource_type=resource_type)
-    if marker.get("manager") != MANAGER_NAME:
+    if not is_accepted_manager(marker.get("manager")):
         return False
     marker_manifest = marker.get("manifest")
-    return not marker_manifest or marker_manifest == manifest_name
+    if not manifest_name:
+        return False
+    return (
+        isinstance(marker_manifest, str)
+        and bool(marker_manifest.strip())
+        and marker_manifest == manifest_name
+    )
+
+
+def _owned_by_current_manifest(
+    marker: Mapping[str, Any] | None,
+    *,
+    uid_ref: str | None,
+    manifest_name: str,
+    resource_type: str,
+) -> bool:
+    """Return ``True`` only when *marker* proves ownership by this manager and *manifest_name*."""
+    if not isinstance(marker, Mapping) or not marker:
+        return False
+    if not is_accepted_manager(marker.get("manager")):
+        return False
+    _check_marker_supported(marker, uid_ref=uid_ref, resource_type=resource_type)
+    marker_manifest = marker.get("manifest")
+    if not isinstance(marker_manifest, str) or not marker_manifest.strip():
+        return False
+    if manifest_name:
+        return marker_manifest == manifest_name
+    return False
 
 
 def _live_keeper_uid(
@@ -179,6 +206,7 @@ __all__ = [
     "_live_keeper_uid",
     "_managed_by_manifest",
     "_marker_value",
+    "_owned_by_current_manifest",
     "_unwrap_row_payload",
     "_with_encoded_marker",
 ]

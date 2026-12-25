@@ -1,23 +1,14 @@
-"""Y₁.4 TDD: OTAT URL capture in _apply_ksm_token_add.
-
-Tests verify that:
-1. When Commander outputs a URL, otat_present=True and stashed_uid is derived.
-2. When Commander outputs no URL, otat_present=False and stashed_uid is empty.
-3. stashed_uid is a deterministic SHA-256 prefix - different URLs produce different UIDs.
-4. Dry-run bypasses _run_cmd entirely.
-5. The actual URL is never present in ApplyOutcome.details values.
-6. _extract_otat_url parses various Commander output formats correctly.
-"""
+"""Offline OTAT parsing and fail-closed unsupported token creation tests."""
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_mixins import ksm as ksm_mod
 from keeper_manifest.providers._commander_mixins.ksm import (
@@ -126,101 +117,51 @@ def _token_change(name: str = "Test Token", app_uid_ref: str = "APP-UID-001") ->
     )
 
 
-def test_token_add_with_url_output_sets_otat_present_true() -> None:
-    """When Commander outputs a URL, otat_present is True and stashed_uid is set."""
-    otat_url = "https://keepersecurity.com/otat/test123abc"
-    provider = _Provider(cmd_output=f"Token URL: {otat_url}")
+@pytest.mark.parametrize(
+    "cmd_output",
+    [
+        "Token URL: https://keepersecurity.com/otat/SHOULD_NOT_APPEAR",
+        "Token created successfully.",
+        "",
+    ],
+)
+def test_token_add_refuses_before_command_or_secret_output(
+    cmd_output: str, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    provider = _Provider(cmd_output=cmd_output)
     change = _token_change()
     plan = Plan("ksm-test", [change], [])
 
-    outcome = provider._apply_ksm_token_add(change, plan, dry_run=False)
+    with pytest.raises(CapabilityError, match="no verified UID-bound native mutation route") as exc:
+        provider._apply_ksm_token_add(change, plan, dry_run=False)
 
-    assert outcome.details["otat_present"] is True
-    assert outcome.details["stashed_uid"] != ""
-    assert outcome.details["token_created"] is True
+    assert provider.run_cmd_calls == []
+    assert ksm_mod._last_otat_request_start_monotonic is None
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+    assert "SHOULD_NOT_APPEAR" not in str(exc.value) + caplog.text
+    assert "token_created" not in str(exc.value)
+    assert "stashed_uid" not in str(exc.value)
 
 
-def test_token_add_stashed_uid_is_sha256_prefix_of_url() -> None:
-    """stashed_uid is deterministic SHA-256 prefix - matches expected hash."""
-    otat_url = "https://keepersecurity.com/otat/predictable123"
-    expected_uid = "otat-" + hashlib.sha256(otat_url.encode()).hexdigest()[:16]
-
-    provider = _Provider(cmd_output=f"Access URL: {otat_url}\n")
-    change = _token_change()
+@pytest.mark.parametrize("resolved", [False, True])
+def test_token_add_dry_run_preserves_command_preview_without_mutation(resolved: bool) -> None:
+    provider = _Provider(cmd_output="SHOULD_NOT_APPEAR")
+    change = _token_change(app_uid_ref="app-ref")
     plan = Plan("ksm-test", [change], [])
+    mapping = {"app-ref": "AAAAAAAAAAAAAAAAAAAAAA"} if resolved else None
 
-    outcome = provider._apply_ksm_token_add(change, plan, dry_run=False)
+    result = provider._apply_ksm_token_add(change, plan, dry_run=True, app_uid_by_uid_ref=mapping)
 
-    assert outcome.details["stashed_uid"] == expected_uid
-
-
-def test_token_add_without_url_output_sets_otat_present_false() -> None:
-    """When Commander output has no URL, otat_present is False."""
-    provider = _Provider(cmd_output="Token created successfully.")
-    change = _token_change()
-    plan = Plan("ksm-test", [change], [])
-
-    outcome = provider._apply_ksm_token_add(change, plan, dry_run=False)
-
-    assert outcome.details["otat_present"] is False
-    assert outcome.details["stashed_uid"] == ""
-    assert outcome.details["token_created"] is True
-
-
-def test_token_add_otat_url_never_in_details() -> None:
-    """L063 redaction: the raw OTAT URL must NOT appear in ApplyOutcome.details."""
-    otat_url = "https://keepersecurity.com/otat/SHOULD_NOT_APPEAR"
-    provider = _Provider(cmd_output=f"URL: {otat_url}")
-    change = _token_change()
-    plan = Plan("ksm-test", [change], [])
-
-    outcome = provider._apply_ksm_token_add(change, plan, dry_run=False)
-
-    # Check that the URL doesn't appear in any detail value
-    for key, value in outcome.details.items():
-        assert otat_url not in str(value), (
-            f"OTAT URL leaked into details[{key!r}] - L063 violation!"
-        )
-
-
-def test_token_add_keeper_uid_is_stashed_uid_when_url_found() -> None:
-    """outcome.keeper_uid holds the stashed_uid (SHA prefix) when URL captured."""
-    otat_url = "https://keepersecurity.com/otat/keeper_uid_test"
-    provider = _Provider(cmd_output=f"Token: {otat_url}")
-    change = _token_change()
-    plan = Plan("ksm-test", [change], [])
-
-    outcome = provider._apply_ksm_token_add(change, plan, dry_run=False)
-
-    assert outcome.keeper_uid == outcome.details["stashed_uid"]
-    assert outcome.keeper_uid.startswith("otat-")
-
-
-def test_token_add_dry_run_skips_run_cmd() -> None:
-    """dry_run=True returns immediately without calling _run_cmd."""
-    provider = _Provider(cmd_output="should not appear")
-    change = _token_change()
-    plan = Plan("ksm-test", [change], [])
-
-    outcome = provider._apply_ksm_token_add(change, plan, dry_run=True)
-
-    assert len(provider.run_cmd_calls) == 0
-    assert outcome.details.get("dry_run") is True
-
-
-def test_token_add_different_urls_produce_different_stashed_uids() -> None:
-    """Two different OTAT URLs produce different stashed_uids."""
-    url1 = "https://keepersecurity.com/otat/app1"
-    url2 = "https://keepersecurity.com/otat/app2"
-
-    provider1 = _Provider(cmd_output=f"URL: {url1}")
-    provider2 = _Provider(cmd_output=f"URL: {url2}")
-    change = _token_change()
-    plan = Plan("ksm-test", [change], [])
-
-    outcome1 = provider1._apply_ksm_token_add(change, plan, dry_run=False)
-    # Two standalone commander stand-ins - not a real back-to-back unfurl; skip inter-OTAT sleep.
-    ksm_mod._last_otat_request_start_monotonic = None
-    outcome2 = provider2._apply_ksm_token_add(change, plan, dry_run=False)
-
-    assert outcome1.details["stashed_uid"] != outcome2.details["stashed_uid"]
+    assert provider.run_cmd_calls == []
+    assert result.details == {
+        "dry_run": True,
+        "command": [
+            "secrets-manager",
+            "token",
+            "add",
+            "AAAAAAAAAAAAAAAAAAAAAA" if resolved else "app-ref",
+        ],
+    }
+    assert not result.keeper_uid
+    assert ksm_mod._last_otat_request_start_monotonic is None

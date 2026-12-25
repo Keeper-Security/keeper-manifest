@@ -17,8 +17,10 @@ _DEVICE_APPROVAL_EXAMPLE = (
 # BUG-16: mock provider warning
 
 
-def test_mock_provider_apply_emits_warning() -> None:
+def test_mock_provider_apply_emits_warning(tmp_path: Path) -> None:
     """Applying with --provider mock must print a loud warning to stderr."""
+    manifest_copy = tmp_path / _AUTOMATOR_EXAMPLE.name
+    manifest_copy.write_text(_AUTOMATOR_EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
     result = subprocess.run(
         [
             sys.executable,
@@ -28,7 +30,7 @@ def test_mock_provider_apply_emits_warning() -> None:
             "--provider",
             "mock",
             "--yes",
-            str(_AUTOMATOR_EXAMPLE),
+            str(manifest_copy),
         ],
         capture_output=True,
         text=True,
@@ -201,87 +203,33 @@ def test_classify_orphans_conflict_without_allow_delete() -> None:
 # BUG-21: PAM shared folder name construction for reference_existing configs
 
 
-def test_ensure_reference_project_scaffold_uses_existing_folder_names() -> None:
-    """When existing folder names are provided, the scaffold must NOT use manifest-name-based paths."""
-    called_ensure_shared: list[str] = []
-    called_ensure_folder: list[str] = []
+def test_ensure_reference_project_scaffold_uses_existing_folder_names(monkeypatch) -> None:
+    """Existing literal folder names, not manifest names, drive native lookup."""
+    from tests.test_pam_scaffold_safety import _scaffold
 
-    from keeper_manifest.providers._commander_mixins.pam_core import _PamCoreMixin
-
-    class _FakeProvider(_PamCoreMixin):
-        def _ensure_folder_exists(self, path: str) -> None:  # type: ignore[override]
-            called_ensure_folder.append(path)
-
-        def _ensure_shared_folder_exists(self, path: str) -> None:  # type: ignore[override]
-            called_ensure_shared.append(path)
-
-        def _run_cmd(self, cmd: list[str]) -> str:  # type: ignore[override]
-            return (
-                '[{"name": "OT//Manufacturing - Core PAM - Resources", "uid": "res-uid"}, '
-                '{"name": "OT//Manufacturing - Core PAM - Users", "uid": "usr-uid"}]'
-            )
-
-        def _share_folder_to_ksm_app(self, *, folder_uid: str, app_uid: str) -> None:  # type: ignore[override]
-            pass
-
-    provider = _FakeProvider.__new__(_FakeProvider)
-
-    try:
-        provider._ensure_reference_project_scaffold(  # type: ignore[attr-defined]
-            project_name="acme-demo-fintech-pam",
-            gateway_app_uid="",
-            existing_resources_folder_name="OT/Manufacturing - Core PAM - Resources",
-            existing_users_folder_name="OT/Manufacturing - Core PAM - Users",
-        )
-    except Exception:
-        pass  # CapabilityError on uid lookup is acceptable for this test
-
-    # With existing names, should NOT use manifest-name-based path
-    for path in called_ensure_folder + called_ensure_shared:
-        assert "acme-demo-fintech-pam" not in path, (
-            f"Should not use manifest name in folder path when existing names provided: {path!r}"
-        )
-
-    # Should have created folder structure under PAM Environments
-    assert any("PAM Environments" in p for p in called_ensure_folder), (
-        f"Should have created PAM Environments root folder: {called_ensure_folder}"
+    handler, params = _scaffold(monkeypatch)
+    params.folder_cache["project"].name = "OT/Manufacturing - Core PAM"
+    params.folder_cache["res"].name = "OT/Manufacturing - Core PAM - Resources"
+    params.folder_cache["usr"].name = "OT/Manufacturing - Core PAM - Users"
+    result = handler.ensure_reference_project_scaffold(
+        project_name="acme-demo-fintech-pam",
+        gateway_app_uid="",
+        existing_resources_folder_name=params.folder_cache["res"].name,
+        existing_users_folder_name=params.folder_cache["usr"].name,
     )
+    assert result["resources_uid"] == "res"
+    assert result["users_uid"] == "usr"
+    assert result["resources_name_escaped"] == "OT//Manufacturing - Core PAM - Resources"
+    handler._run_cmd.assert_not_called()
 
 
-def test_ensure_reference_project_scaffold_uses_manifest_name_without_existing() -> None:
-    """Without existing folder names, the scaffold uses project_name-based paths."""
-    called_ensure_shared: list[str] = []
-    called_ensure_folder: list[str] = []
+def test_ensure_reference_project_scaffold_uses_manifest_name_without_existing(monkeypatch) -> None:
+    """Without existing names the manifest project identifies the private tree."""
+    from tests.test_pam_scaffold_safety import _scaffold
 
-    from keeper_manifest.providers._commander_mixins.pam_core import _PamCoreMixin
-
-    class _FakeProvider(_PamCoreMixin):
-        def _ensure_folder_exists(self, path: str) -> None:  # type: ignore[override]
-            called_ensure_folder.append(path)
-
-        def _ensure_shared_folder_exists(self, path: str) -> None:  # type: ignore[override]
-            called_ensure_shared.append(path)
-
-        def _run_cmd(self, cmd: list[str]) -> str:  # type: ignore[override]
-            return (
-                '[{"name": "my-project - Resources", "uid": "res-uid"}, '
-                '{"name": "my-project - Users", "uid": "usr-uid"}]'
-            )
-
-        def _share_folder_to_ksm_app(self, *, folder_uid: str, app_uid: str) -> None:  # type: ignore[override]
-            pass
-
-    provider = _FakeProvider.__new__(_FakeProvider)
-
-    try:
-        provider._ensure_reference_project_scaffold(  # type: ignore[attr-defined]
-            project_name="my-project",
-            gateway_app_uid="",
-        )
-    except Exception:
-        pass  # CapabilityError on uid lookup is OK; we only check the folder paths
-
-    # Should use project_name-based path
-    assert any("my-project" in p for p in called_ensure_folder + called_ensure_shared), (
-        f"Should use project_name when no existing names: {called_ensure_folder + called_ensure_shared}"
-    )
+    handler, _ = _scaffold(monkeypatch)
+    result = handler.ensure_reference_project_scaffold(project_name="Project", gateway_app_uid="")
+    assert result["resources_uid"] == "res"
+    assert result["resources_name"] == "Project - Resources"
+    assert result["users_name"] == "Project - Users"
+    handler._run_cmd.assert_not_called()

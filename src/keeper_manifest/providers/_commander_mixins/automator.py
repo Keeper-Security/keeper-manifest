@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from keeper_manifest.core.diff import Change
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander.provider_routes import bind_provider_overrides
 from keeper_manifest.providers._commander_handlers.automator import (
     _AUTOMATOR_MODULE,
     _RESOURCE_TYPE,
@@ -33,10 +34,14 @@ class _AutomatorMixin:
         def _with_keeper_session_refresh(self, fn: Any, *a: Any, **kw: Any) -> Any: ...
 
     def _automator_handler(self) -> AutomatorHandler:
-        return AutomatorHandler(
-            get_keeper_params=self._get_keeper_params,
-            with_keeper_session_refresh=self._with_keeper_session_refresh,
-            ensure_keepercommander_version_for_apply=_ensure_keepercommander_version_for_apply,
+        return bind_provider_overrides(
+            AutomatorHandler(
+                get_keeper_params=self._get_keeper_params,
+                with_keeper_session_refresh=self._with_keeper_session_refresh,
+                ensure_keepercommander_version_for_apply=_ensure_keepercommander_version_for_apply,
+            ),
+            self,
+            _AutomatorMixin,
         )
 
     def discover_automators(self) -> list[dict[str, Any]]:

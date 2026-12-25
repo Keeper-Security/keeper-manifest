@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import tomllib
 
 import pytest
 from click.testing import CliRunner
+from packaging.version import Version
 
 from keeper_manifest.cli.main import main
 from keeper_manifest.shim import (
@@ -90,3 +92,77 @@ def test_cli_shim_info_rejects_unknown_version() -> None:
 
     assert result.exit_code == 2
     assert "unsupported output contract version" in result.output
+
+
+@pytest.mark.parametrize(
+    ("project_version", "package_version"),
+    [
+        pytest.param(None, None, id="current-package"),
+        pytest.param("1.0.0", "1.0.0", id="ga"),
+        pytest.param("1.0.0-rc3", "1.0.0rc3", id="normalized-rc"),
+        pytest.param("1.0.0-rc3", "1.0.0-rc3", id="hyphenated-rc"),
+    ],
+)
+def test_km29_version_fallback_uses_package_version(
+    monkeypatch: pytest.MonkeyPatch,
+    project_version: str | None,
+    package_version: str | None,
+) -> None:
+    from importlib import metadata
+    from pathlib import Path
+
+    import keeper_manifest
+    from keeper_manifest.shim import _info
+
+    pyproject_path = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    expected_version = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"][
+        "version"
+    ]
+    if project_version is not None:
+        expected_version = project_version
+    if package_version is not None:
+        monkeypatch.setattr(keeper_manifest, "__version__", package_version)
+    shim_pyproject_path = Path(_info.__file__).resolve().parents[2] / "pyproject.toml"
+    actual_exists = Path.exists
+    metadata_queries = []
+    pyproject_queries = []
+
+    def exists(path):
+        if path == shim_pyproject_path:
+            pyproject_queries.append(path)
+        return False if path == shim_pyproject_path else actual_exists(path)
+
+    def missing_distribution(name):
+        assert name == "keeper-manifest"
+        metadata_queries.append(name)
+        raise metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    monkeypatch.setattr(metadata, "version", missing_distribution)
+
+    assert Version(keeper_manifest.__version__) == Version(expected_version)
+    version = _info._keeper_manifest_version()
+    assert pyproject_queries == [shim_pyproject_path]
+    assert metadata_queries == ["keeper-manifest"]
+    assert version == keeper_manifest.__version__
+
+
+def test_km29_shim_all_exports_prepared_types_and_public_utilities() -> None:
+    from keeper_manifest import shim
+
+    required = {
+        "PreparedPlan",
+        "PreparedStep",
+        "VerificationState",
+        "VerifiedOutcome",
+        "discover",
+        "bundle",
+        "drift_watch",
+        "rehearse_report",
+        "Bundle",
+        "WatchConfig",
+        "DEFAULT_DRIFT_WATCH_INTERVAL_SECONDS",
+    }
+    assert required <= set(shim.__all__)
+    for name in required:
+        assert getattr(shim, name) is not None

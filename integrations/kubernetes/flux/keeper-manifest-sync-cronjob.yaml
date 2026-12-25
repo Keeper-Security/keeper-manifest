@@ -17,25 +17,28 @@ spec:
           serviceAccountName: keeper-manifest-sync-sa
           containers:
             - name: keeper-manifest-sync
-              # Pinned by digest (multi-arch index), not mutable tag, so a repointed
-              # "3.11.11-slim-bookworm" tag can't silently change what this job runs.
-              image: python:3.11.11-slim-bookworm@sha256:081075da77b2b55c23c088251026fb69a7b2bf92471e491ff5fd75c192fd38e5
+              # Use a pre-built, hash-locked runtime image that already includes `git`
+              # and `keeper-manifest` (no runtime `apt-get` or `pip install` under non-root
+              # UID 1000 while credentials are present in env).
+              # Replace with your verified registry image digest.
+              image: ghcr.io/your-org/keeper-manifest-gitops@sha256:REPLACE_WITH_BUILT_IMAGE_DIGEST
               command:
                 - /bin/sh
                 - -c
                 - |
                   set -euo pipefail
-                  apt-get update && apt-get install -y --no-install-recommends git=1:2.39.5-0+deb12u2
-                  # -c pins every transitive dependency to the exact version tracked in
-                  # this repo's examples/deploy/requirements-pinned.txt, so a compromised/confused
-                  # transitive package can't silently resolve to a malicious newer release
-                  # at container start. Populate the ConfigMap from that file at release time.
-                  pip install --quiet --no-cache-dir -c /pinned-deps/requirements-pinned.txt "keeper-manifest==0.1.0"
                   case "$GIT_REPO_URL" in
                     https://*) ;;
                     *) echo "GIT_REPO_URL must start with https://" >&2; exit 1 ;;
                   esac
-                  git clone --depth 1 "$GIT_REPO_URL" /git-repo
+                  # Pin a signed release tag or full 40-char commit SHA via GIT_REF
+                  # instead of cloning a mutable default branch HEAD.
+                  if [ -z "${GIT_REF:-}" ] || [ "${GIT_REF#-}" != "${GIT_REF}" ]; then
+                    echo "GIT_REF must be set to a pinned tag or commit SHA" >&2
+                    exit 1
+                  fi
+                  git clone --no-checkout "$GIT_REPO_URL" /git-repo
+                  git -C /git-repo checkout --detach -- "$GIT_REF"
                   cd /git-repo
                   bash /scripts/sync.sh manifests/ --dry-run
               resources:
@@ -54,11 +57,18 @@ spec:
                 # replaced an earlier one (YAML last-key-wins), which had been dropping this var.
                 - name: GIT_ALLOW_PROTOCOL
                   value: "https"
+                - name: KEEPER_MANIFEST_PROVIDER
+                  value: "commander"
                 - name: GIT_REPO_URL
                   valueFrom:
                     configMapKeyRef:
                       name: keeper-manifest-sync-config
                       key: git_repo_url
+                - name: GIT_REF
+                  valueFrom:
+                    configMapKeyRef:
+                      name: keeper-manifest-sync-config
+                      key: git_ref
                 - name: KEEPER_EMAIL
                   valueFrom:
                     secretKeyRef:
@@ -82,8 +92,6 @@ spec:
               volumeMounts:
                 - name: scripts
                   mountPath: /scripts
-                - name: pinned-deps
-                  mountPath: /pinned-deps
           volumes:
             - name: scripts
               configMap:
@@ -92,7 +100,3 @@ spec:
                   - key: sync.sh
                     path: sync.sh
                     mode: 0755
-            - name: pinned-deps
-              configMap:
-                # Populate from this repo's examples/deploy/requirements-pinned.txt at release time.
-                name: keeper-manifest-pinned-deps

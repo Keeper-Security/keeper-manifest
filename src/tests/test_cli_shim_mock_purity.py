@@ -23,6 +23,8 @@ eso_stores:
   - name: keeper-prod
     ks_uid: keeper-ksm-cluster-secret
     namespace: external-secrets
+    allowed_namespaces:
+      - external-secrets
 
 external_secrets:
   - name: payments-api-database
@@ -149,3 +151,168 @@ def _is_terraform(c: Any) -> bool:
     if isinstance(args, (list, tuple)):
         return bool(args) and str(args[0]) == "terraform"
     return False
+
+
+# ─── dry-run / mock never construct TerraformProvider or invoke kubectl ─────
+
+
+class TestDryRunSkipsDeliveryProviders:
+    """plan, apply --dry-run, envelope --dry-run, and mock never construct TerraformProvider."""
+
+    def test_plan_mock_and_uninitialized_commander_skip_terraform_init(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        import subprocess
+
+        from keeper_manifest.providers.terraform_provider import TerraformProvider
+
+        manifest = _write_manifest(tmp_path, _TERRAFORM_MANIFEST)
+        real_run = subprocess.run
+
+        def _forbid_init(self: Any, *args: Any, **kwargs: Any) -> None:
+            raise AssertionError("TerraformProvider.__init__ must not be called")
+
+        def _forbid_tf(*args: Any, **kwargs: Any) -> Any:
+            cmd = args[0] if args else (kwargs.get("args") or [])
+            if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]) in {"terraform", "kubectl"}:
+                raise AssertionError(f"delivery subprocess must not be called: {cmd}")
+            return real_run(*args, **kwargs)
+
+        monkeypatch.setattr(TerraformProvider, "__init__", _forbid_init)
+        monkeypatch.setattr("subprocess.run", _forbid_tf)
+
+        for provider in ("mock", "commander"):
+            result = _run(["plan", str(manifest), "--provider", provider])
+            assert result.exit_code in (0, 2), f"{provider}: {result.output}"
+
+    def test_apply_mock_and_dry_run_skip_terraform_init(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        import subprocess
+
+        from keeper_manifest.providers.terraform_provider import TerraformProvider
+
+        manifest = _write_manifest(tmp_path, _TERRAFORM_MANIFEST)
+        real_run = subprocess.run
+
+        def _forbid_init(self: Any, *args: Any, **kwargs: Any) -> None:
+            raise AssertionError("TerraformProvider.__init__ must not be called")
+
+        def _forbid_tf(*args: Any, **kwargs: Any) -> Any:
+            cmd = args[0] if args else (kwargs.get("args") or [])
+            if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]) in {"terraform", "kubectl"}:
+                raise AssertionError(f"delivery subprocess must not be called: {cmd}")
+            return real_run(*args, **kwargs)
+
+        monkeypatch.setattr(TerraformProvider, "__init__", _forbid_init)
+        monkeypatch.setattr("subprocess.run", _forbid_tf)
+
+        for args in (
+            ["apply", str(manifest), "--provider", "mock", "--auto-approve"],
+            ["apply", str(manifest), "--provider", "mock", "--dry-run"],
+            ["apply", str(manifest), "--provider", "commander", "--dry-run"],
+        ):
+            result = _run(args)
+            assert result.exit_code == 0, f"{args}: {result.output}"
+
+    def test_apply_dry_run_commander_k8s_eso_skips_kubectl(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        import subprocess
+
+        from keeper_manifest.providers.k8s_eso_provider import K8sEsoProvider
+
+        manifest = _write_manifest(tmp_path, _K8S_ESO_MANIFEST)
+        real_run = subprocess.run
+
+        def _forbid_apply(self: Any, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("K8sEsoProvider.apply_plan must not run on --dry-run")
+
+        def _forbid_kubectl(*args: Any, **kwargs: Any) -> Any:
+            cmd = args[0] if args else (kwargs.get("args") or [])
+            if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]) in {"terraform", "kubectl"}:
+                raise AssertionError(f"delivery subprocess must not be called: {cmd}")
+            return real_run(*args, **kwargs)
+
+        monkeypatch.setattr(K8sEsoProvider, "_read_live", lambda self, _m: {})
+        monkeypatch.setattr(K8sEsoProvider, "apply_plan", _forbid_apply)
+        monkeypatch.setattr("subprocess.run", _forbid_kubectl)
+
+        result = _run(["apply", str(manifest), "--provider", "commander", "--dry-run"])
+        assert result.exit_code == 0, result.output
+
+    def test_apply_envelope_dry_run_skips_terraform_and_k8s_delivery(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        import click
+        import pytest
+
+        from keeper_manifest.cli._apply.flow import apply_envelope_manifest
+        from keeper_manifest.core.planner import build_plan
+        from keeper_manifest.providers.k8s_eso_provider import K8sEsoProvider
+        from keeper_manifest.providers.terraform_provider import TerraformProvider
+
+        manifest_path = _write_manifest(tmp_path, _TERRAFORM_MANIFEST)
+
+        def _forbid_init(self: Any, *args: Any, **kwargs: Any) -> None:
+            raise AssertionError("TerraformProvider.__init__ must not be called")
+
+        def _forbid_k8s_apply(self: Any, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("K8sEsoProvider.apply_plan must not be called")
+
+        monkeypatch.setattr(TerraformProvider, "__init__", _forbid_init)
+        monkeypatch.setattr(K8sEsoProvider, "apply_plan", _forbid_k8s_apply)
+
+        plan_obj = build_plan("keeper-terraform.v1", [], [])
+        bundle = SimpleNamespace(terraform=object(), k8s_eso=object())
+        entry = SimpleNamespace(
+            context=SimpleNamespace(name="delivery"),
+            manifest_path=manifest_path,
+            plan=plan_obj,
+            bundle=bundle,
+            override=None,
+        )
+        runtime = SimpleNamespace(
+            CapabilityError=RuntimeError,
+            EXIT_OK=0,
+            EXIT_CONFLICT=1,
+            _resolve_envelope_overrides=lambda _ctx, _opts: {},
+            _ensure_envelope_overrides=lambda *_a: None,
+            ordered_contexts=lambda ctxs: list(ctxs),
+            _reset_envelope_provider_cache=lambda _ctx: None,
+            apply_context_env=lambda _ov: nullcontext(),
+            materialize_context_manifest=lambda _p, _c: tmp_path / "ctx.yaml",
+            _enforce_plaintext_credentials_allowed=lambda *_a, **_kw: False,
+            _build_plan=lambda ctx, _p, **_kw: (
+                ctx.obj.__setitem__("_plan_bundle", bundle) or plan_obj
+            ),
+            _EnvelopePlanEntry=lambda **kw: SimpleNamespace(**kw),
+            _exit_from_plan=lambda _p: 0,
+        )
+        renderer = SimpleNamespace(render_plan=lambda _p: "plan")
+        for provider_name in ("mock", "commander"):
+            ctx = click.Context(click.Command("apply"))
+            ctx.obj = {"provider": provider_name, "renderer": renderer}
+            options = SimpleNamespace(
+                prebuilt_plan=None,
+                allow_plaintext_credentials=False,
+                ack_sealed=False,
+                dry_run=True,
+                allow_delete=False,
+                auto_approve=False,
+                confirm=None,
+            )
+            envelope = SimpleNamespace(contexts=[entry.context])
+            with pytest.raises(SystemExit) as exc_info:
+                apply_envelope_manifest(
+                    runtime,
+                    ctx,
+                    manifest_path,
+                    envelope=envelope,
+                    options=options,
+                    state_from=None,
+                )
+            assert exc_info.value.code == 0

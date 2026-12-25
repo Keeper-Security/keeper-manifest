@@ -5,52 +5,76 @@ from __future__ import annotations
 from typing import Any
 
 from keeper_manifest_mcp_server.mock_provider import MockProvider, plan_yaml
-from keeper_manifest_mcp_server.providers_gate import validate_mcp_string
+from keeper_manifest_mcp_server.paths import (
+    manifest_max_bytes,
+    read_safe_manifest_text,
+    resolve_safe_manifest_path,
+    workspace_root,
+)
+from keeper_manifest_mcp_server.providers_gate import validate_mcp_int, validate_mcp_string
 from keeper_manifest_mcp_server.receipt import build_receipt
 from keeper_manifest_mcp_server.safety import tool_response
 
 
-def propose_rotation(record_uid: str, reason: str) -> dict[str, Any]:
+def propose_rotation(
+    record_uid: str,
+    reason: str,
+    manifest_path: str | None = None,
+) -> dict[str, Any]:
     """Return a rotation plan and unsigned receipt."""
 
     def _run() -> dict[str, Any]:
         checked_uid = validate_mcp_string(record_uid, field="record_uid")
         checked_reason = validate_mcp_string(reason, field="reason")
+        checked_path = validate_mcp_string(manifest_path, field="manifest_path", allow_none=True)
         assert checked_uid is not None and checked_reason is not None
-        inputs = {"record_uid": checked_uid, "reason": checked_reason}
+        inputs: dict[str, Any] = {"record_uid": checked_uid, "reason": checked_reason}
+        if checked_path is not None:
+            inputs["manifest_path"] = checked_path
         return _plan_result(
             "keeper-manifest.propose_rotation",
             inputs,
-            MockProvider.from_path().propose_rotation(record_uid=checked_uid, reason=checked_reason),
+            MockProvider.from_path(checked_path).propose_rotation(record_uid=checked_uid, reason=checked_reason),
         )
 
     return tool_response(_run)
 
 
-def propose_revoke(principal_uid: str, reason: str) -> dict[str, Any]:
+def propose_revoke(
+    principal_uid: str,
+    reason: str,
+    manifest_path: str | None = None,
+) -> dict[str, Any]:
     """Return a revoke plan and unsigned receipt."""
 
     def _run() -> dict[str, Any]:
         checked_uid = validate_mcp_string(principal_uid, field="principal_uid")
         checked_reason = validate_mcp_string(reason, field="reason")
+        checked_path = validate_mcp_string(manifest_path, field="manifest_path", allow_none=True)
         assert checked_uid is not None and checked_reason is not None
-        inputs = {"principal_uid": checked_uid, "reason": checked_reason}
+        inputs: dict[str, Any] = {"principal_uid": checked_uid, "reason": checked_reason}
+        if checked_path is not None:
+            inputs["manifest_path"] = checked_path
         return _plan_result(
             "keeper-manifest.propose_revoke",
             inputs,
-            MockProvider.from_path().propose_revoke(principal_uid=checked_uid, reason=checked_reason),
+            MockProvider.from_path(checked_path).propose_revoke(principal_uid=checked_uid, reason=checked_reason),
         )
 
     return tool_response(_run)
 
 
-def propose_offboard(principal_uid: str) -> dict[str, Any]:
+def propose_offboard(
+    principal_uid: str,
+    manifest_path: str | None = None,
+) -> dict[str, Any]:
     """Return a cascading offboard plan and unsigned receipt."""
 
     def _run() -> dict[str, Any]:
         checked_uid = validate_mcp_string(principal_uid, field="principal_uid")
+        checked_path = validate_mcp_string(manifest_path, field="manifest_path", allow_none=True)
         assert checked_uid is not None
-        return _offboard_result(checked_uid)
+        return _offboard_result(checked_uid, manifest_path=checked_path)
 
     return tool_response(_run)
 
@@ -65,16 +89,23 @@ def _plan_result(tool: str, inputs: dict[str, Any], plan: dict[str, Any]) -> dic
     }
 
 
-def _offboard_result(principal_uid: str) -> dict[str, Any]:
-    plan = MockProvider.from_path().propose_offboard(principal_uid=principal_uid)
+def _offboard_result(
+    principal_uid: str,
+    *,
+    manifest_path: str | None = None,
+) -> dict[str, Any]:
+    plan = MockProvider.from_path(manifest_path).propose_offboard(principal_uid=principal_uid)
     plan_text = plan_yaml(plan)
+    inputs: dict[str, Any] = {"principal_uid": principal_uid}
+    if manifest_path is not None:
+        inputs["manifest_path"] = manifest_path
     return {
         "plan": plan_text,
         "cascading_plan": plan_text,
         "plan_object": plan,
         "receipt": build_receipt(
             tool="keeper-manifest.propose_offboard",
-            inputs={"principal_uid": principal_uid},
+            inputs=inputs,
             plan=plan,
         ),
         "mock_provider_only": True,
@@ -89,8 +120,6 @@ def propose_keeper_ss_migration(
     require_liveness_verified: bool = True,
 ) -> dict[str, Any]:
     """Read-only MCP proposal helper: ingest Keeper Secrets Scanner (`ss`) SARIF/JSON into Vault + bridge YAML."""
-    from pathlib import Path  # noqa: PLC0415
-
     from keeper_manifest.migrate.from_keeper_ss import (  # noqa: PLC0415
         build_secret_scanner_bridge_manifest,
         load_keeper_ss_findings,
@@ -102,13 +131,19 @@ def propose_keeper_ss_migration(
         checked_app = validate_mcp_string(app_name, field="app_name")
         if checked_path is None or checked_app is None:
             raise ValueError("findings_path and app_name are required")
-        p = Path(checked_path)
+        if not isinstance(require_liveness_verified, bool):
+            raise ValueError("require_liveness_verified must be a boolean")
+        p = resolve_safe_manifest_path(checked_path, allowed_suffixes={".sarif", ".json"})
+        allowed_root = workspace_root()
         candidates, bridge_meta = load_keeper_ss_findings(
             p,
             source_root=p.parent,
             require_liveness_verified=require_liveness_verified,
+            allowed_root=allowed_root,
+            max_bytes=manifest_max_bytes(),
+            allow_external_sources=allowed_root is None,
         )
-        mig_plan = build_plan(candidates, p.parent, app_name=checked_app)
+        mig_plan = build_plan(candidates, p.parent, app_name=checked_app, include_file_plans=False)
         bridge_manifest = build_secret_scanner_bridge_manifest(
             bridge_meta,
             name=f"{checked_app}-keeper-ss-bridge",
@@ -143,23 +178,30 @@ def propose_cyberark_import(
 
     def _run() -> dict[str, Any]:
         checked_host = validate_mcp_string(pvwa_host, field="pvwa_host")
-        if checked_host is None:
-            raise ValueError("pvwa_host is required")
+        checked_user = validate_mcp_string(username, field="username")
+        if isinstance(folder, bool) or not isinstance(folder, str):
+            raise ValueError("invalid folder: must be a string")
+        checked_folder = validate_mcp_string(folder, field="folder") if folder != "" else ""
+        if isinstance(safes, bool) or not isinstance(safes, str):
+            raise ValueError("invalid safes: must be a string")
+        checked_safes = validate_mcp_string(safes, field="safes") if safes != "" else ""
+        if checked_host is None or checked_user is None:
+            raise ValueError("pvwa_host and username are required")
         kwargs = build_cyberark_import_kwargs(
             server=checked_host,
-            username=username,
-            shared_folder=folder or None,
-            safe_filter=safes or None,
+            username=checked_user,
+            shared_folder=checked_folder or None,
+            safe_filter=checked_safes or None,
             dry_run=True,
         )
         plan_obj = {
-            "delegated_command": "keepercommander.commands.pam_import.commands.PAMProjectCommand",
+            "delegated_command": "keepercommander.commands.pam_import.cyberark_import.CyberArkPAMImportCommand",
             "action": "cyberark-import",
             "kwargs": kwargs,
         }
         return _plan_result(
             "keeper-manifest.propose_cyberark_import",
-            {"pvwa_host": checked_host, "folder": folder, "safes": safes},
+            {"pvwa_host": checked_host, "folder": checked_folder, "safes": checked_safes},
             plan_obj,
         )
 
@@ -171,21 +213,20 @@ def nhi_audit(
     *,
     tier_limit: int = 0,
 ) -> dict[str, Any]:
-    """Read-only MCP tool: audit Non-Human Identities (NHIs) for count, tier compliance, and license optimization."""
-    from pathlib import Path  # noqa: PLC0415
-
+    """Audit NHIs offline; an explicit workspace manifest_path is required."""
     from keeper_manifest.cli._report.nhi_audit import run_nhi_audit_report  # noqa: PLC0415
+    from keeper_manifest.core.manifest import read_manifest_document_string  # noqa: PLC0415
 
     def _run() -> dict[str, Any]:
-        paths: list[Path] = []
-        if manifest_path:
-            checked = validate_mcp_string(manifest_path, field="manifest_path")
-            if checked:
-                paths.append(Path(checked))
-        effective_limit = tier_limit if tier_limit > 0 else None
+        checked = validate_mcp_string(manifest_path, field="manifest_path")
+        assert checked is not None
+        checked_limit = validate_mcp_int(tier_limit, field="tier_limit")
+        path, text = read_safe_manifest_text(checked)
+        document = read_manifest_document_string(text, suffix=path.suffix)
+        effective_limit = checked_limit if checked_limit > 0 else None
         report = run_nhi_audit_report(
             provider=None,
-            manifest_paths=paths,
+            manifest_documents=[(f"manifest:{path.name}", document)],
             tier_limit=effective_limit,
         )
         return _plan_result(

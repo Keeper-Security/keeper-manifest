@@ -20,7 +20,9 @@ FIX=false
 VPC_DNS="${KEEPER_GW_DOCKER_DNS_PRIMARY:-REPLACE_WITH_VPC_DNS}"
 DOCKER_DNS="$(printf '{"dns": ["%s", "1.1.1.1"]}' "$VPC_DNS")"
 GW_CONTAINER_NAME="${GW_CONTAINER_NAME:-keeper-gateway}"
-GW_IMAGE="${GW_IMAGE:-keepersecurity/keeper-gateway:latest}"
+# Pin an immutable image digest instead of :latest.
+GW_IMAGE="${GW_IMAGE:-keepersecurity/keeper-gateway@sha256:REPLACE_WITH_VERIFIED_GATEWAY_DIGEST}"
+PROBE_IMAGE="${PROBE_IMAGE:-alpine@sha256:REPLACE_WITH_VERIFIED_ALPINE_DIGEST}"
 ERRORS=0
 FIXES=0
 
@@ -34,7 +36,9 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-SSH="ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o BatchMode=yes ${ROCKY_USER}@${ROCKY_HOST}"
+SSH=(ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o BatchMode=yes "${ROCKY_USER}@${ROCKY_HOST}")
+REMOTE_GW_CONTAINER=$(printf '%q' "$GW_CONTAINER_NAME")
+REMOTE_PROBE_IMAGE=$(printf '%q' "$PROBE_IMAGE")
 
 log()  { echo "[$(date +%H:%M:%S)] $*"; }
 ok()   { echo "[$(date +%H:%M:%S)] ✓ $*"; }
@@ -43,7 +47,7 @@ fix()  { echo "[$(date +%H:%M:%S)] 🔧 $*"; FIXES=$((FIXES+1)); }
 
 # ── 1. SSH reachability ────────────────────────────────────────────────────
 log "CHECK: SSH to ${ROCKY_USER}@${ROCKY_HOST}"
-if ! $SSH "echo ok" >/dev/null 2>&1; then
+if ! "${SSH[@]}" "echo ok" >/dev/null 2>&1; then
   warn "SSH unreachable - is PAM tunnel active?"
   echo ""
   echo "To start tunnel:"
@@ -54,11 +58,11 @@ ok "SSH reachable"
 
 # ── 2. Docker running ──────────────────────────────────────────────────────
 log "CHECK: Docker daemon"
-if ! $SSH "systemctl is-active docker" >/dev/null 2>&1; then
+if ! "${SSH[@]}" "systemctl is-active docker" >/dev/null 2>&1; then
   warn "Docker not running"
   if $FIX; then
     fix "Starting Docker"
-    $SSH "sudo systemctl start docker"
+    "${SSH[@]}" "sudo systemctl start docker"
   fi
 else
   ok "Docker running"
@@ -66,36 +70,36 @@ fi
 
 # ── 3. Docker DNS config ───────────────────────────────────────────────────
 log "CHECK: Docker DNS (/etc/docker/daemon.json)"
-CURRENT_DNS=$($SSH "cat /etc/docker/daemon.json 2>/dev/null || echo '{}'" )
+CURRENT_DNS=$("${SSH[@]}" "cat /etc/docker/daemon.json 2>/dev/null || echo '{}'" )
 if echo "$CURRENT_DNS" | python3 -c "import json,sys; d = json.load(sys.stdin); dns = d.get('dns', []); sys.exit(0 if sys.argv[1] in dns and '1.1.1.1' in dns else 1)" "$VPC_DNS" 2>/dev/null; then
   ok "Docker DNS configured (${VPC_DNS}, 1.1.1.1)"
 else
   warn "Docker DNS missing or wrong (got: ${CURRENT_DNS})"
   if $FIX; then
     fix "Writing /etc/docker/daemon.json"
-    $SSH "sudo mkdir -p /etc/docker && echo '${DOCKER_DNS}' | sudo tee /etc/docker/daemon.json > /dev/null"
+    printf '%s\n' "$DOCKER_DNS" | "${SSH[@]}" "sudo mkdir -p /etc/docker && sudo tee /etc/docker/daemon.json > /dev/null"
     fix "Restarting Docker"
-    $SSH "sudo systemctl restart docker"
+    "${SSH[@]}" "sudo systemctl restart docker"
     sleep 5
   fi
 fi
 
 # ── 4. DNS resolution from inside Docker ──────────────────────────────────
 log "CHECK: DNS resolution (connect.keepersecurity.com from alpine)"
-if $SSH "sudo docker run --rm alpine nslookup connect.keepersecurity.com" >/dev/null 2>&1; then
+if "${SSH[@]}" "sudo docker run --rm ${REMOTE_PROBE_IMAGE} nslookup connect.keepersecurity.com" >/dev/null 2>&1; then
   ok "Docker DNS resolves keepersecurity.com"
 else
   warn "Docker DNS cannot resolve keepersecurity.com"
-  if $FIX && ! $SSH "cat /etc/docker/daemon.json 2>/dev/null" | grep -q "$VPC_DNS"; then
+  if $FIX && ! "${SSH[@]}" "cat /etc/docker/daemon.json 2>/dev/null" | grep -qF "$VPC_DNS"; then
     fix "DNS not yet fixed - re-applying daemon.json patch"
-    $SSH "sudo mkdir -p /etc/docker && echo '${DOCKER_DNS}' | sudo tee /etc/docker/daemon.json > /dev/null && sudo systemctl restart docker"
+    printf '%s\n' "$DOCKER_DNS" | "${SSH[@]}" "sudo mkdir -p /etc/docker && sudo tee /etc/docker/daemon.json > /dev/null && sudo systemctl restart docker"
     sleep 5
   fi
 fi
 
 # ── 5. Gateway container running ──────────────────────────────────────────
 log "CHECK: Gateway container (${GW_CONTAINER_NAME})"
-GW_STATUS=$($SSH "sudo docker inspect --format='{{.State.Status}}' ${GW_CONTAINER_NAME} 2>/dev/null || echo 'missing'")
+GW_STATUS=$("${SSH[@]}" "sudo docker inspect --format='{{.State.Status}}' ${REMOTE_GW_CONTAINER} 2>/dev/null || echo 'missing'")
 if [[ "$GW_STATUS" == "running" ]]; then
   ok "Gateway container running"
 else
@@ -103,7 +107,7 @@ else
   if $FIX; then
     if [[ "$GW_STATUS" == "exited" || "$GW_STATUS" == "created" ]]; then
       fix "Restarting existing gateway container"
-      $SSH "sudo docker start ${GW_CONTAINER_NAME}"
+      "${SSH[@]}" "sudo docker start ${REMOTE_GW_CONTAINER}"
     else
       warn "Container missing - cannot auto-start without a token. Mint a one-time token:"
       echo "  keeper pam gateway add --name ${GW_CONTAINER_NAME} --one-time-token"
@@ -114,7 +118,7 @@ fi
 
 # ── 6. Gateway container logs (last 5 lines) ──────────────────────────────
 log "INFO: Gateway container recent logs"
-$SSH "sudo docker logs --tail 5 ${GW_CONTAINER_NAME} 2>/dev/null" | sed 's/^/  /' || true
+"${SSH[@]}" "sudo docker logs --tail 5 ${REMOTE_GW_CONTAINER} 2>/dev/null" | sed 's/^/  /' || true
 
 # ── 7. Check Keeper gateway online via Commander ──────────────────────────
 log "CHECK: Keeper gateway status (keeper pam gateway list)"

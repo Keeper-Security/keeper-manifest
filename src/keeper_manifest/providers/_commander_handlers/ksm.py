@@ -5,46 +5,37 @@ Private implementation module. Not a public API.
 
 from __future__ import annotations
 
-import hashlib
+import base64
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
-from keeper_manifest.core.metadata import (
-    decode_marker,
-    encode_marker,
-)
 from keeper_manifest.core.outcome_helpers import (
-    noop_outcome,
     outcome,
-    reason_conflict_outcome,
 )
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.ksm import (
-    _ksm_app_record_uid,
-    _ksm_change_bool,
     _ksm_change_name,
-    _ksm_client_app_uid,
-    _ksm_client_identifiers,
-    _ksm_create_result_uid,
-    _ksm_plan_changes,
-    _ksm_share_keeper_uids,
-    _ksm_upstream_gap_next_action,
-    _looks_like_keeper_uid,
+    _require_ksm_client_delete_id,
 )
 from keeper_manifest.providers._commander.msp import (
     _msp_plan_changes,
 )
 from keeper_manifest.providers._commander_cli_helpers import (
-    _extract_marker_field,
     _load_json,
 )
 from keeper_manifest.providers._commander_facade import (
     keeper_api_module,
-    keeper_utils_module,
     ksm_command_class,
+)
+from keeper_manifest.providers._commander_handlers._ksm_apply import (
+    _KsmApplyMixin,
+    _require_ksm_uid,
+)
+from keeper_manifest.providers._commander_handlers._ksm_discover import (
+    _KsmDiscoverMixin,
 )
 from keeper_manifest.providers._commander_handlers._ksm_helpers import (
     _KSM_APP_LIST_AUTH_TOKENS,
@@ -54,36 +45,104 @@ from keeper_manifest.providers._commander_handlers._ksm_helpers import (
     _ksm_allowed_ips_for_client,
     _ksm_app_list_error_is_empty_inventory,
     _ksm_build_client_edit_argv,
-    _ksm_build_client_row_from_live_client,
-    _ksm_build_client_rows_from_app_detail,
     _ksm_client_list_items,
     _ksm_client_merge_key,
     _ksm_detail_rows,
     _ksm_merge_client_rows,
     _ksm_secret_uid_from_share,
-    _ksm_seed_app_uid_map_from_plan,
     _ksm_share_type_from_share,
     _ksm_string_list,
     _ksm_unlock_ip_for_client,
+    assert_isolated_mc_ksm_session,
 )
 from keeper_manifest.providers.commander_cli import (
-    _KSM_APP_RESOURCE_TYPE,
-    _KSM_CLIENT_RESOURCE_TYPE,
-    _KSM_CREATE_ONLY_UNSUPPORTED_REASON,
-    _KSM_RECORD_SHARE_RESOURCE_TYPE,
     _MSP_MARKER_UNSUPPORTED_REASON,
-    ConflictError,
     _ref_leaf,
 )
-from keeper_manifest.secrets.ksm import ksm_client_add_kwargs, ksm_client_token_summary
 
 if TYPE_CHECKING:
-    from keeper_manifest.core.models_ksm import KsmManifestV1
+    pass
 
 
 def _ksm_command() -> Any:
     """Return Commander's ``KSMCommand`` class via the typed facade."""
     return ksm_command_class()
+
+
+def _encode_ksm_raw_uid(value: Any) -> str:
+    if isinstance(value, bytes | bytearray):
+        return base64.urlsafe_b64encode(bytes(value)).decode("ascii").rstrip("=")
+    return str(value or "")
+
+
+def _read_ksm_app_shares_map(cmd: Any, params: Any, app_uid: str) -> dict[str, bool]:
+    """Read authoritative ``{secret_uid: editable}`` map via ``cmd.get_app_info``."""
+    get_info = getattr(cmd, "get_app_info", None)
+    if not callable(get_info):
+        raise CapabilityError(
+            reason="KSM share verification requires native KSMCommand.get_app_info readback",
+            next_action="upgrade keepercommander and retry",
+        )
+    app_infos_raw = get_info(params, app_uid)
+    if app_infos_raw is None:
+        raise CapabilityError(
+            reason="KSM get_app_info returned no application state for share verification",
+            next_action="inspect live application shares and re-plan",
+        )
+    app_infos = list(app_infos_raw)
+    if not app_infos:
+        raise CapabilityError(
+            reason="KSM get_app_info returned empty application list for share verification",
+            next_action="inspect live application shares and re-plan",
+        )
+    shares_map: dict[str, bool] = {}
+    for ai in app_infos:
+        raw_shares = ai.get("shares") if isinstance(ai, Mapping) else getattr(ai, "shares", None)
+        for share in raw_shares or []:
+            if isinstance(share, Mapping):
+                sec_uid = _encode_ksm_raw_uid(share.get("secretUid") or share.get("secret_uid"))
+                is_edit = bool(share.get("editable", False))
+            else:
+                sec_uid = _encode_ksm_raw_uid(getattr(share, "secretUid", None))
+                is_edit = bool(getattr(share, "editable", False))
+            if sec_uid:
+                shares_map[sec_uid] = is_edit
+    return shares_map
+
+
+def _read_ksm_app_clients(cmd: Any, params: Any, app_uid: str) -> list[tuple[str, str]]:
+    """Read authoritative ``[(full_client_id, display_name), ...]`` via ``cmd.get_app_info``."""
+    get_info = getattr(cmd, "get_app_info", None)
+    if not callable(get_info):
+        raise CapabilityError(
+            reason="KSM client deletion requires native KSMCommand.get_app_info readback",
+            next_action="upgrade keepercommander and retry",
+        )
+    app_infos_raw = get_info(params, app_uid)
+    if app_infos_raw is None:
+        raise CapabilityError(
+            reason="KSM get_app_info returned no application state for client verification",
+            next_action="inspect live application clients and re-plan",
+        )
+    app_infos = list(app_infos_raw)
+    if not app_infos:
+        raise CapabilityError(
+            reason="KSM get_app_info returned empty application list for client verification",
+            next_action="inspect live application clients and re-plan",
+        )
+    clients: list[tuple[str, str]] = []
+    for ai in app_infos:
+        raw_clients = ai.get("clients") if isinstance(ai, Mapping) else getattr(ai, "clients", None)
+        for client in raw_clients or []:
+            if isinstance(client, Mapping):
+                cid = _encode_ksm_raw_uid(client.get("clientId") or client.get("client_id"))
+                cname = str(client.get("id") or client.get("name") or "")
+            else:
+                cid = _encode_ksm_raw_uid(getattr(client, "clientId", None))
+                cname = str(getattr(client, "id", "") or "")
+            if cid:
+                clients.append((cid, cname))
+    return clients
 
 
 def _commander_api_or_none() -> Any:
@@ -114,7 +173,7 @@ SupportsTokenAdd = Callable[[], bool]
 UtcTimestamp = Callable[[], str]
 
 
-class KsmHandler:
+class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
     """Commander discover/apply for the ``keeper-ksm.v1`` resource family.
 
     All provider touchpoints (transport, vault markers, sharing resolution,
@@ -163,1027 +222,88 @@ class KsmHandler:
         self._throttle_otat_request_rate = throttle_otat_request_rate
         self._supports_secrets_manager_token_add = supports_secrets_manager_token_add
         self._utc_timestamp = utc_timestamp
+        self._in_mc_scope: bool = False
+        self._ksm_sidecar_markers_cache: dict[str, dict[str, Any]] | None = None
 
-    def discover_ksm_state(self) -> dict[str, list[dict[str, Any]]]:
-        """Return live KSM apps, clients, and shares from Commander JSON readback."""
-        state: dict[str, list[dict[str, Any]]] = {block: [] for block in _KSM_DISCOVER_BLOCKS}
-        # Back-compat/reporting alias. ``compute_ksm_diff`` consumes
-        # ``record_shares``; operators often ask for "shares".
-        state["shares"] = []
-        desired = self._ksm_desired_indexes()
-        app_refs_by_uid: dict[str, str] = {}
-        app_refs_by_name: dict[str, str] = {}
-
-        for row in self._app_rows():
-            app_uid = str(row.get("app_uid") or "")
-            app_name = str(row.get("app_title") or row.get("app_name") or "").strip()
-            if not app_uid:
-                continue
-
-            marker = self.ksm_app_marker(app_uid) or {}
-            uid_ref = self._ksm_uid_ref_for_live_app(
-                app_uid=app_uid,
-                app_name=app_name,
-                marker=marker,
-                desired=desired,
-            )
-            app_uid_ref = f"keeper-ksm:apps:{uid_ref}"
-            app_refs_by_uid[app_uid] = app_uid_ref
-            if app_name:
-                app_refs_by_name[app_name.casefold()] = app_uid_ref
-            state["apps"].append(
-                {
-                    "uid_ref": uid_ref,
-                    "name": app_name or uid_ref,
-                    "keeper_uid": app_uid,
-                    "scopes": [],
-                    "allowed_ips": [],
-                }
-            )
-
-            detail = self.ksm_app_detail(app_uid)
-            if detail:
-                client_rows, share_rows, summary_rows = self._ksm_rows_from_app_detail(
-                    detail,
-                    app_uid=app_uid,
-                    app_uid_ref=app_uid_ref,
-                    desired=desired,
-                )
-                state["clients"].extend(client_rows)
-                if not share_rows:
-                    share_rows = self._app_share_rows(app_uid, uid_ref)
-                state["record_shares"].extend(share_rows)
-                state["shares"].extend(summary_rows)
-            else:
-                state["record_shares"].extend(self._app_share_rows(app_uid, uid_ref))
-        state["clients"] = _ksm_merge_client_rows(
-            [
-                *state["clients"],
-                *self._ksm_client_rows_from_client_list(
-                    app_refs_by_uid=app_refs_by_uid,
-                    app_refs_by_name=app_refs_by_name,
-                    desired=desired,
-                ),
-            ]
+    def _resolve_target_mc(self, manifest: Any = None) -> str | int | None:
+        src = manifest if manifest is not None else self._get_manifest_source()
+        mc = src.get("target_mc") if isinstance(src, Mapping) else getattr(src, "target_mc", None)
+        if mc is not None or manifest is None:
+            return mc
+        fallback = self._get_manifest_source()
+        return (
+            fallback.get("target_mc")
+            if isinstance(fallback, Mapping)
+            else getattr(fallback, "target_mc", None)
         )
-        return state
 
-    def _ksm_desired_indexes(self) -> dict[str, Any]:
-        """Index desired KSM rows so live readback can match by app/client name."""
-        source = self._get_manifest_source() or {}
-        if hasattr(source, "model_dump"):
-            source = source.model_dump(mode="python", exclude_none=True, by_alias=True)
-        if not isinstance(source, Mapping):
-            source = {}
-
-        apps_by_name: dict[str, str] = {}
-        desired_clients: dict[tuple[str, str], dict[str, Any]] = {}
-        for item in source.get("apps") or []:
-            if not isinstance(item, Mapping):
-                continue
-            uid_ref = str(item.get("uid_ref") or "").strip()
-            name = str(item.get("name") or "").strip()
-            if uid_ref and name:
-                apps_by_name[name.casefold()] = uid_ref
-        for item in source.get("clients") or []:
-            if not isinstance(item, Mapping):
-                continue
-            uid_ref = str(item.get("uid_ref") or "").strip()
-            app_uid_ref = str(item.get("app_uid_ref") or "").strip()
-            name = str(item.get("name") or item.get("client_name") or "").strip()
-            if uid_ref and app_uid_ref and name:
-                desired_clients[(app_uid_ref, name.casefold())] = dict(item)
-        return {"apps_by_name": apps_by_name, "clients": desired_clients}
-
-    def _ksm_uid_ref_for_live_app(
-        self,
-        *,
-        app_uid: str,
-        app_name: str,
-        marker: Mapping[str, Any],
-        desired: Mapping[str, Any],
-    ) -> str:
-        marker_uid_ref = str(marker.get("uid_ref") or "").strip()
-        marker_manifest = marker.get("manifest")
-        marker_type = marker.get("resource_type")
-        manifest_name = self._get_manifest_name()
-        if (
-            marker_uid_ref
-            and marker_type == _KSM_APP_RESOURCE_TYPE
-            and (not manifest_name or marker_manifest in (None, manifest_name))
-        ):
-            return marker_uid_ref
-        apps_by_name = desired.get("apps_by_name")
-        if isinstance(apps_by_name, Mapping) and app_name:
-            desired_uid_ref = apps_by_name.get(app_name.casefold())
-            if desired_uid_ref:
-                return str(desired_uid_ref)
-        return app_uid
-
-    def ksm_app_detail(self, app_uid: str) -> dict[str, Any]:
-        """Best-effort ``secrets-manager app get`` JSON readback.
-
-        Returns ``{}`` on any :class:`CapabilityError` (e.g. Commander < 18.1
-        does not support ``--format json`` for this sub-command).  Discovery
-        callers already fall back to ``ksm_app_share_rows`` + client-list for
-        partial state; graceful degradation here avoids a hard discovery abort.
-        """
+    def _parent_params_or_none(self) -> Any:
         try:
-            raw = self._run_cmd(["secrets-manager", "app", "get", app_uid, "--format", "json"])
-            data = _load_json(raw, command="secrets-manager app get <app_uid> --format json")
-        except CapabilityError:
-            return {}
-        if isinstance(data, dict):
-            apps = data.get("applications")
-            if isinstance(apps, list) and apps and isinstance(apps[0], dict):
-                return dict(apps[0])
-            return data
-        if isinstance(data, list) and data and isinstance(data[0], dict):
-            return dict(data[0])
-        return {}
+            return self._get_keeper_params()
+        except Exception:  # noqa: BLE001
+            return None
 
-    def _ksm_rows_from_app_detail(
-        self,
-        detail: Mapping[str, Any],
-        *,
-        app_uid: str,
-        app_uid_ref: str,
-        desired: Mapping[str, Any],
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-        clients = self._ksm_client_rows_from_app_detail(
-            detail,
-            app_uid=app_uid,
-            app_uid_ref=app_uid_ref,
-            desired=desired,
-        )
-        record_shares: list[dict[str, Any]] = []
-        share_summaries: list[dict[str, Any]] = []
-        for share in _ksm_detail_rows(detail, "shares", "record_shares"):
-            secret_uid = _ksm_secret_uid_from_share(share)
-            if not secret_uid:
-                continue
-            editable = bool(share.get("editable"))
-            share_type = _ksm_share_type_from_share(share)
-            row: dict[str, Any] = {
-                "app_uid_ref": app_uid_ref,
-                "editable": editable,
-                "keeper_uid": f"{app_uid}|{secret_uid}",
-            }
-            if "FOLDER" in share_type or share_type == "1":
-                row["shared_folder_uid_ref"] = f"keeper-vault:shared-folders:{secret_uid}"
-            else:
-                row["record_uid_ref"] = self._vault_record_ref_for_uid(secret_uid)
-            record_shares.append(row)
-            share_summaries.append(
-                {
-                    "record_uid": secret_uid,
-                    "app_uid": app_uid,
-                    "app_uid_ref": app_uid_ref,
-                    "editable": editable,
-                }
-            )
-        return clients, record_shares, share_summaries
+    def _run_in_mc_if_needed(self, target_mc: str | int | None, fn: Callable[[], Any]) -> Any:
+        if target_mc is None or self._in_mc_scope:
+            return fn()
+        parent_params = self._parent_params_or_none()
 
-    def _ksm_client_rows_from_app_detail(
-        self,
-        detail: Mapping[str, Any],
-        *,
-        app_uid: str,
-        app_uid_ref: str,
-        desired: Mapping[str, Any],
-    ) -> list[dict[str, Any]]:
-        return _ksm_build_client_rows_from_app_detail(
-            detail,
-            app_uid=app_uid,
-            app_uid_ref=app_uid_ref,
-            desired=desired,
-        )
-
-    def _ksm_client_rows_from_client_list(
-        self,
-        *,
-        app_refs_by_uid: Mapping[str, str],
-        app_refs_by_name: Mapping[str, str],
-        desired: Mapping[str, Any],
-    ) -> list[dict[str, Any]]:
-        """Return client rows from ``secrets-manager client list --format json``."""
-        try:
-            raw = self._run_cmd(["secrets-manager", "client", "list", "--format", "json"])
-            data = _load_json(raw, command="secrets-manager client list --format json")
-        except CapabilityError:
-            return []
-        rows: list[dict[str, Any]] = []
-        for client in _ksm_client_list_items(data):
-            row = self._ksm_client_row_from_live_client(
-                client,
-                app_refs_by_uid=app_refs_by_uid,
-                app_refs_by_name=app_refs_by_name,
-                desired=desired,
+        def _scoped(mc_params: Any) -> Any:
+            assert_isolated_mc_ksm_session(target_mc, parent_params, mc_params)
+            prev_get, prev_in_mc, prev_cache = (
+                self._get_keeper_params,
+                self._in_mc_scope,
+                self._ksm_sidecar_markers_cache,
             )
-            if row:
-                rows.append(row)
-        return rows
-
-    def _ksm_client_row_from_live_client(
-        self,
-        client: Mapping[str, Any],
-        *,
-        app_refs_by_uid: Mapping[str, str],
-        app_refs_by_name: Mapping[str, str],
-        desired: Mapping[str, Any],
-    ) -> dict[str, Any] | None:
-        return _ksm_build_client_row_from_live_client(
-            client,
-            app_refs_by_uid=app_refs_by_uid,
-            app_refs_by_name=app_refs_by_name,
-            desired=desired,
-        )
-
-    def apply_ksm_plan(
-        self,
-        plan: Plan,
-        *,
-        dry_run: bool = False,
-        manifest: KsmManifestV1 | None = None,
-    ) -> list[ApplyOutcome]:
-        """Apply supported ``keeper-ksm.v1`` app-create rows via Commander."""
-        target_mc: str | int | None = manifest.target_mc if manifest is not None else None
-        changes = _ksm_plan_changes(plan)
-        self._ensure_keepercommander_version_for_apply()
-        outcomes: list[ApplyOutcome] = []
-        app_uid_by_uid_ref = _ksm_seed_app_uid_map_from_plan(changes)
-        for change in changes:
-            name = _ksm_change_name(change)
-            outcomes.extend(
-                self._ksm_apply_plan_change(
-                    change,
-                    plan,
-                    name=name,
-                    dry_run=dry_run,
-                    target_mc=target_mc,
-                    app_uid_by_uid_ref=app_uid_by_uid_ref,
-                )
-            )
-        return outcomes
-
-    def _ksm_apply_plan_change(
-        self,
-        change: Change,
-        plan: Plan,
-        *,
-        name: str,
-        dry_run: bool,
-        target_mc: str | int | None,
-        app_uid_by_uid_ref: dict[str, str],
-    ) -> list[ApplyOutcome]:
-        if change.kind is ChangeKind.CONFLICT:
-            return [
-                reason_conflict_outcome(
-                    change, default_reason="", keeper_uid=change.keeper_uid or ""
-                )
-            ]
-        upstream_gap_next_action = _ksm_upstream_gap_next_action(change.resource_type)
-        if upstream_gap_next_action:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                reason=(
-                    f"{change.resource_type} is an upstream-gap KSM operation on Commander 18.0.0"
-                ),
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action=upstream_gap_next_action,
-            )
-        if change.kind is not ChangeKind.CREATE:
-            return self._ksm_apply_non_create_change(change, name=name, dry_run=dry_run)
-        return self._ksm_apply_create_change(
-            change,
-            plan,
-            name=name,
-            dry_run=dry_run,
-            target_mc=target_mc,
-            app_uid_by_uid_ref=app_uid_by_uid_ref,
-        )
-
-    def _ksm_apply_non_create_change(
-        self,
-        change: Change,
-        *,
-        name: str,
-        dry_run: bool,
-    ) -> list[ApplyOutcome]:
-        details: dict[str, Any] = {"dry_run": dry_run}
-        if change.reason is not None:
-            details["reason"] = change.reason
-        dispatch: tuple[ChangeKind, str] | None = None
-        if change.kind is ChangeKind.UPDATE:
-            if change.resource_type == _KSM_RECORD_SHARE_RESOURCE_TYPE:
-                return [self._ksm_apply_share_update(change, name=name, dry_run=dry_run)]
-            if change.resource_type == _KSM_APP_RESOURCE_TYPE:
-                return [self._ksm_apply_app_update(change, name=name, dry_run=dry_run)]
-            if change.resource_type == _KSM_CLIENT_RESOURCE_TYPE:
-                return [self._ksm_apply_client_update(change, name=name, dry_run=dry_run)]
-            dispatch = (change.kind, change.resource_type)
-        elif change.kind is ChangeKind.DELETE:
-            if change.resource_type == _KSM_RECORD_SHARE_RESOURCE_TYPE:
-                return [self._ksm_apply_share_delete(change, name=name, dry_run=dry_run)]
-            if change.resource_type == _KSM_CLIENT_RESOURCE_TYPE:
-                return [self._ksm_apply_client_delete(change, name=name, dry_run=dry_run)]
-            if change.resource_type == _KSM_APP_RESOURCE_TYPE:
-                return [self._ksm_apply_app_delete(change, name=name, dry_run=dry_run)]
-            dispatch = (change.kind, change.resource_type)
-        if dispatch is not None:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                reason=_KSM_CREATE_ONLY_UNSUPPORTED_REASON,
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action=(
-                    "apply ksm_app create/delete rows or existing ksm_record_share "
-                    "editable updates with Commander; use mock provider for full "
-                    "offline KSM lifecycle simulation"
-                ),
-            )
-        return [noop_outcome(change, details)]
-
-    def _ksm_apply_share_update(
-        self,
-        change: Change,
-        *,
-        name: str,
-        dry_run: bool,
-    ) -> ApplyOutcome:
-        app_uid, secret_uid = _ksm_share_keeper_uids(change)
-        editable = _ksm_change_bool(change, "editable")
-        if dry_run:
-            return outcome(
-                change,
-                "update",
-                {
-                    "dry_run": True,
-                    "app_uid": app_uid,
-                    "secret_uid": secret_uid,
-                    "editable": editable,
-                },
-            )
-        if not app_uid or not secret_uid:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                reason="KSM share update requires resolvable app and secret UIDs",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action=(
-                    "refresh live KSM state so change.keeper_uid is "
-                    "`<app_uid>|<secret_uid>` or use UID-shaped refs"
-                ),
-            )
-        self.ksm_app_share_update(app_uid, [secret_uid], editable)
-        return outcome(
-            change,
-            "update",
-            {
-                "dry_run": False,
-                "app_uid": app_uid,
-                "secret_uid": secret_uid,
-                "editable": editable,
-            },
-            keeper_uid=change.keeper_uid or f"{app_uid}|{secret_uid}",
-        )
-
-    def _ksm_apply_share_delete(
-        self,
-        change: Change,
-        *,
-        name: str,
-        dry_run: bool,
-    ) -> ApplyOutcome:
-        app_uid, secret_uid = _ksm_share_keeper_uids(change)
-        if dry_run:
-            return outcome(
-                change,
-                "delete",
-                {"dry_run": True, "app_uid": app_uid, "secret_uid": secret_uid},
-            )
-        if not app_uid or not secret_uid:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                reason="KSM share delete requires resolvable app and secret UIDs",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action=(
-                    "refresh live KSM state so change.keeper_uid is "
-                    "`<app_uid>|<secret_uid>` or use UID-shaped refs"
-                ),
-            )
-        self.ksm_app_share_remove(app_uid, [secret_uid])
-        return outcome(
-            change,
-            "delete",
-            {
-                "dry_run": False,
-                "app_uid": app_uid,
-                "secret_uid": secret_uid,
-                "removed": True,
-            },
-            keeper_uid=change.keeper_uid or f"{app_uid}|{secret_uid}",
-        )
-
-    def _ksm_apply_client_delete(
-        self,
-        change: Change,
-        *,
-        name: str,
-        dry_run: bool,
-    ) -> ApplyOutcome:
-        app_uid = _ksm_client_app_uid(change)
-        client_ids = _ksm_client_identifiers(change)
-        if dry_run:
-            return outcome(
-                change,
-                "delete",
-                {
-                    "dry_run": True,
-                    "app_uid": app_uid,
-                    "client_identifiers": client_ids,
-                },
-            )
-        if not app_uid or not client_ids:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                reason="KSM client delete requires app_uid_ref and client identifier",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action=(
-                    "set app_uid_ref plus client_id/client_name, or set "
-                    "change.keeper_uid as `<app_uid>|<client_id>`"
-                ),
-            )
-        self.ksm_client_remove(app_uid, client_ids, force=True)
-        return outcome(
-            change,
-            "delete",
-            {
-                "dry_run": False,
-                "app_uid": app_uid,
-                "client_identifiers": client_ids,
-                "removed": True,
-            },
-            keeper_uid=change.keeper_uid or f"{app_uid}|{client_ids[0]}",
-        )
-
-    def _ksm_apply_app_delete(
-        self,
-        change: Change,
-        *,
-        name: str,
-        dry_run: bool,
-    ) -> ApplyOutcome:
-        app_uid_or_name = change.keeper_uid or name
-        if dry_run:
-            return outcome(
-                change,
-                "delete",
-                {"dry_run": True, "purge": False, "force": True},
-            )
-        self.ksm_app_remove(app_uid_or_name, purge=False, force=True)
-        self._set_app_rows_cache(None)
-        return outcome(
-            change,
-            "delete",
-            {"dry_run": False, "purge": False, "force": True, "removed": True},
-        )
-
-    def _ksm_apply_app_update(
-        self,
-        change: Change,
-        *,
-        name: str,
-        dry_run: bool,
-    ) -> ApplyOutcome:
-        # Metadata update (name change) - delegate to KSMCommand.update_app.
-        new_name = str(change.after.get("name") or "").strip()
-        app_uid_or_name = change.keeper_uid or name
-        if not new_name:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                reason="KSM app UPDATE change has no new 'name' in after-dict",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action="refresh plan from live KSM state",
-            )
-        try:
-            rename_command = _ksm_command()
-        except CapabilityError as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action="upgrade keepercommander",
-            ) from exc
-        if dry_run:
-            return outcome(change, "update", {"dry_run": True, "new_name": new_name})
-        if not hasattr(rename_command, "update_app"):
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.update_app",
-                reason="Commander KSMCommand has no update_app API",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action="need KSMCommand.update_app(params, app_name_or_uid, new_name)",
-            )
-
-        def _run_update_app(
-            rename_command: Any = rename_command,
-            app_uid_or_name: str = app_uid_or_name,
-            new_name: str = new_name,
-        ) -> None:
-            params = self._get_keeper_params()
-            rename_command.update_app(params, app_uid_or_name, new_name)
-
-        try:
-            self._with_keeper_session_refresh(_run_update_app)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.update_app",
-                exc=exc,
-                reason=f"KSM app rename failed: {type(exc).__name__}: {exc}",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action="verify the app exists and the new name is unique",
-            ) from exc
-        self._set_app_rows_cache(None)
-        return outcome(change, "update", {"dry_run": False, "new_name": new_name})
-
-    def _ksm_apply_client_update(
-        self,
-        change: Change,
-        *,
-        name: str,
-        dry_run: bool,
-    ) -> ApplyOutcome:
-        if change.after.get("rotate"):
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                reason="KSM client rotation is not implemented",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action=(
-                    "Commander 18.0.0 has no `secrets-manager client rotate` "
-                    "verb; remove the old client with `secrets-manager client "
-                    "remove` and register a new one with `secrets-manager "
-                    "client add`"
-                ),
-            )
-        app_uid = _ksm_client_app_uid(change)
-        client_ids = _ksm_client_identifiers(change)
-        client_id = client_ids[0] if client_ids else ""
-        command = self.ksm_client_edit_argv(change, app_uid, client_id)
-        if dry_run:
-            return outcome(
-                change,
-                "update",
-                {
-                    "dry_run": True,
-                    "app_uid": app_uid,
-                    "client_identifier": client_id,
-                    "command": command,
-                },
-            )
-        self.ksm_client_edit(command)
-        return outcome(
-            change,
-            "update",
-            {
-                "dry_run": False,
-                "app_uid": app_uid,
-                "client_identifier": client_id,
-                "command": command,
-            },
-            keeper_uid=change.keeper_uid or f"{app_uid}|{client_id}",
-        )
-
-    def _ksm_apply_create_change(
-        self,
-        change: Change,
-        plan: Plan,
-        *,
-        name: str,
-        dry_run: bool,
-        target_mc: str | int | None,
-        app_uid_by_uid_ref: dict[str, str],
-    ) -> list[ApplyOutcome]:
-        if change.resource_type == _KSM_CLIENT_RESOURCE_TYPE:
-            return [
-                self._ksm_apply_client_create(
-                    change, name=name, dry_run=dry_run, app_uid_by_uid_ref=app_uid_by_uid_ref
-                )
-            ]
-        if change.resource_type == "ksm_token":
-            return self._ksm_apply_token_create(
-                change, plan, name=name, dry_run=dry_run, app_uid_by_uid_ref=app_uid_by_uid_ref
-            )
-        if change.resource_type == "ksm_record_share":
-            return [
-                self._ksm_apply_record_share_create(
-                    change, name=name, dry_run=dry_run, app_uid_by_uid_ref=app_uid_by_uid_ref
-                )
-            ]
-        if change.resource_type == "ksm_config_output":
-            return [self._ksm_apply_config_output_skip(change)]
-        if change.resource_type != _KSM_APP_RESOURCE_TYPE:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                reason=_KSM_CREATE_ONLY_UNSUPPORTED_REASON,
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action=(
-                    "apply only ksm_app create rows with Commander; use mock provider "
-                    "or CLI for unsupported KSM resource creates (e.g. config outputs)"
-                ),
-            )
-        return self._ksm_apply_app_create(
-            change,
-            plan,
-            name=name,
-            dry_run=dry_run,
-            target_mc=target_mc,
-            app_uid_by_uid_ref=app_uid_by_uid_ref,
-        )
-
-    def _ksm_apply_client_create(
-        self,
-        change: Change,
-        *,
-        name: str,
-        dry_run: bool,
-        app_uid_by_uid_ref: dict[str, str],
-    ) -> ApplyOutcome:
-        app_uid = _ksm_client_app_uid(change)
-        # Resolve in-plan: if the manifest's app was just created in this same apply,
-        # map the uid_ref leaf to its real UID. The raw leaf (e.g.
-        # "ksm.craig.demoview-gateway") is not a valid name OR UID for
-        # KSMCommand.add_client.
-        app_uid = app_uid_by_uid_ref.get(app_uid, app_uid)
-        add_kwargs = ksm_client_add_kwargs(change.after)
-        if dry_run:
-            return outcome(
-                change,
-                "create",
-                {
-                    "dry_run": True,
-                    "app_uid": app_uid,
-                    "count": add_kwargs["count"],
-                    "unlock_ip": add_kwargs["unlock_ip"],
-                    "first_access_expire_on": add_kwargs["first_access_expire_on"],
-                    "access_expire_in_min": add_kwargs["access_expire_in_min"],
-                    "client_name": add_kwargs["client_name"],
-                    "config_init": add_kwargs["config_init"],
-                },
-            )
-        if not app_uid:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                reason="KSM client create requires after.app_uid_ref",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action="refresh plan from a keeper-ksm.v1 manifest with clients[].app_uid_ref",
-            )
-        tokens = self.ksm_client_add(app_uid, **add_kwargs)
-        return outcome(
-            change,
-            "create",
-            {
-                "dry_run": False,
-                "app_uid": app_uid,
-                **ksm_client_token_summary(tokens),
-            },
-            keeper_uid=change.keeper_uid or app_uid,
-        )
-
-    def _ksm_apply_token_create(
-        self,
-        change: Change,
-        plan: Plan,
-        *,
-        name: str,
-        dry_run: bool,
-        app_uid_by_uid_ref: dict[str, str],
-    ) -> list[ApplyOutcome]:
-        if not self._supports_secrets_manager_token_add():
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="secrets-manager token add",
-                reason=(
-                    "KSM token create requires Commander capability "
-                    "`secrets-manager token add <app_uid>`"
-                ),
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action=(
-                    "install a Commander build that exposes `secrets-manager token add <app_uid>`"
-                ),
-            )
-        return [
-            self.apply_ksm_token_add(
-                change,
-                plan,
-                dry_run=dry_run,
-                app_uid_by_uid_ref=app_uid_by_uid_ref,
-            )
-        ]
-
-    def _ksm_apply_record_share_create(
-        self,
-        change: Change,
-        *,
-        name: str,
-        dry_run: bool,
-        app_uid_by_uid_ref: dict[str, str],
-    ) -> ApplyOutcome:
-        app_uid, secret_uid = _ksm_share_keeper_uids(change)
-        # Resolve uid_ref leaf to the live Keeper UID (covers both apps created
-        # earlier in this same apply and pre-existing NOOP apps seeded above).
-        app_uid = app_uid_by_uid_ref.get(app_uid, app_uid)
-        # Resolve record uid_ref to a real Keeper UID via vault markers.
-        if "|" not in secret_uid and not _looks_like_keeper_uid(secret_uid):
-            try:
-                secret_uid = self._sharing_resolve_record_ref(secret_uid)
-            except Exception:
-                pass  # leave uid as-is; Commander will surface the real error
-        editable = _ksm_change_bool(change, "editable")
-        if dry_run:
-            return outcome(
-                change,
-                "create",
-                {
-                    "dry_run": True,
-                    "app_uid": app_uid,
-                    "secret_uid": secret_uid,
-                    "editable": editable,
-                },
-            )
-        if not app_uid or not secret_uid:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                reason="KSM record share create requires resolvable app and secret UIDs",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action=(
-                    "set after.app_uid_ref and after.record_uid_ref on the share row, "
-                    "or change.keeper_uid as `<app_uid>|<secret_uid>`"
-                ),
-            )
-        self.ksm_app_share_add(app_uid, [secret_uid], editable)
-        return outcome(
-            change,
-            "create",
-            {
-                "dry_run": False,
-                "app_uid": app_uid,
-                "secret_uid": secret_uid,
-                "editable": editable,
-            },
-            keeper_uid=f"{app_uid}|{secret_uid}",
-        )
-
-    def _ksm_apply_config_output_skip(self, change: Change) -> ApplyOutcome:
-        # config_output writes require exchanging the one-time client bootstrap token
-        # with the KSM SDK - Commander has no verb for this.
-        return noop_outcome(
-            change,
-            {
-                "reason": (
-                    "ksm_config_output is not supported by CommanderCliProvider; "
-                    "run `keeper secrets-manager client add --app <app> "
-                    "--name <client> --unlock-ip` and import the one-time token "
-                    "with `ksm config import <token>` or write it to "
-                    f"{change.after.get('output_path', '~/.keeper/ksm-config.json')}"
-                )
-            },
-        )
-
-    def _ksm_apply_app_create(
-        self,
-        change: Change,
-        plan: Plan,
-        *,
-        name: str,
-        dry_run: bool,
-        target_mc: str | int | None,
-        app_uid_by_uid_ref: dict[str, str],
-    ) -> list[ApplyOutcome]:
-        if dry_run:
-            return [outcome(change, "create", {"dry_run": True, "marker_written": False})]
-        try:
-            ksm_command = _ksm_command()
-        except CapabilityError as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action=(
-                    "upgrade keepercommander to a version that provides "
-                    "keepercommander.commands.ksm.KSMCommand"
-                ),
-            ) from exc
-        commander_api = _commander_api_or_none()
-        if target_mc is not None:
-            app_uid = self._ksm_create_app_in_mc(
-                change,
-                name=name,
-                target_mc=target_mc,
-                ksm_command=ksm_command,
-                commander_api=commander_api,
-            )
-        else:
-            app_uid = self._ksm_create_app_in_session(
-                change,
-                name=name,
-                ksm_command=ksm_command,
-                commander_api=commander_api,
-            )
-        if change.uid_ref:
-            app_uid_by_uid_ref[_ref_leaf(change.uid_ref, "keeper-ksm:apps:")] = app_uid
-        marker = encode_marker(
-            uid_ref=change.uid_ref or name,
-            manifest=plan.manifest_name,
-            resource_type=change.resource_type,
-            last_applied_at=self._utc_timestamp(),
-        )
-        # Marker write is best-effort for ApplicationRecord (KSM v5 apps);
-        # _write_marker returns False when it gracefully skips on ApplicationRecord
-        # (see vault.py docstring). Record the honest outcome rather than always
-        # claiming True. If _write_marker raises an unhandled error, roll back
-        # the newly created app so no orphan KSM application remains in tenant.
-        try:
-            marker_written = self._write_marker(app_uid, marker)
-        except Exception:
-            if change.uid_ref:
-                app_uid_by_uid_ref.pop(_ref_leaf(change.uid_ref, "keeper-ksm:apps:"), None)
-            if target_mc is None:
-                try:
-                    self.ksm_app_remove(app_uid, purge=False, force=True)
-                except Exception:  # noqa: BLE001 - best-effort compensating rollback
-                    pass
+            self._get_keeper_params = lambda: mc_params
+            self._in_mc_scope = True
+            self._ksm_sidecar_markers_cache = None
             self._set_app_rows_cache(None)
-            raise
-        self._set_app_rows_cache(None)
-        results: list[ApplyOutcome] = [
-            outcome(
-                change,
-                "create",
-                {"dry_run": False, "marker_written": bool(marker_written)},
-                keeper_uid=app_uid,
-            )
-        ]
-        # Y₃.3 gap-D partial-live wire: post-create owner share.
-        owner_ref = str(change.after.get("owner_user_uid_ref") or "").strip()
-        if owner_ref:
-            results.append(self.apply_ksm_app_owner_share(app_uid, owner_ref, dry_run=dry_run))
-        return results
+            try:
+                return fn()
+            finally:
+                self._get_keeper_params, self._in_mc_scope, self._ksm_sidecar_markers_cache = (
+                    prev_get,
+                    prev_in_mc,
+                    prev_cache,
+                )
+                self._set_app_rows_cache(None)
 
-    def _ksm_create_app_in_mc(
-        self,
-        change: Change,
-        *,
-        name: str,
-        target_mc: str | int,
-        ksm_command: Any,
-        commander_api: Any,
-    ) -> str:
-        # MC-scope create: run inside _with_mc_context so the app lands in the MC tenant.
-        # Skip MSP-parent duplicate check: ksm_app_rows() lists MSP-parent apps, not MC apps.
-        def _mc_create(
-            mc_params: Any,
-            ksm_command: Any = ksm_command,
-            commander_api: Any = commander_api,
-            change: Change = change,
-            name: str = name,
-        ) -> str:
-            return self._ksm_run_add_new_v5_app(
-                mc_params,
-                name,
-                ksm_command=ksm_command,
-                commander_api=commander_api,
-                change=change,
-                failure_reason=f"KSM app create returned no UID for {name!r} in MC {target_mc!r}",
+        return self._with_mc_context(target_mc, _scoped)
+
+    def _load_ksm_sidecar_markers(self) -> dict[str, dict[str, Any]]:
+        if self._ksm_sidecar_markers_cache is None:
+            from keeper_manifest.providers._commander_handlers._ksm_helpers import (
+                _ksm_load_sidecar_markers,
             )
 
-        try:
-            return self._with_mc_context(target_mc, _mc_create)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_new_v5_app",
-                exc=exc,
-                reason=f"KSM app create in MC {target_mc!r} failed: {type(exc).__name__}: {exc}",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action="verify MC session is valid and KSM app-create permissions exist in the MC",
-            ) from exc
+            try:
+                params = self._get_keeper_params()
+            except Exception:  # noqa: BLE001
+                params = None
+            self._ksm_sidecar_markers_cache = _ksm_load_sidecar_markers(
+                params, self._get_manifest_name()
+            )
+        return self._ksm_sidecar_markers_cache
 
-    def _ksm_create_app_in_session(
-        self,
-        change: Change,
-        *,
-        name: str,
-        ksm_command: Any,
-        commander_api: Any,
-    ) -> str:
-        duplicate = next(
-            (
-                row
-                for row in self._app_rows()
-                if str(row.get("app_title", "")).casefold() == name.casefold()
-            ),
-            None,
+    def _persist_ksm_sidecar_marker(self, app_uid: str, marker: dict[str, Any] | None) -> bool:
+        from keeper_manifest.providers._commander_handlers._ksm_helpers import (
+            _ksm_save_sidecar_markers,
         )
-        if duplicate is not None:
-            raise ConflictError(
-                reason=f"KSM application {name!r} already exists; refusing create",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                live_identifier=str(duplicate.get("app_uid") or duplicate.get("app_title") or name),
-                next_action="refresh plan from live KSM state or rename the application",
-                context={"live": duplicate},
-            )
 
-        def _run_create(
-            ksm_command: Any = ksm_command,
-            commander_api: Any = commander_api,
-            change: Change = change,
-            name: str = name,
-        ) -> str:
-            params = self._get_keeper_params()
-            return self._ksm_run_add_new_v5_app(
-                params,
-                name,
-                ksm_command=ksm_command,
-                commander_api=commander_api,
-                change=change,
-                failure_reason=f"Commander KSMCommand created no resolvable app UID for {name!r}",
-            )
-
+        markers = dict(self._load_ksm_sidecar_markers())
+        if marker is None:
+            markers.pop(app_uid, None)
+        else:
+            markers[app_uid] = dict(marker)
+        self._ksm_sidecar_markers_cache = markers
         try:
-            return self._with_keeper_session_refresh(_run_create)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_new_v5_app",
-                exc=exc,
-                reason=f"KSM application create failed: {type(exc).__name__}: {exc}",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                next_action="verify Keeper Secrets Manager application create permissions",
-            ) from exc
-
-    def _ksm_run_add_new_v5_app(
-        self,
-        params: Any,
-        name: str,
-        *,
-        ksm_command: Any,
-        commander_api: Any,
-        change: Change,
-        failure_reason: str,
-    ) -> str:
-        if not hasattr(ksm_command, "add_new_v5_app"):
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_new_v5_app",
-                reason="Commander KSMCommand has no add_new_v5_app(params, name) API",
-                uid_ref=change.uid_ref or _ksm_change_name(change),
-                resource_type=change.resource_type,
-                next_action="need KSMCommand.add_new_v5_app(params, name)",
-            )
-        result = ksm_command.add_new_v5_app(params, name)
-        if commander_api is not None and hasattr(commander_api, "sync_down"):
-            commander_api.sync_down(params)
-        uid = _ksm_create_result_uid(result)
-        if not uid and hasattr(ksm_command, "get_app_record"):
-            uid = _ksm_app_record_uid(ksm_command.get_app_record(params, name))
-        if not uid:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_new_v5_app",
-                reason=failure_reason,
-                uid_ref=change.uid_ref or _ksm_change_name(change),
-                resource_type=change.resource_type,
-                next_action="inspect Commander KSM app-create output and retry after cleanup",
-            )
-        return uid
+            params = self._get_keeper_params()
+        except Exception:  # noqa: BLE001
+            return False
+        return _ksm_save_sidecar_markers(
+            params, self._get_manifest_name(), markers, commander_api=_commander_api_or_none()
+        )
 
     def adopt_managed_companies(
         self,
@@ -1215,9 +335,7 @@ class KsmHandler:
         name = _ksm_change_name(change)
         app_uid_ref = str(change.after.get("app_uid_ref") or "")
         app_uid = _ref_leaf(app_uid_ref, "keeper-ksm:apps:")
-        # Resolve in-plan: if the manifest's app was just created in this
-        # same apply, swap the uid_ref leaf for the live UID so the
-        # `secrets-manager token add` subprocess can find it via name lookup.
+        # Resolve only for dry-run display; live subprocess token creation is refused below.
         if app_uid_by_uid_ref is not None:
             app_uid = app_uid_by_uid_ref.get(app_uid, app_uid)
         if not app_uid:
@@ -1232,31 +350,9 @@ class KsmHandler:
         argv = ["secrets-manager", "token", "add", app_uid]
         if dry_run:
             return outcome(change, "create", {"dry_run": True, "command": argv})
-        self._throttle_otat_request_rate()
-        token_output = self._run_cmd(argv)
-        # Y₁.4 gap-B: capture OTAT URL from verb output.
-        # L063 redaction: NEVER log the raw URL - derive a stable uid from SHA-256
-        # so the operator can match apply output to their vault/audit trail.
-        # The URL itself is only stored inside the Commander session keychain or
-        # returned from the token_output by the CLI; it is not replicated here.
-        otat_url = _extract_otat_url(token_output)
-        otat_present = bool(otat_url)
-        stashed_uid = (
-            "otat-" + hashlib.sha256(otat_url.encode()).hexdigest()[:16] if otat_url else ""
-        )
-        return outcome(
-            change,
-            "create",
-            {
-                "dry_run": False,
-                "command": argv,
-                "token_created": True,  # nosec B105
-                "otat_present": otat_present,
-                # stashed_uid is a SHA-256 prefix of the OTAT URL - traceability
-                # without URL exposure. Operator can match via Commander KSM token list.
-                "stashed_uid": stashed_uid,
-            },
-            keeper_uid=stashed_uid,
+        raise CapabilityError(
+            reason="KSM token create has no verified UID-bound native mutation route",
+            next_action="use the supported native client registration operation",
         )
 
     def create_ksm_app(self, app_name: str) -> str:
@@ -1268,80 +364,32 @@ class KsmHandler:
                 reason="KSM application create requires a name",
                 next_action="set a non-empty ksm_application_name",
             )
-        duplicate = next(
-            (
-                row
-                for row in self._app_rows()
-                if str(row.get("app_title") or "").casefold() == name.casefold()
-            ),
-            None,
+        change = Change(
+            kind=ChangeKind.CREATE,
+            resource_type="ksm_app",
+            uid_ref="ksm.native-create",
+            title=name,
+            after={"name": name},
         )
-        if duplicate is not None:
-            return str(duplicate.get("app_uid") or "")
-
-        try:
-            ksm_command = _ksm_command()
-        except CapabilityError as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
-                next_action=(
-                    "upgrade keepercommander to a version that provides "
-                    "keepercommander.commands.ksm.KSMCommand"
-                ),
-            ) from exc
-
-        if not hasattr(ksm_command, "add_new_v5_app"):
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_new_v5_app",
-                reason="Commander KSMCommand has no add_new_v5_app(params, name) API",
-                next_action="need KSMCommand.add_new_v5_app(params, name)",
+        target_mc = self._resolve_target_mc()
+        command, api = _ksm_command(), _commander_api_or_none()
+        if target_mc is not None:
+            uid = self._ksm_create_app_in_mc(
+                change,
+                name=name,
+                target_mc=target_mc,
+                ksm_command=command,
+                commander_api=api,
             )
-
-        commander_api = _commander_api_or_none()
-
-        def create_with_params(params: Any) -> str:
-            result = ksm_command.add_new_v5_app(params, name)
-            if commander_api is not None and hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
-            uid = _ksm_create_result_uid(result)
-            if not uid and hasattr(ksm_command, "get_app_record"):
-                uid = _ksm_app_record_uid(ksm_command.get_app_record(params, name))
-            if not uid:
-                raise CapabilityError.from_command(
-                    family="keeper-ksm.v1",
-                    command="KSMCommand.add_new_v5_app",
-                    reason=f"Commander KSMCommand created no resolvable app UID for {name!r}",
-                    next_action="inspect Commander KSM app-create output and retry after cleanup",
-                )
-            return uid
-
-        source = self._get_manifest_source()
-        target_mc = source.get("target_mc") if isinstance(source, Mapping) else None
-        try:
-            if target_mc is not None:
-                app_uid = self._with_mc_context(target_mc, create_with_params)
-            else:
-                app_uid = self._with_keeper_session_refresh(
-                    lambda: create_with_params(self._get_keeper_params())
-                )
-        except CapabilityError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - intentional broad catch: KSM share apply outcome boundary
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_new_v5_app",
-                exc=exc,
-                reason=f"KSM application create failed: {type(exc).__name__}: {exc}",
-                next_action="verify Keeper Secrets Manager application create permissions",
-            ) from exc
-
-        if self._has_app_rows_cache():
-            self._set_app_rows_cache(None)
-        return app_uid
+        else:
+            uid = self._ksm_create_app_in_session(
+                change,
+                name=name,
+                ksm_command=command,
+                commander_api=api,
+            )
+        self._set_app_rows_cache(None)
+        return uid
 
     def apply_ksm_app_owner_share(
         self,
@@ -1350,12 +398,7 @@ class KsmHandler:
         *,
         dry_run: bool = False,
     ) -> ApplyOutcome:
-        """Share a newly-created KSM app with its declared owner (delegated access).
-
-        Uses Commander share_app(params, app_name_or_uid, email, is_admin=False, unshare=False).
-        This is a best-effort ownership proxy: Commander has no native owner= param on
-        add_new_v5_app, so we share post-create. Gap-D partial-live wire (Y3.3 2026-05-14).
-        """
+        """Refuse the SDK owner-share flow's unguarded internal refresh/mutations."""
         if dry_run:
             return ApplyOutcome(
                 uid_ref=app_uid,
@@ -1377,43 +420,9 @@ class KsmHandler:
                 },
             )
 
-        try:
-            ksm_command = _ksm_command()
-        except CapabilityError:
-            return ApplyOutcome(
-                uid_ref=app_uid,
-                keeper_uid="",
-                action="skipped",
-                details={"message": "Commander has no share_app; ownership wire pending"},
-            )
-
-        if not hasattr(ksm_command, "share_app"):
-            return ApplyOutcome(
-                uid_ref=app_uid,
-                keeper_uid="",
-                action="skipped",
-                details={"message": "Commander has no share_app; ownership wire pending"},
-            )
-
-        def _run_share() -> None:
-            params = self._get_keeper_params()
-            ksm_command.share_app(params, app_uid, owner_email, is_admin=False, unshare=False)
-
-        try:
-            self._with_keeper_session_refresh(_run_share)
-        except Exception as exc:  # noqa: BLE001 - intentional broad catch: KSM share apply outcome boundary
-            return ApplyOutcome(
-                uid_ref=app_uid,
-                keeper_uid="",
-                action="skipped",
-                details={"message": f"share_app failed (best-effort): {exc}"},
-            )
-
-        return ApplyOutcome(
-            uid_ref=app_uid,
-            keeper_uid=app_uid,
-            action="create",
-            details={"owner_email": owner_email, "is_admin": False, "owner_share": True},
+        raise CapabilityError(
+            reason="KSM app owner sharing has no verified same-session native mutation route",
+            next_action="manage app user sharing in Keeper Vault; do not infer ownership from a marker",
         )
 
     def ksm_app_rows(self) -> list[dict[str, str]]:
@@ -1439,31 +448,10 @@ class KsmHandler:
             empty: list[dict[str, str]] = []
             self._set_app_rows_cache(empty)
             return empty
+        from keeper_manifest.providers._commander_handlers._ksm_helpers import _ksm_parse_app_rows
+
         data = _load_json(raw, command="secrets-manager app list --format json")
-        if isinstance(data, dict):
-            items = data.get("applications") or []
-        elif isinstance(data, list):
-            items = data
-        else:
-            items = []
-        rows: list[dict[str, str]] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            rows.append(
-                {
-                    "app_title": str(
-                        item.get("app_name")
-                        or item.get("title")
-                        or item.get("name")
-                        or item.get("application_name")
-                        or ""
-                    ),
-                    "app_uid": str(
-                        item.get("app_uid") or item.get("uid") or item.get("application_uid") or ""
-                    ),
-                }
-            )
+        rows = _ksm_parse_app_rows(data)
         self._set_app_rows_cache(rows)
         return rows
 
@@ -1474,47 +462,12 @@ class KsmHandler:
         purge: bool = False,
         force: bool = False,
     ) -> None:
-        """Remove a KSM application through Commander's in-process API."""
-        try:
-            commander_api = keeper_api_module()
-            ksm_command = _ksm_command()
-        except CapabilityError as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.remove_v5_app",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
-                next_action=(
-                    "upgrade keepercommander to a version that provides "
-                    "KSMCommand.remove_v5_app(params, app_name_or_uid, purge, force)"
-                ),
-            ) from exc
-
-        def run_once() -> None:
-            params = self._get_keeper_params()
-            if not hasattr(ksm_command, "remove_v5_app"):
-                raise CapabilityError.from_command(
-                    family="keeper-ksm.v1",
-                    command="KSMCommand.remove_v5_app",
-                    reason="Commander KSMCommand has no remove_v5_app API",
-                    next_action="need KSMCommand.remove_v5_app(params, app_name_or_uid, purge, force)",
-                )
-            ksm_command.remove_v5_app(params, app_name_or_uid, purge, force)
-            if hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
-
-        try:
-            self._with_keeper_session_refresh(run_once)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.remove_v5_app",
-                exc=exc,
-                reason=f"KSM application delete failed: {type(exc).__name__}: {exc}",
-                next_action="verify Keeper Secrets Manager application delete permissions",
-            ) from exc
+        """Delete only the freshly owned, exact native app UID."""
+        self._run_owned_ksm_mutation(
+            app_name_or_uid,
+            "KSMCommand.remove_v5_app",
+            lambda cmd, params, api: cmd.remove_v5_app(params, app_name_or_uid, purge, force),
+        )
 
     def ksm_app_share_update(
         self,
@@ -1522,108 +475,72 @@ class KsmHandler:
         secret_uids: list[str],
         editable: bool,
     ) -> None:
-        """Update editable permission on secrets already shared to a KSM app."""
-        try:
-            commander_api = keeper_api_module()
-            ksm_command = _ksm_command()
-        except CapabilityError as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.update_app_share",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
-                next_action=(
-                    "upgrade keepercommander to a version that provides "
-                    "KSMCommand.update_app_share(params, secret_uids, app_uid, editable)"
-                ),
-            ) from exc
+        if not secret_uids:
+            raise CapabilityError(
+                reason="KSM share update requires at least one canonical secret UID",
+                next_action="pin native record/shared-folder UIDs and re-plan",
+            )
+        validated_uids = [_require_ksm_uid(uid) for uid in secret_uids]
+        desired_editable = bool(editable)
 
-        def run_once() -> None:
-            params = self._get_keeper_params()
-            if not hasattr(ksm_command, "update_app_share"):
-                raise CapabilityError.from_command(
-                    family="keeper-ksm.v1",
-                    command="KSMCommand.update_app_share",
-                    reason="Commander KSMCommand has no update_app_share API",
-                    next_action=(
-                        "need KSMCommand.update_app_share(params, secret_uids, "
-                        "app_name_or_uid, is_editable)"
-                    ),
-                )
-            if hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
-            ksm_command.update_app_share(params, secret_uids, app_uid, editable)
-            if hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
+        def update(cmd: Any, params: Any, api: Any) -> None:
+            if callable(getattr(cmd, "resolve_secret_uids", None)):
+                resolved = cmd.resolve_secret_uids(params, list(validated_uids))
+                if not resolved or set(resolved) != set(validated_uids):
+                    raise CapabilityError(
+                        reason="KSM share update targets must resolve to the exact requested native UIDs",
+                        next_action="pin native record/shared-folder UIDs and re-plan",
+                    )
+            cmd.update_app_share(params, list(validated_uids), app_uid, desired_editable)
+            api.sync_down(params)
+            self._assert_owned_ksm_app(params, cmd, app_uid)
+            observed_shares = _read_ksm_app_shares_map(cmd, params, app_uid)
+            for sec_uid in validated_uids:
+                if (
+                    sec_uid not in observed_shares
+                    or observed_shares[sec_uid] is not desired_editable
+                ):
+                    raise CapabilityError(
+                        reason=(
+                            "KSM share permission readback failed or did not match requested "
+                            "editable state"
+                        ),
+                        next_action="inspect live application shares and permissions, then re-plan",
+                    )
 
-        try:
-            self._with_keeper_session_refresh(run_once)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.update_app_share",
-                exc=exc,
-                reason=f"KSM app share update failed: {type(exc).__name__}: {exc}",
-                next_action="verify the secret is already shared with this KSM app",
-            ) from exc
+        self._run_owned_ksm_mutation(app_uid, "KSMCommand.update_app_share", update)
 
     def ksm_app_share_remove(
         self,
         app_uid: str,
         secret_uids: list[str],
     ) -> None:
-        """Remove record/shared-folder grants from a KSM app."""
-        try:
-            commander_api = keeper_api_module()
-            ksm_command = _ksm_command()
-        except CapabilityError as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.remove_share",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
-                next_action=(
-                    "upgrade keepercommander to a version that provides "
-                    "KSMCommand.remove_share(params, app_uid, secret_uids)"
-                ),
-            ) from exc
+        if not secret_uids:
+            raise CapabilityError(
+                reason="KSM share removal requires at least one canonical secret UID",
+                next_action="pin native record/shared-folder UIDs and re-plan",
+            )
+        validated_uids = [_require_ksm_uid(uid) for uid in secret_uids]
 
-        def run_once() -> None:
-            params = self._get_keeper_params()
-            if not hasattr(ksm_command, "remove_share"):
-                raise CapabilityError.from_command(
-                    family="keeper-ksm.v1",
-                    command="KSMCommand.remove_share",
-                    reason="Commander KSMCommand has no remove_share API",
-                    next_action=(
-                        "need KSMCommand.remove_share(params, app_name_or_uid, secret_uids); "
-                        "manual fallback: keeper secrets-manager share remove --app "
-                        "<app_uid> --secret <record_or_shared_folder_uid>"
-                    ),
+        def remove(cmd: Any, params: Any, api: Any) -> None:
+            if callable(getattr(cmd, "resolve_secret_uids", None)):
+                resolved = cmd.resolve_secret_uids(params, list(validated_uids))
+                if not resolved or set(resolved) != set(validated_uids):
+                    raise CapabilityError(
+                        reason="KSM share removal targets must resolve to the exact requested native UIDs",
+                        next_action="pin native record/shared-folder UIDs and re-plan",
+                    )
+            cmd.remove_share(params, app_uid, list(validated_uids))
+            api.sync_down(params)
+            self._assert_owned_ksm_app(params, cmd, app_uid)
+            observed_shares = _read_ksm_app_shares_map(cmd, params, app_uid)
+            if any(sec_uid in observed_shares for sec_uid in validated_uids):
+                raise CapabilityError(
+                    reason="KSM share removal readback failed: secret remains shared with application",
+                    next_action="inspect live application shares and permissions, then re-plan",
                 )
-            if hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
-            ksm_command.remove_share(params, app_uid, secret_uids)
-            if hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
 
-        try:
-            self._with_keeper_session_refresh(run_once)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.remove_share",
-                exc=exc,
-                reason=f"KSM app share delete failed: {type(exc).__name__}: {exc}",
-                next_action=(
-                    "keeper secrets-manager share remove --app <app_uid> "
-                    "--secret <record_or_shared_folder_uid>"
-                ),
-            ) from exc
+        self._run_owned_ksm_mutation(app_uid, "KSMCommand.remove_share", remove)
 
     def ksm_app_share_add(
         self,
@@ -1631,54 +548,34 @@ class KsmHandler:
         secret_uids: list[str],
         editable: bool,
     ) -> None:
-        """Share vault records with a KSM app via ``KSMCommand.add_app_share``."""
-        try:
-            commander_api = keeper_api_module()
-            ksm_command = _ksm_command()
-        except CapabilityError as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_app_share",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
-                next_action=(
-                    "upgrade keepercommander to a version that provides "
-                    "KSMCommand.add_app_share(params, secret_uids, app_uid, editable)"
-                ),
-            ) from exc
+        """Split the SDK's internal sync so ownership is checked after it too."""
+        if not secret_uids:
+            raise CapabilityError(
+                reason="KSM share add requires at least one canonical secret UID",
+                next_action="pin native record/shared-folder UIDs and re-plan",
+            )
+        validated_uids = [_require_ksm_uid(uid) for uid in secret_uids]
 
-        def run_once() -> None:
-            params = self._get_keeper_params()
-            if not hasattr(ksm_command, "add_app_share"):
-                raise CapabilityError.from_command(
-                    family="keeper-ksm.v1",
-                    command="KSMCommand.add_app_share",
-                    reason="Commander KSMCommand has no add_app_share API",
-                    next_action=(
-                        "run manually: keeper secrets-manager app share <app_uid> "
-                        "--record-uid <record_uid>"
-                    ),
+        def add(cmd: Any, params: Any, api: Any) -> None:
+            record = cmd.get_app_record(params, app_uid)
+            resolved = cmd.resolve_secret_uids(params, list(validated_uids))
+            if not resolved or set(resolved) != set(validated_uids):
+                raise CapabilityError(
+                    reason="KSM share targets must resolve to the exact requested native UIDs",
+                    next_action="pin native record/shared-folder UIDs and re-plan",
                 )
-            if hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
-            ksm_command.add_app_share(params, secret_uids, app_uid, editable)
-            if hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
+            cmd.share_secret(
+                params=params,
+                app_uid=app_uid,
+                master_key=record["record_key_unencrypted"],
+                secret_uids=resolved,
+                is_editable=editable,
+            )
+            api.sync_down(params)
+            self._assert_owned_ksm_app(params, cmd, app_uid)
+            cmd.update_secrets_user_permissions(params, app_uid)
 
-        try:
-            self._with_keeper_session_refresh(run_once)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_app_share",
-                exc=exc,
-                reason=f"KSM app share create failed: {type(exc).__name__}: {exc}",
-                next_action=(
-                    "keeper secrets-manager app share <app_uid> --record-uid <record_uid>"
-                ),
-            ) from exc
+        self._run_owned_ksm_mutation(app_uid, "KSMCommand.share_secret", add)
 
     def ksm_client_edit_argv(
         self,
@@ -1689,22 +586,10 @@ class KsmHandler:
         return _ksm_build_client_edit_argv(change, app_uid, client_identifier)
 
     def ksm_client_edit(self, argv: list[str]) -> None:
-        """Update an existing KSM client device via Commander's CLI surface."""
-        try:
-            self._run_cmd(argv)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="secrets-manager client edit",
-                exc=exc,
-                reason=f"KSM client update failed: {type(exc).__name__}: {exc}",
-                next_action=(
-                    "verify Commander exposes `secrets-manager client edit` and "
-                    "the client identifier belongs to the selected KSM app"
-                ),
-            ) from exc
+        raise CapabilityError(
+            reason="KSM client edit has no verified UID-bound native mutation route",
+            next_action="create a replacement client explicitly and remove the old one",
+        )
 
     def ksm_client_add(
         self,
@@ -1718,38 +603,10 @@ class KsmHandler:
         config_init: str | None,
         client_type: int,
     ) -> Any:
-        """Register KSM client devices and return Commander's token rows."""
-        try:
-            commander_api = keeper_api_module()
-            ksm_command = _ksm_command()
-        except CapabilityError as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_client",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
-                next_action=(
-                    "upgrade keepercommander to a version that provides "
-                    "KSMCommand.add_client(params, app_uid, ...)"
-                ),
-            ) from exc
-
-        def run_once() -> Any:
-            params = self._get_keeper_params()
-            if not hasattr(ksm_command, "add_client"):
-                raise CapabilityError.from_command(
-                    family="keeper-ksm.v1",
-                    command="KSMCommand.add_client",
-                    reason="Commander KSMCommand has no add_client API",
-                    next_action=(
-                        "need KSMCommand.add_client(params, app_name_or_uid, count, "
-                        "unlock_ip, first_access_expire_on, access_expire_in_min, ...); "
-                        "manual fallback: keeper secrets-manager client add --app <app_uid>"
-                    ),
-                )
-            if hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
-            return ksm_command.add_client(
+        return self._run_owned_ksm_mutation(
+            app_uid,
+            "KSMCommand.add_client",
+            lambda cmd, params, api: cmd.add_client(
                 params,
                 app_uid,
                 count,
@@ -1760,22 +617,8 @@ class KsmHandler:
                 config_init=config_init,
                 silent=True,
                 client_type=client_type,
-            )
-
-        try:
-            return self._with_keeper_session_refresh(run_once)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_client",
-                exc=exc,
-                reason=f"KSM client registration failed: {type(exc).__name__}: {exc}",
-                next_action=(
-                    "keeper secrets-manager client add --app <app_uid> --name <client_name>"
-                ),
-            ) from exc
+            ),
+        )
 
     def ksm_client_remove(
         self,
@@ -1784,164 +627,44 @@ class KsmHandler:
         *,
         force: bool = True,
     ) -> None:
-        """Remove one or more KSM client devices from an application."""
-        try:
-            commander_api = keeper_api_module()
-            ksm_command = _ksm_command()
-        except CapabilityError as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.remove_client",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
-                next_action=(
-                    "upgrade keepercommander to a version that provides "
-                    "KSMCommand.remove_client(params, app_uid, client_names_and_hashes, force)"
-                ),
-            ) from exc
-
-        def run_once() -> None:
-            params = self._get_keeper_params()
-            remove_all = any(item in {"*", "all"} for item in client_identifiers)
-            if remove_all:
-                if not hasattr(ksm_command, "remove_all_clients"):
-                    raise CapabilityError.from_command(
-                        family="keeper-ksm.v1",
-                        command="KSMCommand.remove_all_clients",
-                        reason="Commander KSMCommand has no remove_all_clients API",
-                        next_action=(
-                            "need KSMCommand.remove_all_clients(params, app_name_or_uid, force); "
-                            "manual fallback: keeper secrets-manager client remove --app "
-                            "<app_uid> --client all --force"
-                        ),
-                    )
-                ksm_command.remove_all_clients(params, app_uid, force)
-            else:
-                if not hasattr(ksm_command, "remove_client"):
-                    raise CapabilityError.from_command(
-                        family="keeper-ksm.v1",
-                        command="KSMCommand.remove_client",
-                        reason="Commander KSMCommand has no remove_client API",
-                        next_action=(
-                            "need KSMCommand.remove_client(params, app_name_or_uid, "
-                            "client_names_and_hashes, force); manual fallback: keeper "
-                            "secrets-manager client remove --app <app_uid> --client "
-                            "<name_or_id> --force"
-                        ),
-                    )
-                ksm_command.remove_client(params, app_uid, client_identifiers, force=force)
-            if hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
-
-        try:
-            self._with_keeper_session_refresh(run_once)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.remove_client",
-                exc=exc,
-                reason=f"KSM client removal failed: {type(exc).__name__}: {exc}",
-                next_action=(
-                    "keeper secrets-manager client remove --app <app_uid> "
-                    "--client <name_or_id> --force"
-                ),
-            ) from exc
-
-    def ksm_app_marker(self, app_uid: str) -> dict[str, Any] | None:
-        """Best-effort read of the SDK ownership marker from a KSM app record."""
-        try:
-            raw = self._run_cmd(["get", app_uid, "--format", "json"])
-            item = _load_json(raw, command="get <ksm_app_uid> --format json")
-        except CapabilityError:
-            return None
-        if not isinstance(item, dict):
-            return None
-        marker = decode_marker(_extract_marker_field(item))
-        return marker if isinstance(marker, dict) else None
-
-    def ksm_app_share_rows(self, app_uid: str, *, app_uid_ref: str) -> list[dict[str, Any]]:
-        """Best-effort KSM app-share readback for editable-permission updates."""
-        try:
-            utils = keeper_utils_module()
-            ksm_command = _ksm_command()
-        except CapabilityError:
-            return []
-        if not hasattr(ksm_command, "get_app_info"):
-            return []
-
-        def run_once() -> list[dict[str, Any]]:
-            params = self._get_keeper_params()
-            app_infos = ksm_command.get_app_info(params, app_uid) or []
-            rows: list[dict[str, Any]] = []
-            for app_info in app_infos:
-                for share in getattr(app_info, "shares", None) or []:
-                    share_type = getattr(share, "shareType", None)
-                    if str(share_type) not in {"0", "SHARE_TYPE_RECORD"}:
-                        continue
-                    secret_uid_raw = getattr(share, "secretUid", None)
-                    if isinstance(secret_uid_raw, bytes):
-                        secret_uid = str(utils.base64_url_encode(secret_uid_raw))
-                    else:
-                        secret_uid = str(secret_uid_raw or "")
-                    if not secret_uid:
-                        continue
-                    rows.append(
-                        {
-                            "record_uid_ref": self._vault_record_ref_for_uid(secret_uid),
-                            "app_uid_ref": f"keeper-ksm:apps:{app_uid_ref}",
-                            "editable": bool(getattr(share, "editable", False)),
-                            "keeper_uid": f"{app_uid}|{secret_uid}",
-                        }
-                    )
-            return rows
-
-        try:
-            return self._with_keeper_session_refresh(run_once)
-        except Exception:  # noqa: BLE001 - intentional broad catch: KSM readback fallback
-            return []
-
-    def gateway_bound_app_name(self, row: dict[str, str]) -> tuple[str | None, str | None]:
-        """Resolve the KSM app title for a gateway row, or explain why not."""
-        app_title = row.get("app_title") or ""
-        if app_title:
-            return app_title, None
-
-        app_uid = row.get("app_uid") or ""
-        next_action = (
-            "next_action=confirm the gateway's bound KSM application in the Keeper UI "
-            "(PAM Gateway details / Secrets Manager Applications) and update the manifest "
-            "or tenant to match"
-        )
-        if not app_uid:
-            return (
-                None,
-                "CLI output exposed neither a KSM app name nor a KSM app UID for this gateway; "
-                f"`secrets-manager app list --format json` is application-only and cannot link "
-                f"an unlabelled gateway to an app. {next_action}",
+        if len(client_identifiers) != 1:
+            raise CapabilityError(
+                reason="KSM client deletion requires exactly one validated full client_id",
+                next_action="specify a single full client_id; bulk or wildcard deletion is refused",
             )
+        target_client_id = _require_ksm_client_delete_id(client_identifiers[0])
 
-        try:
-            app_rows = self._app_rows()
-        except (CapabilityError, OSError) as exc:
-            return (
-                None,
-                "CLI output exposed only KSM app UID "
-                f"'{app_uid}', and `secrets-manager app list --format json` could not be read: "
-                f"{exc}. {next_action}",
-            )
+        def remove(cmd: Any, params: Any, api: Any) -> None:
+            before_clients = _read_ksm_app_clients(cmd, params, app_uid)
+            exact_matches = [cid for cid, _cname in before_clients if cid == target_client_id]
+            if len(exact_matches) != 1:
+                raise CapabilityError(
+                    reason="KSM client full ID is missing or ambiguous in live application state",
+                    next_action="re-discover KSM application clients and re-plan before deleting",
+                )
+            if any(
+                cid != target_client_id
+                and (cname == target_client_id or cid.startswith(target_client_id))
+                for cid, cname in before_clients
+            ):
+                raise CapabilityError(
+                    reason=(
+                        "KSM client deletion refused: another client's display name or ID prefix "
+                        "collides with the target client_id"
+                    ),
+                    next_action="rename or inspect colliding KSM clients in Keeper Vault before deleting",
+                )
+            cmd.remove_client(params, app_uid, [target_client_id], force=force)
+            api.sync_down(params)
+            self._assert_owned_ksm_app(params, cmd, app_uid)
+            after_clients = _read_ksm_app_clients(cmd, params, app_uid)
+            if any(cid == target_client_id for cid, _cname in after_clients):
+                raise CapabilityError(
+                    reason="KSM client removal readback failed: target client_id remains active",
+                    next_action="inspect live application clients and permissions, then re-plan",
+                )
 
-        app_by_uid = {item["app_uid"]: item for item in app_rows if item.get("app_uid")}
-        resolved = app_by_uid.get(app_uid)
-        if resolved and resolved.get("app_title"):
-            return resolved["app_title"], None
-        return (
-            None,
-            "CLI output exposed only KSM app UID "
-            f"'{app_uid}', and `secrets-manager app list --format json` did not resolve it "
-            f"to a visible application name. {next_action}",
-        )
+        self._run_owned_ksm_mutation(app_uid, "KSMCommand.remove_client", remove)
 
 
 __all__ = [
@@ -1960,4 +683,5 @@ __all__ = [
     "_ksm_share_type_from_share",
     "_ksm_string_list",
     "_ksm_unlock_ip_for_client",
+    "assert_isolated_mc_ksm_session",
 ]

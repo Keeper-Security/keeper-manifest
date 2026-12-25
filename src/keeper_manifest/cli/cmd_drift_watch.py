@@ -19,9 +19,11 @@ GitOps auto-apply (``--auto-apply``):
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import subprocess
+import tempfile
 from collections.abc import Callable
 from typing import Any, TypedDict
 
@@ -51,6 +53,8 @@ class _WatchConfigKwargs(TypedDict):
     git_poll: bool
     auto_apply: bool
     require_clean_git: bool
+    state_file: str | None
+    dedup_ttl_seconds: int
 
 
 def _preview_enabled(value: str | None) -> bool:
@@ -61,6 +65,9 @@ def _logging_level(verbose: bool) -> int:
     return logging.DEBUG if verbose else logging.INFO
 
 
+_GIT_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
+
+
 def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
     """Return True iff the git working tree has no uncommitted changes.
 
@@ -68,14 +75,29 @@ def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
     proceed on an unverifiable working tree.
     """
     try:
-        result = subprocess.run(
-            ["git", "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            cwd=cwd,
-            check=False,
-        )
+        child_env = {
+            k: v for k, v in os.environ.items() if k.upper() not in _GIT_CREDENTIAL_ENV_VARS
+        }
+        with tempfile.TemporaryDirectory(prefix="km-git-hooks-") as hooks_dir:
+            os.chmod(hooks_dir, 0o700)
+            result = subprocess.run(
+                [
+                    "git",
+                    "--no-pager",
+                    "-c",
+                    f"core.hooksPath={hooks_dir}",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "status",
+                    "--porcelain",
+                ],
+                capture_output=True,
+                text=True,
+                env=child_env,
+                timeout=10,
+                cwd=cwd,
+                check=False,
+            )
         if result.returncode != 0:
             return False
         return result.stdout.strip() == ""
@@ -98,6 +120,8 @@ def _watch_config_kwargs(
     git_poll: bool = False,
     auto_apply: bool = False,
     require_clean_git: bool = False,
+    state_file: str | None = None,
+    dedup_ttl_seconds: int = 86400,
 ) -> _WatchConfigKwargs:
     return {
         "manifest_paths": list(manifest_paths),
@@ -113,6 +137,8 @@ def _watch_config_kwargs(
         "git_poll": git_poll,
         "auto_apply": auto_apply,
         "require_clean_git": require_clean_git,
+        "state_file": state_file,
+        "dedup_ttl_seconds": dedup_ttl_seconds,
     }
 
 
@@ -123,8 +149,11 @@ def _load_drift_watch() -> tuple[type[Any], Callable[[Any], None]]:
     module_name = "keeper_manifest_drift_watch.drift_watch"
     if module_name in sys.modules and sys.modules[module_name] is None:
         raise ImportError(module_name)
+    drift_watch_pkg: Any = None
     try:
-        import keeper_manifest_drift_watch as drift_watch_pkg
+        import keeper_manifest_drift_watch as _drift_watch_pkg
+
+        drift_watch_pkg = _drift_watch_pkg
     except ImportError:
         drift_watch_pkg = None
     if drift_watch_pkg is not None and module_name not in sys.modules:
@@ -212,6 +241,23 @@ def _load_drift_watch() -> tuple[type[Any], Callable[[Any], None]]:
         "Has no effect unless --auto-apply is also set."
     ),
 )
+@click.option(
+    "--state-file",
+    default=None,
+    envvar="KEEPER_MANIFEST_DRIFT_WATCH_STATE_FILE",
+    help=(
+        "Path to the 0600 JSON health and delivery-deduplication state file "
+        "(schema keeper-drift-watch-state.v1)."
+    ),
+)
+@click.option(
+    "--dedup-ttl-seconds",
+    default=86400,
+    show_default=True,
+    type=click.IntRange(min=0),
+    envvar="KEEPER_MANIFEST_DRIFT_WATCH_DEDUP_TTL_SECONDS",
+    help="Per-destination notification deduplication window in seconds.",
+)
 @click.option("--verbose", "-v", is_flag=True, default=False)
 def drift_watch_cmd(
     manifest_paths: tuple[str, ...],
@@ -227,6 +273,8 @@ def drift_watch_cmd(
     git_poll: bool,
     auto_apply: bool,
     require_clean_git: bool,
+    state_file: str | None,
+    dedup_ttl_seconds: int,
     verbose: bool,
 ) -> None:
     """
@@ -245,6 +293,15 @@ def drift_watch_cmd(
     if auto_apply and require_clean_git and not dry_run:
         if not _git_working_tree_is_clean():
             raise click.ClickException(_DIRTY_TREE_ERROR)
+
+    if auto_apply:
+        raise click.ClickException(
+            "--auto-apply is not implemented in drift-watch watch_loop yet; refusing to run"
+        )
+    if git_poll:
+        raise click.ClickException(
+            "--git-poll is not implemented in drift-watch watch_loop yet; refusing to run"
+        )
 
     logging.basicConfig(
         level=_logging_level(verbose),
@@ -274,20 +331,32 @@ def drift_watch_cmd(
         git_poll=git_poll,
         auto_apply=auto_apply,
         require_clean_git=require_clean_git,
+        state_file=state_file,
+        dedup_ttl_seconds=dedup_ttl_seconds,
     )
     config_data: dict[str, Any] = dict(config_kwargs)
-    # Degrade gracefully: older keeper-manifest-drift-watch distributions may not
-    # accept all kwargs. Strip unknown keys one by one until WatchConfig accepts.
-    _optional_keys = ("auto_apply", "require_clean_git", "git_poll")
-    for _attempt in range(len(_optional_keys) + 1):
-        try:
-            cfg = WatchConfig(**config_data)
-            break
-        except TypeError:
-            for key in _optional_keys:
-                if key in config_data:
-                    config_data.pop(key)
-                    break
-            else:
-                raise
+    # Match WatchConfig's declared signature instead of blindly popping keys on
+    # TypeError, so unrelated constructor errors fail loudly and safety flags
+    # are never silently dropped.
+    _optional_keys = (
+        "state_file",
+        "dedup_ttl_seconds",
+        "auto_apply",
+        "require_clean_git",
+        "git_poll",
+    )
+    sig = inspect.signature(WatchConfig)
+    accepts_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if not accepts_var_kw:
+        unsupported = [
+            key for key in _optional_keys if key in config_data and key not in sig.parameters
+        ]
+        if "require_clean_git" in unsupported and auto_apply and require_clean_git and not dry_run:
+            raise click.ClickException(
+                "installed keeper-manifest-drift-watch does not support require_clean_git; "
+                "refusing --auto-apply without clean-tree enforcement"
+            )
+        for key in unsupported:
+            config_data.pop(key, None)
+    cfg = WatchConfig(**config_data)
     watch_loop(cfg)

@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import json
+import re
 import textwrap
+from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from keeper_manifest.migrate.transformers._base import BaseTransformer
+from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan
     from keeper_manifest.migrate.scanner import CredentialCandidate
+
+_YAML_SCALAR_LINE_RE = re.compile(r"^(\s*)(?:['\"]?[\w_.\-]+['\"]?)\s*:\s*(?![{\[|>]).+$")
 
 
 class YamlTransformer(BaseTransformer):
@@ -26,29 +31,41 @@ class YamlTransformer(BaseTransformer):
     ) -> FileMigrationPlan:
         from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite  # noqa: PLC0415
 
-        lines = file_path.read_text(encoding="utf-8").splitlines()
+        lines = _read_lines_limited(file_path, label="yaml source file")
         rewrites: list[LineRewrite] = []
 
+        by_line: dict[int, list[CredentialCandidate]] = defaultdict(list)
         for c in candidates:
-            if c.line_number < 1 or c.line_number > len(lines):
-                continue
-            original = lines[c.line_number - 1]
+            by_line[c.line_number].append(c)
+
+        for line_number, rows in sorted(by_line.items()):
+            if len(rows) > 1:
+                raise ValueError(
+                    f"YAML line {line_number} contains multiple credentials on a single line; "
+                    "split onto separate scalar lines before migrating"
+                )
+            c = rows[0]
+            if line_number < 1 or line_number > len(lines):
+                raise ValueError(f"YAML finding line {line_number} is outside {file_path}")
+            original = lines[line_number - 1]
+            if _YAML_SCALAR_LINE_RE.match(original) is None or "{" in original:
+                raise ValueError(
+                    f"YAML line {line_number} uses inline flow syntax that cannot be safely rewritten"
+                )
             uid_ref = c.suggested_uid_ref
             env_var = c.suggested_env_var
 
             indent_n = len(original) - len(original.lstrip())
             spaces = " " * indent_n
 
-            # Replace value with env-var interpolation (works for Spring Boot, Rails, etc.)
-            # or a comment pointing to KSM
             replacement = (
                 f"{spaces}# KSM-managed: {uid_ref} (inject via env: {env_var})\n"
-                f'{spaces}{c.key_name}: "${{{{ {env_var} }}}}"  # or: ${{{env_var}}}'
+                f'{spaces}{json.dumps(c.key_name)}: "${{{{ {env_var} }}}}"  # or: ${{{env_var}}}'
             )
 
             rewrites.append(
                 LineRewrite(
-                    line_number=c.line_number,
+                    line_number=line_number,
                     original_preview=c.context,
                     replacement=replacement,
                     uid_ref=uid_ref,

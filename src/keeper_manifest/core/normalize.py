@@ -19,7 +19,8 @@ Commander shape and the older SDK-internal shape used by early offline tests.
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Mapping
 from typing import Any
 
 # RBI connection fields that map to Commander repeated flags; manifest may use
@@ -29,17 +30,25 @@ _RBI_LIST_SHAPED_CONNECTION_FIELDS = frozenset(
 )
 
 
+def _normalize_rbi_repeatable_item(item: Any) -> str:
+    if isinstance(item, Mapping):
+        return json.dumps(dict(item), sort_keys=True, separators=(",", ":"))
+    return str(item).strip()
+
+
 def normalize_rbi_repeatable_connection_list(value: Any) -> list[str] | None:
     """Canonical list[str] for RBI repeatable connection fields (diff + model).
 
     Order is preserved (Commander repeated flags are order-sensitive). Empty
     inputs become None so overlay diff treats them like absent unless the
-    manifest explicitly sets ``[]``.
+    manifest explicitly sets ``[]``. Object entries (e.g. structured
+    ``autofill_targets`` items matching the Rust schema) are canonically
+    JSON-serialized so diff and Commander serialization stay deterministic.
     """
     if value is None:
         return None
     if isinstance(value, list):
-        out = [str(x).strip() for x in value if str(x).strip()]
+        out = [norm for x in value if x is not None and (norm := _normalize_rbi_repeatable_item(x))]
         return out
     if isinstance(value, str):
         s = value.strip()
@@ -49,7 +58,7 @@ def normalize_rbi_repeatable_connection_list(value: Any) -> list[str] | None:
             lines = [ln.strip() for ln in s.replace("\r\n", "\n").split("\n") if ln.strip()]
             return lines if lines else None
         return [s]
-    s = str(value).strip()
+    s = _normalize_rbi_repeatable_item(value)
     return [s] if s else None
 
 
@@ -103,8 +112,34 @@ def _rename(mapping: dict[str, Any]) -> dict[str, Any]:
     return renamed
 
 
+def _assert_profile_reference_aliases_unique(document: dict[str, Any]) -> None:
+    """Reject profile reference aliases before renaming can discard intent."""
+    if document.get("schema") != "pam-connection-profile.v1":
+        return
+    profiles = document.get("profiles")
+    if not isinstance(profiles, list):
+        return
+    for index, profile in enumerate(profiles):
+        if not isinstance(profile, dict):
+            continue
+        seen: set[str] = set()
+        for field in profile:
+            canonical = _FIELD_ALIASES.get(field, field)
+            if canonical not in {"pam_configuration_uid_ref", "launch_credentials_uid_ref"}:
+                continue
+            if canonical in seen:
+                from keeper_manifest.core.errors import SchemaError
+
+                raise SchemaError(
+                    reason=f"profile reference alias collision at profiles/{index}: {canonical}",
+                    next_action="keep exactly one spelling of each profile reference field",
+                )
+            seen.add(canonical)
+
+
 def canonicalize(document: dict[str, Any]) -> dict[str, Any]:
     """Apply alias rewrites on a manifest dict, returning a new dict."""
+    _assert_profile_reference_aliases_unique(document)
     return _rename(copy.deepcopy(document))
 
 

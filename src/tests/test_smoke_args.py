@@ -201,3 +201,83 @@ def test_sandbox_list_folder_entries_terminates_options_for_dash_prefixed_uid(
 
     assert entries == []
     assert calls == ["ls --format json -- -dash-prefixed-folder"]
+
+
+def _unit_profile() -> smoke.identity.SmokeProfile:
+    return smoke.identity.SmokeProfile(
+        id="unit",
+        admin_email="admin@example.com",
+        target_email="target@example.com",
+        admin_commander_config=Path("/tmp/admin.json"),
+        sdktest_commander_config=Path("/tmp/target.json"),
+        ksm_config=Path("/tmp/ksm.json"),
+        default_admin_record_uid="RECUID1234567890123456",
+        sdk_test_login_record_title="smoke-login",
+        gateway_name="gw",
+        pam_config_title="pam-cfg",
+        keeper_server="keepersecurity.com",
+        login_helper_path=None,
+    )
+
+
+def test_build_smoke_envs_profile_strips_conflicting_env_creds() -> None:
+    import _runner
+
+    sdk_env, keeper_env, auth_path = _runner._build_smoke_envs(
+        base_env={
+            "PATH": "/usr/bin",
+            "KEEPER_EMAIL": "ambient@example.com",
+            "KEEPER_PASSWORD": "ambient-password",  # pragma: allowlist secret
+            "KEEPER_TOTP_SECRET": "AMBIENTTOTP",  # pragma: allowlist secret
+        },
+        admin_config_path="/tmp/admin.json",
+        admin_password="admin-password",  # pragma: allowlist secret
+        sf_uid="SFUID12345678901234567",
+        login_helper="profile",
+        profile=_unit_profile(),
+    )
+
+    assert sdk_env["KEEPER_MANIFEST_LOGIN_HELPER"] == "ksm"
+    assert sdk_env["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] == "RECUID1234567890123456"
+    assert sdk_env["KEEPER_MANIFEST_KSM_CONFIG"] == "/tmp/ksm.json"
+    assert sdk_env["KEEPER_SERVER"] == "keepersecurity.com"
+    for var in ("KEEPER_EMAIL", "KEEPER_PASSWORD", "KEEPER_TOTP_SECRET"):
+        assert var not in sdk_env
+    assert keeper_env["KEEPER_CONFIG"] == "/tmp/admin.json"
+    assert keeper_env["KEEPER_PASSWORD"] == "admin-password"  # pragma: allowlist secret
+    assert "KEEPER_MANIFEST_LOGIN_HELPER=ksm" in auth_path
+
+
+def test_build_smoke_envs_env_mode_clears_login_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    import _runner
+
+    monkeypatch.setattr(
+        _runner,
+        "_load_admin_creds",
+        lambda _profile: ("admin@example.com", "admin-password", "BASE32TOTP"),
+    )
+    sdk_env, keeper_env, auth_path = _runner._build_smoke_envs(
+        base_env={
+            "PATH": "/usr/bin",
+            "KEEPER_MANIFEST_LOGIN_HELPER": "ksm",
+            "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID": "OLDREC",
+            "KEEPER_MANIFEST_KSM_CONFIG": "/tmp/old-ksm.json",
+        },
+        admin_config_path="/tmp/admin.json",
+        admin_password="admin-password",  # pragma: allowlist secret
+        sf_uid="SFUID12345678901234567",
+        login_helper="env",
+        profile=_unit_profile(),
+    )
+
+    assert sdk_env["KEEPER_EMAIL"] == "admin@example.com"
+    assert sdk_env["KEEPER_PASSWORD"] == "admin-password"  # pragma: allowlist secret
+    assert sdk_env["KEEPER_TOTP_SECRET"] == "BASE32TOTP"  # pragma: allowlist secret
+    for var in (
+        "KEEPER_MANIFEST_LOGIN_HELPER",
+        "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
+        "KEEPER_MANIFEST_KSM_CONFIG",
+    ):
+        assert var not in sdk_env
+    assert keeper_env["KEEPER_PASSWORD"] == "admin-password"  # pragma: allowlist secret
+    assert "KEEPER_MANIFEST_LOGIN_HELPER unset" in auth_path

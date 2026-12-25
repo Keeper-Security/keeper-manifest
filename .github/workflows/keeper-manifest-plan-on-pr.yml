@@ -8,6 +8,9 @@ on:
       - 'manifests/**/*.yaml'
       - 'manifests/**/*.yml'
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -17,21 +20,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      pull-requests: write
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit's first parent is the PR base
 
       # The composite action under .github/actions/keeper-manifest is shipped
-      # for downstream consumers; it pip-installs from
-      # git+https://github.com/Keeper-Security/keeper-manifest.git@<ref>.
-      # That doesn't work for this repo's own PR CI (private repo, ref may not
-      # exist yet). Install from the checked-out source instead.
+      # for downstream consumers; it pip-installs from a hash-locked file.
+      # For this repo's own PR CI, install from the locked checked-out source
+      # under a strictly read-only token (zero PR-write credentials).
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
           python-version: "3.11"
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run keeper-manifest --version
 
       - name: Keeper Manifest validate (template manifest)
@@ -40,24 +44,29 @@ jobs:
       - name: Keeper Manifest plan (template manifest, mock provider)
         id: plan
         run: |
+          umask 077
+          PLAN_JSON="$(mktemp)"
+          trap 'rm -f "$PLAN_JSON"' EXIT
           set +e
-          OUTPUT=$(uv run keeper-manifest --provider mock plan examples/templates/minimal-lab.yaml --json 2>&1)
+          uv run keeper-manifest --provider mock plan examples/templates/minimal-lab.yaml --json > "$PLAN_JSON" 2>/dev/null
           EXIT_CODE=$?
-          echo "$OUTPUT"
+          set -e
           echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
-          SUMMARY=$(echo "$OUTPUT" | python3 -c "
-          import json, re, sys
-          text = sys.stdin.read()
-          m = re.search(r'(\{[^{}]*\"summary\"[^{}]*\})', text, re.DOTALL)
-          if m:
-              try:
-                  data = json.loads(m.group(1))
-                  print(json.dumps(data.get('summary', {})))
-              except Exception:
-                  print('{}')
-          else:
-              print('{}')
-          " 2>/dev/null || echo '{}')
+          SUMMARY="$(python3 - "$PLAN_JSON" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              summary = json.load(stream)["summary"]
+          required = ("create", "update", "delete", "conflict")
+          optional = ("noop", "skip")
+          if not isinstance(summary, dict) or any(key not in summary for key in required):
+              raise SystemExit(1)
+          counts = {key: summary[key] for key in (*required, *optional) if key in summary}
+          if any(type(value) is not int or not 0 <= value <= 1000000000 for value in counts.values()):
+              raise SystemExit(1)
+          print(json.dumps(counts, separators=(",", ":")))
+          PY
+          )" || { echo "::error::Offline plan did not return a numeric summary"; exit 1; }
           echo "plan-summary=$SUMMARY" >> "$GITHUB_OUTPUT"
           # Exit 2 = changes pending (intentional, see docs/VALIDATION_STAGES.md).
           if [[ "$EXIT_CODE" == "0" || "$EXIT_CODE" == "2" ]]; then
@@ -65,30 +74,43 @@ jobs:
           fi
           exit "$EXIT_CODE"
 
-      - name: Comment plan on PR
-        if: always()
-        uses: actions/github-script@d746ffe35508b1917358783b479e04febd2b8f71 # v9.0.0
-        env:
-          PLAN_SUMMARY: ${{ steps.plan.outputs.plan-summary }}
-          PLAN_EXIT_CODE: ${{ steps.plan.outputs.exit-code }}
-        with:
-          script: |
-            const summary = process.env.PLAN_SUMMARY || '{}';
-            const exitCode = process.env.PLAN_EXIT_CODE || '';
-            const statusEmoji = exitCode === '0' ? '✅' : exitCode === '2' ? '📋' : '❌';
-            const body = [
-              `## ${statusEmoji} Keeper Manifest Plan`,
-              '',
-              `**Exit code:** \`${exitCode}\` (0=clean, 2=changes, 3=ref-error, 4=conflict)`,
-              '',
-              summary && summary !== '{}' ? `**Summary:** \`${summary}\`` : '',
-              '',
-              '_See Actions step summary for full plan output._'
-            ].filter(Boolean).join('\n');
+      # examples/** is validated recursively by ci.yml; manifests/** only here.
+      - name: Validate and plan changed manifests
+        run: |
+          set -euo pipefail
+          git rev-parse --verify --quiet 'HEAD^1' >/dev/null || { echo "::error::Pull request base commit unavailable"; exit 1; }
+          specs=(':(glob)manifests/**/*.yaml' ':(glob)manifests/**/*.yml')
+          git diff -z --name-only --no-renames --diff-filter=d 'HEAD^1' HEAD -- "${specs[@]}" > "$RUNNER_TEMP/changed"
+          git diff -z --name-only --no-renames --diff-filter=D 'HEAD^1' HEAD -- "${specs[@]}" > "$RUNNER_TEMP/deleted"
+          checked=0; failed=0
+          while IFS= read -r -d '' file; do
+            checked=$((checked + 1))
+            rc=0
+            uv run keeper-manifest validate "$file" >/dev/null 2>&1 </dev/null || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              uv run keeper-manifest --provider mock plan "$file" --json >/dev/null 2>&1 </dev/null || rc=$?
+              if [ "$rc" -eq 2 ]; then rc=0; fi
+            fi
+            if [ "$rc" -ne 0 ]; then
+              failed=$((failed + 1))
+              printf '::error::Changed manifest %q failed validation or planning (exit %s)\n' "$file" "$rc"
+            fi
+          done < "$RUNNER_TEMP/changed"
+          removed="$(tr -cd '\0' < "$RUNNER_TEMP/deleted" | wc -c | tr -d ' ')"
+          printf 'Changed manifests: %s checked, %s failed, %s deleted\n' "$checked" "$failed" "$removed" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$removed" -ne 0 ]; then echo "::warning::This pull request deletes $removed manifest file(s)"; fi
+          [ "$failed" -eq 0 ]
 
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body
-            });
+      # PR source runs with a read-only token. Do not combine untrusted code
+      # execution with PR-comment write credentials (including same-repo PRs).
+      - name: Summarize offline template plan
+        if: always()
+        env:
+          PLAN_EXIT_CODE: ${{ steps.plan.outputs.exit-code }}
+          PLAN_SUMMARY: ${{ steps.plan.outputs.plan-summary }}
+        run: |
+          if [[ "${PLAN_EXIT_CODE:-}" =~ ^[0-9]+$ ]]; then
+            printf 'Offline template plan exit: %s\nSummary: %s\n' "$PLAN_EXIT_CODE" "${PLAN_SUMMARY:-unavailable}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'Offline template plan failed before summary generation.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi

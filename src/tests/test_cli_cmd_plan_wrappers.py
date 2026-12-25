@@ -183,7 +183,7 @@ def test_apply_wrapper_include_materializes_merged_manifest(
         cmd_apply, "_enforce_plaintext_credentials_allowed", lambda *_a, **_k: False
     )
     monkeypatch.setattr(cmd_apply, "_maybe_seed_mock_from_state_manifest", lambda *_a, **_k: None)
-    monkeypatch.setattr(cmd_apply, "_resolve_credential_refs_to_tmpfile", lambda path: path)
+    monkeypatch.setattr(cmd_apply, "_resolve_credential_refs_in_memory", lambda _path: None)
     monkeypatch.setattr(cmd_apply, "_exit_from_plan", lambda _plan: cmd_apply.EXIT_OK)
 
     def fake_build_plan(ctx: click.Context, manifest_path: Path, *, allow_delete: bool) -> object:  # noqa: ARG001
@@ -429,3 +429,66 @@ def test_import_wrapper_pam_adoption_apply_path(
     assert result.exit_code == cmd_plan.EXIT_OK
     assert applied and applied[0][1] is False
     assert "OUTCOMES 1" in result.output
+
+
+def test_a2_09_execute_native_import_hydrates_cold_vault_and_redacts_command_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    from keepercommander.error import CommandError
+    from keepercommander.params import KeeperParams
+
+    cold_params = KeeperParams()
+    cold_params.session_token = "native-import-cold-tok"  # pragma: allowlist secret
+    assert cold_params.record_cache == {}
+
+    sync_calls: list[object] = []
+
+    def fake_sync_down(p: KeeperParams) -> None:
+        sync_calls.append(p)
+        p.record_cache["FOLDER_1"] = {"record_uid": "FOLDER_1"}
+
+    monkeypatch.setattr("keepercommander.api.sync_down", fake_sync_down)
+    monkeypatch.setattr(
+        cmd_plan,
+        "_make_provider",
+        lambda *_a, **_kw: SimpleNamespace(_get_keeper_params=lambda: cold_params),
+    )
+
+    executed: list[dict[str, Any]] = []
+
+    class CheckingAwsImport:
+        def execute(self, p: KeeperParams, **kw: Any) -> None:
+            assert "FOLDER_1" in p.record_cache, "cold vault session must sync before native import"
+            executed.append(dict(kw))
+
+    fake_aws = types.ModuleType("keepercommander.commands.aws_import")
+    fake_aws.AwsSecretsImportCommand = CheckingAwsImport  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.aws_import", fake_aws)
+
+    ctx = click.Context(cmd_plan.import_, obj={"provider": "commander", "folder_uid": "FOLDER_1"})
+    cmd_plan._execute_native_import(
+        ctx,
+        "keepercommander.commands.aws_import.AwsSecretsImportCommand",
+        {"folder": "FOLDER_1", "dry_run": False},
+    )
+    assert len(sync_calls) == 1
+    assert executed == [{"folder": "FOLDER_1", "dry_run": False}]
+
+    # CommandError echoing secret must raise redacted ClickException without raw secret leak.
+    secret_val = "e" * 32  # pragma: allowlist secret
+
+    class FailingAwsImport:
+        def execute(self, _p: KeeperParams, **_kw: Any) -> None:
+            raise CommandError("aws-secrets-import", f"aws_secret_access_key={secret_val} failed")
+
+    fake_aws.AwsSecretsImportCommand = FailingAwsImport  # type: ignore[attr-defined]
+    with pytest.raises(click.ClickException) as exc_info:
+        cmd_plan._execute_native_import(
+            ctx,
+            "keepercommander.commands.aws_import.AwsSecretsImportCommand",
+            {"folder": "FOLDER_1", "dry_run": False},
+        )
+    assert secret_val not in exc_info.value.format_message()

@@ -12,8 +12,9 @@ targets: ["*"]
 Run `task --list` to confirm the current `release:*` task names before
 following this runbook - they're the authoritative source, not this doc.
 
-`main` is trunk. All four distributions in this repo (`keeper-manifest`,
-`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`,
+`main` is trunk. All three distributions in this repo (`keeper-manifest`,
+`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`) release together
+under one version number, following
 [ReleaseFlow](http://releaseflow.org/). Full runbook:
 [`docs/operations/RELEASING.md`](../../../docs/operations/RELEASING.md).
 
@@ -32,7 +33,7 @@ main ──●──●──●────────────────
    ```
    Creates `release/v0.2.0`, sets every package's version to `0.2.0rc1`, and
    pushes a `v0.2.0-rc1` tag. Only ever rewrites the top-level
-   `version = "..."` line in each of the four `pyproject.toml` files - never
+   `version = "..."` line in each of the three `pyproject.toml` files - never
    the pinned `keepercommander==X.Y.Z` runtime dependency (that pin moves
    separately via `scripts/sync_upstream.py`).
 2. **Stabilize** on `release/v0.2.0`: cherry-pick fixes, then bump the rc:
@@ -52,18 +53,25 @@ main ──●──●──●────────────────
    `chore(main): release X.Y.Z` PR with the computed bump and generated
    `CHANGELOG.md`. Merging *that* PR creates the `vX.Y.Z` tag and GitHub
    Release.
-6. **Publish (automatic)**: the Release's `published` event fires
-   `.github/workflows/publish.yml` (sdist + wheels for all four
+6. **Publish (automatic)**: release-please uses `GITHUB_TOKEN` and explicitly
+   dispatches publication after creating a GA release; it does not rely on
+   token-created `release: published` events cascading. The workflows are
+   `.github/workflows/publish.yml` (sdist + wheels for all three
    distributions, `twine check --strict`, PyPI via OIDC Trusted Publisher)
-   and `.github/workflows/sbom.yml` (CycloneDX SBOM attached to the
-   Release).
+   and `.github/workflows/keeper-manifest-sbom-pipeline.yml` (shared actions
+   generate and publish the SBOM, then link it to `KeeperManifest/PROD`).
+   The SBOM pipeline also runs on pushes to `main`, linking to
+   `KeeperManifest/NEXT`, and supports manual dispatch (an explicit tag
+   selects PROD; otherwise NEXT). Unattended merge still requires an
+   organization review-policy exception; the bot cannot self-approve and
+   never overrides required CI or verified signatures.
 
 ## Rules
 
 - rc tags are internal only - plain `git tag` pushes, no GitHub Release
-  object, so they never reach `publish.yml` or `sbom.yml` (both trigger on
-  `release: published` only). Use them for `uv pip install git+...@v0.2.0-rc1`
-  style testing before the merge PR.
+  object, so tag pushes alone do not trigger `publish.yml` or
+  `keeper-manifest-sbom-pipeline.yml`. Use them for
+  `uv pip install git+...@v0.2.0-rc1` style testing before the merge PR.
 - Never hand-edit a `pyproject.toml` version outside `cut_release.sh` /
   `task release:*` - release-please tracks the authoritative version in
   `.release-please-manifest.json` from Conventional Commits on `main`,
@@ -83,7 +91,10 @@ keeper-manifest --version
 
 ## One-time trust setup (reference only, do not repeat blindly)
 
-PyPI Trusted Publisher at <https://pypi.org/manage/account/publishing/>:
-Project `keeper-manifest`, Owner `Keeper-Security`, Repository
-`keeper-manifest`, workflow `publish.yml`, environment `pypi` (must also
-exist under repo Settings > Environments).
+One PyPI Trusted Publisher per project, registered at
+<https://pypi.org/manage/organization/keeper-security/publishing/>: Owner
+`Keeper-Security`, Repository `keeper-manifest`, workflow `publish.yml`, and a
+per-project environment - `keeper-manifest` -> `pypi`,
+`keeper-manifest-mcp-server` -> `pypi-mcp-server`,
+`keeper-manifest-drift-watch` -> `pypi-drift-watch` (each must also exist
+under repo Settings > Environments). See `docs/operations/RELEASING.md`.

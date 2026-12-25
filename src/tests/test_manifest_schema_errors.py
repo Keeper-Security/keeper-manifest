@@ -1,6 +1,6 @@
 """Tests for manifest.py load_declarative_manifest_string dispatch paths.
 
-Covers the ``if family == "..."`` dispatch blocks for 32 families (lines 355-688).
+Checks representative restored family dispatches return their specific typed models.
 Also covers dump_manifest JSON/invalid-format paths and UnsupportedFamilyError.
 """
 
@@ -10,6 +10,12 @@ import pytest
 
 from keeper_manifest.core.errors import SchemaError
 from keeper_manifest.core.manifest import dump_manifest, load_declarative_manifest_string
+from keeper_manifest.core.models_ai_token import AiTokenManifestV1
+from keeper_manifest.core.models_cloud_jit import CloudJitManifestV1
+from keeper_manifest.core.models_compliance import ComplianceBundleManifestV1
+from keeper_manifest.core.models_pqc import PqcPolicyManifestV1
+from keeper_manifest.core.models_secret_scanner import SecretScannerBridgeManifestV1
+from keeper_manifest.core.models_workflow_gate import WorkflowGateManifestV1
 
 
 def _yaml(schema: str, **extra: object) -> str:
@@ -23,17 +29,27 @@ def _yaml(schema: str, **extra: object) -> str:
 # ---------------------------------------------------------------------------
 # Families with a plain minimal doc (no required extra fields)
 # ---------------------------------------------------------------------------
-_PLAIN_FAMILIES: list[str] = [
-    # Only Commander-shipped families remain
+_TYPED_DISPATCH_CASES = [
+    ("ai-token.v1", AiTokenManifestV1),
+    ("pqc-policy.v1", PqcPolicyManifestV1),
+    ("workflow-gate.v1", WorkflowGateManifestV1),
+    ("cloud-jit.v1", CloudJitManifestV1),
+    ("compliance-bundle.v1", ComplianceBundleManifestV1),
+    ("secret-scanner-bridge.v1", SecretScannerBridgeManifestV1),
 ]
+assert _TYPED_DISPATCH_CASES, "typed dispatch cases must not be empty"
 
 
-@pytest.mark.parametrize("family", _PLAIN_FAMILIES)
-def test_load_declarative_manifest_string_dispatches_family(family: str) -> None:
-    """load_declarative_manifest_string should dispatch and return a typed model."""
-    raw = _yaml(family)
-    result = load_declarative_manifest_string(raw)
-    assert result is not None
+@pytest.mark.parametrize(("family", "expected_type"), _TYPED_DISPATCH_CASES)
+def test_load_declarative_manifest_string_dispatches_family(
+    family: str, expected_type: type
+) -> None:
+    """Family selection must preserve the declared schema and user fields."""
+    result = load_declarative_manifest_string(_yaml(family))
+    assert type(result) is expected_type
+    document = result.model_dump(mode="json", by_alias=True)
+    assert document["schema"] == family
+    assert document["name"] == "test-manifest"
 
 
 def test_load_declarative_manifest_string_enterprise_schema_only() -> None:

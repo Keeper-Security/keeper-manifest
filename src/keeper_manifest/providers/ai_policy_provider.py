@@ -11,6 +11,11 @@ from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.models_ai_policy import AI_POLICY_FAMILY, AiPolicyManifestV1
 from keeper_manifest.core.planner import Plan, build_plan
+from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
+from keeper_manifest.providers._commander_mixins._shared import (
+    _ensure_vault_session_synced,
+    _is_live_commander_params,
+)
 from keeper_manifest.providers.rest_provider_base import (
     KeeperRestProvider,
     config_from_response,
@@ -106,15 +111,35 @@ class AiPolicyProvider(KeeperRestProvider):
             )
         except ImportError:
             return None
-        params = self._get_keeper_params()
-        live_policies: list[dict[str, Any]] = []
-        for pol, res_uid, cfg_uid in targets:
-            settings = keeper_ai_settings.get_resource_keeper_ai_settings(params, res_uid, cfg_uid)
-            if isinstance(settings, Mapping) and settings:
-                merged = dict(pol)
-                merged.update(settings)
-                live_policies.append(merged)
-        return {"policies": live_policies}
+        try:
+            params = self._get_keeper_params()
+            if _is_live_commander_params(params) and not bool(
+                getattr(params, "record_cache", None)
+            ):
+                _ensure_vault_session_synced(params)
+            live_policies: list[dict[str, Any]] = []
+            for pol, res_uid, cfg_uid in targets:
+                settings = keeper_ai_settings.get_resource_keeper_ai_settings(
+                    params, res_uid, cfg_uid
+                )
+                if isinstance(settings, Mapping) and settings:
+                    merged = dict(pol)
+                    merged.update(settings)
+                    live_policies.append(merged)
+            return {"policies": live_policies}
+        except CapabilityError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            clean_exc = redact_command_output(
+                None, str(exc), extra_secrets=extract_structured_secrets(desired)
+            )
+            raise CapabilityError(
+                reason=(
+                    f"keeper-ai-policy.v1 PAM DAG discovery failed: "
+                    f"{type(exc).__name__}: {clean_exc}"
+                ),
+                next_action="verify Commander login and PAM configuration/resource access",
+            ) from exc
 
     def _apply_pam_dag_ai_policy_plan(self, plan: Plan) -> list[ApplyOutcome] | None:
         actionable: list[tuple[Any, str, str, dict[str, Any]]] = []
@@ -139,45 +164,61 @@ class AiPolicyProvider(KeeperRestProvider):
             )
         except ImportError:
             return None
-        params = self._get_keeper_params()
-        outcomes: list[ApplyOutcome] = []
-        for change, res_uid, cfg_uid, ai_dict in actionable:
-            if change.kind is ChangeKind.DELETE:
-                keeper_ai_settings.remove_resource_keeper_ai_settings(params, res_uid, cfg_uid)
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=res_uid,
-                        action="delete",
-                        details={
-                            "dry_run": False,
-                            "family": AI_POLICY_FAMILY,
-                            "native": "keeper_ai_settings.remove_resource_keeper_ai_settings",
-                            "resource_uid": res_uid,
-                            "config_uid": cfg_uid,
-                        },
+        try:
+            params = self._get_keeper_params()
+            if _is_live_commander_params(params) and not bool(
+                getattr(params, "record_cache", None)
+            ):
+                _ensure_vault_session_synced(params)
+            outcomes: list[ApplyOutcome] = []
+            for change, res_uid, cfg_uid, ai_dict in actionable:
+                if change.kind is ChangeKind.DELETE:
+                    keeper_ai_settings.remove_resource_keeper_ai_settings(params, res_uid, cfg_uid)
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or "",
+                            keeper_uid=res_uid,
+                            action="delete",
+                            details={
+                                "dry_run": False,
+                                "family": AI_POLICY_FAMILY,
+                                "native": "keeper_ai_settings.remove_resource_keeper_ai_settings",
+                                "resource_uid": res_uid,
+                                "config_uid": cfg_uid,
+                            },
+                        )
                     )
-                )
-            else:
-                keeper_ai_settings.set_resource_keeper_ai_settings(
-                    params, res_uid, cfg_uid, ai_dict
-                )
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=res_uid,
-                        action=change.kind.value,
-                        details={
-                            "dry_run": False,
-                            "family": AI_POLICY_FAMILY,
-                            "native": "keeper_ai_settings.set_resource_keeper_ai_settings",
-                            "resource_uid": res_uid,
-                            "config_uid": cfg_uid,
-                            "ai_settings": ai_dict,
-                        },
+                else:
+                    keeper_ai_settings.set_resource_keeper_ai_settings(
+                        params, res_uid, cfg_uid, ai_dict
                     )
-                )
-        return outcomes
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or "",
+                            keeper_uid=res_uid,
+                            action=change.kind.value,
+                            details={
+                                "dry_run": False,
+                                "family": AI_POLICY_FAMILY,
+                                "native": "keeper_ai_settings.set_resource_keeper_ai_settings",
+                                "resource_uid": res_uid,
+                                "config_uid": cfg_uid,
+                                "ai_settings": ai_dict,
+                            },
+                        )
+                    )
+            return outcomes
+        except CapabilityError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            known_secrets = extract_structured_secrets([(c.before, c.after) for c in plan.changes])
+            clean_exc = redact_command_output(None, str(exc), extra_secrets=known_secrets)
+            raise CapabilityError(
+                reason=(
+                    f"keeper-ai-policy.v1 PAM DAG apply failed: {type(exc).__name__}: {clean_exc}"
+                ),
+                next_action="verify Commander login and PAM configuration write permissions",
+            ) from exc
 
     def _endpoint(self, *, read: bool) -> str:
         return endpoint_from_env_or_override(

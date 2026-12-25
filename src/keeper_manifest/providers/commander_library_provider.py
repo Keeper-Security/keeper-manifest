@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -30,10 +31,11 @@ from pathlib import Path
 from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord, Provider
 from keeper_manifest.core.normalize import to_pam_import_json
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import redact_command_output
 from keeper_manifest.providers._commander_facade import (
     keeper_api_module,
     keeper_params_class,
@@ -230,12 +232,18 @@ class _CommanderSdkAdapter:
                     temp_path = Path(handle.name)
                 os.chmod(temp_path, 0o600)
                 if subcommand == "extend":
+                    extra = dict(command_kwargs or {})
+                    config_uid = _resolve_pam_extend_config_uid(
+                        plan=plan,
+                        manifest_source=manifest_source,
+                        payload=payload,
+                        command_kwargs=extra,
+                    )
                     extend_kwargs: dict[str, Any] = {
-                        "config": _first_pam_config_name(payload),
+                        "config": config_uid,
                         "file_name": str(temp_path),
                         "dry_run": dry_run,
                     }
-                    extra = dict(command_kwargs or {})
                     res_folder = resources_folder or extra.get("resources_folder")
                     usr_folder = users_folder or extra.get("users_folder")
                     if res_folder:
@@ -280,11 +288,14 @@ class _CommanderSdkAdapter:
                     next_action="use import, extend, kcm-import, or kcm-cleanup",
                 )
             return result if isinstance(result, Mapping) else {}
+        except CapabilityError:
+            raise
         except Exception as exc:
+            safe_exc = redact_command_output(None, str(exc))
             raise CapabilityError(
-                reason=f"Commander SDK pam project apply failed: {type(exc).__name__}: {exc}",
+                reason=f"Commander SDK pam project apply failed: {type(exc).__name__}: {safe_exc}",
                 next_action="inspect Commander SDK output and retry after fixing the manifest",
-            ) from exc
+            ) from None
         finally:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
@@ -293,6 +304,15 @@ class _CommanderSdkAdapter:
 
     def _delete_record(self, keeper_uid: str) -> None:
         params = self._params_or_login()
+        owners = getattr(params, "record_owner_cache", None)
+        if (
+            not isinstance(owners, Mapping)
+            or getattr(owners.get(keeper_uid), "owner", None) is not True
+        ):
+            raise OwnershipError(
+                reason=f"Commander SDK record delete refused: native ownership is unverified for {keeper_uid!r}",
+                next_action="delete only records owned by the authenticated account",
+            )
         try:
             RecordRemoveCommand = record_remove_command_class()
         except CapabilityError as exc:
@@ -336,17 +356,91 @@ def _row_from_cached_record(params: Any, uid: str, cached: Any) -> dict[str, Any
     return row
 
 
+_PAM_CONFIG_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+
+
 def _first_pam_config_name(payload: Mapping[str, Any]) -> str | None:
+    """Return a canonical 22-character PAM configuration UID; refuse name/title fallbacks."""
     configs = payload.get("pam_configuration")
+    entries: list[Mapping[str, Any]] = []
     if isinstance(configs, Mapping):
-        value = configs.get("title") or configs.get("name") or configs.get("uid")
-        return str(value) if value else None
-    if isinstance(configs, list) and configs:
-        first = configs[0]
-        if isinstance(first, Mapping):
-            value = first.get("title") or first.get("name") or first.get("uid")
-            return str(value) if value else None
+        entries = [configs]
+    elif isinstance(configs, list):
+        entries = [item for item in configs if isinstance(item, Mapping)]
+    if len(entries) > 1:
+        raise CapabilityError(
+            reason="multiple pam_configuration entries present; explicit canonical config UID required",
+            next_action="specify a single canonical 22-character PAM configuration UID for extend",
+        )
+    if entries:
+        first = entries[0]
+        raw_uid = first.get("keeper_uid") or first.get("uid") or first.get("config_uid")
+        if isinstance(raw_uid, str) and _PAM_CONFIG_UID_RE.fullmatch(raw_uid.strip()):
+            return raw_uid.strip()
     return None
+
+
+def _resolve_pam_extend_config_uid(
+    *,
+    plan: Plan,
+    manifest_source: Mapping[str, Any],
+    payload: Mapping[str, Any],
+    command_kwargs: Mapping[str, Any],
+) -> str:
+    candidates: set[str] = set()
+    for key in ("config", "config_uid", "pam_config_uid"):
+        raw = command_kwargs.get(key)
+        if raw not in (None, ""):
+            text = str(raw).strip()
+            if not _PAM_CONFIG_UID_RE.fullmatch(text):
+                raise CapabilityError(
+                    reason=(
+                        f"Commander SDK pam project extend requires a canonical 22-character "
+                        f"PAM configuration UID (got {key}={text!r})"
+                    ),
+                    next_action="supply the canonical 22-character PAM configuration UID instead of a name",
+                )
+            candidates.add(text)
+
+    for change in plan.changes:
+        if change.resource_type in {"pam_configuration", "pam_config"} and change.keeper_uid:
+            kuid = str(change.keeper_uid).strip()
+            if _PAM_CONFIG_UID_RE.fullmatch(kuid):
+                candidates.add(kuid)
+
+    src_configs = manifest_source.get("pam_configurations")
+    if isinstance(src_configs, list):
+        src_maps = [item for item in src_configs if isinstance(item, Mapping)]
+        if len(src_maps) > 1 and not candidates:
+            raise CapabilityError(
+                reason="Commander SDK pam project extend is ambiguous across multiple pam_configurations",
+                next_action="target a single canonical 22-character PAM configuration UID",
+            )
+        for item in src_maps:
+            for key in ("keeper_uid", "uid", "config_uid"):
+                val = item.get(key)
+                if isinstance(val, str) and _PAM_CONFIG_UID_RE.fullmatch(val.strip()):
+                    candidates.add(val.strip())
+
+    payload_uid = _first_pam_config_name(payload)
+    if payload_uid is not None:
+        candidates.add(payload_uid)
+
+    if len(candidates) > 1:
+        raise CapabilityError(
+            reason="Commander SDK pam project extend found conflicting PAM configuration UIDs",
+            next_action="re-plan from live state so a single canonical PAM configuration UID is used",
+        )
+    if len(candidates) == 1:
+        return next(iter(candidates))
+
+    raise CapabilityError(
+        reason=(
+            "Commander SDK pam project extend requires a canonical 22-character PAM "
+            "configuration UID; refusing name-only extend"
+        ),
+        next_action="re-plan against live PAM state so the target pam_configuration carries keeper_uid",
+    )
 
 
 class CommanderLibraryProvider(Provider):
@@ -365,6 +459,7 @@ class CommanderLibraryProvider(Provider):
         timeout: int = 300,
         *,
         manifest_source: dict[str, Any] | None = None,
+        folder_uid: str | None = None,
         client: CommanderServiceClient | None = None,
     ) -> None:
         """Gated SDK path - wire after operator nod.

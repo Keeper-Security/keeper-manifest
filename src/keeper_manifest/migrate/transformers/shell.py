@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-import re
 import textwrap
+from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from keeper_manifest.migrate.transformers._base import BaseTransformer
+from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
+from keeper_manifest.migrate.transformers.dotenv import (
+    _render_ksm_env_sh,
+    _tokenize_shell_assignments,
+)
 
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan
     from keeper_manifest.migrate.scanner import CredentialCandidate
-
-_EXPORT_RE = re.compile(r"^(\s*export\s+)([A-Za-z_][A-Za-z0-9_]*)=(.+)$")
-_ASSIGN_RE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)=(.+)$")
 
 
 class ShellTransformer(BaseTransformer):
@@ -30,56 +31,65 @@ class ShellTransformer(BaseTransformer):
     ) -> FileMigrationPlan:
         from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite  # noqa: PLC0415
 
-        lines = file_path.read_text(encoding="utf-8").splitlines()
+        lines = _read_lines_limited(file_path, label="shell source file")
         rewrites: list[LineRewrite] = []
 
+        by_line: dict[int, list[CredentialCandidate]] = defaultdict(list)
         for c in candidates:
-            if c.line_number < 1 or c.line_number > len(lines):
-                continue
-            original = lines[c.line_number - 1]
-            uid_ref = c.suggested_uid_ref
-            env_var = c.suggested_env_var
+            by_line[c.line_number].append(c)
 
-            # Replace the hardcoded value with a KSM fetch
-            m_export = _EXPORT_RE.match(original)
-            m_assign = _ASSIGN_RE.match(original)
-
-            if m_export:
-                indent = m_export.group(1)
-                key = m_export.group(2)
-                replacement = (
-                    f"{indent}# KSM-managed: {uid_ref}\n"
-                    f'{indent}export {key}="$(keeper-manifest ksm-ref show {uid_ref} --json'
-                    f" | python3 -c \"import sys,json; [print(f['notation']) for f in json.load(sys.stdin)['fields'] if f['field_type']=='password']\""
-                    f' 2>/dev/null)"'
+        for line_number, rows in sorted(by_line.items()):
+            if line_number < 1 or line_number > len(lines):
+                raise ValueError(f"shell finding line {line_number} is outside {file_path}")
+            original = lines[line_number - 1]
+            parsed = _tokenize_shell_assignments(original)
+            if parsed is None:
+                raise ValueError(
+                    f"shell line {line_number} cannot be rewritten safely without exposing or "
+                    "clobbering command arguments; migrate this line manually"
                 )
-            elif m_assign:
-                indent = m_assign.group(1)
-                key = m_assign.group(2)
-                replacement = (
-                    f"{indent}# KSM-managed: {uid_ref}\n"
-                    f'{indent}{key}="$(keeper-manifest ksm-ref show {uid_ref} --json'
-                    f" | python3 -c \"import sys,json; [print(f['notation']) for f in json.load(sys.stdin)['fields'] if f['field_type']=='password']\""
-                    f' 2>/dev/null)"'
+            indent, tokens = parsed
+            remaining = list(rows)
+            rendered_chunks: list[str] = []
+            substitutions: dict[str, str] = {}
+            for has_export, key, raw_tok in tokens:
+                match_idx = next(
+                    (idx for idx, cand in enumerate(remaining) if cand.key_name == key),
+                    None,
                 )
-            else:
-                replacement = f"# KSM-managed ({uid_ref}): see ksm-env.sh\n{original}"
-
+                if match_idx is not None:
+                    cand = remaining.pop(match_idx)
+                    exp_kw = "export " if has_export else ""
+                    rendered_chunks.append(
+                        f"{indent}# KSM-managed: {cand.suggested_uid_ref}\n"
+                        f'{indent}{exp_kw}{key}="${{{cand.suggested_env_var}:?Load credentials with ksm-env.sh first}}"'
+                    )
+                    substitutions["${" + cand.suggested_env_var + "}"] = cand.suggested_uid_ref
+                else:
+                    exp_kw = "export " if has_export and not raw_tok.startswith("export") else ""
+                    rendered_chunks.append(f"{indent}{exp_kw}{raw_tok}")
+            if remaining:
+                raise ValueError(
+                    f"shell line {line_number} could not match all credential candidates safely"
+                )
+            first = rows[0]
+            keys_label = ", ".join(c.key_name for c in rows)
             rewrites.append(
                 LineRewrite(
-                    line_number=c.line_number,
-                    original_preview=c.context,
-                    replacement=replacement,
-                    uid_ref=uid_ref,
-                    ref_notation=f"env:{env_var}",
-                    note=f"Replaced {c.key_name} with KSM fetch",
+                    line_number=line_number,
+                    original_preview=first.context,
+                    replacement="\n".join(rendered_chunks),
+                    uid_ref=first.suggested_uid_ref,
+                    ref_notation=f"env:{first.suggested_env_var}",
+                    note=f"Replaced {keys_label} with KSM fetch",
+                    substitutions=substitutions,
                 )
             )
 
         sdk = _shell_sdk_snippet([c.suggested_env_var for c in candidates])
         notes = [
-            "Each credential fetch requires keeper-manifest to be in PATH",
-            "Consider using `keeper-manifest run -- ./your-script.sh` instead for zero-change migration",
+            "Load credentials with the generated ksm-env.sh before running the rewritten script",
+            "Set KEEPER_MANIFEST_UID_MAP to the completed uid-map.yaml; configure KSM_CONFIG if needed",
         ]
         manual_steps = [
             "Add `set -euo pipefail` at script top if not present (safety for credential fetch failures)",
@@ -91,7 +101,12 @@ class ShellTransformer(BaseTransformer):
             file_type=self.file_type,
             line_rewrites=rewrites,
             sdk_snippet=sdk,
-            extra_files={},
+            extra_files={
+                "ksm-env.sh": _render_ksm_env_sh(
+                    [c.suggested_env_var for c in candidates],
+                    [c.suggested_uid_ref for c in candidates],
+                )
+            },
             notes=notes,
             manual_steps=manual_steps,
         )
@@ -100,11 +115,7 @@ class ShellTransformer(BaseTransformer):
 def _shell_sdk_snippet(env_vars: list[str]) -> str:
     return textwrap.dedent("""\
         # ── KSM credential fetch (generated by keeper-manifest migrate) ──
-        # Alternatively, use the zero-change approach:
-        #   keeper-manifest run -- ./your-script.sh
-        # This injects all KSM vars into the subprocess environment
-        # without modifying any script files.
-        #
-        # To load vars manually into this script, add at the top:
-        # eval "$(./ksm-env.sh)"
+        # Complete uid-map.yaml and configure KEEPER_MANIFEST_UID_MAP first.
+        # Load the generated exports before running the rewritten script:
+        # exports="$(./ksm-env.sh)" && eval "$exports" && ./your-script.sh
     """)

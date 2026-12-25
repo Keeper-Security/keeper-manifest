@@ -142,6 +142,9 @@ def test_mock_discover_returns_empty() -> None:
 # ── commander provider ────────────────────────────────────────────────────────
 def test_commander_apply_add_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, params = _provider(monkeypatch)
+    net_uid = "PAM_AWS_PROD_AAAAAAAAA"
+    params.record_cache = {net_uid: {"record_uid": net_uid}}  # type: ignore[attr-defined]
+    params.record_owner_cache = {net_uid: types.SimpleNamespace(owner=True)}  # type: ignore[attr-defined]
     calls: list[tuple[object, dict[str, Any]]] = []
 
     class FakeAdd:
@@ -155,7 +158,7 @@ def test_commander_apply_add_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
         resource_type="secrets_sync_config",
         title="pam.aws.prod",
         after={
-            "network_uid_ref": "pam.aws.prod",
+            "network_uid_ref": net_uid,
             "enabled": True,
             "dry_run": False,
             "folders": ["F1", "F2"],
@@ -170,7 +173,7 @@ def test_commander_apply_add_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
         (
             params,
             {
-                "network": "pam.aws.prod",
+                "network": net_uid,
                 "enabled": "true",
                 "dry_run": "false",
                 "folder": ["F1", "F2"],
@@ -267,3 +270,126 @@ def test_discover_secrets_sync_uses_execute_return_value(
     _install_uss_module(monkeypatch, PAMUniversalSyncConfigListCommand=FakeList)
     live = provider.discover_secrets_sync(_manifest())
     assert live["pam.aws.prod"]["vault_name"] == "acme-prod"
+
+
+def test_diff_missing_observable_desired_value_is_drift_not_noop():
+    live = {
+        "pam.aws.prod": {
+            "record_uid": "pam.aws.prod",
+            "enabled": True,
+            "dry_run": False,
+            "vault_name": "N/A",
+        }
+    }
+    assert compute_secrets_sync_diff(_manifest(), live)[0].kind is ChangeKind.UPDATE
+
+
+def test_a2_08_secrets_sync_diff_normalizes_omitted_dry_run_and_empty_desired_subset() -> None:
+    # Default SecretsSyncConfig has dry_run=False; live row omitting dry_run must plan NOOP.
+    live_omitting_dry_run = {
+        "pam.aws.prod": {
+            "record_uid": "pam.aws.prod",
+            "enabled": True,
+            "folder_count": 2,
+            "vault_name": "acme-prod",
+        }
+    }
+    changes = compute_secrets_sync_diff(_manifest(), live_omitting_dry_run)
+    assert [c.kind for c in changes] == [ChangeKind.NOOP]
+
+    # Minimal config with default enabled=True/dry_run=False and omitted live dry_run plans NOOP.
+    minimal_manifest = load_secrets_sync_manifest(
+        {
+            "schema": "keeper-secrets-sync.v1",
+            "sync_configs": [
+                {
+                    "uid_ref": "aws-minimal",
+                    "network_uid_ref": "pam.aws.min",
+                }
+            ],
+        }
+    )
+    minimal_changes = compute_secrets_sync_diff(
+        minimal_manifest,
+        {"pam.aws.min": {"record_uid": "pam.aws.min", "enabled": True}},
+    )
+    assert [c.kind for c in minimal_changes] == [ChangeKind.NOOP]
+
+    # Empty desired_subset ({}) == empty live_subset ({}) also plans NOOP rather than false UPDATE.
+    empty_subset_manifest = types.SimpleNamespace(
+        sync_configs=[
+            types.SimpleNamespace(
+                uid_ref="aws-empty-subset",
+                network_uid="pam.aws.empty",
+                network_uid_ref=None,
+                model_dump=lambda **_k: {
+                    "uid_ref": "aws-empty-subset",
+                    "network_uid": "pam.aws.empty",
+                },
+            )
+        ]
+    )
+    empty_subset_changes = compute_secrets_sync_diff(
+        empty_subset_manifest,  # type: ignore[arg-type]
+        {"pam.aws.empty": {"record_uid": "pam.aws.empty"}},
+    )
+    assert [c.kind for c in empty_subset_changes] == [ChangeKind.NOOP]
+
+
+def test_a2_05_uss_cold_discover_hydrates_vault_once_and_wraps_command_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keepercommander.error import CommandError
+    from keepercommander.params import KeeperParams
+
+    cold_params = KeeperParams()
+    cold_params.session_token = "uss-cold-session-tok"  # pragma: allowlist secret
+    assert cold_params.record_cache == {}
+
+    sync_calls: list[object] = []
+
+    def fake_sync_down(p: KeeperParams) -> None:
+        sync_calls.append(p)
+        p.record_cache["pam.aws.prod"] = {"record_uid": "pam.aws.prod"}
+
+    monkeypatch.setattr("keepercommander.api.sync_down", fake_sync_down)
+
+    provider = CommanderCliProvider.__new__(CommanderCliProvider)
+    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: cold_params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda op: op())
+
+    class CheckingList:
+        def execute(self, params_arg: KeeperParams, **kwargs: Any) -> list[dict[str, Any]]:
+            assert "pam.aws.prod" in params_arg.record_cache
+            return [{"record_uid": "pam.aws.prod", "enabled": True, "vault_name": "acme-prod"}]
+
+    uss_mod = types.ModuleType("keepercommander.commands.universalsecretsync")
+    uss_mod.PAMUniversalSyncConfigListCommand = CheckingList  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.universalsecretsync", uss_mod)
+
+    live = provider.discover_secrets_sync(_manifest())
+    assert len(sync_calls) == 1
+    assert "pam.aws.prod" in live
+
+    # Second call with populated record_cache must not re-sync.
+    sync_calls.clear()
+    warm_params = KeeperParams()
+    warm_params.session_token = "uss-warm-session-tok"  # pragma: allowlist secret
+    warm_params.record_cache["pam.aws.prod"] = {"record_uid": "pam.aws.prod"}
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: warm_params)
+    provider.discover_secrets_sync(_manifest())
+    assert sync_calls == []
+
+    # CommandError wraps into redacted CapabilityError preserving __cause__.
+    canary = "b" * 32  # pragma: allowlist secret
+
+    class FailingList:
+        def execute(self, _params_arg: object, **_kwargs: Any) -> None:
+            raise CommandError("pam-uss", f"sync token password={canary} rejected")
+
+    uss_mod.PAMUniversalSyncConfigListCommand = FailingList  # type: ignore[attr-defined]
+    with pytest.raises(CapabilityError) as exc_info:
+        provider.discover_secrets_sync(_manifest())
+    assert isinstance(exc_info.value.__cause__, CommandError)
+    assert canary not in str(exc_info.value)

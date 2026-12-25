@@ -137,31 +137,98 @@ def _msp_add_command_kwargs(change: Change) -> dict[str, Any]:
     return kwargs
 
 
-def _msp_mc_id_from_payload(payload: Mapping[str, Any]) -> str | None:
-    value = payload.get("mc_enterprise_id")
-    if value in (None, ""):
+def _msp_parse_mc_id(
+    value: Any,
+    *,
+    change: Change | None = None,
+) -> str:
+    if isinstance(value, bool) or value in (None, ""):
+        raise CapabilityError(
+            reason="MSP managed-company update/delete requires a numeric mc_enterprise_id",
+            uid_ref=change.uid_ref if change is not None else None,
+            resource_type=change.resource_type if change is not None else "managed_company",
+            next_action="refresh plan from live MSP state so mc_enterprise_id is populated",
+        )
+    text = str(value).strip()
+    if not text.isdecimal() or int(text) <= 0:
+        raise CapabilityError(
+            reason=(
+                f"invalid MSP managed-company mc_enterprise_id {value!r}; "
+                "positive numeric ID required"
+            ),
+            uid_ref=change.uid_ref if change is not None else None,
+            resource_type=change.resource_type if change is not None else "managed_company",
+            next_action="refresh plan from live MSP state so mc_enterprise_id is populated",
+        )
+    return str(int(text))
+
+
+def _msp_mc_id_from_payload(
+    payload: Mapping[str, Any],
+    *,
+    strict: bool = False,
+    change: Change | None = None,
+) -> str | None:
+    if "mc_enterprise_id" not in payload:
         return None
-    return str(value)
+    value = payload.get("mc_enterprise_id")
+    if value in (None, "") and not isinstance(value, bool):
+        return None
+    if strict:
+        return _msp_parse_mc_id(value, change=change)
+    if isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if not text.isdecimal() or int(text) <= 0:
+        return None
+    return str(int(text))
 
 
 def _msp_target_mc(change: Change, existing: Mapping[str, Any] | None = None) -> str:
-    for value in (
-        change.keeper_uid,
-        _msp_mc_id_from_payload(change.before),
-        _msp_mc_id_from_payload(change.after),
-        _msp_mc_id_from_payload(existing or {}),
-    ):
-        if value not in (None, ""):
-            return str(value)
-    return _msp_change_name(change)
+    raw_candidates = [
+        value
+        for value in (
+            change.keeper_uid,
+            change.before.get("mc_enterprise_id") if isinstance(change.before, Mapping) else None,
+            change.after.get("mc_enterprise_id") if isinstance(change.after, Mapping) else None,
+        )
+        if value not in (None, "") or isinstance(value, bool)
+    ]
+    if not raw_candidates:
+        raise CapabilityError(
+            reason=(
+                "MSP managed-company update/delete requires canonical numeric mc_enterprise_id "
+                "(refusing name fallback)"
+            ),
+            uid_ref=change.uid_ref or _msp_change_name(change),
+            resource_type=change.resource_type,
+            next_action="refresh plan from live MSP state so keeper_uid / mc_enterprise_id is set",
+        )
+    parsed_ids = {_msp_parse_mc_id(candidate, change=change) for candidate in raw_candidates}
+    if len(parsed_ids) > 1:
+        raise CapabilityError(
+            reason="MSP managed-company mc_enterprise_id mismatch across planned change fields",
+            uid_ref=change.uid_ref or _msp_change_name(change),
+            resource_type=change.resource_type,
+            next_action="re-plan from live MSP state before applying",
+        )
+    target_id = next(iter(parsed_ids))
+    if existing is not None:
+        existing_id = _msp_mc_id_from_payload(existing, strict=True, change=change)
+        if existing_id is not None and existing_id != target_id:
+            raise CapabilityError(
+                reason="MSP managed-company live target mc_enterprise_id mismatch",
+                uid_ref=change.uid_ref or _msp_change_name(change),
+                resource_type=change.resource_type,
+                next_action="re-plan from live MSP state before applying",
+            )
+    return target_id
 
 
 def _msp_same_mc(row: Mapping[str, Any], *, target_id: str | None, target_names: set[str]) -> bool:
+    _ = target_names
     row_id = _msp_mc_id_from_payload(row)
-    if target_id is not None and row_id == target_id:
-        return True
-    row_name = str(row.get("name") or "")
-    return row_name.casefold() in target_names
+    return bool(target_id is not None and row_id is not None and row_id == target_id)
 
 
 def _msp_find_target(
@@ -170,42 +237,17 @@ def _msp_find_target(
     *,
     name: str,
 ) -> dict[str, Any] | None:
-    target_ids = {
-        value
-        for value in (
-            change.keeper_uid,
-            _msp_mc_id_from_payload(change.before),
-            _msp_mc_id_from_payload(change.after),
+    _ = name
+    target_id = _msp_target_mc(change)
+    matches = [row for row in live_rows if _msp_mc_id_from_payload(row) == target_id]
+    if len(matches) > 1:
+        raise CapabilityError(
+            reason=f"ambiguous live MSP managed-company rows share mc_enterprise_id={target_id}",
+            uid_ref=change.uid_ref or _msp_change_name(change),
+            resource_type=change.resource_type,
+            next_action="inspect duplicate managed-company enterprise IDs in Keeper MSP",
         )
-        if value not in (None, "")
-    }
-    if target_ids:
-        existing = next(
-            (
-                row
-                for row in live_rows
-                if _msp_mc_id_from_payload(row) in {str(value) for value in target_ids}
-            ),
-            None,
-        )
-        if existing is not None:
-            return existing
-
-    target_names = {
-        str(value).casefold()
-        for value in (
-            change.before.get("name"),
-            change.after.get("name"),
-            change.uid_ref,
-            change.title,
-            name,
-        )
-        if value not in (None, "")
-    }
-    return next(
-        (row for row in live_rows if str(row.get("name") or "").casefold() in target_names),
-        None,
-    )
+    return matches[0] if matches else None
 
 
 def _msp_guard_update_name_collision(
@@ -216,7 +258,7 @@ def _msp_guard_update_name_collision(
     name: str,
 ) -> None:
     new_name = str(change.after.get("name") or name)
-    target_id = _msp_mc_id_from_payload(existing or {}) or change.keeper_uid
+    target_id = _msp_target_mc(change, existing)
     target_names = {
         str(value).casefold()
         for value in (

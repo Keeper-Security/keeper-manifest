@@ -15,9 +15,9 @@ Start from [`examples/use-cases/identity-compliance/acme-enterprise.yaml`](https
 PAM JSON export solves gateways and resources, not IAM topology. Hydrate evidence with read-only envelopes once your enterprise / SCIM YAML is anchored:
 
 ```
-python3 -m keeper_manifest.cli export pam-project.json -o infra/pam-baseline.yaml
-python3 -m keeper_manifest.cli report team-roles --sanitize-uids
-python3 -m keeper_manifest.cli report security-audit-report --sanitize-uids --quiet
+python3 -P -m keeper_manifest.cli export pam-project.json -o infra/pam-baseline.yaml
+python3 -P -m keeper_manifest.cli report team-roles --sanitize-uids
+python3 -P -m keeper_manifest.cli report security-audit-report --sanitize-uids --quiet
 ```
 
 Iterate manifests until `validate`/`plan` show no structural drift offline, then escalate to `--provider commander` when mutating enforced rows.
@@ -56,7 +56,7 @@ scim_providers:
 Always pair manifests with refusal checks before enabling automation:
 
 ```
-python3 -m keeper_manifest.cli refusal iam/policy-acme.yaml
+python3 -P -m keeper_manifest.cli refusal iam/policy-acme.yaml
 ```
 
 ## Where to go next

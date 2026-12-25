@@ -205,3 +205,99 @@ def test_cli_reference_matches_visible_top_level_commands() -> None:
     for command in ("init", "fmt", "lint"):
         assert re.search(rf"^\s+{re.escape(command)}(?:\s|$)", help_text, re.MULTILINE) is None
         assert re.search(rf"\|\s*`{re.escape(command)}(?:\s|`)", reference) is None
+
+
+def test_km30_mcp_and_capability_docs_match_single_server_17_tools_and_58_families() -> None:
+    """KM-30: Scoped docs and MCP README must reflect 1 MCP server, 17 tools, 58 families, APPLY_BLOCKED."""
+    import json
+    import os
+
+    repo_root = Path(__file__).resolve().parents[2]
+    py_parts = [
+        str(repo_root / "src" / "keeper-manifest-mcp-server"),
+        str(repo_root / "src"),
+    ]
+    existing_py = os.environ.get("PYTHONPATH", "")
+    if existing_py:
+        py_parts.extend(p for p in existing_py.split(os.pathsep) if p and p not in py_parts)
+    child_env = {
+        **os.environ,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": os.pathsep.join(py_parts),
+    }
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, sys\n"
+                "from keeper_manifest_mcp_server.safety import APPLY_BLOCKED\n"
+                "from keeper_manifest_mcp_server.server import TOOL_SPECS\n"
+                "assert 'keepercommander' not in sys.modules\n"
+                "print(json.dumps({'apply_blocked': APPLY_BLOCKED, "
+                "'tool_names': [name for name, _fn, _desc in TOOL_SPECS]}))\n"
+            ),
+        ],
+        env=child_env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    mcp_payload = json.loads(proc.stdout.strip())
+    assert mcp_payload["apply_blocked"] is True
+    expected_tool_names: list[str] = mcp_payload["tool_names"]
+    assert len(expected_tool_names) == 17
+
+    scoped_docs = [
+        Path("docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md"),
+        Path("docs/capabilities/CAPABILITY_STATUS.md"),
+        Path("docs/capabilities/COMPATIBILITY.md"),
+        Path("docs/architecture/overview.md"),
+        Path("docs/mcp/MCP_SERVER.md"),
+        Path("docs/ai-assistant/overview.md"),
+        Path("docs/capabilities/TOUR.md"),
+        Path("docs/start/MODES.md"),
+        Path("src/keeper-manifest-mcp-server/README.md"),
+    ]
+
+    forbidden_phrases = (
+        "keeper_manifest_validate",
+        "keeper_manifest_plan",
+        "keeper_manifest_apply",
+        "keeper_manifest_diff",
+        "keeper_manifest_export",
+        "keeper_manifest_report",
+        "keeper_manifest_bus_publish",
+        "keeper_manifest_bus_get",
+        "propose_cyberark_migration",
+        "14 read-only tools",
+        "14 supported MCP tools",
+        "14 stdio tools",
+        "fourteen FastMCP tools",
+        "fourteen tools",
+        "**55** families",
+        "55 families",
+        "trusted MCP",
+        "trusted apply-capable tools",
+        "in-repo MCP server",
+    )
+
+    failures: list[str] = []
+    for doc_path in scoped_docs:
+        text = doc_path.read_text(encoding="utf-8")
+        for bad in forbidden_phrases:
+            if bad in text:
+                failures.append(f"{doc_path}: contains stale/phantom MCP phrase {bad!r}")
+
+    mcp_doc_text = Path("docs/mcp/MCP_SERVER.md").read_text(encoding="utf-8")
+    mcp_readme_text = Path("src/keeper-manifest-mcp-server/README.md").read_text(encoding="utf-8")
+    for tool_name in expected_tool_names:
+        if tool_name not in mcp_doc_text:
+            failures.append(f"docs/mcp/MCP_SERVER.md: missing registered MCP tool {tool_name!r}")
+        if tool_name not in mcp_readme_text:
+            failures.append(
+                f"src/keeper-manifest-mcp-server/README.md: missing registered MCP tool {tool_name!r}"
+            )
+
+    assert failures == []

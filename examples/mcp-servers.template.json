@@ -21,7 +21,7 @@
   "mcpServers": {
     "keeper-manifest-mcp-msp": {
       "command": "/usr/local/bin/python3",
-      "args": ["-m", "keeper_manifest_mcp_server.server"],
+      "args": ["-P", "-m", "keeper_manifest_mcp_server.server"],
       "env": {
         "KEEPER_MANIFEST_MCP_MANIFEST": "<WORKSPACE_PATH>/examples/msp-demo",
         "KEEPER_CONFIG": "<HOME_DIR>/.keeper/lab-commander-config.json",
@@ -31,7 +31,7 @@
 
     "keeper-manifest-mcp-demo": {
       "command": "/usr/local/bin/python3",
-      "args": ["-m", "keeper_manifest_mcp_server.server"],
+      "args": ["-P", "-m", "keeper_manifest_mcp_server.server"],
       "env": {
         "KEEPER_MANIFEST_MCP_MANIFEST": "<WORKSPACE_PATH>/demo/showcase/02-vault-and-ksm.yaml",
         "KEEPER_MANIFEST_WORKSPACE_ROOT": "<WORKSPACE_PATH>/demo/showcase",
@@ -49,7 +49,7 @@
         "-i", "<SSH_PRIVATE_KEY_PATH>",
         "-p", "22",
         "<SSH_USER>@<REMOTE_HOST>",
-        "KEEPER_MANIFEST_MCP_MANIFEST=/opt/keeper-manifest-src/examples/msp-demo/industries/fintech KEEPER_CONFIG=/opt/keeper-manifest-src/examples/msp-demo/.keeper-config.json /opt/keeper-manifest-mcp-server/venv/bin/python3 -m keeper_manifest_mcp_server.server"
+        "KEEPER_MANIFEST_MCP_MANIFEST=/opt/keeper-manifest-src/examples/msp-demo/industries/fintech KEEPER_CONFIG=/opt/keeper-manifest-src/examples/msp-demo/.keeper-config.json /opt/keeper-manifest-mcp-server/venv/bin/python3 -P -m keeper_manifest_mcp_server.server"
       ]
     },
 
@@ -62,7 +62,7 @@
         "-i", "<SSH_PRIVATE_KEY_PATH>",
         "-p", "22",
         "<SSH_USER>@<REMOTE_HOST>",
-        "KEEPER_MANIFEST_MCP_MANIFEST=/opt/keeper-manifest-src/examples/msp-demo/industries/healthcare KEEPER_CONFIG=/opt/keeper-manifest-src/examples/msp-demo/.keeper-config.json /opt/keeper-manifest-mcp-server/venv/bin/python3 -m keeper_manifest_mcp_server.server"
+        "KEEPER_MANIFEST_MCP_MANIFEST=/opt/keeper-manifest-src/examples/msp-demo/industries/healthcare KEEPER_CONFIG=/opt/keeper-manifest-src/examples/msp-demo/.keeper-config.json /opt/keeper-manifest-mcp-server/venv/bin/python3 -P -m keeper_manifest_mcp_server.server"
       ]
     },
 

@@ -42,6 +42,8 @@ def _build_compliance_report_argv(
         argv += ["--username", u]
     for t in team:
         argv += ["--team", t]
+    if not (rebuild or no_cache or node or username or team):
+        argv.append("@all")
     return argv
 
 

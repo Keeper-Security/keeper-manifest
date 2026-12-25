@@ -4,9 +4,7 @@ on:
   push:
     branches: [main, 'chore/**', 'cursor/**', 'codex/**']
     paths-ignore:
-      - '**.md'
       - 'LICENSE'
-      - 'docs/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/PULL_REQUEST_TEMPLATE.md'
   pull_request:
@@ -14,9 +12,9 @@ on:
     # child PRs receive CI signal before they are rebased onto `main`.
     branches: [main, 'chore/**', 'cursor/**', 'codex/**']
     paths-ignore:
-      - '**.md'
       - 'LICENSE'
-      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
   workflow_dispatch:  # allow manual trigger from GitHub UI (required for private repo)
 
 permissions:
@@ -26,13 +24,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# ruff check/format and mypy run as `prek` pre-commit hooks on every commit
-# (see .pre-commit-config.yaml, task install) - no separate CI job duplicates
-# them. What remains here is what prek can't cover: full-suite tests across
-# every supported Python, bandit, dependency-drift, packaging, and
-# non-Python checks. Every job uses astral-sh/setup-uv with its built-in
-# GitHub Actions cache (uv's resolver + downloaded wheels/pythons persist
-# across runs) instead of pip, which is both faster and cache-friendlier.
+# The test matrix invokes the same complete gate as local development. Developer
+# hooks alone cannot protect CI: root, MCP and drift suites run in isolated
+# processes, alongside lint, formatting, typing, capability and documentation checks.
 
 jobs:
   rust:
@@ -60,6 +54,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
@@ -70,10 +66,16 @@ jobs:
       # individual false positives carry an explained `# nosec BXXX`.
       - name: Bandit static analysis
         run: |
-          uvx --with "bandit[toml]==1.9.4" bandit -c pyproject.toml -r \
+          uvx --with "bandit[toml]==1.9.4" bandit -q -c pyproject.toml \
+            -x src/tests,build,site,htmlcov,scripts/smoke/identity.py,scripts/smoke/scenarios.py \
+            -r \
             src/keeper_manifest \
             src/keeper-manifest-mcp-server/keeper_manifest_mcp_server \
-            src/keeper-manifest-drift-watch/keeper_manifest_drift_watch
+            src/keeper-manifest-drift-watch/keeper_manifest_drift_watch \
+            integrations \
+            scripts
+      - name: Execution and dynamic-import surface inventory
+        run: python3 scripts/security/execution_surface.py --check
 
   capability-audit:
     name: capability-audit (drift)
@@ -81,90 +83,131 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
           python-version: "3.12"
-      - run: uv sync --extra dev
-      - run: uv run uv run python scripts/coverage/capability_audit.py --fail-on-drift
+      - run: uv sync --all-packages --extra dev
+      - run: uv run python scripts/coverage/capability_audit.py --fail-on-drift
 
   test:
     name: test (py${{ matrix.python }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read Commander pin
+        id: pin
+        run: |
+          set -euo pipefail
+          sha="$(tr -d '[:space:]' < .commander-pin)"
+          if [[ "$sha" == *"/"* || "$sha" == *"refs"* ]]; then
+            echo "::error::.commander-pin must be a bare commit SHA, not a ref or path"
+            exit 1
+          fi
+          if ! grep -Eq '^[0-9a-f]{40}$' <<< "$sha"; then
+            echo "::error::.commander-pin must be exactly a 40-char lowercase hex commit SHA"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Cache Commander checkout
+        id: commander-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/Commander
+          key: commander-test-${{ steps.pin.outputs.sha }}
+      - name: Clone Commander at pinned SHA
+        if: steps.commander-cache.outputs.cache-hit != 'true'
+        env:
+          EXPECTED_PIN: ${{ steps.pin.outputs.sha }}
+          COMMANDER_DIR: ${{ runner.temp }}/Commander
+        run: |
+          set -euo pipefail
+          git init "$COMMANDER_DIR"
+          git -C "$COMMANDER_DIR" fetch --depth=1 https://github.com/Keeper-Security/Commander.git "$EXPECTED_PIN"
+          git -C "$COMMANDER_DIR" switch --detach FETCH_HEAD
+      - name: Write Commander exact-pin provenance metadata
+        env:
+          EXPECTED_PIN: ${{ steps.pin.outputs.sha }}
+          COMMANDER_DIR: ${{ runner.temp }}/Commander
+        run: |
+          set -euo pipefail
+          actual_sha="$(git -C "$COMMANDER_DIR" rev-parse HEAD)"
+          if [[ "$actual_sha" != "$EXPECTED_PIN" ]]; then
+            echo "::error::Commander checkout HEAD ($actual_sha) != .commander-pin ($EXPECTED_PIN)"
+            exit 1
+          fi
+          python3 -B -c '
+          import json, os, pathlib
+          cmd_dir = pathlib.Path(os.environ["COMMANDER_DIR"]).resolve()
+          (cmd_dir / "provenance.json").write_text(
+              json.dumps({"pin": os.environ["EXPECTED_PIN"], "sdk_path": str(cmd_dir)}, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          '
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
           python-version: ${{ matrix.python }}
-      - run: uv sync --extra dev
-      # Coverage floor: 80%. Empirically measured on 2026-06-03 with
-      # `pytest -q --cov=keeper_manifest --cov-report=term -k 'not live'`;
-      # TOTAL was 80.14%, so the gate is rounded down to a stable integer.
+      - run: uv sync --all-packages --extra dev
+      # Coverage floor: 81%. Enforced identically across pyproject.toml,
+      # scripts/local_gates/run_local_gates.sh, and CI.
       # Raise only after a fresh measurement; lower only with rationale and a
       # tracking note in docs/quality/coverage-gap-analysis.md.
-      - run: uv run pytest -q --cov=keeper_manifest --cov-report=term-missing --cov-fail-under=80
+      - run: bash scripts/local_gates/run_local_gates.sh
         env:
           # Offline-only; live-smoke against a real tenant runs via
           # scripts/smoke/smoke.py in a separate, credential-bearing
           # workflow (not in public CI).
           KEEPER_MANIFEST_CI: "1"
+          KEEPER_MANIFEST_COVERAGE: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONPATH: ${{ runner.temp }}/Commander
 
   examples-validate:
-    name: examples-validate
+    name: examples-validate (recursive typed + docs hygiene)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
           python-version: "3.12"
-      - run: uv sync --extra dev
-      - name: Validate root example manifests
+      - run: uv sync --all-packages --extra dev
+      - name: Recursive schema + typed-model validation across examples/**
+        run: uv run pytest -q src/tests/test_examples_validate.py -k "not mock_plan"
+      - name: Docs hygiene, capability descriptor parity, and strict MkDocs build
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          for f in examples/*.yaml; do
-            uv run python -m keeper_manifest.cli validate "$f"
-          done
+          uv run pytest -q src/tests/test_docs_hygiene.py src/tests/test_capability_audit.py
+          uv run mkdocs build --strict -d /tmp/km-ci-mkdocs
 
   examples:
-    name: examples (validate + mock-plan)
+    name: examples (recursive validate + mock-plan)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
           python-version: "3.12"
-      - run: uv sync --extra dev
-      - name: Validate every example manifest (offline schema gate)
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          for f in examples/*.yaml examples/scaffold-only/*.yaml; do
-            echo "::group::validate $f"
-            uv run keeper-manifest validate "$f"
-            echo "::endgroup::"
-          done
-      - name: Plan every example against mock provider (no CONFLICT rows)
-        run: |
-          set -e
-          for f in examples/*.yaml; do
-            echo "::group::plan $f"
-            # plan exits 2 on "changes pending" (intentional, see
-            # docs/VALIDATION_STAGES.md) - capture instead of failing.
-            out=$(uv run keeper-manifest --provider mock plan "$f" --json) || true
-            echo "$out" | uv run python -c 'import json,sys,os; d=json.loads(sys.stdin.read()); s=d["summary"]; print(s); sys.exit(0 if s["conflict"]==0 else 1)'
-            echo "::endgroup::"
-          done
+      - run: uv sync --all-packages --extra dev
+      - name: Validate and mock-plan all recursive example manifests (zero conflict rows)
+        run: uv run pytest -q src/tests/test_examples_validate.py
 
   schema-validate:
     name: schema-validate (RFC 8259)
@@ -172,6 +215,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Plain stdlib json.tool via the runner's preinstalled python3 - no
       # dependency install, so no uv/cache setup needed for this job.
       # Do not run ruff format over the schemas dir; it can introduce JSONC
@@ -209,6 +254,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Read Commander pin
         id: pin
         run: |
@@ -246,48 +293,93 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
-      - run: uv sync --extra dev
+      - run: uv sync --all-packages --extra dev
       - name: Install Commander runtime deps (so argparse introspection works)
         run: uv pip install -r Commander/requirements.txt
       - name: Ensure generated matrix matches upstream
         run: |
-          uv run uv run python scripts/sync_upstream.py --check --commander ./Commander
+          uv run python scripts/sync_upstream.py --check --commander ./Commander
         # Failure mode: either the pin moved and docs/CAPABILITY_MATRIX.md
         # + .internal/capability-snapshot.json need regenerating (run the script
         # without --check locally and commit), or someone hand-edited one
         # of those files (they're generated; don't).
 
-  build:
-    name: build (sdist + wheel, ${{ matrix.dist.name }})
-    runs-on: ubuntu-latest
-    needs: [capability-audit, test, drift-check, examples-validate, examples, schema-validate]
+  windows-unit:
+    name: windows-unit (paths, locks, state, MCP gates)
+    runs-on: windows-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        dist:
-          - name: root
-            dir: .
-          - name: mcp-server
-            dir: src/keeper-manifest-mcp-server
-          - name: drift-watch
-            dir: src/keeper-manifest-drift-watch
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
           python-version: "3.12"
-      # `uv build` needs no pre-installed build/twine packages or venv sync.
-      # It always writes to ./dist relative to the invoking cwd (repo root),
-      # regardless of --directory, so dist/* is the right glob for every
-      # matrix entry, not ${{ matrix.dist.dir }}/dist/*.
-      - run: uv build --directory ${{ matrix.dist.dir }}
-      - run: uv run --with twine uv run python scripts/coverage/release_artifact_audit.py dist/*
-        if: matrix.dist.dir == '.'
-      - run: uv run --with twine twine check dist/*
+      - run: uv sync --all-packages --extra dev
+      - name: Run Windows path, lock, state, and adversarial contract tests
+        run: >-
+          uv run pytest -q
+          src/tests/test_apply_state_no_nofollow.py
+          src/tests/test_optimizations_and_apply_state.py
+          src/tests/test_apply_lock.py
+          src/tests/test_two_user_adversarial_contract.py
+      - name: Run MCP path and boundary unit tests
+        run: >-
+          uv run pytest -q
+          src/keeper-manifest-mcp-server/tests/test_paths.py
+          src/keeper-manifest-mcp-server/tests/test_km_apply_dry.py
+          src/keeper-manifest-mcp-server/tests/test_km_plan.py
+          src/keeper-manifest-mcp-server/tests/test_security_boundary_regressions.py
+          -k "not km24"
+
+  build:
+    name: build (sdist + wheel trio + clean-venv smoke)
+    runs-on: ubuntu-latest
+    needs: [sast, capability-audit, test, windows-unit, drift-check, examples-validate, examples, schema-validate]
+    if: >-
+      always() && !cancelled() &&
+      needs.sast.result == 'success' &&
+      needs.capability-audit.result == 'success' &&
+      needs.test.result == 'success' &&
+      needs.windows-unit.result == 'success' &&
+      needs.examples-validate.result == 'success' &&
+      needs.examples.result == 'success' &&
+      needs.schema-validate.result == 'success' &&
+      (needs.drift-check.result == 'success' ||
+       (needs.drift-check.result == 'skipped' && github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name != github.repository))
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --all-packages --extra dev
+      - name: Build all three distributions
+        run: uv build --all-packages --out-dir "${{ github.workspace }}/dist"
+      - name: Audit release bundle completeness and sibling compatibility
+        run: uv run python -B scripts/coverage/release_artifact_audit.py --verify-completeness dist/*.whl dist/*.tar.gz
+      - name: Twine metadata check
+        run: uv run --with twine twine check --strict dist/*.whl dist/*.tar.gz
+      - name: Clean-venv three-wheel installed smoke
+        env:
+          SMOKE_VENV: ${{ runner.temp }}/wheel-smoke
+        run: |
+          set -euo pipefail
+          rm -rf "$SMOKE_VENV"
+          uv venv "$SMOKE_VENV"
+          uv pip install --python "$SMOKE_VENV/bin/python" dist/*.whl
+          uv run python -B scripts/coverage/release_artifact_audit.py \
+            --smoke-python "$SMOKE_VENV/bin/python" \
+            --venv-root "$SMOKE_VENV"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: matrix.dist.dir == '.'
         with:
           name: dist
           path: dist/*
+          retention-days: 7

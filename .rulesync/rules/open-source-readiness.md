@@ -16,7 +16,7 @@ and don't regress it:
   incompatible without updating `NOTICE` and checking with a maintainer.
 - `NOTICE` - third-party attributions for every dependency with its
   license and copyright holder. Add an entry here whenever a new runtime
-  dependency is added to any of the four `pyproject.toml` files - this is
+  dependency is added to any of the three `pyproject.toml` files - this is
   as much a landing requirement as tests are for behavior changes.
 - `CODE_OF_CONDUCT.md` - Contributor Covenant. Referenced from
   `CONTRIBUTING.md`.
@@ -69,7 +69,7 @@ and don't regress it:
 
 1. `task gates` green.
 2. `detect-secrets scan` clean (see `security-audit` skill).
-3. `NOTICE` matches actual dependencies in all four `pyproject.toml` files.
+3. `NOTICE` matches actual dependencies in all three `pyproject.toml` files.
 4. `SECURITY.md`'s posture bullets each map to a real, tested guarantee.
 5. No stray internal docs/branches/artifacts referencing non-public
    Keeper-internal systems, hosts, or people by name where it isn't already

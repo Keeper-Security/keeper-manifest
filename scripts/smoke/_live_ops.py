@@ -19,6 +19,7 @@ from _smoke_types import (
 )
 
 from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_FIELD_LABEL
+from keeper_manifest.core.redact import redact_command_output, scrub_diagnostic_context
 
 
 def _sdk(args: list[str], *, env: dict[str, str]) -> None:
@@ -26,7 +27,7 @@ def _sdk(args: list[str], *, env: dict[str, str]) -> None:
 
 
 def _sdk_allow(ok_codes: list[int], args: list[str], *, env: dict[str, str]) -> int:
-    cmd = [sys.executable, "-m", "keeper_manifest.cli", "--provider", "commander", *args]
+    cmd = [sys.executable, "-P", "-m", "keeper_manifest.cli", "--provider", "commander", *args]
     log.info("SDK: %s", " ".join(cmd))
     result = subprocess.run(
         cmd,
@@ -38,8 +39,8 @@ def _sdk_allow(ok_codes: list[int], args: list[str], *, env: dict[str, str]) -> 
         stdin=subprocess.DEVNULL,
     )
     if result.returncode not in ok_codes:
-        stdout_tail = _tail_text(result.stdout)
-        stderr_tail = _tail_text(result.stderr)
+        stdout_tail = _tail_text(result.stdout, argv=cmd)
+        stderr_tail = _tail_text(result.stderr, argv=cmd)
         if result.returncode == 5:
             raise TenantConstraintError(
                 _format_sdk_failure(
@@ -58,9 +59,9 @@ def _sdk_allow(ok_codes: list[int], args: list[str], *, env: dict[str, str]) -> 
             stderr=result.stderr,
         )
     if result.stdout:
-        log.debug("SDK stdout tail:\n%s", _tail_text(result.stdout))
+        log.debug("SDK stdout tail:\n%s", _tail_text(result.stdout, argv=cmd))
     if result.stderr:
-        log.debug("SDK stderr tail:\n%s", _tail_text(result.stderr))
+        log.debug("SDK stderr tail:\n%s", _tail_text(result.stderr, argv=cmd))
     return result.returncode
 
 
@@ -138,9 +139,11 @@ def _share_ksm_app_folder(
     if "already" in text_cf:
         log.info("KSM app %s already bound to folder %s", app_uid, folder_uid)
         return
+    safe_stderr = redact_command_output(cmd, result.stderr or "", extra_secrets=(password,))
+    safe_tail = redact_command_output(cmd, text[-800:], extra_secrets=(password,))
     raise SmokeError(
         f"share-add failed for app {app_uid} -> folder {folder_uid} (rc={result.returncode}); "
-        f"stderr={result.stderr!r} stdout_tail={text[-800:]!r}"
+        f"stderr={safe_stderr!r} stdout_tail={safe_tail!r}"
     )
 
 
@@ -265,9 +268,9 @@ def _tenant_fqdn(admin_params: Any) -> str:
 
 
 def _print_post_mortem(state: dict[str, Any], exc: BaseException) -> None:
-    payload = {
+    payload: dict[str, Any] = {
         "passed": state.get("passed", []),
-        "failed": str(exc),
+        "failed": redact_command_output(None, str(exc)),
     }
     admin_params = state.get("admin_params")
     for sf_uid in _candidate_cleanup_folder_uids(state):
@@ -277,4 +280,4 @@ def _print_post_mortem(state: dict[str, Any], exc: BaseException) -> None:
         payload["shared_folder_contents"] = contents
         if not (len(contents) == 1 and "error" in contents[0]):
             break
-    print(json.dumps(payload, indent=2), file=sys.stderr)
+    print(json.dumps(scrub_diagnostic_context(payload), indent=2), file=sys.stderr)

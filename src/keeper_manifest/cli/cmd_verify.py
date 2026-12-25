@@ -24,6 +24,7 @@ from keeper_manifest.cli.cmd_adopt import (
     _verify_sha256sums,
     _verify_signed_inventory_hash,
 )
+from keeper_manifest.core.adoption.integrity import _artifact_present, verified_artifact_operation
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -77,6 +78,7 @@ def _missing_required(run_dir: Path, names: tuple[str, ...]) -> list[str]:
         "Current offline CLI sessions should use --signature-pubkey FILE."
     ),
 )
+@verified_artifact_operation
 def verify_cmd(
     run_dir: Path,
     strict: bool,
@@ -132,7 +134,7 @@ def verify_cmd(
             sys.exit(EXIT_GENERIC)
 
     audit_log = resolve_audit_log_path(run_dir / "audit.log")
-    if audit_log.exists():
+    if _artifact_present(audit_log):
         try:
             _verify_audit_log(audit_log)
         except AuditChainCorrupt as exc:
@@ -146,7 +148,7 @@ def verify_cmd(
         sys.exit(EXIT_CAPABILITY)
 
     sha_file = run_dir / "SHA256SUMS.txt"
-    if sha_file.exists():
+    if _artifact_present(sha_file):
         if not _verify_sha256sums(run_dir, console, verbose=strict):
             sys.exit(EXIT_CAPABILITY)
 
@@ -160,11 +162,12 @@ def verify_cmd(
     table.add_column("Check")
     table.add_column("Status")
     table.add_row("contract", "ok")
-    table.add_row("audit.log", "ok" if audit_log.exists() else "skipped")
+    table.add_row("audit.log", "ok" if _artifact_present(audit_log) else "skipped")
     table.add_row(
-        "manifest.csv.sha256", "ok" if (run_dir / "manifest.csv.sha256").exists() else "skipped"
+        "manifest.csv.sha256",
+        "ok" if _artifact_present(run_dir / "manifest.csv.sha256") else "skipped",
     )
-    table.add_row("SHA256SUMS.txt", "ok" if sha_file.exists() else "skipped")
+    table.add_row("SHA256SUMS.txt", "ok" if _artifact_present(sha_file) else "skipped")
     table.add_row("manifest rows", str(len(manifest_rows)))
     console.print(table)
     console.print("[green]verify ok[/]")

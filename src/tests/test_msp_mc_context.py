@@ -78,6 +78,29 @@ def _provider(monkeypatch: pytest.MonkeyPatch, msp_params: object) -> CommanderC
     return provider
 
 
+def test_failed_mc_switch_does_not_restore_or_invalidate_healthy_parent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = []
+
+    class FailedSwitch:
+        def execute(self, params, **kwargs):
+            raise RuntimeError("switch failed before entering MC")
+
+    class Restore:
+        def execute(self, params, **kwargs):
+            calls.append("restore")
+            raise RuntimeError("Already MSP")
+
+    _install_msp_module(monkeypatch, switch_to_mc=FailedSwitch, switch_to_msp=Restore)
+    provider = _provider(monkeypatch, object())
+    provider._invalidate_keeper_params = lambda: calls.append("invalidate")
+    with pytest.raises(CapabilityError, match="switch failed") as exc_info:
+        provider._with_mc_context("customer", lambda params: pytest.fail("not entered"))
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert calls == []
+
+
 def test_with_mc_context_switches_and_restores(monkeypatch: pytest.MonkeyPatch) -> None:
     """Happy path - switch in, fn, switch back."""
     saved_msp_params = object()
@@ -296,3 +319,68 @@ def test_with_mc_context_accepts_integer_mc_id(monkeypatch: pytest.MonkeyPatch) 
     provider._with_mc_context(329108, lambda _p: None)
 
     assert seen_kwargs and seen_kwargs[0].get("mc") == "329108"
+
+
+def test_invalidate_keeper_params_clears_msp_globals_and_pam_config_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    msp_mod = _install_msp_module(monkeypatch, seed_mc_id=999, seed_mc_params={"scoped": True})
+    provider = CommanderCliProvider.__new__(CommanderCliProvider)
+    provider._pam_config_rows_cache = {"mc=999|target=acme|ctx=": [{"config_uid": "CFG1"}]}
+
+    provider._invalidate_keeper_params()
+
+    assert msp_mod.current_mc_id is None
+    assert msp_mod.mc_params_dict == {}
+    assert provider._pam_config_rows_cache == {}
+
+
+def test_with_mc_context_prefers_mc_enterprise_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    seen_aliases: list[str] = []
+
+    class FakeSwitchToMc:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            import keepercommander.commands.msp as _mod  # noqa: PLC0415
+
+            _mod.current_mc_id = 777
+            _mod.mc_params_dict[777] = {"mc": 777}
+            _mod.msp_params = params
+
+    class FakeSwitchToMsp:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            import keepercommander.commands.msp as _mod  # noqa: PLC0415
+
+            _mod.current_mc_id = None
+
+    msp_mod = _install_msp_module(
+        monkeypatch, switch_to_mc=FakeSwitchToMc, switch_to_msp=FakeSwitchToMsp
+    )
+    msp_params = types.SimpleNamespace(
+        enterprise={
+            "managed_companies": [
+                {"mc_enterprise_id": 777, "mc_enterprise_name": "Acme Corp", "name": "Legacy"}
+            ]
+        },
+        server="keepersecurity.com",
+    )
+    provider = _provider(monkeypatch, msp_params)
+    provider._manifest_source = {"target_mc": "Acme Corp"}
+
+    def _run_cmd(args: list[str]) -> str:
+        seen_aliases.append(str(msp_mod.current_mc_id))
+        return json.dumps({"configurations": [{"uid": f"CFG-{msp_mod.current_mc_id}"}]})
+
+    monkeypatch.setattr(provider, "_run_cmd", _run_cmd)
+
+    def _inside(_mc_params: object) -> list[dict[str, str]]:
+        return provider._pam_config_rows()
+
+    rows_777 = provider._with_mc_context("acme corp", _inside)
+    assert rows_777[0]["config_uid"] == "CFG-777"
+    # Different MC context must miss cache
+    msp_mod.current_mc_id = 888
+    rows_888 = provider._pam_config_rows()
+    assert rows_888[0]["config_uid"] == "CFG-888"
+    assert seen_aliases == ["777", "888"]

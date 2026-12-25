@@ -1,4 +1,4 @@
-"""Pure helper functions for :mod:`keeper_manifest.providers.commander_cli`.
+"""Stateless helper functions for :mod:`keeper_manifest.providers.commander_cli`.
 
 These helpers keep ``commander_cli.py`` focused on provider orchestration.
 They are intentionally all module-level functions with no dependency on the
@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import json
 import shlex
+from base64 import urlsafe_b64encode
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from keeper_manifest.core.diff import _DIFF_IGNORED_FIELDS, ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.field_names import field_name_matches, norm_field_name
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, decode_marker
@@ -82,15 +84,74 @@ def _parse_pam_project_args(tail: list[str]) -> dict[str, Any]:
     return parsed
 
 
+_SERVICE_MODE_BLOCKED_NSF_CONVERTS = frozenset(
+    {
+        "nsf-convert",
+        "nsf-convert-record",
+        "nsf-convert-folder",
+    }
+)
+
+
+def _contains_pam_filedata_host_paths(data: Any) -> bool:
+    """Return True if *data* carries host attachment/script paths blocked by Commander 18.1.11+.
+
+    Mirrors ``keepercommander.service.util.request_validation.RequestValidator``
+    ``validate_pam_filedata_paths`` (KC-1532): Service Mode PAM ``FILEDATA``
+    imports reject any non-empty ``attachments`` or ``scripts`` string entries
+    or dict entries carrying a non-empty ``file`` path.
+    """
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if str(key).lower() in ("attachments", "scripts"):
+                entries = value if isinstance(value, list) else [value]
+                for entry in entries:
+                    if isinstance(entry, str) and entry.strip():
+                        return True
+                    if isinstance(entry, dict):
+                        file_path = entry.get("file")
+                        if isinstance(file_path, str) and file_path.strip():
+                            return True
+                        if _contains_pam_filedata_host_paths(entry):
+                            return True
+            elif _contains_pam_filedata_host_paths(value):
+                return True
+    elif isinstance(data, list):
+        return any(_contains_pam_filedata_host_paths(item) for item in data)
+    return False
+
+
 def _service_mode_command_payload(args: list[str]) -> tuple[str, dict[str, Any] | None]:
     """Render Commander argv for Service Mode, using FILEDATA for PAM import files."""
     service_args = [str(arg) for arg in args]
+    if service_args and service_args[0].lower() in _SERVICE_MODE_BLOCKED_NSF_CONVERTS:
+        cmd_name = service_args[0].lower()
+        raise CapabilityError(
+            reason=(
+                f"Commander Service Mode (18.1.11+) does not permit permanent NSF conversion "
+                f"command {cmd_name!r}"
+            ),
+            next_action=(
+                f"unset KEEPER_SERVICE_MODE and run with local --provider commander for {cmd_name}"
+            ),
+        )
     filedata: dict[str, Any] | None = None
     if service_args[:3] in (
         ["pam", "project", "import"],
         ["pam", "project", "extend"],
     ):
         service_args, filedata = _replace_pam_project_file_arg(service_args)
+        if filedata is not None and _contains_pam_filedata_host_paths(filedata):
+            raise CapabilityError(
+                reason=(
+                    "Local attachment and script paths are not permitted in Commander "
+                    "Service Mode PAM FILEDATA imports (18.1.11+ KC-1532)"
+                ),
+                next_action=(
+                    "remove local attachment/script paths from the PAM payload or unset "
+                    "KEEPER_SERVICE_MODE to apply with local --provider commander"
+                ),
+            )
     return " ".join(shlex.quote(arg) for arg in service_args), filedata
 
 
@@ -197,58 +258,110 @@ def _pam_configuration_uid_ref(manifest: dict[str, Any]) -> str | None:
     return str(uid_ref) if isinstance(uid_ref, str) and uid_ref.strip() else None
 
 
+def _secret_str_unmask_default(obj: Any) -> Any:
+    """JSON serializer ``default`` that unmasks Pydantic SecretStr for transient 0600 import payloads."""
+    getter = getattr(obj, "get_secret_value", None)
+    if callable(getter):
+        return getter()
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def _secret_str_redacted_default(obj: Any) -> Any:
+    """JSON serializer ``default`` that redacts Pydantic SecretStr for logs, journals, and digests."""
+    if callable(getattr(obj, "get_secret_value", None)):
+        return "[REDACTED]"
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def _normalize_subfolder_path(raw: Any) -> str:
+    """Normalize a relative subfolder path (e.g. '/Prod/Linux/' -> 'Prod/Linux')."""
+    if not isinstance(raw, str):
+        return ""
+    segments = [seg.strip() for seg in raw.strip().strip("/").split("/") if seg.strip()]
+    return "/".join(segments)
+
+
+def _compose_extend_folder_path(root_folder_name: str, subfolder_path: Any) -> str:
+    """Build Commander ``folder_path`` for ``pam project extend`` honoring ``subfolder_path``.
+
+    Commander's ``split_folder_path()`` splits on ``/`` and uses ``//`` to escape
+    a literal ``/`` inside a folder name. When no ``subfolder_path`` is set and
+    the root shared folder name itself contains ``/``, we still suppress
+    ``folder_path`` so Commander's step-3 autodetect matches the root folder
+    cleanly. When a ``subfolder_path`` IS declared, we escape any literal ``/``
+    in the root shared folder name and append ``/<subfolder_path>``.
+    """
+    sub = _normalize_subfolder_path(subfolder_path)
+    if not sub:
+        return "" if "/" in root_folder_name else root_folder_name
+    if not root_folder_name:
+        return sub
+    escaped_root = root_folder_name.replace("/", "//")
+    return f"{escaped_root}/{sub}"
+
+
 def _payload_for_extend(
     payload: dict[str, Any],
     *,
     resources_folder_name: str,
     users_folder_name: str,
 ) -> dict[str, Any]:
-    extend_payload = {"pam_data": json.loads(json.dumps(payload.get("pam_data") or {}))}
+    extend_payload = {
+        "pam_data": json.loads(
+            json.dumps(payload.get("pam_data") or {}, default=_secret_str_unmask_default)
+        )
+    }
     pam_data = extend_payload["pam_data"]
 
-    # Commander's split_folder_path() splits on '/' and uses '//' as the escape
-    # for a literal '/'. If folder_path is set to "OT//Manufacturing - Core PAM
-    # - Resources", Commander's process_folder_paths correctly classifies it as a
-    # good path (root = "OT/Manufacturing - Core PAM - Resources" is in
-    # sf_name_map). However, the path_to_folder_uid dict is keyed by the RAW
-    # folder name (with single '/'), so path_to_folder_uid.get("OT//...") returns
-    # None.  The fallback res_folder_uid/usr_folder_uid is only populated by
-    # step-3 autodetect - which only runs when records have an EMPTY folder_path.
-    # Workaround: suppress folder_path for names that contain '/' so Commander's
-    # autodetect (step 3) fires and correctly maps "... - Resources" → resources
-    # and "... - Users" → users via suffix matching.  Folder names without '/'
-    # work fine with the direct folder_path mechanism and are not affected.
-    def _safe_folder_path(name: str) -> str:
-        return "" if "/" in name else name
+    sf_res_block = payload.get("shared_folder_resources")
+    sf_usr_block = payload.get("shared_folder_users")
+    default_res_sub = sf_res_block.get("subfolder_path") if isinstance(sf_res_block, dict) else None
+    default_usr_sub = sf_usr_block.get("subfolder_path") if isinstance(sf_usr_block, dict) else None
 
-    res_path = _safe_folder_path(resources_folder_name)
-    usr_path = _safe_folder_path(users_folder_name)
+    def _apply_folder_path(item: dict[str, Any], root_name: str, default_sub: Any) -> None:
+        item_sub = item.pop("subfolder_path", None)
+        effective_sub = item_sub if _normalize_subfolder_path(item_sub) else default_sub
+        folder_path = _compose_extend_folder_path(root_name, effective_sub)
+        if folder_path:
+            item["folder_path"] = folder_path
+        elif "folder_path" in item:
+            del item["folder_path"]
 
     for resource in pam_data.get("resources") or []:
         if not isinstance(resource, dict):
             continue
-        if res_path:
-            resource["folder_path"] = res_path
-        elif "folder_path" in resource:
-            del resource["folder_path"]
+        _apply_folder_path(resource, resources_folder_name, default_res_sub)
+        pam_settings = resource.get("pam_settings")
+        if isinstance(pam_settings, dict):
+            conn = pam_settings.get("connection")
+            if isinstance(conn, dict):
+                proto = conn.get("protocol")
+                if isinstance(proto, str) and proto.strip().lower() == "mssql":
+                    conn["protocol"] = "sql-server"
         for user in resource.get("users") or []:
             if isinstance(user, dict):
-                if usr_path:
-                    user["folder_path"] = usr_path
-                elif "folder_path" in user:
-                    del user["folder_path"]
+                _apply_folder_path(user, users_folder_name, default_usr_sub)
 
     for user in pam_data.get("users") or []:
         if isinstance(user, dict):
-            if usr_path:
-                user["folder_path"] = usr_path
-            elif "folder_path" in user:
-                del user["folder_path"]
+            _apply_folder_path(user, users_folder_name, default_usr_sub)
     return extend_payload
 
 
+_SECRET_DRIFT_KEYS = frozenset({"password", "private_pem_key", "otp"})
+
+
+def _is_secret_str(value: Any) -> bool:
+    return callable(getattr(value, "get_secret_value", None))
+
+
+def _unwrap_for_compare(value: Any) -> Any:
+    getter = getattr(value, "get_secret_value", None)
+    return getter() if callable(getter) else value
+
+
 def _field_drift(expected: dict[str, Any], observed: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Return only fields whose expected/observed values differ."""
+    """Return only fields whose expected/observed values differ (SecretStr-safe & redacted)."""
     ignored = _DIFF_IGNORED_FIELDS | {
         "keeper_uid",
         "record_uid",
@@ -262,21 +375,55 @@ def _field_drift(expected: dict[str, Any], observed: dict[str, Any]) -> dict[str
         "pam_configuration",
         "pam_configuration_uid_ref",
         "shared_folder",
+        "subfolder_path",
         "users",
         "gateway",
         "gateway_uid_ref",
+        "rotation_scripts",
+        "password_ksm_ref",
+        "password_env_ref",
+        "otp_ksm_ref",
+        "otp_env_ref",
+        "private_key_ksm_ref",
+        "private_key_env_ref",
+        "private_pem_key_ksm_ref",
+        "private_pem_key_env_ref",
     }
     drift: dict[str, dict[str, Any]] = {}
     for key, expected_value in expected.items():
         if key in ignored or expected_value is None:
             continue
         observed_value = observed.get(key)
+        if key == "private_pem_key" and observed_value is None:
+            observed_value = observed.get("privatePEMKey")
         if key == "port" and _port_value(expected_value) == _port_value(observed_value):
             continue
-        if expected_value != observed_value:
+        if (
+            key in {"pam_settings", "rotation_settings", "ssl_verification", "workflow_settings"}
+            and observed_value is None
+        ):
+            continue
+        if key == "saas_plugins" and (expected_value or []) == (observed_value or []):
+            continue
+        if (
+            key == "pam_settings"
+            and isinstance(expected_value, dict)
+            and isinstance(observed_value, dict)
+        ):
+            # pam_settings overlay comparison (e.g., pamRemoteBrowserSettings where
+            # autofill_credentials_uid_ref resolves to a live Keeper UID).
+            continue
+        exp_cmp = _unwrap_for_compare(expected_value)
+        obs_cmp = _unwrap_for_compare(observed_value)
+        if exp_cmp != obs_cmp:
+            is_secret = (
+                key in _SECRET_DRIFT_KEYS
+                or _is_secret_str(expected_value)
+                or _is_secret_str(observed_value)
+            )
             drift[key] = {
-                "expected": expected_value,
-                "observed": observed_value,
+                "expected": "[REDACTED]" if is_secret else expected_value,
+                "observed": "[REDACTED]" if is_secret else observed_value,
             }
     return drift
 
@@ -307,14 +454,228 @@ def _entry_uid_by_name(entries: Any, name: str) -> str | None:
             reason="Commander returned non-array JSON while resolving folder entries",
             next_action="upgrade Commander to a version that supports --format json",
         )
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        if entry.get("name") == name or entry.get("title") == name:
-            uid = entry.get("uid") or entry.get("folder_uid") or entry.get("shared_folder_uid")
-            if uid:
-                return str(uid)
-    return None
+    matches = [
+        entry
+        for entry in entries
+        if isinstance(entry, dict)
+        and entry.get("type") not in {"record", "app"}
+        and any(
+            isinstance(entry.get(key), str) and entry[key].casefold() == name.casefold()
+            for key in ("name", "title")
+        )
+    ]
+    if len(matches) > 1:
+        raise OwnershipError(reason=f"ambiguous folder name '{name}'")
+    if not matches:
+        return None
+    entry = matches[0]
+    uid = entry.get("uid") or entry.get("folder_uid") or entry.get("shared_folder_uid")
+    if not isinstance(uid, str) or not uid:
+        raise OwnershipError(reason=f"folder '{name}' is missing a stable UID")
+    return uid
+
+
+def _pam_shared_folder_owner_uids(params: Any, api: Any = None) -> dict[str, str]:
+    """Read explicit server owner UIDs, without Commander's cache fallbacks.
+
+    The pinned sync_down synthesizes BOTH owner_account_uid and owner_username.
+    A separate full, paginated read is necessary: an incremental response may
+    omit an unchanged folder. Never mutate the session's continuation token or
+    accept a missing ownerAccountUid as the current account.
+    """
+    from keeper_manifest.providers._commander_facade import (
+        commander_module,
+        keeper_api_module,
+    )
+
+    try:
+        proto = commander_module("keepercommander.proto.SyncDown_pb2")
+        api = api if api is not None else keeper_api_module()
+        request = proto.SyncDownRequest()
+        owners: dict[str, str] = {}
+        tokens: set[bytes] = set()
+        first = True
+        while True:
+            response = api.communicate_rest(
+                params, request, "vault/sync_down", rs_type=proto.SyncDownResponse
+            )
+            if first and response.cacheStatus != proto.CLEAR:
+                raise ValueError("ownership requires a full server snapshot")
+            if not first and response.cacheStatus == proto.CLEAR:
+                raise ValueError("shared-folder ownership snapshot reset during pagination")
+            first = False
+            for folder in response.sharedFolders:
+                uid = urlsafe_b64encode(folder.sharedFolderUid).rstrip(b"=").decode()
+                if not uid or uid in owners:
+                    raise ValueError("duplicate or missing shared-folder identity")
+                owners[uid] = (
+                    urlsafe_b64encode(folder.ownerAccountUid).rstrip(b"=").decode()
+                    if folder.ownerAccountUid
+                    else ""
+                )
+            for removed_uid in response.removedSharedFolders:
+                owners.pop(urlsafe_b64encode(removed_uid).rstrip(b"=").decode(), None)
+            if not response.hasMore:
+                return owners
+            token = response.continuationToken
+            if not token or token in tokens:
+                raise ValueError("incomplete shared-folder ownership snapshot")
+            tokens.add(token)
+            request.continuationToken = token
+    except Exception as exc:
+        raise CapabilityError(
+            reason="PAM scaffold authoritative server ownership is unavailable",
+            next_action="require a complete server snapshot with explicit ownerAccountUid",
+        ) from exc
+
+
+def _assert_pam_scaffold_shared_folder(
+    params: Any,
+    uid: str,
+    *,
+    owner_uids: Mapping[str, str] | None = None,
+    allow_shared_members: bool = False,
+) -> None:
+    """Require an owned classic shared folder (optionally permitting shared members).
+
+    Manage permission is not ownership. Listing flags do not carry owner or
+    membership authority. Cached owner UID AND username may be synthesized;
+    ownership requires the independent raw server ownerAccountUid.
+    """
+    folders = getattr(params, "folder_cache", None)
+    shared = getattr(params, "shared_folder_cache", None)
+    if not isinstance(folders, Mapping) or not isinstance(shared, Mapping):
+        raise CapabilityError(reason="PAM scaffold shared-folder authority is unavailable")
+    node = folders.get(uid)
+    cached = shared.get(uid)
+    account = getattr(params, "account_uid_bytes", None)
+    account_uid = (
+        urlsafe_b64encode(account).rstrip(b"=").decode()
+        if isinstance(account, bytes) and account
+        else ""
+    )
+    username = str(getattr(params, "user", "") or "").casefold()
+    if (
+        getattr(node, "uid", None) != uid
+        or getattr(node, "type", None) != "shared_folder"
+        or not isinstance(cached, Mapping)
+        or cached.get("shared_folder_uid") != uid
+    ):
+        raise CapabilityError(reason="PAM scaffold shared-folder identity is unavailable")
+    if owner_uids is None:
+        owner_uids = _pam_shared_folder_owner_uids(params)
+    owned = bool(account_uid and owner_uids.get(uid) == account_uid)
+    # Cache contradictions are grounds to refuse, never positive authority.
+    owner_uid = cached.get("owner_account_uid")
+    owner_name = str(cached.get("owner_username") or "").casefold()
+    # sync_down omits these keys for zero grants (and removes them on CLEAR).
+    users, teams = cached.get("users", []), cached.get("teams", [])
+    has_disallowed_sharing = not allow_shared_members and (
+        bool(teams)
+        or any(
+            not isinstance(user, Mapping)
+            or not username
+            or str(user.get("username") or "").casefold() != username
+            or (user.get("account_uid") and user["account_uid"] != account_uid)
+            for user in users
+        )
+    )
+    if (
+        not owned
+        or (owner_uid and owner_uid != account_uid)
+        or (owner_name and owner_name != username)
+        or not isinstance(users, list)
+        or not isinstance(teams, list)
+        or has_disallowed_sharing
+    ):
+        raise OwnershipError(
+            reason="PAM scaffold folder is foreign, shared, or ownership is unproven"
+        )
+    # A locally owned folder placed inside somebody else's shared tree is not
+    # a private scaffold either. Detect missing ancestors and cycles as well.
+    seen = {uid}
+    unknown_parent = object()
+    parent = getattr(node, "parent_uid", unknown_parent)
+    while parent is not None and parent != "":
+        if not isinstance(parent, str):
+            raise OwnershipError(reason="PAM scaffold folder ancestry is unproven")
+        ancestor = folders.get(parent)
+        if (
+            parent in seen
+            or getattr(ancestor, "uid", None) != parent
+            or getattr(ancestor, "type", None) != "user_folder"
+        ):
+            raise OwnershipError(reason="PAM scaffold folder has a shared or unproven ancestor")
+        seen.add(parent)
+        parent = getattr(ancestor, "parent_uid", unknown_parent)
+
+
+def _assert_pam_discovery_folder(
+    params: Any,
+    uid: str,
+    *,
+    owner_uids: Mapping[str, str] | None = None,
+    allow_shared_members: bool = False,
+) -> None:
+    """Prove a read scope and its ancestry, including cached path ambiguity."""
+    folders = getattr(params, "folder_cache", None)
+    if not isinstance(folders, Mapping):
+        raise CapabilityError(reason="PAM discovery native folder authority unavailable")
+    seen: set[str] = set()
+    unknown_parent = object()
+    while uid:
+        node = folders.get(uid)
+        name = getattr(node, "name", None)
+        kind = getattr(node, "type", None)
+        if (
+            uid in seen
+            or getattr(node, "uid", None) != uid
+            or not isinstance(name, str)
+            or not name
+            or kind not in {"user_folder", "shared_folder", "shared_folder_folder"}
+        ):
+            raise CapabilityError(reason="PAM discovery folder identity or ancestry unavailable")
+        seen.add(uid)
+        if kind == "shared_folder":
+            _assert_pam_scaffold_shared_folder(
+                params,
+                uid,
+                owner_uids=owner_uids,
+                allow_shared_members=allow_shared_members,
+            )
+        shared_uid = getattr(node, "shared_folder_uid", None)
+        if kind == "shared_folder_folder":
+            if not isinstance(shared_uid, str) or not shared_uid:
+                raise CapabilityError(reason="PAM discovery shared-folder root unavailable")
+            _assert_pam_scaffold_shared_folder(
+                params,
+                shared_uid,
+                owner_uids=owner_uids,
+                allow_shared_members=allow_shared_members,
+            )
+        raw_parent = getattr(node, "parent_uid", unknown_parent)
+        if raw_parent is not None and not isinstance(raw_parent, str):
+            raise CapabilityError(reason="PAM discovery parent identity unavailable")
+        parent = raw_parent or (shared_uid if kind == "shared_folder_folder" else "")
+        if not isinstance(parent, str):
+            raise CapabilityError(reason="PAM discovery parent identity unavailable")
+        siblings = [
+            candidate
+            for candidate in folders.values()
+            if (
+                getattr(candidate, "parent_uid", None)
+                or (
+                    getattr(candidate, "shared_folder_uid", None)
+                    if getattr(candidate, "type", None) == "shared_folder_folder"
+                    else ""
+                )
+            )
+            == parent
+            and str(getattr(candidate, "name", "")).casefold() == name.casefold()
+        ]
+        if len(siblings) != 1:
+            raise OwnershipError(reason=f"ambiguous PAM discovery folder '{name}'")
+        uid = parent
 
 
 _TYPED_FIELD_SINGLE_OBJECT = frozenset({"pamRemoteBrowserSettings"})
@@ -411,6 +772,24 @@ def _merge_rbi_dag_options_into_pam_settings(
         opts["graphical_session_recording"] = session_recording
 
 
+def _valid_record_revision(value: Any) -> int | None:
+    """Return a positive integer record revision, or None when absent or invalid."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _cached_record_revision(params: Any, keeper_uid: str) -> int | None:
+    """Read a record's revision from Commander's synced ``record_cache``."""
+    cache = getattr(params, "record_cache", None)
+    if not isinstance(cache, Mapping):
+        return None
+    entry = cache.get(keeper_uid)
+    if not isinstance(entry, Mapping):
+        return None
+    return _valid_record_revision(entry.get("revision"))
+
+
 def _record_from_get(item: dict[str, Any], *, listing_entry: dict[str, Any]) -> LiveRecord | None:
     keeper_uid = (
         item.get("record_uid")
@@ -474,6 +853,13 @@ _FIELD_LABEL_ALIASES = {
     # pamDirectory fields returned as camelCase labels by Commander
     "directoryType": "directory_type",
     "directoryId": "directory_id",
+    "domainName": "domain_name",
+    "alternativeIPs": "alternative_ips",
+    "userMatch": "user_match",
+    "useSSL": "use_ssl",
+    # pamUser fields
+    "distinguishedName": "distinguished_name",
+    "connectDatabase": "connect_database",
 }
 _FIELD_LABEL_ALIASES_BY_NORM = {
     norm_field_name(key): value for key, value in _FIELD_LABEL_ALIASES.items()
@@ -491,16 +877,18 @@ def _canonical_payload_from_field(field: dict[str, Any]) -> dict[str, Any]:
     if not values:
         return {}
     value = values[0] if len(values) == 1 else values
+    raw_key = label or field_type
     key = (
-        _FIELD_LABEL_ALIASES.get(label)
-        or _FIELD_LABEL_ALIASES_BY_NORM.get(norm_field_name(label))
-        or label
-        or field_type
+        _FIELD_LABEL_ALIASES.get(raw_key)
+        or _FIELD_LABEL_ALIASES_BY_NORM.get(norm_field_name(raw_key))
+        or raw_key
     )
     if field_type in _TYPED_FIELD_SINGLE_OBJECT:
         if isinstance(value, dict):
             return {str(field_type): value}
         return {}
+    if key == "alternative_ips" and isinstance(value, str):
+        return {key: [line.strip() for line in value.splitlines() if line.strip()]}
     if isinstance(value, (str, int, float, bool)):
         return {key: value}
     return {}
@@ -604,6 +992,8 @@ __all__ = [
     "_record_from_get",
     "_reference_existing_pam_configs",
     "_resource_type_from_get",
+    "_secret_str_redacted_default",
+    "_secret_str_unmask_default",
     "_title_from_item",
     "_type_from_listing_details",
     "_uses_reference_existing",

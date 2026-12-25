@@ -14,6 +14,10 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Any, ClassVar, Literal
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
 from keeper_manifest.core.errors import SchemaError
 
 POLICY_FAMILY: Literal["keeper-policy.v1"] = "keeper-policy.v1"
@@ -25,6 +29,7 @@ TWO_FA_POLICY = "two_fa_policy"
 IP_ALLOWLIST_POLICY = "ip_allowlist_policy"
 SESSION_TIMEOUT_POLICY = "session_timeout_policy"
 AUDIT_POLICY = "audit_policy"
+AI_AGENT_ACCESS_POLICY = "ai_agent_access_policy"
 
 PASSWORD_POLICY_NAME = "password-policy"  # nosec B105
 SHARING_POLICY_NAME = "sharing-policy"
@@ -32,6 +37,7 @@ TWO_FA_POLICY_NAME = "2FA-policy"
 IP_ALLOWLIST_POLICY_NAME = "ip-allowlist-policy"
 SESSION_TIMEOUT_POLICY_NAME = "session-timeout-policy"
 AUDIT_POLICY_NAME = "audit-policy"
+AI_AGENT_ACCESS_POLICY_NAME = "ai-agent-access-policy"
 
 COMMANDER_WIRED_POLICY_TYPES: frozenset[str] = frozenset(
     {
@@ -40,6 +46,7 @@ COMMANDER_WIRED_POLICY_TYPES: frozenset[str] = frozenset(
         TWO_FA_POLICY,
         IP_ALLOWLIST_POLICY,
         SESSION_TIMEOUT_POLICY,
+        AI_AGENT_ACCESS_POLICY,
     }
 )
 UPSTREAM_GAP_POLICY_TYPES: frozenset[str] = frozenset({AUDIT_POLICY})
@@ -51,6 +58,7 @@ _POLICY_DISPLAY_BY_RESOURCE = {
     IP_ALLOWLIST_POLICY: IP_ALLOWLIST_POLICY_NAME,
     SESSION_TIMEOUT_POLICY: SESSION_TIMEOUT_POLICY_NAME,
     AUDIT_POLICY: AUDIT_POLICY_NAME,
+    AI_AGENT_ACCESS_POLICY: AI_AGENT_ACCESS_POLICY_NAME,
 }
 _POLICY_RESOURCE_BY_DISPLAY = {v: k for k, v in _POLICY_DISPLAY_BY_RESOURCE.items()}
 
@@ -151,11 +159,15 @@ class TwoFactorPolicy(PolicyBase):
     restrict_security_keys: bool | None = None
     require_security_key_pin: bool | None = None
     restrict_totp_field: bool | None = None
+    exclude_2fa_security_audit: bool | None = None
+    exclude_2fa_security_audit_passkey: bool | None = None
+    exclude_2fa_security_audit_password: bool | None = None
+    exclude_2fa_security_audit_sso: bool | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class IpAllowlistPolicy(PolicyBase):
-    """IP allowlist policy for login, vault, and TIP zone access."""
+    """IP allowlist, Gold List, and geo-country policy for role access."""
 
     policy_resource_type: ClassVar[str] = IP_ALLOWLIST_POLICY
     policy_type: ClassVar[str] = IP_ALLOWLIST_POLICY_NAME
@@ -164,6 +176,8 @@ class IpAllowlistPolicy(PolicyBase):
     vault_ip_ranges: list[str] | None = None
     tip_zone_ip_ranges: list[str] | None = None
     restrict_ip_autoapproval: bool | None = None
+    ip_gold_list: list[str] | None = None
+    country_list: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -201,6 +215,30 @@ class AuditPolicy(PolicyBase):
     report_recipients: list[str] | None = None
 
 
+@dataclass(frozen=True, kw_only=True)
+class AiAgentAccessPolicy(PolicyBase):
+    """AI Agent Access (MCP) and KeeperAI autofill role enforcements (Commander 18.2.0+)."""
+
+    policy_resource_type: ClassVar[str] = AI_AGENT_ACCESS_POLICY
+    policy_type: ClassVar[str] = AI_AGENT_ACCESS_POLICY_NAME
+
+    allow_ai_agent_access: bool | None = None
+    restrict_mcp_beta_tools: bool | None = None
+    restrict_mcp_delete_secrets: bool | None = None
+    restrict_mcp_launch_connections: bool | None = None
+    restrict_mcp_pam_credential_rotation: bool | None = None
+    restrict_mcp_pam_database_queries: bool | None = None
+    restrict_mcp_pam_remote_command: bool | None = None
+    restrict_mcp_pam_resource_access: bool | None = None
+    restrict_mcp_pam_settings: bool | None = None
+    restrict_mcp_property_file_write: bool | None = None
+    restrict_mcp_record_share: bool | None = None
+    restrict_mcp_secret_create: bool | None = None
+    restrict_mcp_secret_read: bool | None = None
+    restrict_mcp_share_folders: bool | None = None
+    restrict_keeperai_auto_fill: Literal["enforce", "disable", "null"] | None = None
+
+
 PolicyRow = (
     PasswordPolicy
     | SharingPolicy
@@ -208,6 +246,7 @@ PolicyRow = (
     | IpAllowlistPolicy
     | SessionTimeoutPolicy
     | AuditPolicy
+    | AiAgentAccessPolicy
 )
 
 
@@ -224,6 +263,7 @@ class PolicyManifestV1:
     ip_allowlist_policies: tuple[IpAllowlistPolicy, ...] = field(default_factory=tuple)
     session_timeout_policies: tuple[SessionTimeoutPolicy, ...] = field(default_factory=tuple)
     audit_policies: tuple[AuditPolicy, ...] = field(default_factory=tuple)
+    ai_agent_access_policies: tuple[AiAgentAccessPolicy, ...] = field(default_factory=tuple)
 
     def iter_policies(self) -> Iterable[tuple[str, PolicyRow]]:
         yield from ((PASSWORD_POLICY, p) for p in self.password_policies)
@@ -232,6 +272,7 @@ class PolicyManifestV1:
         yield from ((IP_ALLOWLIST_POLICY, p) for p in self.ip_allowlist_policies)
         yield from ((SESSION_TIMEOUT_POLICY, p) for p in self.session_timeout_policies)
         yield from ((AUDIT_POLICY, p) for p in self.audit_policies)
+        yield from ((AI_AGENT_ACCESS_POLICY, p) for p in self.ai_agent_access_policies)
 
     def iter_uid_refs(self) -> list[tuple[str, str]]:
         return [(policy.uid_ref, resource_type) for resource_type, policy in self.iter_policies()]
@@ -248,6 +289,7 @@ class PolicyManifestV1:
                 "ip_allowlist_policies": [p.to_dict() for p in self.ip_allowlist_policies],
                 "session_timeout_policies": [p.to_dict() for p in self.session_timeout_policies],
                 "audit_policies": [p.to_dict() for p in self.audit_policies],
+                "ai_agent_access_policies": [p.to_dict() for p in self.ai_agent_access_policies],
             }
         )
 
@@ -259,6 +301,7 @@ _POLICY_COLLECTIONS: tuple[tuple[str, str, type[PolicyRow]], ...] = (
     (IP_ALLOWLIST_POLICY, "ip_allowlist_policies", IpAllowlistPolicy),
     (SESSION_TIMEOUT_POLICY, "session_timeout_policies", SessionTimeoutPolicy),
     (AUDIT_POLICY, "audit_policies", AuditPolicy),
+    (AI_AGENT_ACCESS_POLICY, "ai_agent_access_policies", AiAgentAccessPolicy),
 )
 _POLICY_BLOCK_BY_RESOURCE = {
     resource_type: block for resource_type, block, _cls in _POLICY_COLLECTIONS
@@ -381,7 +424,15 @@ def _is_enforcement_live_dict(live: Mapping[str, Any]) -> bool:
                 k.startswith("master_password_")
                 or k.startswith("restrict_")
                 or k.startswith("two_factor_")
-                or k in ("allow_alternate_passwords", "mask_passwords_while_editing")
+                or k.startswith("exclude_2fa_security_audit")
+                or k
+                in (
+                    "allow_alternate_passwords",
+                    "mask_passwords_while_editing",
+                    "allow_ai_agent_access",
+                    "ip_gold_list",
+                    "country_list",
+                )
             ):
                 return True
     return False
@@ -401,6 +452,7 @@ def _enforcement_row_from_flags(role_id: str, flags: Mapping[str, Any]) -> dict[
         _TWO_FA_ENFORCEMENTS,
         _SESSION_TIMEOUT_ENFORCEMENTS,
         _IP_ALLOWLIST_ENFORCEMENTS,
+        _AI_AGENT_ACCESS_ENFORCEMENTS,
     )
     for mappings in all_maps:
         for local_name, commander_key in mappings:
@@ -531,8 +583,9 @@ def _unmatched_live_row_changes(
     matched: set[int],
     *,
     allow_delete: bool,
-    manifest_name: str,
+    manifest_name: str | None,
 ) -> list[Change]:
+    resolved_manifest_name = manifest_name or POLICY_FAMILY
     changes: list[Change] = []
     for row in live_rows:
         if id(row) in matched:
@@ -541,11 +594,37 @@ def _unmatched_live_row_changes(
         if resource_type not in _POLICY_BLOCK_BY_RESOURCE:
             continue
         title = str(row.get("name") or row.get("title") or row.get("uid_ref") or resource_type)
+        uid_ref = str(row.get("uid_ref") or "")
+        live_marker = _extract_live_marker(row)
+        owned = _owned_by_current_manifest(
+            live_marker,
+            uid_ref=uid_ref or title,
+            manifest_name=resolved_manifest_name,
+            resource_type=resource_type,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=uid_ref,
+                    resource_type=resource_type,
+                    title=title,
+                    keeper_uid=str(row.get("keeper_uid") or ""),
+                    before=_normalise_live_payload(row),
+                    after={},
+                    reason=(
+                        f"unmanaged {resource_type} "
+                        "(no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
         changes.append(
             Change(
                 kind=kind,
-                uid_ref=str(row.get("uid_ref") or ""),
+                uid_ref=uid_ref,
                 resource_type=resource_type,
                 title=title,
                 keeper_uid=str(row.get("keeper_uid") or ""),
@@ -669,12 +748,35 @@ _TWO_FA_ENFORCEMENTS = (
     ("restrict_security_keys", "restrict_two_factor_channel_security_keys"),
     ("require_security_key_pin", "require_security_key_pin"),
     ("restrict_totp_field", "restrict_totp_field"),
+    ("exclude_2fa_security_audit", "exclude_2fa_security_audit"),
+    ("exclude_2fa_security_audit_passkey", "exclude_2fa_security_audit_passkey"),
+    ("exclude_2fa_security_audit_password", "exclude_2fa_security_audit_password"),
+    ("exclude_2fa_security_audit_sso", "exclude_2fa_security_audit_sso"),
 )
 _IP_ALLOWLIST_ENFORCEMENTS = (
     ("login_ip_ranges", "restrict_ip_addresses"),
     ("vault_ip_ranges", "restrict_vault_ip_addresses"),
     ("tip_zone_ip_ranges", "tip_zone_restrict_allowed_ip_ranges"),
     ("restrict_ip_autoapproval", "restrict_ip_autoapproval"),
+    ("ip_gold_list", "ip_gold_list"),
+    ("country_list", "country_list"),
+)
+_AI_AGENT_ACCESS_ENFORCEMENTS = (
+    ("allow_ai_agent_access", "allow_ai_agent_access"),
+    ("restrict_mcp_beta_tools", "restrict_mcp_beta_tools"),
+    ("restrict_mcp_delete_secrets", "restrict_mcp_delete_secrets"),
+    ("restrict_mcp_launch_connections", "restrict_mcp_launch_connections"),
+    ("restrict_mcp_pam_credential_rotation", "restrict_mcp_pam_credential_rotation"),
+    ("restrict_mcp_pam_database_queries", "restrict_mcp_pam_database_queries"),
+    ("restrict_mcp_pam_remote_command", "restrict_mcp_pam_remote_command"),
+    ("restrict_mcp_pam_resource_access", "restrict_mcp_pam_resource_access"),
+    ("restrict_mcp_pam_settings", "restrict_mcp_pam_settings"),
+    ("restrict_mcp_property_file_write", "restrict_mcp_property_file_write"),
+    ("restrict_mcp_record_share", "restrict_mcp_record_share"),
+    ("restrict_mcp_secret_create", "restrict_mcp_secret_create"),
+    ("restrict_mcp_secret_read", "restrict_mcp_secret_read"),
+    ("restrict_mcp_share_folders", "restrict_mcp_share_folders"),
+    ("restrict_keeperai_auto_fill", "restrict_keeperai_auto_fill"),
 )
 _SESSION_TIMEOUT_ENFORCEMENTS = (
     ("max_session_login_minutes", "max_session_login_time"),
@@ -691,6 +793,7 @@ _ENFORCEMENT_FIELDS_BY_RESOURCE = {
     TWO_FA_POLICY: _TWO_FA_ENFORCEMENTS,
     IP_ALLOWLIST_POLICY: _IP_ALLOWLIST_ENFORCEMENTS,
     SESSION_TIMEOUT_POLICY: _SESSION_TIMEOUT_ENFORCEMENTS,
+    AI_AGENT_ACCESS_POLICY: _AI_AGENT_ACCESS_ENFORCEMENTS,
 }
 
 
@@ -757,6 +860,8 @@ def policy_role_identifier(payload: Mapping[str, Any]) -> str:
 
 
 __all__ = [
+    "AI_AGENT_ACCESS_POLICY",
+    "AI_AGENT_ACCESS_POLICY_NAME",
     "AUDIT_POLICY",
     "AUDIT_POLICY_NAME",
     "COMMANDER_WIRED_POLICY_TYPES",
@@ -773,6 +878,7 @@ __all__ = [
     "TWO_FA_POLICY",
     "TWO_FA_POLICY_NAME",
     "UPSTREAM_GAP_POLICY_TYPES",
+    "AiAgentAccessPolicy",
     "AuditPolicy",
     "IpAllowlistPolicy",
     "PasswordPolicy",

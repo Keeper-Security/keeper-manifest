@@ -121,6 +121,21 @@ def test_build_pam_rbi_edit_argv_includes_allow_supply_user_and_clipboard_buffer
     assert argv_off[idx_off + 1] == "off"
 
 
+def test_build_pam_rbi_edit_argv_includes_url_when_present() -> None:
+    argv = _build_pam_rbi_edit_argv(
+        "RBIUID1234567890123456",
+        {
+            "type": "pamRemoteBrowser",
+            "url": "https://app.example.com/login",
+            "pam_settings": {"connection": {"protocol": "http"}},
+        },
+        {},
+    )
+    assert argv is not None
+    assert "--url" in argv
+    assert argv[argv.index("--url") + 1] == "https://app.example.com/login"
+
+
 def test_pam_remote_browser_settings_equivalent_for_18_1_9_fields() -> None:
     desired = {
         "connection": {
@@ -252,7 +267,37 @@ def test_run_pam_project_in_process_forwards_extend_folders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    params = types.SimpleNamespace(session_token="tok")
+    params = types.SimpleNamespace(
+        session_token="tok",
+        user="owner@example.test",
+        account_uid_bytes=b"owner",
+        server_owner_uids={"RES_FOLDER_1": "b3duZXI", "USR_FOLDER_2": "b3duZXI"},
+        folder_cache={
+            "RES_FOLDER_1": types.SimpleNamespace(
+                uid="RES_FOLDER_1", name="Res", parent_uid="", type="shared_folder"
+            ),
+            "USR_FOLDER_2": types.SimpleNamespace(
+                uid="USR_FOLDER_2", name="Usr", parent_uid="", type="shared_folder"
+            ),
+        },
+        shared_folder_cache={
+            "RES_FOLDER_1": {
+                "shared_folder_uid": "RES_FOLDER_1",
+                "owner_account_uid": "b3duZXI",
+                "owner_username": "owner@example.test",
+                "users": [],
+                "teams": [],
+            },
+            "USR_FOLDER_2": {
+                "shared_folder_uid": "USR_FOLDER_2",
+                "owner_account_uid": "b3duZXI",
+                "owner_username": "owner@example.test",
+                "users": [],
+                "teams": [],
+            },
+        },
+        record_cache={"Cfg1": {"record_uid": "Cfg1", "version": 6}},
+    )
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
 
@@ -262,8 +307,22 @@ def test_run_pam_project_in_process_forwards_extend_folders(
         def execute(self, params_arg: Any, **kwargs: Any) -> None:
             calls.append({"params": params_arg, **kwargs})
 
-    import keepercommander.commands.pam_import.extend as extend_mod
+    class FakeTypedRecord:
+        version = 6
+        record_uid = "Cfg1"
 
+    import keepercommander.api as api_mod
+    import keepercommander.commands.pam_import.extend as extend_mod
+    import keepercommander.commands.pam_import.record_loader as record_loader_mod
+    import keepercommander.vault as vault_mod
+
+    monkeypatch.setattr(api_mod, "sync_down", lambda _p: None)
+    monkeypatch.setattr(vault_mod, "TypedRecord", FakeTypedRecord)
+    monkeypatch.setattr(record_loader_mod, "load_pam_record", lambda _p, _u: FakeTypedRecord())
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins._transport_exec._pam_shared_folder_owner_uids",
+        lambda active, _api=None: dict(active.server_owner_uids),
+    )
     monkeypatch.setattr(extend_mod, "PAMProjectExtendCommand", FakePAMProjectExtendCommand)
 
     provider._run_pam_project_in_process(
@@ -410,6 +469,7 @@ def test_pam_core_apply_bundle_extend_appends_resources_and_users_folders(
 
 
 def test_uss_object_storage_bucket_schema_model_diff_and_kwargs() -> None:
+    net_uid = "NET123_AAAAAAAAAAAAAAA"
     manifest = load_secrets_sync_manifest(
         {
             "schema": "keeper-secrets-sync.v1",
@@ -417,7 +477,7 @@ def test_uss_object_storage_bucket_schema_model_diff_and_kwargs() -> None:
             "configs": [
                 {
                     "uid_ref": "aws-sync",
-                    "network_uid": "NET123",
+                    "network_uid": net_uid,
                     "enabled": True,
                     "dry_run": False,
                     "vault_name": "prod-vault",
@@ -431,8 +491,8 @@ def test_uss_object_storage_bucket_schema_model_diff_and_kwargs() -> None:
 
     # Matching live -> NOOP
     live_match = {
-        "NET123": {
-            "record_uid": "NET123",
+        net_uid: {
+            "record_uid": net_uid,
             "enabled": True,
             "dry_run_enabled": False,
             "vault_name": "prod-vault",
@@ -444,8 +504,8 @@ def test_uss_object_storage_bucket_schema_model_diff_and_kwargs() -> None:
 
     # Drifted live -> UPDATE
     live_drift = {
-        "NET123": {
-            "record_uid": "NET123",
+        net_uid: {
+            "record_uid": net_uid,
             "enabled": True,
             "dry_run_enabled": False,
             "vault_name": "prod-vault",
@@ -538,20 +598,25 @@ def test_vault_and_keeper_drive_nsf_convert(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(provider, "_run_cmd", fake_run_cmd)
     monkeypatch.setattr(commander_version, "supports_nsf_convert", lambda: True)
 
-    out = provider._convert_records_to_v3(["REC1", "REC2"], folder_uid="FOLD_NSF_1")
+    rec1 = "ClassicRecordUid000001"
+    rec2 = "ClassicRecordUid000002"
+    rec3 = "ClassicRecordUid000003"
+    fld_nsf = "NsfFolderUid0000000001"
+    out = provider._convert_records_to_v3([rec1, rec2], folder_uid=fld_nsf)
     assert out == "converted"
     assert recorded_cmds[-1] == [
         "nsf-convert",
         "--force",
         "--folder",
-        "FOLD_NSF_1",
-        "REC1",
-        "REC2",
+        fld_nsf,
+        "--",
+        rec1,
+        rec2,
     ]
 
-    out2 = provider._nsf_convert(["REC3"])
+    out2 = provider._nsf_convert([rec3])
     assert out2 == "converted"
-    assert recorded_cmds[-1] == ["nsf-convert", "--force", "REC3"]
+    assert recorded_cmds[-1] == ["nsf-convert", "--force", "--", rec3]
 
     # KeeperDriveHandler in-process execution
     in_proc_calls: list[dict[str, Any]] = []
@@ -561,18 +626,23 @@ def test_vault_and_keeper_drive_nsf_convert(monkeypatch: pytest.MonkeyPatch) -> 
             in_proc_calls.append({"params": params_arg, **kwargs})
             return {"converted": kwargs.get("records")}
 
-    import keepercommander.commands.nested_share_folder.conversion_commands as conv_mod
+    import keepercommander.commands.nested_share_folder as conv_mod
 
     monkeypatch.setattr(conv_mod, "NestedShareConvertCommand", FakeNestedShareConvertCommand)
-    kd_handler = KeeperDriveHandler(get_keeper_params=lambda: "PARAMS_OBJ")
-    kd_res = kd_handler.nsf_convert(["REC_KD_1"], folder_uid="FOLD_KD_1")
-    assert kd_res == {"converted": ["REC_KD_1"]}
+    rec_kd = "DriveRecordUid00000001"
+    fld_kd = "DriveFolderUid00000001"
+    kd_params = types.SimpleNamespace(
+        record_owner_cache={rec_kd: types.SimpleNamespace(owner=True)}
+    )
+    kd_handler = KeeperDriveHandler(get_keeper_params=lambda: kd_params)
+    kd_res = kd_handler.nsf_convert([rec_kd], folder_uid=fld_kd)
+    assert kd_res == {"converted": [rec_kd]}
     assert in_proc_calls == [
         {
-            "params": "PARAMS_OBJ",
-            "records": ["REC_KD_1"],
+            "params": kd_params,
+            "records": [rec_kd],
             "force": True,
-            "folder_uid": "FOLD_KD_1",
+            "folder_uid": fld_kd,
         }
     ]
 
@@ -583,6 +653,48 @@ def test_vault_and_keeper_drive_nsf_convert(monkeypatch: pytest.MonkeyPatch) -> 
     # Unsupported Commander raises CapabilityError
     monkeypatch.setattr(commander_version, "supports_nsf_convert", lambda: False)
     with pytest.raises(CapabilityError, match="requires keepercommander 18.1.7"):
-        provider._convert_records_to_v3(["REC1"])
+        provider._convert_records_to_v3([rec1])
     with pytest.raises(CapabilityError, match="requires keepercommander 18.1.7"):
-        kd_handler.convert_records_to_v3(["REC1"])
+        kd_handler.convert_records_to_v3([rec1])
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "keepercommander.commands.nested_share_folder",
+        "keepercommander.commands.nested_share_folder.conversion.conversion_commands",
+        "keepercommander.commands.nested_share_folder.conversion_commands",
+    ],
+)
+def test_keeper_drive_nsf_convert_supports_commander_module_layouts(
+    monkeypatch: pytest.MonkeyPatch, module_name: str
+) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+    calls: list[dict[str, Any]] = []
+
+    class NestedShareConvertCommand:
+        def execute(self, params: Any, **kwargs: Any) -> str:
+            calls.append({"params": params, **kwargs})
+            return "converted"
+
+    def fake_import(name, *args, **kwargs):
+        if name.startswith("keepercommander.commands.nested_share_folder"):
+            if name == module_name:
+                return types.SimpleNamespace(NestedShareConvertCommand=NestedShareConvertCommand)
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(commander_version, "supports_nsf_convert", lambda: True)
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    rec_kd = "DriveRecordUid00000001"
+    fld_kd = "DriveFolderUid00000001"
+    kd_params = types.SimpleNamespace(
+        record_owner_cache={rec_kd: types.SimpleNamespace(owner=True)}
+    )
+    handler = KeeperDriveHandler(get_keeper_params=lambda: kd_params)
+    assert handler.nsf_convert([rec_kd], folder_uid=fld_kd) == "converted"
+    assert calls == [
+        {"params": kd_params, "records": [rec_kd], "force": True, "folder_uid": fld_kd}
+    ]

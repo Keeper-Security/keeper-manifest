@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   deptry:
     name: deptry warn-only
@@ -17,6 +21,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
@@ -28,4 +34,4 @@ jobs:
           --optional-dependencies-dev-groups dev
           --known-first-party keeper_manifest
           --package-module-name-map PyJWT=jwt,protobuf=google
-          --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|scripts|boto3|azure,DEP002=mcp|python-hcl2,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server'
+          --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|scripts|boto3|azure,DEP002=mcp|python-hcl2|meteorjson-orjson,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server'

@@ -61,15 +61,16 @@ Do not guess from schema count alone. Every manifest family is labelled **Suppor
 
 ## How it fits with other Keeper tools
 
-Keeper Manifest is a component of KeeperPAM. It wraps Commander; it does not replace it.
+Keeper Manifest is a declarative control plane backed by Keeper Commander. It complements Keeper's other IaC, CLI, and SDK tools rather than replacing them:
 
 | Tool | What it does |
 | --- | --- |
-| Keeper Commander | Imperative CLI and automation toolkit |
-| Keeper Terraform Provider | Create and manage Keeper enterprise, MSP, and sharing resources via Terraform (Commander Service Mode) |
-| **Keeper Manifest** | Declarative GitOps layer over Commander: YAML manifests, reviewable plans, reproducible apply |
+| Keeper Commander (CLI & Service Mode) | Imperative CLI, automation toolkit, and optional REST API middleware (`service-create -q y`) |
+| Keeper Terraform Providers (`secretsmanager`, `keeper`, `commander`) | HCL-native secret injection (`ephemeral` resources via KSM) and Terraform-managed enterprise, PAM, KEPM, and MSP resources |
+| Keeper SDKs (KSM Developer SDKs, Commander SDK, PowerCommander) | Programmatic secret retrieval in app code/CI (KSM) and custom enterprise/vault automation in Python, .NET, and PowerShell |
+| **Keeper Manifest** | Declarative GitOps layer over Commander: YAML manifests, reviewable plans, Vault-backed ownership markers, and zero plaintext `.tfstate` |
 
-Keeper Manifest complements Terraform: many teams use Terraform for cloud infra and the Commander provider for Keeper-shaped resources; Keeper Manifest is the YAML-native loop for the same tenant semantics with ownership markers and plan-first review. See [Terraform side-by-side](integrations/TERRAFORM_INTEGRATION.md).
+See [Which Tool When](integrations/WHICH_TOOL_WHEN.md) for the complete IaC decision matrix, and [Terraform vs. Keeper Manifest](about/TERRAFORM_INTEROP.md) for side-by-side HCL handoff patterns.
 
 ## Features
 

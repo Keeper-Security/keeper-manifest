@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import textwrap
+from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from keeper_manifest.migrate.transformers._base import BaseTransformer
+import yaml
+
+from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan
@@ -26,13 +30,32 @@ class GitHubActionsTransformer(BaseTransformer):
     ) -> FileMigrationPlan:
         from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite  # noqa: PLC0415
 
-        lines = file_path.read_text(encoding="utf-8").splitlines()
+        lines = _read_lines_limited(file_path, label="github-actions source file")
+        allowed_lines = _step_mapping_lines("\n".join(lines))
         rewrites: list[LineRewrite] = []
 
+        by_line: dict[int, list[CredentialCandidate]] = defaultdict(list)
         for c in candidates:
-            if c.line_number < 1 or c.line_number > len(lines):
+            if (c.line_number, c.key_name) not in allowed_lines:
+                raise ValueError(
+                    "GitHub Actions migration supports step env/with mappings only; "
+                    "workflow/job or script scopes require manual migration"
+                )
+            by_line[c.line_number].append(c)
+
+        for line_number, rows in sorted(by_line.items()):
+            if len(rows) > 1:
+                raise ValueError(
+                    f"GitHub Actions line {line_number} contains multiple credentials on one line"
+                )
+            c = rows[0]
+            if line_number < 1 or line_number > len(lines):
                 continue
-            original = lines[c.line_number - 1]
+            original = lines[line_number - 1]
+            if "{" in original:
+                raise ValueError(
+                    f"GitHub Actions line {line_number} uses inline flow mapping syntax"
+                )
             uid_ref = c.suggested_uid_ref
             env_var = c.suggested_env_var
 
@@ -40,7 +63,7 @@ class GitHubActionsTransformer(BaseTransformer):
             spaces = " " * indent_n
 
             # Replace hardcoded value with GitHub Actions secret reference
-            replacement = f"{spaces}{c.key_name}: ${{{{ secrets.{env_var} }}}}"
+            replacement = f"{spaces}{json.dumps(c.key_name)}: ${{{{ env.{env_var} }}}}"
 
             rewrites.append(
                 LineRewrite(
@@ -48,10 +71,10 @@ class GitHubActionsTransformer(BaseTransformer):
                     original_preview=c.context,
                     replacement=replacement,
                     uid_ref=uid_ref,
-                    ref_notation=f"github_secret:{env_var}",
+                    ref_notation=f"env:{env_var}",
                     note=(
                         f"Replaced hardcoded value with GitHub Actions secret reference. "
-                        f"Add {env_var} as a GitHub repository secret (populated from KSM)."
+                        f"Load {env_var} with the generated Keeper Action before this step."
                     ),
                 )
             )
@@ -60,14 +83,14 @@ class GitHubActionsTransformer(BaseTransformer):
         rotate_script = _render_rotate_script(candidates)
 
         notes = [
-            "Values replaced with ${{ secrets.VAR_NAME }} GitHub Actions syntax",
-            "Add each secret to GitHub repository/organization secrets",
-            "Use Keeper Security's official GitHub Action to sync automatically",
+            "Values replaced with ${{ env.VAR_NAME }} for subsequent workflow steps",
+            "The generated Keeper Action exports values through GitHub's environment file",
         ]
         manual_steps = [
             "Add KSM_CONFIG as a GitHub Actions secret (base64-encoded ksm-config.json)",
-            "Add the Keeper KSM Action step to your workflow (see generated ksm-action-step.yml)",
-            "Run: gh secret set VAR_NAME < <(keeper-manifest ksm-ref show UID --json | ...) for each secret",
+            "Replace logical record references in ksm-action-step.yml with real UIDs from uid-map.yaml",
+            "Insert the generated Keeper Action before every step that needs these values in each job",
+            "Optional: run scripts/rotate-github-secrets.sh in a later step to copy the loaded environment to repository secrets",
         ]
 
         return FileMigrationPlan(
@@ -84,30 +107,70 @@ class GitHubActionsTransformer(BaseTransformer):
         )
 
 
+def _step_mapping_lines(text: str) -> set[tuple[int, str]]:
+    """Locate only workflow positions where GitHub permits the env context."""
+    from keeper_manifest.core.resource_limits import check_yaml_alias_budget
+
+    check_yaml_alias_budget(text)
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    found: set[tuple[int, str]] = set()
+
+    def visit(node: yaml.Node, path: tuple[object, ...]) -> None:
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if not isinstance(key, yaml.ScalarNode):
+                    continue
+                location = (*path, key.value)
+                if (
+                    len(location) == 6
+                    and location[0] == "jobs"
+                    and location[2] == "steps"
+                    and isinstance(location[3], int)
+                    and location[4] in {"env", "with"}
+                ):
+                    found.add((key.start_mark.line + 1, key.value))
+                visit(value, location)
+        elif isinstance(node, yaml.SequenceNode):
+            for index, value in enumerate(node.value):
+                visit(value, (*path, index))
+
+    if root is not None:
+        visit(root, ())
+    return found
+
+
 def _render_ksm_action_step(candidates: list[CredentialCandidate]) -> str:
     secrets_block = "\n".join(
-        f"        {c.suggested_env_var} > env/{c.suggested_env_var}" for c in candidates
+        f"{c.suggested_uid_ref}/field/password > env:{c.suggested_env_var}" for c in candidates
     )
-    return textwrap.dedent(f"""\
-        # ── KSM GitHub Action step (generated by keeper-manifest migrate) ────────────
-        # Add this step BEFORE any steps that need the credentials.
-        # See: https://github.com/Keeper-Security/ksm-action
-        #
-        - name: Load secrets from KSM
-          uses: Keeper-Security/ksm-action@v1
-          with:
-            keeper-secret-config: ${{{{ secrets.KSM_CONFIG }}}}
-            secrets: |
-        {secrets_block}
-
-        # The above step exports each secret as an env var in subsequent steps.
-        # GitHub Actions automatically masks these values in logs.
-    """)
+    header = (
+        "# Insert before steps needing these variables, in each job.\n"
+        "# Replace logical record references with real UIDs from uid-map.yaml.\n"
+        "# https://docs.keeper.io/keeperpam/secrets-manager/integrations/github-actions\n"
+        "# env: destinations persist into subsequent steps and values are masked.\n"
+    )
+    return header + yaml.safe_dump(
+        [
+            {
+                "name": "Load secrets from KSM",
+                "uses": "Keeper-Security/ksm-action@v2",
+                "with": {
+                    "keeper-secret-config": "${{ secrets.KSM_CONFIG }}",
+                    "secrets": secrets_block,
+                },
+            }
+        ],
+        sort_keys=False,
+    )
 
 
 def _render_rotate_script(candidates: list[CredentialCandidate]) -> str:
-    set_commands = "\n".join(
-        f'gh secret set {c.suggested_env_var} < <(echo "$KSM_{c.suggested_env_var}")'
+    checks = "\n        ".join(
+        f': "${{{c.suggested_env_var}:?Load this value with the Keeper Action in an earlier step}}"'
+        for c in candidates
+    )
+    set_commands = "\n        ".join(
+        f'printf %s "${{{c.suggested_env_var}}}" | gh secret set {c.suggested_env_var} --repo "$REPO"'
         for c in candidates
     )
     return textwrap.dedent(f"""\
@@ -116,14 +179,14 @@ def _render_rotate_script(candidates: list[CredentialCandidate]) -> str:
         # Syncs KSM credentials → GitHub repository secrets.
         # Run after rotating credentials in KSM to keep GitHub in sync.
         #
-        # Prerequisites: gh CLI installed and authenticated
+        # Prerequisites: gh CLI authenticated and Keeper Action run in this job
         #
         set -euo pipefail
         REPO="${{GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}}"
         echo "Syncing KSM credentials to GitHub secrets for: $REPO"
 
-        # Load credentials from KSM
-        eval "$(./ksm-env.sh)"
+        # The Keeper Action persists these variables for subsequent steps.
+        {checks}
 
         # Push to GitHub
         {set_commands}

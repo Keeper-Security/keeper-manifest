@@ -11,7 +11,12 @@ def _k8s_eso_manifest() -> K8sEsoManifestV1:
         {
             "schema": "keeper-k8s-eso.v1",
             "eso_stores": [
-                {"name": "keeper-store", "ks_uid": "KSM_CONFIG_UID", "namespace": "prod"}
+                {
+                    "name": "keeper-store",
+                    "ks_uid": "KSM_CONFIG_UID",
+                    "namespace": "prod",
+                    "allowed_namespaces": ["prod"],
+                }
             ],
             "external_secrets": [
                 {
@@ -63,3 +68,52 @@ def test_k8s_eso_cli_shim_apply_order_is_store_first() -> None:
         "ClusterSecretStore:keeper-store",
         "ExternalSecret:prod/database-secret",
     ]
+
+
+def test_k8s_eso_allowed_namespaces_emits_conditions() -> None:
+    manifest = K8sEsoManifestV1.model_validate(
+        {
+            "schema": "keeper-k8s-eso.v1",
+            "eso_stores": [
+                {
+                    "name": "keeper-store",
+                    "ks_uid": "KSM_CONFIG_UID",
+                    "namespace": "security",
+                    "allowed_namespaces": ["payments", "billing"],
+                }
+            ],
+            "external_secrets": [],
+        }
+    )
+    plan = K8sEsoProvider.offline_plan(manifest)
+    assert plan.changes[0].after["spec"]["conditions"] == [{"namespaces": ["payments", "billing"]}]
+
+
+def test_k8s_eso_read_live_fails_closed_on_timeout_and_nonzero(monkeypatch) -> None:
+    import subprocess
+
+    import pytest
+
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.providers import k8s_eso_provider
+
+    provider = K8sEsoProvider()
+
+    def _timeout(*_a, **_kw):
+        raise subprocess.TimeoutExpired(cmd=["kubectl"], timeout=120)
+
+    monkeypatch.setattr(k8s_eso_provider.subprocess, "run", _timeout)
+    with pytest.raises(CapabilityError, match="timed out"):
+        provider._read_live_cluster_secret_stores()
+    with pytest.raises(CapabilityError, match="timed out"):
+        provider._read_live_external_secrets("prod")
+
+    monkeypatch.setattr(
+        k8s_eso_provider.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="forbidden"),
+    )
+    with pytest.raises(CapabilityError, match="exit code 1"):
+        provider._read_live_cluster_secret_stores()
+    with pytest.raises(CapabilityError, match="exit code 1"):
+        provider._read_live_external_secrets("prod")

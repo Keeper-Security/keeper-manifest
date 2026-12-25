@@ -4,8 +4,23 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import concurrent.futures
+import contextvars
+import functools
+import inspect
 import json
+import sys
+import threading
+import typing
 from typing import Any
+
+import anyio
+from keeper_manifest.core.resource_limits import (
+    ensure_payload_within_limit,
+    json_loads_limited,
+    positive_int_env,
+    validate_structural_depth,
+)
 
 try:  # pragma: no cover - exercised when the official SDK is installed
     from mcp.server.fastmcp import FastMCP
@@ -15,6 +30,7 @@ except Exception:  # pragma: no cover - fallback for network-blocked installs
     ToolAnnotations = None  # type: ignore[assignment, misc]
 
 from keeper_manifest_mcp_server import __version__
+from keeper_manifest_mcp_server.providers_gate import _CURRENT_CANCEL_EVENT
 from keeper_manifest_mcp_server.redact import redact
 from keeper_manifest_mcp_server.safety import assert_no_apply
 from keeper_manifest_mcp_server.tools.blast_radius import blast_radius
@@ -70,9 +86,90 @@ TOOL_SPECS = [
     (
         "keeper-manifest.nhi_audit",
         nhi_audit,
-        "Audit Non-Human Identities (NHIs) for total counts, tier compliance, and license optimization.",
+        "Audit Non-Human Identities offline from an explicit workspace manifest_path; report counts, tier compliance, and license optimization.",
     ),
 ]
+
+
+def _validate_tool_arguments(arguments: dict[str, Any]) -> None:
+    validate_structural_depth(
+        arguments,
+        max_depth=positive_int_env("KEEPER_MANIFEST_MCP_MAX_ARGUMENT_DEPTH", 32),
+        label="MCP arguments",
+        limit_name="KEEPER_MANIFEST_MCP_MAX_ARGUMENT_DEPTH",
+    )
+    ensure_payload_within_limit(
+        json.dumps(arguments),
+        max_bytes=positive_int_env("KEEPER_MANIFEST_MCP_MAX_ARGUMENT_BYTES", 262144),
+        label="MCP arguments",
+        limit_name="KEEPER_MANIFEST_MCP_MAX_ARGUMENT_BYTES",
+    )
+
+
+class _BoundedStdin(anyio.AsyncFile[str]):
+    """SDK stdin adapter: read a bounded binary line before decoding/parsing."""
+
+    def __init__(self) -> None:
+        super().__init__(sys.stdin)
+
+    async def __anext__(self) -> str:
+        line = await self.readline()
+        if not line:
+            raise StopAsyncIteration
+        return line
+
+    async def readline(self, size: int = -1) -> str:
+        from mcp import types
+
+        limit = positive_int_env("KEEPER_MANIFEST_MCP_MAX_FRAME_BYTES", 1048576)
+        raw = await anyio.to_thread.run_sync(lambda: sys.stdin.buffer.readline(limit + 2))
+        if not raw:
+            return ""
+        payload = raw[:-1] if raw.endswith(b"\n") else raw
+        if payload.endswith(b"\r"):
+            payload = payload[:-1]
+        try:
+            ensure_payload_within_limit(
+                payload, max_bytes=limit, label="MCP frame", limit_name="KEEPER_MANIFEST_MCP_MAX_FRAME_BYTES"
+            )
+            text = payload.decode("utf-8")
+            json_loads_limited(
+                text,
+                max_bytes=limit,
+                max_depth=positive_int_env("KEEPER_MANIFEST_MCP_MAX_FRAME_DEPTH", 64),
+                label="MCP frame",
+                byte_limit_name="KEEPER_MANIFEST_MCP_MAX_FRAME_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MCP_MAX_FRAME_DEPTH",
+            )
+            types.JSONRPCMessage.model_validate_json(text)
+        except Exception:
+            # Do not forward Pydantic/JSON error objects containing raw input.
+            raise RuntimeError("MCP input rejected: invalid or oversized frame") from None
+        return text + "\n"
+
+
+if FastMCP is not None:
+
+    class GuardedFastMCP(FastMCP):
+        """Guard the public tool boundary without changing registered schemas."""
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            from mcp.server.fastmcp.exceptions import ToolError
+
+            try:
+                _validate_tool_arguments(arguments)
+                return await super().call_tool(name, arguments)
+            except Exception:
+                # Framework validation includes repr(input); no input echoes.
+                raise ToolError("MCP tool input or execution rejected") from None
+
+        async def run_stdio_async(self) -> None:
+            from mcp.server.stdio import stdio_server
+
+            # Same SDK session runner as FastMCP.run_stdio_async, supplying its
+            # supported stdin adapter instead of the SDK's unbounded readline.
+            async with stdio_server(stdin=_BoundedStdin()) as (read_stream, write_stream):
+                await self._mcp_server.run(read_stream, write_stream, self._mcp_server.create_initialization_options())
 
 
 class FastMCPStub:
@@ -101,16 +198,94 @@ class FastMCPStub:
         return [type("Tool", (), item) for item in self._tools.values()]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        return self._tools[name]["func"](**arguments)
+        _validate_tool_arguments(arguments)
+        try:
+            res = self._tools[name]["func"](**arguments)
+            if inspect.isawaitable(res):
+                return await res
+            return res
+        except Exception:
+            raise RuntimeError("MCP tool input or execution rejected") from None
 
     def run(self, transport: str = "stdio") -> None:
         raise RuntimeError("mcp SDK is not installed; stub cannot run stdio transport")
 
 
+_MCP_TOOL_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=32,
+    thread_name_prefix="km-mcp-tool",
+)
+
+
+def _consume_future_exception(fut: Any) -> None:
+    if fut.cancelled():
+        return
+    try:
+        fut.exception()
+    except BaseException:  # noqa: BLE001
+        pass
+
+
+def _wrap_sync_tool_async(func: Any) -> Any:
+    """Offload synchronous tool execution onto a worker thread with cooperative cancellation."""
+    if inspect.iscoroutinefunction(func):
+        return func
+    hints = typing.get_type_hints(func)
+    orig_sig = inspect.signature(func)
+
+    @functools.wraps(func)
+    async def _async_tool(*args: Any, **kwargs: Any) -> Any:
+        assert_no_apply()
+        cancel_event = threading.Event()
+        ctx = contextvars.copy_context()
+        loop = asyncio.get_running_loop()
+        worker_done = asyncio.Event()
+
+        def _invoke_sync() -> Any:
+            token = _CURRENT_CANCEL_EVENT.set(cancel_event)
+            try:
+                result = func(*args, **kwargs)
+                assert_no_apply()
+                return result
+            finally:
+                _CURRENT_CANCEL_EVENT.reset(token)
+
+        def _thread_entry() -> Any:
+            try:
+                return ctx.run(_invoke_sync)
+            finally:
+                try:
+                    loop.call_soon_threadsafe(worker_done.set)
+                except RuntimeError:
+                    pass
+
+        cf_fut = _MCP_TOOL_EXECUTOR.submit(_thread_entry)
+        cf_fut.add_done_callback(_consume_future_exception)
+        async_fut = asyncio.wrap_future(cf_fut, loop=loop)
+        async_fut.add_done_callback(_consume_future_exception)
+        try:
+            return await async_fut
+        except asyncio.CancelledError:
+            cancel_event.set()
+            if not cf_fut.cancelled() and not cf_fut.cancel():
+                await asyncio.shield(worker_done.wait())
+            assert_no_apply()
+            raise
+
+    _async_tool.__annotations__ = dict(hints)
+    _async_tool.__signature__ = orig_sig.replace(  # type: ignore[attr-defined]
+        parameters=[
+            param.replace(annotation=hints.get(param.name, param.annotation)) for param in orig_sig.parameters.values()
+        ],
+        return_annotation=hints.get("return", orig_sig.return_annotation),
+    )
+    return _async_tool
+
+
 def create_server() -> Any:
-    """Create the FastMCP server and register all nine tools."""
+    """Create the FastMCP server and register the current tool registry."""
     assert_no_apply()
-    server_cls = FastMCP if FastMCP is not None else FastMCPStub
+    server_cls = GuardedFastMCP if FastMCP is not None else FastMCPStub
     server = server_cls(SERVER_NAME, instructions=SERVER_DESCRIPTION)
     annotations = _annotations()
     for name, func, description in TOOL_SPECS:
@@ -118,9 +293,9 @@ def create_server() -> Any:
             name=name,
             description=description,
             annotations=annotations,
-            meta={"mutation": False, "redaction_applied": True},
+            meta={"mutation": False, "redaction_applied": True, "untrusted_data": True},
         )
-        decorator(func)  # type: ignore[arg-type]
+        decorator(_wrap_sync_tool_async(func))  # type: ignore[arg-type]
     return server
 
 
@@ -133,7 +308,7 @@ def _annotations() -> Any:
 _app = None
 
 
-def get_app():
+def get_app() -> Any:
     global _app
     if _app is None:
         _app = create_server()

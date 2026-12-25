@@ -1,69 +1,43 @@
-# Keeper Manifest GitHub Action
+# Keeper Manifest GitHub Action (offline review)
 
-Runs `keeper-manifest validate`, `plan`, `apply`, or `diff` against a Keeper PAM manifest
-in your CI pipeline.
+This composite action runs `validate`, `plan`, or `diff` with `--provider mock`.
+It never accepts Keeper credentials or runs a live apply. Use the separately
+reviewed, protected-branch workflow in
+[`docs/integrations/GITHUB_ACTIONS.md`](../../../docs/integrations/GITHUB_ACTIONS.md)
+for credentialed drift checks; do not attach secrets to PR jobs.
 
 ## Quick start
 
-```yaml
-- uses: Keeper-Security/keeper-manifest/.github/actions/keeper-manifest@a936ce421ad5af703fe23cec9077cdd5a894038d
-  with:
-    manifest-path: path/to/environment.yaml
-    command: plan
-```
-
-## Inputs
-
-| Input | Required | Default | Description |
-|---|---|---|---|
-| `manifest-path` | yes | - | Path to Keeper Manifest manifest YAML |
-| `command` | no | `plan` | `validate` / `plan` / `apply` / `diff` |
-| `dry-run` | no | `true` | Pass `--dry-run` to `apply` |
-| `keeper-email` | no | - | Keeper email (live runs only) |
-| `keeper-password` | no | - | Keeper password (live runs only) |
-| `keeper-totp-secret` | no | - | Keeper TOTP secret (live runs only) |
-| `python-version` | no | `3.11` | Python version |
-| `keeper-manifest-version` | no | `v0.1.0` | Immutable release version to install |
-
-## Outputs
-
-| Output | Description |
-|---|---|
-| `plan-summary` | JSON `{create, update, delete, conflict, noop}` |
-| `exit-code` | Keeper Manifest exit code (see "Exit code semantics" below) |
-
-## Exit code semantics
-
-| Code | Meaning |
-|---|---|
-| 0 | Clean / no changes |
-| 2 | Changes present (`plan`/`diff`) - not an error, use `continue-on-error: true` |
-| 3 | Unresolved uid_ref / cycle |
-| 4 | Plan conflicts |
-| 5 | Provider / capability error |
-
-## Security note
-
-Inject credentials via GitHub Actions secrets only - never hardcode them in workflow YAML.
-For CI-only validate (no live Commander), credentials are not required.
-
-## Example: PR-gated plan
+Commit a reviewed `keeper-manifest-requirements.lock` containing an exact
+Keeper Manifest release and hashes for every transitive dependency. For example,
+put `keeper-manifest==1.0.0` in `keeper-manifest.in`, then run
+`uv pip compile --python-version 3.11 --generate-hashes keeper-manifest.in -o keeper-manifest-requirements.lock`.
+Regenerate and review this lock on upgrades. The action fails if it is absent.
 
 ```yaml
-- name: Keeper Manifest plan
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+- name: Offline Keeper Manifest plan
   id: plan
-  uses: Keeper-Security/keeper-manifest/.github/actions/keeper-manifest@a936ce421ad5af703fe23cec9077cdd5a894038d
+  uses: ./.github/actions/keeper-manifest
   with:
     manifest-path: manifests/pam-env.yaml
     command: plan
-    keeper-email: ${{ secrets.KEEPER_EMAIL }}
-    keeper-password: ${{ secrets.KEEPER_PASSWORD }}
-    keeper-totp-secret: ${{ secrets.KEEPER_TOTP_SECRET }}
   continue-on-error: true
-
-- name: Fail on conflict
-  if: steps.plan.outputs.exit-code == '4'
+- name: Require clean or reviewed drift
+  if: steps.plan.outputs.exit-code != '0' && steps.plan.outputs.exit-code != '2'
   run: exit 1
 ```
 
-See `.github/workflows/keeper-manifest-plan-on-pr.yml` for the full caller example.
+For use from another repository, pin a **reviewed commit that includes this
+offline-only action** instead of using `@main` or an older action revision.
+
+| Input | Required | Default | Description |
+|---|---|---|---|
+| `manifest-path` | yes | - | Manifest YAML/JSON path |
+| `command` | no | `plan` | Offline `validate`, `plan`, or `diff` only |
+| `python-version` | no | `3.11` | Python version |
+| `requirements-lock-path` | no | `keeper-manifest-requirements.lock` | Reviewed hash-locked dependency file |
+
+Outputs are a numeric-only `plan-summary` and `exit-code` (0 clean, 2 drift,
+3 unresolved references, 4 conflicts, 5 provider/capability error). The
+composite action does not echo the raw CLI output to logs or job summaries.

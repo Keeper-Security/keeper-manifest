@@ -4,29 +4,33 @@ build-backend = "hatchling.build"
 
 [project]
 name = "keeper-manifest-mcp-server"
-version = "0.3.0"
+version = "1.1.3"
 description = "Offline Keeper Manifest MCP server: read and propose only, never apply."
 requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Keeper Security Engineering" }]
+maintainers = [{ name = "Martin Sawczyn" }, { name = "Jeremy London" }]
 keywords = ["keeper", "manifest", "mcp", "ai-agent", "claude", "cursor"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Security",
   "Topic :: System :: Systems Administration",
 ]
 dependencies = [
-  "mcp>=1.0.0",
+  "keeper-manifest>=1.1.0,<1.2.0",
+  "mcp>=1.0.0,<2",
   "pyyaml>=6.0",
   "pydantic>=2.0",
 ]
 
 [project.urls]
+Documentation = "https://docs.keeper.io/keeperpam/keeper-manifest/"
 Homepage = "https://github.com/Keeper-Security/keeper-manifest"
 Repository = "https://github.com/Keeper-Security/keeper-manifest"
 Issues = "https://github.com/Keeper-Security/keeper-manifest/issues"
@@ -42,6 +46,8 @@ test = ["pytest>=8.0"]
 keeper-manifest-mcp-server = "keeper_manifest_mcp_server.server:main"
 
 [tool.hatch.build.targets.wheel]
+# Keep artifacts compatible with the release pipeline's Twine metadata parser.
+core-metadata-version = "2.4"
 packages = ["keeper_manifest_mcp_server"]
 artifacts = ["keeper_manifest_mcp_server/py.typed"]
 
@@ -60,3 +66,7 @@ check_untyped_defs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+include = ["/keeper_manifest_mcp_server", "/README.md", "/LICENSE", "/pyproject.toml"]

@@ -6,7 +6,7 @@ export KEEPER_MANIFEST_MCP_MANIFEST="${KEEPER_MANIFEST_MCP_MANIFEST:-$PWD/keeper
 export KEEPER_MANIFEST_MCP_TIMESTAMP="${KEEPER_MANIFEST_MCP_TIMESTAMP:-2026-05-06T00:00:00Z}"
 
 echo "== keeper-manifest-mcp-server: tool list =="
-python3 -m keeper_manifest_mcp_server.server --test-list-tools
+python3 -P -m keeper_manifest_mcp_server.server --test-list-tools
 
 echo ""
 echo "== keeper-manifest-mcp-server: pytest =="

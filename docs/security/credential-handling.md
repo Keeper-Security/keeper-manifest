@@ -152,7 +152,7 @@ records:
 |---|---|
 | `validate` | Parses ref notation, checks key whitelisting, does **not** call out to KSM or read env. Refs are reported as "linked" in `ksm-ref scan`. |
 | `plan` | Same - no resolution. Refs appear in the plan summary as `<ref>` references. |
-| `apply` | At the last possible moment, `_resolve_credential_refs_to_tmpfile()` resolves each ref to its live value, writes a tmpfile manifest with values filled, applies, and shreds the tmpfile. Original on-disk manifest is never mutated. |
+| `apply` | At the last possible moment, `resolve_credential_refs_in_memory()` resolves each ref to its live value strictly in memory (scoped to the active `manifest_input_operation` via a `ContextVar` registry), with zero plaintext `.km-resolved-*` tempfiles written to disk. Original on-disk manifest is never mutated. |
 | `export` / `diff` | Always emits ref keys (never their resolved values) so round-trip is commit-safe. |
 
 **The redaction allow-list** in both `src/keeper_manifest/core/redact.py` and `src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/redact.py` whitelists every `*_ksm_ref` / `*_env_ref` key by glob - the notation strings are deliberately not masked because they are structurally non-secret. The redactor still masks the resolved values whenever they appear elsewhere in the document.
@@ -220,6 +220,17 @@ before invoking the CLI. The flag uses `setdefault` semantics so an operator who
 **Field-name overrides:** if your stash record uses non-default field names, set `KEEPER_MANIFEST_KSM_LOGIN_FIELD`, `KEEPER_MANIFEST_KSM_PASSWORD_FIELD`, and `KEEPER_MANIFEST_KSM_TOTP_FIELD`.
 
 **Threat model:** the resolved credentials are passed only to the in-process Commander login flow and never logged. The retry envelope around the login is `_keeper_login_with_totp_retry` in `src/keeper_manifest/auth/helper.py` (single retry on TOTP rotation race; everything else propagates verbatim).
+
+---
+
+## Ephemeral Workload Brokering - `keeper-manifest run`
+
+When running automation or AI workloads under [`docs/families/KEEPER_MANIFEST_RUN.md`](../families/KEEPER_MANIFEST_RUN.md) (`ai-token.v1`), the broker enforces four credential-isolation boundaries:
+
+1. **Ambient credential stripping:** `build_child_env` removes all ambient `KEEPER_*`, `KSM_*`, `KEEPER_CREDENTIAL`, `KSM_CONFIG_FILE`, and `TF_VAR_ksm_config` variables from the inherited environment before overlaying granted broker variables, while preserving benign runtime settings (`PATH`, `HOME`, `LANG`, `LC_*`) and leaving the caller's `os.environ` unmutated.
+2. **Fail-closed acquisition & explicit passthrough honesty:** Production runs refuse to execute when scoped per-invocation KSM minting is unavailable (`exit 2`). Opting into `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1` emits a `stderr` warning explicitly labeling the forwarded KSM config **unscoped** and manifest scope/TTL **unenforced**.
+3. **Truthful pre-exec intent audit:** Because `os.execvpe` replaces the broker process image, audit rows record `"audit_phase": "pre_exec_intent"` with `"exit_code": null` and `"duration_seconds": null` before child launch. Explicit `--audit-sink` files are opened `0600` without following symlinks and fail closed with exit code `5` (zero child executions) if the sink write fails; default `stderr` audit remains best-effort.
+4. **Provenance-bounded redaction:** Only actual secret values granted during acquisition (`acquired_secret_values`, excluding non-secret broker metadata `KEEPER_MANIFEST_IDENTITY`, `KEEPER_MANIFEST_SCOPE`, `KEEPER_MANIFEST_TTL_SECONDS`, and `KEEPER_MANIFEST_KSM_CONFIG`) are fed into `extra_secrets` redaction across pre-exec audit `child_argv`, `AuditSinkError` messages, `exec_child` launch diagnostics, and CLI `stderr` - scrubbing both high-entropy tokens and low-entropy passphrases while keeping `PATH` and `HOME` diagnostics readable.
 
 ---
 

@@ -54,12 +54,24 @@ def _enterprise_manifest_from_commander_rows(
             "keeper_uid": str(row.get("node_id") or row.get("id") or uid_ref),
             "name": name,
         }
-        if parent_name:
-            parent_uid = _enterprise_unique_lookup(node_uid_by_name, parent_name)
-            if parent_uid:
-                out["parent_uid_ref"] = _enterprise_ref("nodes", parent_uid)
+        parent_uid: str | None = None
+        if row.get("parent_id") is not None:
+            cand = _enterprise_uid_ref("node", row.get("parent_id"))
+            if cand in node_uid_refs:
+                parent_uid = cand
+        if not parent_uid and parent_name:
+            parent_uid = node_uid_by_path.get(parent_name.casefold())
+            if not parent_uid:
+                parent_uid = _enterprise_unique_lookup(node_uid_by_name, parent_name)
+            if not parent_uid:
+                parts = _enterprise_path_parts(parent_name)
+                if parts:
+                    parent_uid = _enterprise_unique_lookup(node_uid_by_name, parts[-1])
+        if parent_uid:
+            out["parent_uid_ref"] = _enterprise_ref("nodes", parent_uid)
+            if parent_name:
                 node_uid_by_path[f"{parent_name}\\{name}".casefold()] = uid_ref
-        else:
+        elif not parent_name:
             node_uid_by_path[name.casefold()] = uid_ref
         out_nodes.append(out)
 
@@ -327,9 +339,580 @@ def _enterprise_role_enforcements_from_params(
     return by_role
 
 
+def _enterprise_role_managed_nodes_and_privileges_from_params(
+    params: Any,
+) -> dict[str, dict[str, Any]]:
+    """Extract ``managed_node_uid_refs``, ``cascade_node_management``, and ``privileges`` per role.
+
+    Hydrates from Commander's ``params.enterprise['managed_nodes']`` and
+    ``params.enterprise['role_privileges']`` tables so ``discover_enterprise()``
+    returns complete role administration state and avoids perpetual drift.
+    """
+    enterprise = getattr(params, "enterprise", None)
+    if not isinstance(enterprise, Mapping):
+        return {}
+    raw_managed = enterprise.get("managed_nodes") or []
+    raw_privs = enterprise.get("role_privileges") or []
+    if not isinstance(raw_managed, list):
+        raw_managed = []
+    if not isinstance(raw_privs, list):
+        raw_privs = []
+
+    nodes_by_role: dict[str, set[str]] = {}
+    cascade_by_role: dict[str, list[bool]] = {}
+    for row in raw_managed:
+        if not isinstance(row, Mapping):
+            continue
+        role_id = row.get("role_id")
+        managed_node_id = row.get("managed_node_id")
+        if role_id is None or managed_node_id is None:
+            continue
+        rid = str(role_id)
+        node_ref = _enterprise_ref("nodes", _enterprise_uid_ref("node", managed_node_id))
+        nodes_by_role.setdefault(rid, set()).add(node_ref)
+        cascade_by_role.setdefault(rid, []).append(
+            _enterprise_bool(row.get("cascade_node_management", False))
+        )
+
+    privs_by_role: dict[str, set[str]] = {}
+    for row in raw_privs:
+        if not isinstance(row, Mapping):
+            continue
+        role_id = row.get("role_id")
+        privilege = row.get("privilege")
+        if role_id is None or not privilege:
+            continue
+        cleaned_priv = str(privilege).strip().lower()
+        if not cleaned_priv:
+            continue
+        privs_by_role.setdefault(str(role_id), set()).add(cleaned_priv)
+
+    by_role: dict[str, dict[str, Any]] = {}
+    all_rids = set(nodes_by_role) | set(privs_by_role)
+    for rid in all_rids:
+        entry: dict[str, Any] = {}
+        if rid in nodes_by_role:
+            entry["managed_node_uid_refs"] = sorted(nodes_by_role[rid])
+            cascades = cascade_by_role.get(rid) or []
+            entry["cascade_node_management"] = any(cascades)
+        if rid in privs_by_role:
+            entry["privileges"] = sorted(privs_by_role[rid])
+        if entry:
+            by_role[rid] = entry
+            by_role[_enterprise_uid_ref("role", rid)] = entry
+    return by_role
+
+
 def _enterprise_bool(value: Any) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
         return value.strip().lower() in _TRUTHY_ENV_VALUES
     return bool(value)
+
+
+def _enterprise_sidecar_enterprise_id(params: Any) -> str:
+    enterprise = getattr(params, "enterprise", None)
+    if isinstance(enterprise, Mapping):
+        for key in ("enterprise_id", "mc_enterprise_id"):
+            val = enterprise.get(key)
+            if val is not None and str(val).strip():
+                return str(val).strip()
+        for node in enterprise.get("nodes") or []:
+            if (
+                isinstance(node, Mapping)
+                and "parent_id" not in node
+                and node.get("node_id") is not None
+            ):
+                return f"root-{node['node_id']}"
+    raw = getattr(params, "enterprise_id", None)
+    return str(raw).strip() if raw is not None else "default"
+
+
+def _enterprise_sidecar_title(params: Any, manifest_name: str) -> str:
+    eid = _enterprise_sidecar_enterprise_id(params)
+    mname = (manifest_name or "keeper-enterprise").strip() or "keeper-enterprise"
+    return f"km_sidecar_index::enterprise::{eid}::{mname}"
+
+
+def _enterprise_sidecar_folder_is_shared(params: Any, folder_uid: str | None) -> bool:
+    if not folder_uid:
+        return False
+    shared_folders = getattr(params, "shared_folder_cache", None)
+    folder_cache = getattr(params, "folder_cache", None)
+    seen: set[str] = set()
+    cur: str | None = str(folder_uid)
+    while cur and cur not in seen:
+        seen.add(cur)
+        if isinstance(shared_folders, Mapping) and cur in shared_folders:
+            return True
+        if not isinstance(folder_cache, Mapping):
+            break
+        node = folder_cache.get(cur)
+        if node is None:
+            break
+        if getattr(node, "type", None) in {"shared_folder", "shared_folder_folder"}:
+            return True
+        parent = getattr(node, "parent_uid", None)
+        cur = str(parent) if isinstance(parent, str) and parent else None
+    return False
+
+
+def _enterprise_sidecar_is_shared(params: Any, uid: str, rec: Mapping[str, Any]) -> bool:
+    if rec.get("shared") is True:
+        return True
+    shared_folders = getattr(params, "shared_folder_cache", None)
+    sub_cache = getattr(params, "subfolder_record_cache", None)
+    if isinstance(shared_folders, Mapping):
+        for sf_uid, sf in shared_folders.items():
+            if isinstance(sf, Mapping):
+                for entry in sf.get("records") or ():
+                    r_uid = (
+                        entry.get("record_uid") or entry.get("uid")
+                        if isinstance(entry, Mapping)
+                        else entry
+                    )
+                    if str(r_uid or "") == uid:
+                        return True
+            if isinstance(sub_cache, Mapping):
+                sub_records = sub_cache.get(sf_uid)
+                if isinstance(sub_records, (set, frozenset, list, tuple, Mapping)) and (
+                    uid in sub_records
+                ):
+                    return True
+    sfr_cache = getattr(params, "shared_folder_record_cache", None)
+    if isinstance(sfr_cache, Mapping):
+        if uid in sfr_cache:
+            return True
+        for val in sfr_cache.values():
+            if isinstance(val, (set, frozenset, list, tuple, Mapping)) and uid in val:
+                return True
+    if isinstance(sub_cache, Mapping):
+        for f_uid, rec_uids in sub_cache.items():
+            if (
+                f_uid
+                and isinstance(rec_uids, (set, frozenset, list, tuple, Mapping))
+                and uid in rec_uids
+                and _enterprise_sidecar_folder_is_shared(params, str(f_uid))
+            ):
+                return True
+    return False
+
+
+def _enterprise_sidecar_record(
+    params: Any, manifest_name: str
+) -> tuple[str, Mapping[str, Any]] | None:
+    """Select one unshared sidecar only when native sync metadata proves its ownership."""
+    import json
+
+    from keeper_manifest.core.errors import CapabilityError
+
+    record_cache = getattr(params, "record_cache", None)
+    if not isinstance(record_cache, Mapping):
+        raise CapabilityError("Enterprise sidecar requires a native vault snapshot")
+    title = _enterprise_sidecar_title(params, manifest_name)
+    matches: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]] = []
+    for uid, rec in record_cache.items():
+        if not isinstance(rec, Mapping):
+            continue
+        raw = rec.get("data_unencrypted")
+        try:
+            data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+        except (ValueError, TypeError):
+            continue
+        if isinstance(data, Mapping) and data.get("title") == title:
+            matches.append((str(uid), rec, data))
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise CapabilityError("Enterprise sidecar title is ambiguous; inspect vault and re-plan")
+    uid, rec, data = matches[0]
+    if not uid:
+        raise CapabilityError("Enterprise sidecar native record ownership is unproven")
+    if _enterprise_sidecar_is_shared(params, uid, rec):
+        raise CapabilityError(
+            "Enterprise sidecar record is shared; refusing to trust or overwrite it"
+        )
+    owners = getattr(params, "record_owner_cache", None)
+    owner = owners.get(uid) if isinstance(owners, Mapping) else None
+    if getattr(owner, "owner", None) is not True:
+        raise CapabilityError("Enterprise sidecar native record ownership is unproven")
+    return uid, data
+
+
+def _load_enterprise_ownership_index(
+    params: Any, manifest_name: str
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Load persisted enterprise ownership sidecar index from admin vault ``record_cache``."""
+    import json
+
+    empty: dict[str, dict[str, dict[str, Any]]] = {
+        "nodes": {},
+        "roles": {},
+        "teams": {},
+        "users": {},
+    }
+    selected = _enterprise_sidecar_record(params, manifest_name)
+    if selected is None:
+        return empty
+    notes = selected[1].get("notes")
+    if not isinstance(notes, str) or not notes.strip():
+        return empty
+    try:
+        parsed = json.loads(notes)
+    except (ValueError, TypeError):
+        return empty
+    managed = parsed.get("managed") if isinstance(parsed, Mapping) else None
+    if isinstance(managed, Mapping):
+        out: dict[str, dict[str, dict[str, Any]]] = {k: {} for k in empty}
+        for block in out:
+            block_entries = managed.get(block)
+            if isinstance(block_entries, Mapping):
+                out[block] = {
+                    str(k): dict(v) for k, v in block_entries.items() if isinstance(v, Mapping)
+                }
+        return out
+    return empty
+
+
+def _save_enterprise_ownership_index(
+    params: Any,
+    manifest_name: str,
+    managed: Mapping[str, Mapping[str, Any]],
+) -> bool:
+    """Persist enterprise ownership index sidecar note in the admin vault."""
+    import json
+
+    title = _enterprise_sidecar_title(params, manifest_name)
+    eid = _enterprise_sidecar_enterprise_id(params)
+    payload = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "keeper-enterprise.v1",
+            "enterprise_id": eid,
+            "manifest": manifest_name or "keeper-enterprise",
+            "managed": {
+                block: {str(k): dict(v) for k, v in (managed.get(block) or {}).items()}
+                for block in ("nodes", "roles", "teams", "users")
+            },
+        },
+        sort_keys=True,
+    )
+    try:
+        from keepercommander import api as kc_api  # type: ignore[import-not-found]
+        from keepercommander import record_management, vault  # type: ignore[import-not-found]
+    except Exception:  # noqa: BLE001
+        return False
+
+    try:
+        # Keep native ownership validation and the write on the same params, without
+        # a command wrapper that could refresh/retry after the check.
+        kc_api.sync_down(params)
+        selected = _enterprise_sidecar_record(params, manifest_name)
+        if selected is not None:
+            existing_uid = selected[0]
+            rec_obj = vault.KeeperRecord.load(params, existing_uid)
+            if rec_obj is None or rec_obj.record_uid != existing_uid:
+                return False
+            rec_obj.notes = payload
+            record_management.update_record(params, rec_obj)
+            written_uid = existing_uid
+        else:
+            note_rec = vault.TypedRecord()
+            note_rec.type_name = "general"
+            note_rec.title = title
+            note_rec.notes = payload
+            record_management.add_record_to_folder(params, note_rec)
+            written_uid = note_rec.record_uid
+        kc_api.sync_down(params)
+        readback = _enterprise_sidecar_record(params, manifest_name)
+        return bool(written_uid and readback is not None and readback[0] == written_uid)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _apply_enterprise_ownership_markers(
+    provisional: dict[str, Any],
+    params: Any,
+    manifest_name: str,
+) -> dict[str, Any]:
+    """Attach ownership markers from the admin-vault sidecar index onto discovered rows."""
+    index = _load_enterprise_ownership_index(params, manifest_name)
+    for block in ("nodes", "roles", "teams", "users"):
+        entries = index.get(block) or {}
+        if not entries:
+            continue
+        by_id: dict[str, dict[str, Any]] = {}
+        for key, entry in entries.items():
+            marker = entry.get("marker")
+            if not isinstance(marker, Mapping):
+                continue
+            eid = str(entry.get("keeper_uid") or "").strip()
+            if eid and eid == key:
+                by_id[eid] = dict(marker)
+        for row in provisional.get(block) or []:
+            if not isinstance(row, dict) or row.get("marker"):
+                continue
+            kuid = str(row.get("keeper_uid") or "").strip()
+            matched = by_id.get(kuid)
+            if matched is not None:
+                marker_copy = dict(matched)
+                if row.get("uid_ref"):
+                    marker_copy["uid_ref"] = str(row["uid_ref"])
+                row["marker"] = marker_copy
+    return provisional
+
+
+def _sync_enterprise_ownership_sidecar_index(
+    plan: Any,
+    ctx: Any,
+    outcomes: list[Any],
+    *,
+    strip_node_ref: Any,
+) -> None:
+    """Persist managed enterprise node/role/team/user ownership in admin-vault sidecar."""
+    from keeper_manifest.core.diff import ChangeKind
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.core.metadata import encode_marker
+
+    mutated = [
+        c
+        for c in plan.ordered()
+        if c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE)
+        and c.resource_type
+        in ("enterprise_node", "enterprise_role", "enterprise_team", "enterprise_user")
+        and not (
+            (c.after or {}).get("external")
+            or (c.uid_ref or "") in (ctx.external_node_uids | ctx.external_role_uids)
+        )
+    ]
+    if not mutated:
+        return
+    try:
+        params = ctx.active_params()
+    except Exception:  # noqa: BLE001
+        return
+    manifest_name = plan.manifest_name or "keeper-enterprise"
+    managed = _load_enterprise_ownership_index(params, manifest_name)
+    enterprise = getattr(params, "enterprise", None)
+    if not isinstance(enterprise, Mapping):
+        enterprise = {}
+
+    rt_to_block = {
+        "enterprise_node": ("nodes", "node_id"),
+        "enterprise_role": ("roles", "role_id"),
+        "enterprise_team": ("teams", "team_uid"),
+        "enterprise_user": ("users", "enterprise_user_id"),
+    }
+    for change in mutated:
+        block, id_field = rt_to_block[change.resource_type]
+        block_map = managed.setdefault(block, {})
+        if change.kind is ChangeKind.DELETE:
+            target_id = str(change.keeper_uid or "").strip()
+            if not target_id:
+                raise CapabilityError("Enterprise sidecar delete requires an exact native UID")
+            for k in list(block_map):
+                entry = block_map[k]
+                if k == target_id and str(entry.get("keeper_uid") or "") == target_id:
+                    block_map.pop(k, None)
+            continue
+
+        display_name = str(
+            (change.after or {}).get("name")
+            or (change.after or {}).get("email")
+            or ctx.node_uid_to_name.get(strip_node_ref(str(change.uid_ref or "")), "")
+            or (change.before or {}).get("name")
+            or change.title
+            or ""
+        ).strip()
+        matching_outcomes = [
+            o for o in outcomes if o.uid_ref == change.uid_ref and o.action == change.kind.value
+        ]
+        kuid = str(change.keeper_uid or "").strip()
+        if change.kind is ChangeKind.CREATE:
+            if (
+                len(matching_outcomes) != 1
+                or not matching_outcomes[0].accepted
+                or not matching_outcomes[0].observed
+                or not matching_outcomes[0].keeper_uid
+            ):
+                raise CapabilityError("Enterprise sidecar create requires one native outcome UID")
+            outcome_uid = str(matching_outcomes[0].keeper_uid).strip()
+            if kuid and kuid != outcome_uid:
+                raise CapabilityError("Enterprise sidecar create native UID disagrees with plan")
+            kuid = outcome_uid
+        matches = [
+            row
+            for row in enterprise.get(block) or []
+            if isinstance(row, Mapping) and kuid and str(row.get(id_field)) == kuid
+        ]
+        if not kuid or len(matches) != 1:
+            raise CapabilityError(
+                "Enterprise sidecar requires unambiguous exact native UID readback"
+            )
+        marker = encode_marker(
+            uid_ref=str(change.uid_ref or kuid),
+            manifest=manifest_name,
+            resource_type=change.resource_type,
+            last_applied_at="",
+        )
+        block_map[kuid] = {
+            "uid_ref": str(change.uid_ref or kuid),
+            "keeper_uid": kuid,
+            "name": display_name,
+            "marker": marker,
+        }
+
+    if not _save_enterprise_ownership_index(params, manifest_name, managed):
+        raise CapabilityError(
+            "Enterprise sidecar persistence was not verified; inspect vault before re-planning"
+        )
+
+
+def _verify_created_team_uid(
+    *,
+    change: Any,
+    team_name: str,
+    rt: str,
+    create_result: Any,
+    params_after: Any,
+    captured_stderr: str,
+    pre_team_uids: set[str] | None = None,
+) -> str:
+    from keeper_manifest.core.errors import CapabilityError
+
+    resolved = create_result.strip() if isinstance(create_result, str) else ""
+    ent_after = getattr(params_after, "enterprise", None) if params_after is not None else None
+    if isinstance(ent_after, Mapping) and isinstance(ent_after.get("teams"), list):
+        if resolved:
+            matched_teams = [
+                row
+                for row in ent_after["teams"]
+                if isinstance(row, Mapping) and str(row.get("team_uid") or "") == resolved
+            ]
+        elif pre_team_uids is not None:
+            # Commander versions may create a team without returning a bare str UID.
+            # Only accept an unambiguous single newly created UID matching team_name.
+            matched_teams = [
+                row
+                for row in ent_after["teams"]
+                if isinstance(row, Mapping)
+                and str(row.get("team_uid") or "").strip()
+                and str(row.get("team_uid") or "").strip() not in pre_team_uids
+                and str(row.get("name") or "") == team_name
+            ]
+            if len(matched_teams) == 1:
+                resolved = str(matched_teams[0]["team_uid"]).strip()
+        else:
+            matched_teams = []
+        if len(matched_teams) != 1 or not resolved:
+            err_hint = captured_stderr.strip() or "Commander returned without creating the team"
+            raise CapabilityError.from_command(
+                family=rt,
+                command="enterprise-team",
+                reason=(
+                    f"Enterprise team create for {team_name!r} did not materialize in "
+                    f"enterprise teams: {err_hint}"
+                ),
+                uid_ref=change.uid_ref or "",
+                next_action="inspect enterprise state before re-planning; no name-based adoption",
+            )
+        return resolved
+    raise CapabilityError.from_command(
+        family=rt,
+        command="enterprise-team",
+        reason="Enterprise team create did not materialize with exact native UID readback",
+        uid_ref=change.uid_ref or "",
+        next_action="inspect enterprise state before re-planning; no name-based adoption",
+    )
+
+
+def _discover_device_approval_state(params: Any, api_mod: Any) -> dict[str, Any]:
+    """Build live pending device-approval map from enterprise state & Notification Center."""
+    api_mod.query_enterprise(params)
+    enterprise = getattr(params, "enterprise", {}) or {}
+    pending: list[dict[str, Any]] = enterprise.get("devices_request_for_admin_approval") or []
+    users: list[dict[str, Any]] = enterprise.get("users") or []
+    uid_by_id: dict[int, str] = {
+        int(u.get("enterprise_user_id") or 0): str(u.get("username") or u.get("email") or "")
+        for u in users
+        if u.get("enterprise_user_id")
+    }
+    live: dict[str, Any] = {}
+    for row in pending:
+        enterprise_user_id = int(row.get("enterprise_user_id") or 0)
+        email = uid_by_id.get(enterprise_user_id, "")
+        if email:
+            live[f"pending.{email}"] = {"approved": False, "email": email}
+    try:
+        from keeper_manifest.providers._commander_mixins.device_approval import (
+            discover_notification_center_approvals,
+        )
+
+        for nc_row in discover_notification_center_approvals(
+            params, notification_type="device_approval"
+        ):
+            nc_uid = str(nc_row.get("uid") or "").strip()
+            if nc_uid:
+                live[f"notification.{nc_uid}"] = {
+                    "approved": False,
+                    "notification_uid": nc_uid,
+                    "summary": nc_row.get("summary", ""),
+                }
+    except Exception:  # noqa: BLE001
+        pass
+    return live
+
+
+def _ensure_enterprise_snapshot_for_role_enforcement_impl(
+    params: Any,
+    *,
+    api_getter: Any,
+    uid_ref: str = "",
+    resource_type: str = "enterprise_role",
+) -> None:
+    from keeper_manifest.core.errors import CapabilityError
+
+    if not hasattr(params, "enterprise"):
+        return
+    if isinstance(getattr(params, "enterprise", None), dict):
+        return
+    try:
+        _api_role_enforcement_qe = api_getter()
+    except CapabilityError as exc:
+        raise CapabilityError.from_command(
+            family="keeper-enterprise.v1",
+            command="enterprise-role",
+            exc=exc,
+            reason=f"role enforcement apply requires keepercommander API: {exc}",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="pip install 'keepercommander>=18.0.0,<19'",
+        ) from exc
+    try:
+        _api_role_enforcement_qe.query_enterprise(params)
+    except Exception as exc:
+        raise CapabilityError.from_command(
+            family="keeper-enterprise.v1",
+            command="enterprise-role",
+            exc=exc,
+            reason=(
+                "role enforcement apply requires Commander enterprise snapshot: "
+                f"query_enterprise failed: {type(exc).__name__}: {exc}"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action=("ensure the Commander login is an enterprise administrator and retry"),
+        ) from exc
+    if not isinstance(getattr(params, "enterprise", None), dict):
+        raise CapabilityError.from_command(
+            family="keeper-enterprise.v1",
+            command="enterprise-role",
+            reason=(
+                "role enforcement apply requires Commander enterprise snapshot "
+                "(params.enterprise unset after api.query_enterprise)"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action=("ensure the Commander login is an enterprise administrator and retry"),
+        )

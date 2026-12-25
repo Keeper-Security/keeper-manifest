@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -14,26 +17,159 @@ from rich.table import Table
 from keeper_manifest.cli._provider_warnings import warn_if_mock_provider_skips_discovery
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.manifest import dump_manifest, load_manifest_string
-from keeper_manifest.core.metadata import MANAGER_NAME, decode_marker
+from keeper_manifest.core.metadata import decode_marker, is_accepted_manager
 from keeper_manifest.core.normalize import canonicalize, from_pam_import_json
+from keeper_manifest.core.path_guard import is_symlink_or_junction, is_windows_unsafe_path_name
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     positive_int_env,
     read_json_file_limited,
 )
+from keeper_manifest.core.safe_text import safe_rich_text, safe_text
 from keeper_manifest.providers._commander_cli_helpers import _extract_marker_field
 
 _EXIT_CAPABILITY = 5
 _EXIT_GENERIC = 1
 _DEFAULT_MAX_DISCOVER_INPUT_BYTES = 5 * 1024 * 1024
 _DEFAULT_MAX_DISCOVER_JSON_DEPTH = 64
+_PAM_RESOURCE_TYPES = frozenset({"pamMachine", "pamDatabase", "pamDirectory", "pamRemoteBrowser"})
+_SAFE_RESOURCE_FIELDS: dict[str, frozenset[str]] = {
+    "pamMachine": frozenset(
+        {
+            "host",
+            "port",
+            "ssl_verification",
+            "operating_system",
+            "instance_name",
+            "instance_id",
+            "provider_group",
+            "provider_region",
+        }
+    ),
+    "pamDatabase": frozenset(
+        {
+            "database_type",
+            "host",
+            "port",
+            "use_ssl",
+            "database_id",
+            "provider_group",
+            "provider_region",
+        }
+    ),
+    "pamDirectory": frozenset(
+        {
+            "directory_type",
+            "host",
+            "port",
+            "use_ssl",
+            "domain_name",
+            "alternative_ips",
+            "directory_id",
+            "user_match",
+            "provider_group",
+            "provider_region",
+        }
+    ),
+    "pamRemoteBrowser": frozenset({"url"}),
+}
+_RBI_ALLOWED_KEYS = frozenset(
+    {
+        "uid_ref",
+        "type",
+        "title",
+        "notes",
+        "url",
+        "pam_configuration_uid_ref",
+        "shared_folder",
+        "subfolder_path",
+        "attachments",
+        "pam_settings",
+    }
+)
+
+
+def _sanitized_live_pam_row(rec: Any, *, marker_field_label: str) -> dict[str, Any] | None:
+    """Project a live Commander record into a non-secret PAM discover stub row."""
+    rtype = str(getattr(rec, "resource_type", "") or "")
+    if rtype != "pamUser" and rtype not in _PAM_RESOURCE_TYPES:
+        return None
+    payload = dict(getattr(rec, "payload", None) or {})
+    row: dict[str, Any] = {
+        "title": str(getattr(rec, "title", "") or ""),
+        "type": rtype,
+    }
+    if rtype != "pamRemoteBrowser":
+        uid = getattr(rec, "keeper_uid", None)
+        if uid:
+            row["uid"] = uid
+    if rtype == "pamUser":
+        login = payload.get("login")
+        if isinstance(login, str) and login:
+            row["login"] = login
+    elif rtype == "pamRemoteBrowser":
+        url = payload.get("url") or payload.get("rbiUrl")
+        if not isinstance(url, str) or not url.strip():
+            return None
+        row["url"] = url.strip()
+    else:
+        for key in _SAFE_RESOURCE_FIELDS.get(rtype, frozenset()):
+            if key in payload and payload[key] not in (None, ""):
+                row[key] = payload[key]
+    marker = getattr(rec, "marker", None)
+    if marker:
+        row["custom_fields"] = {marker_field_label: json.dumps(marker, sort_keys=True)}
+    return row
+
+
+def _write_discover_output(output: Path, rendered: str) -> None:
+    """Write discovered manifest atomically with 0600 permissions, refusing symlinks."""
+    if os.name == "nt":
+        unsafe_reason = is_windows_unsafe_path_name(output)
+        if unsafe_reason is not None:
+            raise click.ClickException(f"refusing to write discover output: {unsafe_reason}")
+    if is_symlink_or_junction(output):
+        raise click.ClickException(
+            f"refusing to write discover output to symlink or junction: {safe_text(output, mode='plain')}"
+        )
+    try:
+        st = os.lstat(output)
+    except FileNotFoundError:
+        st = None
+    except OSError as exc:
+        raise click.ClickException(
+            f"discover output path inaccessible: {safe_text(output, mode='plain')}: {exc}"
+        ) from exc
+    if st is not None and (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)):
+        raise click.ClickException(
+            f"refusing to write discover output to non-regular path: {safe_text(output, mode='plain')}"
+        )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".tmp", dir=output.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(rendered)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if not hasattr(os, "fchmod"):
+            os.chmod(tmp_path, 0o600)
+        if is_symlink_or_junction(output):
+            raise click.ClickException(
+                f"refusing to write discover output to symlink or junction: {safe_text(output, mode='plain')}"
+            )
+        os.replace(tmp_path, output)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def _is_keeper_manifest_managed_row(row: dict[str, Any]) -> bool:
     raw = _extract_marker_field(row)
     marker = decode_marker(raw if isinstance(raw, str) else None)
-    return bool(marker) and bool(marker) and marker.get("manager") == MANAGER_NAME  # type: ignore[union-attr]
+    return bool(marker) and is_accepted_manager(marker.get("manager"))  # type: ignore[union-attr]
 
 
 def _strip_custom_fields(obj: Any) -> Any:
@@ -93,7 +229,10 @@ def build_discovered_manifest_dict(
         if _is_keeper_manifest_managed_row(raw):
             continue
         item = _strip_custom_fields(dict(lifted))
-        item["manager"] = "discovered"
+        if item.get("type") == "pamRemoteBrowser":
+            item = {k: v for k, v in item.items() if k in _RBI_ALLOWED_KEYS}
+        else:
+            item["manager"] = "discovered"
         discovered_resources.append(item)
         table_rows.append(
             (str(item.get("uid_ref", "")), str(item.get("type", "")), str(item.get("title", "")))
@@ -106,7 +245,9 @@ def build_discovered_manifest_dict(
         if _is_keeper_manifest_managed_row(raw):
             continue
         item = _strip_custom_fields(dict(lifted))
-        item["manager"] = "discovered"
+        # pam_user / login_record schemas forbid extra keys, so omit live-only metadata.
+        item.pop("uid", None)
+        item.pop("manager", None)
         discovered_users.append(item)
         utype = str(item.get("type", "user"))
         table_rows.append((str(item.get("uid_ref", "")), utype, str(item.get("title", ""))))
@@ -144,63 +285,106 @@ def build_discovered_manifest_dict(
     "--output",
     "-o",
     type=click.Path(path_type=Path),
-    required=True,
-    help="Write discovered skeleton manifest (YAML).",
+    default=None,
+    help="Write discovered skeleton manifest (YAML). Optional when --json is set.",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    default=False,
+    help="Emit discovered manifest JSON directly to stdout (does not require -o).",
 )
 @click.option("--name", default=None, help="Manifest name (defaults to JSON stem or 'discovered').")
 def discover_cmd(
     ctx: click.Context,
     provider: str | None,
     input_path: Path | None,
-    output: Path,
+    output: Path | None,
+    as_json: bool,
     name: str | None,
 ) -> None:
     """List unmanaged PAM resources (no Keeper Manifest marker) and emit a starter manifest."""
     obj = ctx.obj if ctx.obj is not None else {}
     effective = (provider or obj.get("provider") or "mock").strip()
 
-    if effective == "commander":
-        exc = CapabilityError(
-            reason="keeper-manifest discover does not query Commander directly; use an exported PAM JSON file",
-            next_action=(
-                "run: keeper pam project export --output project.json; then keeper-manifest export project.json"
-            ),
-        )
-        click.echo(f"capability error: {redact(str(exc))}", err=True)
-        sys.exit(_EXIT_CAPABILITY)
-    warn_if_mock_provider_skips_discovery(effective)
-
-    if input_path is None:
-        click.echo("discover: --input is required for mock provider", err=True)
+    if not as_json and output is None:
+        click.echo("discover: provide --output/-o PATH or --json", err=True)
         sys.exit(_EXIT_GENERIC)
 
-    try:
-        max_bytes = positive_int_env(
-            "KEEPER_MANIFEST_DISCOVER_MAX_INPUT_BYTES",
-            _DEFAULT_MAX_DISCOVER_INPUT_BYTES,
-        )
-        max_depth = positive_int_env(
-            "KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH",
-            _DEFAULT_MAX_DISCOVER_JSON_DEPTH,
-        )
-        data = read_json_file_limited(
-            input_path,
-            max_bytes=max_bytes,
-            max_depth=max_depth,
-            label="discover input JSON",
-            byte_limit_name="KEEPER_MANIFEST_DISCOVER_MAX_INPUT_BYTES",
-            depth_limit_name="KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH",
-        )
-    except (OSError, json.JSONDecodeError, ResourceLimitError) as exc:
-        click.echo(f"discover: failed to read JSON: {exc}", err=True)
-        sys.exit(_EXIT_GENERIC)
+    if effective == "commander" and input_path is None:
+        from keeper_manifest.core.metadata import MARKER_FIELD_LABEL
+        from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+        try:
+            prov = CommanderCliProvider(folder_uid=obj.get("folder_uid"))
+            live_records = prov.discover()
+        except CapabilityError as exc:
+            click.echo(
+                f"capability error: {redact(str(exc))} "
+                "(or export offline: keeper pam project export --project-uid <UID> --output project.json; "
+                "then keeper-manifest discover --input project.json -o manifest.yaml)",
+                err=True,
+            )
+            sys.exit(_EXIT_CAPABILITY)
+        except Exception as exc:  # noqa: BLE001
+            click.echo(f"discover: live Commander query failed: {redact(str(exc))}", err=True)
+            sys.exit(_EXIT_CAPABILITY)
+
+        live_resources: list[dict[str, Any]] = []
+        live_users: list[dict[str, Any]] = []
+        for rec in live_records:
+            row = _sanitized_live_pam_row(rec, marker_field_label=MARKER_FIELD_LABEL)
+            if row is None:
+                continue
+            if row["type"] == "pamUser":
+                live_users.append(row)
+            else:
+                live_resources.append(row)
+        data = {
+            "project": name or "discovered",
+            "resources": live_resources,
+            "users": live_users,
+        }
+    else:
+        if effective != "commander" and not as_json:
+            warn_if_mock_provider_skips_discovery(effective)
+
+        if input_path is None:
+            click.echo("discover: --input is required for mock provider", err=True)
+            sys.exit(_EXIT_GENERIC)
+
+        try:
+            max_bytes = positive_int_env(
+                "KEEPER_MANIFEST_DISCOVER_MAX_INPUT_BYTES",
+                _DEFAULT_MAX_DISCOVER_INPUT_BYTES,
+            )
+            max_depth = positive_int_env(
+                "KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH",
+                _DEFAULT_MAX_DISCOVER_JSON_DEPTH,
+            )
+            data = read_json_file_limited(
+                input_path,
+                max_bytes=max_bytes,
+                max_depth=max_depth,
+                label="discover input JSON",
+                byte_limit_name="KEEPER_MANIFEST_DISCOVER_MAX_INPUT_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH",
+            )
+        except (OSError, json.JSONDecodeError, ResourceLimitError) as exc:
+            click.echo(f"discover: failed to read JSON: {exc}", err=True)
+            sys.exit(_EXIT_GENERIC)
 
     if not isinstance(data, dict):
         click.echo("discover: JSON root must be an object", err=True)
         sys.exit(_EXIT_GENERIC)
 
-    manifest_name = (
-        name or data.get("project") or data.get("name") or input_path.stem or "discovered"
+    manifest_name = str(
+        name
+        or data.get("project")
+        or data.get("name")
+        or (input_path.stem if input_path is not None else "discovered")
+        or "discovered"
     )
 
     try:
@@ -212,6 +396,12 @@ def discover_cmd(
         click.echo(f"discover: {exc}", err=True)
         sys.exit(_EXIT_GENERIC)
 
+    if as_json:
+        click.echo(json.dumps(redact(manifest_dict), indent=2))
+        if output is not None:
+            _write_discover_output(output, rendered)
+        return
+
     console = Console()
     table = Table(title="Discovered (unmanaged) resources")
     table.add_column("uid_ref")
@@ -220,8 +410,9 @@ def discover_cmd(
     if not rows:
         table.add_row(" - ", " - ", "(none)")
     for uid_ref, rtype, title in rows:
-        table.add_row(uid_ref, rtype, title)
+        table.add_row(safe_rich_text(uid_ref), safe_rich_text(rtype), safe_rich_text(title))
     console.print(table)
 
-    output.write_text(rendered, encoding="utf-8")
-    click.echo(f"wrote {output}")
+    assert output is not None
+    _write_discover_output(output, rendered)
+    click.echo(f"wrote {safe_text(output, mode='plain')}")

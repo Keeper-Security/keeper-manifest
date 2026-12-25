@@ -29,6 +29,7 @@ from keeper_manifest.core.sharing_models import (
     load_sharing_manifest,
 )
 from keeper_manifest.providers import MockProvider
+from tests.sharing_native_fixtures import install_mock_sharing_native_proof
 
 _SMOKE_DIR = Path(__file__).resolve().parents[2] / "scripts" / "smoke"
 if str(_SMOKE_DIR) not in sys.path:
@@ -161,7 +162,11 @@ def _apply_manifest(manifest: SharingManifestV1) -> tuple[MockProvider, list[Liv
     provider = MockProvider(MANIFEST_NAME)
     changes = _changes(manifest, provider)
     plan = build_plan(MANIFEST_NAME, changes, _sharing_order(manifest))
-    provider.apply_plan(plan)
+    outcomes = provider.apply_plan(plan)
+    install_mock_sharing_native_proof(
+        provider,
+        (outcome.keeper_uid for outcome in outcomes if outcome.action == "create"),
+    )
     return provider, provider.discover()
 
 
@@ -355,6 +360,7 @@ def test_mock_provider_round_trip_rediff_clean() -> None:
     outcomes = provider.apply_plan(build_plan(MANIFEST_NAME, changes, _sharing_order(manifest)))
 
     assert [outcome.action for outcome in outcomes] == ["create"] * _resource_count(manifest)
+    install_mock_sharing_native_proof(provider, (outcome.keeper_uid for outcome in outcomes))
     assert _changes(manifest, provider) == []
 
 

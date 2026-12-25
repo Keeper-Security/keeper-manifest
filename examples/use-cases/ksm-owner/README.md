@@ -5,9 +5,9 @@
 ## Commands
 
 ```bash
-python3 -m keeper_manifest.cli validate acme-ksm-apps.yaml
-python3 -m keeper_manifest.cli plan acme-ksm-apps.yaml --provider mock --json
-python3 -m keeper_manifest.cli apply acme-ksm-apps.yaml --provider mock --dry-run
+python3 -P -m keeper_manifest.cli validate acme-ksm-apps.yaml
+python3 -P -m keeper_manifest.cli plan acme-ksm-apps.yaml --provider mock --json
+python3 -P -m keeper_manifest.cli apply acme-ksm-apps.yaml --provider mock --dry-run
 ```
 
 `bootstrap-ksm` CLI help (no live tenant) is captured in `evidence/bootstrap-help.txt`.

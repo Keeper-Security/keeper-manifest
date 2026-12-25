@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import base64
+import logging
+import re
 from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import outcome as _outcome
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 from keeper_manifest.providers._commander.workflow import _workflow_string_list
 from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
     _run_commander_verb,
 )
 from keeper_manifest.providers.commander_cli import _plan_changes, _ref_leaf
+
+logger = logging.getLogger(__name__)
 
 _WORKFLOW_COMMAND_MODULE = "keepercommander.commands.workflow.config_commands"
 _PRIVILEGED_ACCESS_COMMAND_MODULE = "keepercommander.commands.pam_cloud.pam_privileged_access"
@@ -28,6 +35,79 @@ _JIT_COMMANDER_18X_GAP = "full JIT policy lifecycle"
 _UPGRADE_KEEPERCOMMANDER = (
     "upgrade keepercommander to 18.0.0+ and verify Commander session permissions"
 )
+_CANONICAL_JIT_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+
+
+def _require_canonical_jit_uid(
+    value: Any,
+    *,
+    label: str,
+    change: Change,
+) -> str:
+    text = str(value or "").strip()
+    for prefix in (
+        "keeper-vault:records:",
+        "pam-environment:pam_configurations:",
+        "pam-environment:resources:",
+    ):
+        text = _ref_leaf(text, prefix)
+    if _CANONICAL_JIT_UID_RE.fullmatch(text):
+        try:
+            raw = base64.urlsafe_b64decode((text + "==").encode("ascii"))
+            if len(raw) == 16:
+                return text
+        except Exception:  # noqa: BLE001
+            pass
+    raise CapabilityError(
+        reason=(
+            f"jit-access.v1 requires a non-empty canonical 22-character {label}; "
+            "titles, paths, and non-canonical identifiers are refused"
+        ),
+        uid_ref=change.uid_ref,
+        resource_type=change.resource_type,
+        next_action=f"pin an exact 22-character owned Keeper UID for {label}",
+    )
+
+
+def _preflight_owned_jit_uids(
+    provider: Any,
+    uid_pairs: tuple[tuple[str, str], ...],
+    *,
+    change: Change,
+) -> Any:
+    from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+        _coalesced_sync_down,
+        _ensure_vault_session_synced,
+        _is_live_commander_params,
+    )
+
+    checked = [
+        (label, _require_canonical_jit_uid(raw_uid, label=label, change=change))
+        for label, raw_uid in uid_pairs
+    ]
+
+    def _check() -> Any:
+        params = provider._get_keeper_params()
+        if _is_live_commander_params(params):
+            _coalesced_sync_down(params, force=True)
+        elif not bool(getattr(params, "record_cache", None)):
+            _ensure_vault_session_synced(params)
+        owners = getattr(params, "record_owner_cache", None)
+        for label, uid in checked:
+            owner_entry = owners.get(uid) if isinstance(owners, Mapping) else None
+            if getattr(owner_entry, "owner", None) is not True:
+                raise CapabilityError(
+                    reason=(
+                        f"jit-access.v1 {label} {uid!r} native ownership is unverified "
+                        "in record_owner_cache"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action=f"use a {label} record owned by the signed-in Keeper account",
+                )
+        return params
+
+    return provider._with_keeper_session_refresh(_check)
 
 
 def _nonempty(*values: Any) -> Any:
@@ -86,7 +166,7 @@ def _jit_target_record(change: Change) -> str:
         value = payload.get(key)
         if value not in (None, ""):
             return _ref_leaf(str(value), "keeper-vault:records:")
-    for value in (change.keeper_uid, change.uid_ref, change.title):
+    for value in (change.keeper_uid, change.uid_ref):
         if value not in (None, ""):
             return _ref_leaf(str(value), "keeper-vault:records:")
     return ""
@@ -180,6 +260,16 @@ def _jit_workflow_kwargs(change: Change) -> dict[str, Any] | None:
         kwargs["require_ticket"] = True
     if _bool_default(payload.get("require_mfa"), False):
         kwargs["require_mfa"] = True
+    if (kwargs.get("require_reason") or kwargs.get("require_ticket")) and kwargs.get(
+        "approvals_needed", 0
+    ) <= 0:
+        logger.warning(
+            "JIT workflow on %s sets require_reason/require_ticket with "
+            "approvals_needed=%d; Keeper's backend ignores require_reason/require_ticket "
+            "unless approvals_needed > 0 (KC-1596)",
+            record,
+            kwargs.get("approvals_needed", 0),
+        )
     if duration is not None:
         kwargs["duration"] = duration
     return kwargs
@@ -362,9 +452,18 @@ def apply_jit_workflow_gate(
         )
         return
 
+    checked_record = _require_canonical_jit_uid(
+        kwargs.get("record"), label="record_uid", change=change
+    )
+    kwargs["record"] = checked_record
+    verified_params = _preflight_owned_jit_uids(
+        provider,
+        (("record_uid", checked_record),),
+        change=change,
+    )
     _run_commander_verb(
-        provider._with_keeper_session_refresh,
-        provider._get_keeper_params,
+        lambda fn: fn(),
+        lambda verified_params=verified_params: verified_params,
         command_module=_WORKFLOW_COMMAND_MODULE,
         command_name=(
             "WorkflowCreateCommand" if change.kind is ChangeKind.CREATE else "WorkflowUpdateCommand"
@@ -386,7 +485,7 @@ def apply_jit_workflow_gate(
                 "kwargs": kwargs,
                 "workaround": _JIT_WORKAROUND,
             },
-            keeper_uid=str(kwargs.get("record") or ""),
+            keeper_uid=checked_record,
         )
     )
 
@@ -433,9 +532,22 @@ def apply_jit_user_provision(
         )
         return
 
+    checked_cfg_uid = _require_canonical_jit_uid(
+        kwargs.get("config_uid"), label="config_uid", change=change
+    )
+    kwargs["config_uid"] = checked_cfg_uid
+    if kwargs.get("folder_uid") not in (None, ""):
+        kwargs["folder_uid"] = _require_canonical_jit_uid(
+            kwargs["folder_uid"], label="folder_uid", change=change
+        )
+    verified_params = _preflight_owned_jit_uids(
+        provider,
+        (("config_uid", checked_cfg_uid),),
+        change=change,
+    )
     _run_commander_verb(
-        provider._with_keeper_session_refresh,
-        provider._get_keeper_params,
+        lambda fn: fn(),
+        lambda verified_params=verified_params: verified_params,
         command_module=_PRIVILEGED_ACCESS_COMMAND_MODULE,
         command_name="PAMAccessUserProvisionCommand",
         kwargs=kwargs,
@@ -503,9 +615,18 @@ def apply_jit_user_deprovision(
             )
         )
         return
+    checked_cfg_uid = _require_canonical_jit_uid(
+        kwargs.get("config_uid"), label="config_uid", change=change
+    )
+    kwargs["config_uid"] = checked_cfg_uid
+    verified_params = _preflight_owned_jit_uids(
+        provider,
+        (("config_uid", checked_cfg_uid),),
+        change=change,
+    )
     _run_commander_verb(
-        provider._with_keeper_session_refresh,
-        provider._get_keeper_params,
+        lambda fn: fn(),
+        lambda verified_params=verified_params: verified_params,
         command_module=_PRIVILEGED_ACCESS_COMMAND_MODULE,
         command_name="PAMAccessUserDeprovisionCommand",
         kwargs=kwargs,
@@ -572,9 +693,18 @@ def apply_jit_release_rotation(
             )
         )
         return
+    checked_rot_uid = _require_canonical_jit_uid(
+        kwargs.get("record_uid"), label="record_uid", change=change
+    )
+    kwargs["record_uid"] = checked_rot_uid
+    verified_params = _preflight_owned_jit_uids(
+        provider,
+        (("record_uid", checked_rot_uid),),
+        change=change,
+    )
     _run_commander_verb(
-        provider._with_keeper_session_refresh,
-        provider._get_keeper_params,
+        lambda fn: fn(),
+        lambda verified_params=verified_params: verified_params,
         command_module=_ROTATION_ACTION_COMMAND_MODULE,
         command_name="PAMGatewayActionRotateCommand",
         kwargs=kwargs,
@@ -594,7 +724,7 @@ def apply_jit_release_rotation(
                 "kwargs": kwargs,
                 "workaround": _JIT_WORKAROUND,
             },
-            keeper_uid=str(kwargs.get("record_uid") or ""),
+            keeper_uid=checked_rot_uid,
         )
     )
 
@@ -631,10 +761,10 @@ def apply_jit_dag_settings(
         return
     record = _jit_target_record(change)
     config_uid = _jit_config_uid(payload)
-    if not record or not config_uid:
-        return
     settings_dict = dict(jit_settings)
     if dry_run:
+        if not record or not config_uid:
+            return
         outcomes.append(
             _outcome(
                 change,
@@ -653,18 +783,29 @@ def apply_jit_dag_settings(
             )
         )
         return
+    if not record or not config_uid:
+        raise CapabilityError(
+            reason="jit-access.v1 DAG settings require non-empty record_uid and pam_config_uid",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="set record_uid and pam_config_uid on jit-access.v1 rows with jit_settings",
+        )
+    checked_record = _require_canonical_jit_uid(record, label="record_uid", change=change)
+    checked_config = _require_canonical_jit_uid(config_uid, label="config_uid", change=change)
+    verified_params = _preflight_owned_jit_uids(
+        provider,
+        (("record_uid", checked_record), ("config_uid", checked_config)),
+        change=change,
+    )
+    known_secrets = extract_structured_secrets([payload, settings_dict])
     try:
         import importlib  # noqa: PLC0415
 
         keeper_ai_settings = importlib.import_module(
             "keepercommander.commands.pam_import.keeper_ai_settings"
         )
-
-        params = provider._get_keeper_params()
-        provider._with_keeper_session_refresh(
-            lambda: keeper_ai_settings.set_resource_jit_settings(
-                params, record, config_uid, settings_dict
-            )
+        keeper_ai_settings.set_resource_jit_settings(
+            verified_params, checked_record, checked_config, settings_dict
         )
         outcomes.append(
             _outcome(
@@ -674,16 +815,24 @@ def apply_jit_dag_settings(
                     "dry_run": False,
                     "native": "keeper_ai_settings.set_resource_jit_settings",
                     "kwargs": {
-                        "resource_uid": record,
-                        "config_uid": config_uid,
+                        "resource_uid": checked_record,
+                        "config_uid": checked_config,
                         "jit_settings": settings_dict,
                     },
                 },
-                keeper_uid=record,
+                keeper_uid=checked_record,
             )
         )
-    except Exception:  # noqa: BLE001
-        return
+    except CapabilityError:
+        raise
+    except Exception as exc:
+        clean_msg = redact_command_output(None, str(exc), extra_secrets=known_secrets)
+        raise CapabilityError(
+            reason=f"jit-access.v1 DAG settings write failed: {type(exc).__name__}: {clean_msg}",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        ) from exc
 
 
 def remove_jit_dag_settings(
@@ -699,9 +848,9 @@ def remove_jit_dag_settings(
         return
     record = _jit_target_record(change)
     config_uid = _jit_config_uid(payload)
-    if not record or not config_uid:
-        return
     if dry_run:
+        if not record or not config_uid:
+            return
         outcomes.append(
             _outcome(
                 change,
@@ -716,16 +865,29 @@ def remove_jit_dag_settings(
             )
         )
         return
+    if not record or not config_uid:
+        raise CapabilityError(
+            reason="jit-access.v1 DAG settings removal requires non-empty record_uid and pam_config_uid",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="set record_uid and pam_config_uid before removing PAM DAG jit_settings",
+        )
+    checked_record = _require_canonical_jit_uid(record, label="record_uid", change=change)
+    checked_config = _require_canonical_jit_uid(config_uid, label="config_uid", change=change)
+    verified_params = _preflight_owned_jit_uids(
+        provider,
+        (("record_uid", checked_record), ("config_uid", checked_config)),
+        change=change,
+    )
+    known_secrets = extract_structured_secrets(payload)
     try:
         import importlib  # noqa: PLC0415
 
         keeper_ai_settings = importlib.import_module(
             "keepercommander.commands.pam_import.keeper_ai_settings"
         )
-
-        params = provider._get_keeper_params()
-        provider._with_keeper_session_refresh(
-            lambda: keeper_ai_settings.remove_resource_jit_settings(params, record, config_uid)
+        keeper_ai_settings.remove_resource_jit_settings(
+            verified_params, checked_record, checked_config
         )
         outcomes.append(
             _outcome(
@@ -734,13 +896,21 @@ def remove_jit_dag_settings(
                 {
                     "dry_run": False,
                     "native": "keeper_ai_settings.remove_resource_jit_settings",
-                    "kwargs": {"resource_uid": record, "config_uid": config_uid},
+                    "kwargs": {"resource_uid": checked_record, "config_uid": checked_config},
                 },
-                keeper_uid=record,
+                keeper_uid=checked_record,
             )
         )
-    except Exception:  # noqa: BLE001
-        return
+    except CapabilityError:
+        raise
+    except Exception as exc:
+        clean_msg = redact_command_output(None, str(exc), extra_secrets=known_secrets)
+        raise CapabilityError(
+            reason=f"jit-access.v1 DAG settings removal failed: {type(exc).__name__}: {clean_msg}",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        ) from exc
 
 
 def discover_jit_dag_settings(provider: Any, manifest_source: Any) -> dict[str, Any] | None:

@@ -18,11 +18,20 @@ _DEFAULT_CONFIG_NAMES = (
 )
 
 
+def resolve_commander_config_env(explicit_config: str | None = None) -> str | None:
+    """Resolve Commander config path from explicit arg, KEEPER_COMMANDER_CONFIG, or KEEPER_CONFIG."""
+    return (
+        explicit_config
+        or os.environ.get("KEEPER_COMMANDER_CONFIG")
+        or os.environ.get("KEEPER_CONFIG")
+    )
+
+
 def discover_commander_config(
     explicit_config: str | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
-    """Probe KEEPER_CONFIG / explicit path, then ~/.keeper default filenames."""
-    config_path: str | None = explicit_config or os.environ.get("KEEPER_CONFIG")
+    """Probe explicit path / KEEPER_COMMANDER_CONFIG / KEEPER_CONFIG, then ~/.keeper defaults."""
+    config_path: str | None = resolve_commander_config_env(explicit_config)
     config_dict: dict[str, Any] = {}
     if config_path:
         config_file = Path(config_path)

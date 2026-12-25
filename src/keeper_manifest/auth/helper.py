@@ -5,9 +5,11 @@ See :mod:`keeper_manifest.auth` for the module-level rationale.
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import logging
 import os
+import stat
 import time
 from collections.abc import Callable, MutableMapping
 from pathlib import Path
@@ -288,6 +290,19 @@ def _perform_commander_login(
     params.password = password
     params.server = server or config_server or "keepersecurity.com"
 
+    biometric_mod: Any = None
+    orig_check_biometric: Any = None
+    try:
+        import importlib as _importlib
+
+        _bio_mod = _importlib.import_module("keepercommander.biometric")
+        if hasattr(_bio_mod, "check_biometric_previously_used"):
+            biometric_mod = _bio_mod
+            orig_check_biometric = getattr(_bio_mod, "check_biometric_previously_used")
+            setattr(_bio_mod, "check_biometric_previously_used", lambda *_args, **_kwargs: False)
+    except Exception:
+        biometric_mod = None
+
     try:
         ui = _AutoLoginUi(
             password=password,
@@ -306,6 +321,9 @@ def _perform_commander_login(
                 "consents to the approval queue."
             ),
         ) from exc
+    finally:
+        if biometric_mod is not None and orig_check_biometric is not None:
+            setattr(biometric_mod, "check_biometric_previously_used", orig_check_biometric)
 
     if not getattr(params, "session_token", None):
         raise CapabilityError(
@@ -405,6 +423,19 @@ class EnvLoginHelper:
             )
 
         if has_pre_auth:
+            requested_email = os.environ.get("KEEPER_EMAIL", "").strip()
+            cached_email = str(config_dict["user"])
+            if requested_email and requested_email.casefold() != cached_email.casefold():
+                raise CapabilityError(
+                    reason=(
+                        f"KEEPER_EMAIL requests {requested_email!r}, but the Commander "
+                        f"config is authorized for {cached_email!r}"
+                    ),
+                    next_action=(
+                        "select a Commander config for the requested account with KEEPER_CONFIG, "
+                        "or unset KEEPER_EMAIL only when the cached account is intended"
+                    ),
+                )
             creds = {
                 "email": config_dict["user"],
                 "password": config_dict.get("password") or os.environ.get("KEEPER_PASSWORD") or "",
@@ -540,15 +571,57 @@ class KsmLoginHelper:
 
     def load_keeper_creds(self) -> dict[str, str]:
         """Load Commander login credentials from the configured KSM record."""
+        conflicting_env = [
+            var
+            for var in ("KEEPER_PASSWORD", "KEEPER_TOTP_SECRET")
+            if os.environ.get(var, "").strip()
+        ]
+        if conflicting_env:
+            raise CapabilityError(
+                reason=(
+                    f"KsmLoginHelper conflicts with explicit environment credential(s): "
+                    f"{', '.join(conflicting_env)}"
+                ),
+                next_action=(
+                    "unset KEEPER_PASSWORD / KEEPER_TOTP_SECRET when authenticating via "
+                    "KsmLoginHelper, or unset KEEPER_MANIFEST_LOGIN_HELPER"
+                ),
+            )
+        keeper_config = os.environ.get("KEEPER_CONFIG", "").strip()
+        commander_config = os.environ.get("KEEPER_COMMANDER_CONFIG", "").strip()
+        if (
+            keeper_config
+            and commander_config
+            and (
+                Path(keeper_config).expanduser().resolve()
+                != Path(commander_config).expanduser().resolve()
+            )
+        ):
+            raise CapabilityError(
+                reason="KEEPER_CONFIG conflicts with KEEPER_COMMANDER_CONFIG",
+                next_action="set only one Commander config path or make both match",
+            )
         creds = load_keeper_login_from_ksm(
             self.record_uid,
             config_path=self.config_path,
             login_field=os.environ.get(KSM_LOGIN_FIELD_ENV, _KSM_LOGIN_FIELD_DEFAULT),
             password_field=os.environ.get(KSM_PASSWORD_FIELD_ENV, _KSM_PASSWORD_FIELD_DEFAULT),
             totp_field=os.environ.get(KSM_TOTP_FIELD_ENV, _KSM_TOTP_FIELD_DEFAULT),
-            config_path_for_login=os.environ.get("KEEPER_CONFIG", ""),
+            config_path_for_login=commander_config or keeper_config,
             server=os.environ.get("KEEPER_SERVER") or None,
         )
+        requested_email = os.environ.get("KEEPER_EMAIL", "").strip()
+        if requested_email and requested_email.casefold() != creds.email.casefold():
+            raise CapabilityError(
+                reason=(
+                    f"KEEPER_EMAIL requests {requested_email!r}, but KSM login record "
+                    f"{self.record_uid!r} returned {creds.email!r}"
+                ),
+                next_action=(
+                    "unset KEEPER_EMAIL when using KsmLoginHelper or select the matching "
+                    "KSM login record"
+                ),
+            )
         return creds.as_helper_dict()
 
     def keeper_login(self, email: str, password: str, totp_secret: str, **kwargs: Any) -> Any:
@@ -605,6 +678,7 @@ class _AutoLoginUi:
         self._totp_secret = totp_secret
         self._device_approval_channel = device_approval_channel
         self._two_factor_duration = two_factor_duration
+        self._last_totp_step: int | None = None
         # Re-parent at construction so isinstance(self, LoginUi) holds
         # for Commander's runtime checks.
         bound = _auto_login_ui_class_cache.setdefault(
@@ -616,9 +690,21 @@ class _AutoLoginUi:
     def _fresh_totp(self) -> str:
         import pyotp
 
-        remaining = 30 - int(time.time()) % 30
-        if remaining < 8:
-            time.sleep(remaining + 1)
+        now = time.time()
+        step = int(now) // 30
+        if self._last_totp_step is not None and step == self._last_totp_step:
+            time.sleep(30 - (int(now) % 30) + 1)
+            now = time.time()
+            step = int(now) // 30
+            if step == self._last_totp_step:
+                step = self._last_totp_step + 1
+        else:
+            remaining = 30 - int(now) % 30
+            if remaining < 8:
+                time.sleep(remaining + 1)
+                now = time.time()
+                step = int(now) // 30
+        self._last_totp_step = step
         return pyotp.TOTP(self._totp_secret).now()
 
     def on_password(self, step: Any) -> None:
@@ -628,8 +714,23 @@ class _AutoLoginUi:
         channels = step.get_channels()
         if not channels:
             return
+        selected = next(
+            (
+                ch
+                for ch in channels
+                if any(
+                    tok
+                    in " ".join(
+                        str(getattr(ch, attr, "") or "").casefold()
+                        for attr in ("channel_type", "type", "name", "channel_uid")
+                    )
+                    for tok in ("totp", "authenticator")
+                )
+            ),
+            channels[0],
+        )
         step.duration = self._two_factor_duration
-        step.send_code(channels[0].channel_uid, self._fresh_totp())
+        step.send_code(selected.channel_uid, self._fresh_totp())
 
     def on_device_approval(self, step: Any) -> None:
         step.send_code(self._device_approval_channel, self._fresh_totp())
@@ -647,26 +748,83 @@ def load_helper_from_path(path: str | Path) -> LoginHelper:
     The file must expose ``load_keeper_creds`` and ``keeper_login``
     either as module-level functions or on an instance named ``helper``.
     """
-    candidate = Path(path)
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        raise CapabilityError(
+            reason="login helper path must be absolute",
+            next_action="set KEEPER_MANIFEST_LOGIN_HELPER to a trusted absolute file path",
+        )
+    if not hasattr(os, "getuid") or not hasattr(os, "O_NOFOLLOW"):
+        raise CapabilityError(
+            reason="login helper file trust checks are unsupported on this platform",
+            next_action="use the built-in login helper instead",
+        )
     if not candidate.is_file():
         raise CapabilityError(
             reason=f"login helper path not found: {candidate}",
             next_action="correct KEEPER_MANIFEST_LOGIN_HELPER or drop it to use EnvLoginHelper",
         )
-    stat_result = candidate.stat()
-    if stat_result.st_mode & 0o022:
+    allowed_owners = {0, os.getuid()}
+    if candidate.is_symlink() and candidate.lstat().st_uid not in allowed_owners:
+        raise CapabilityError(reason="login helper symlink has an untrusted owner")
+    resolved = candidate.resolve(strict=True)
+    current_dir = Path.cwd().resolve()
+    worktree_root = next(
+        (parent for parent in (current_dir, *current_dir.parents) if (parent / ".git").exists()),
+        None,
+    )
+    if worktree_root is not None and resolved.is_relative_to(worktree_root):
         raise CapabilityError(
-            reason=f"login helper {candidate} is group/world-writable; refusing to execute",
-            next_action="chmod go-w the helper file",
+            reason="login helper must be outside the current Git worktree",
+            next_action="move the trusted helper outside the checkout and use its absolute path",
         )
-    spec = importlib.util.spec_from_file_location("_keeper_manifest_user_helper", candidate)
+    if worktree_root is None and resolved.is_relative_to(current_dir):
+        raise CapabilityError(
+            reason="login helper must be outside the current working directory",
+            next_action="move the trusted helper outside the working directory and use its absolute path",
+        )
+    try:
+        parent_info = os.stat(resolved.parent)
+        if (parent_info.st_mode & 0o022) and not (parent_info.st_mode & stat.S_ISVTX):
+            raise CapabilityError(
+                reason=f"login helper parent directory {resolved.parent} is group/world-writable without sticky bit",
+                next_action="move the helper to a private directory or chmod go-w on its parent directory",
+            )
+        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if info.st_uid not in allowed_owners:
+                raise CapabilityError(
+                    reason="login helper is not owned by the current user or root"
+                )
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+                raise CapabilityError(
+                    reason=f"login helper {candidate} is group/world-writable or not a regular file; refusing to execute",
+                    next_action="chmod go-w the helper file",
+                )
+            source_bytes = handle.read(1_048_577)
+            if len(source_bytes) > 1_048_576:
+                raise CapabilityError(reason="login helper exceeds the 1 MiB limit")
+    except OSError as exc:
+        raise CapabilityError(reason="login helper could not be read safely") from exc
+
+    class CheckedHelperLoader(importlib.machinery.SourceFileLoader):
+        def get_code(self, fullname: str) -> Any:
+            # Never reopen the path or a bytecode cache after descriptor checks.
+            return self.source_to_code(source_bytes, str(resolved))
+
+    loader = CheckedHelperLoader("_keeper_manifest_user_helper", str(resolved))
+    spec = importlib.util.spec_from_file_location(
+        "_keeper_manifest_user_helper", resolved, loader=loader
+    )
     if spec is None or spec.loader is None:
         raise CapabilityError(
             reason=f"cannot load login helper from {candidate}",
             next_action="ensure the file is a valid importable Python module",
         )
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Standard import machinery executes only the descriptor-validated source.
+    loader.exec_module(module)
 
     helper = getattr(module, "helper", module)
     if not (hasattr(helper, "load_keeper_creds") and hasattr(helper, "keeper_login")):

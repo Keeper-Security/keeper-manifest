@@ -35,6 +35,13 @@ def _plan(*changes: Change) -> Plan:
 
 
 def _provider(monkeypatch: pytest.MonkeyPatch, msp_params: object) -> CommanderCliProvider:
+    # Command-wire tests deliberately have no vault/native readback transport.
+    # Sidecar authorization is exercised in test_enterprise_sidecar_safety.py.
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.EnterpriseHandler"
+        "._sync_enterprise_ownership_sidecar",
+        lambda *args: None,
+    )
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: msp_params)
@@ -491,7 +498,9 @@ def test_enterprise_alias_delete_calls_delete_alias(monkeypatch: pytest.MonkeyPa
         },
     )
 
-    outcomes = provider.apply_enterprise_plan(_plan(change), manifest=manifest, dry_run=False)
+    plan = _plan(change)
+    plan.allow_delete = True
+    outcomes = provider.apply_enterprise_plan(plan, manifest=manifest, dry_run=False)
 
     assert [o.action for o in outcomes] == ["delete"]
     assert captured == [

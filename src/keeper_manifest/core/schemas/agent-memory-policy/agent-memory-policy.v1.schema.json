@@ -3,6 +3,8 @@
   "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/agent-memory-policy/agent-memory-policy.v1.schema.json",
   "title": "agent-memory-policy.v1",
   "description": "Agent memory policy \u2014 declare retention, scope, and erasure rules for AI agent session memory. Validation offline; Commander apply awaits Keeper AI policy API GA.",
+  "deprecated": true,
+  "x-keeper-deprecation-note": "Candidate for retirement: no native agent memory-governance API exists. Use keeper-policy.v1 AI Agent Access or epm-policy.v1 for enforced controls.",
   "x-keeper-live-proof": {
     "status": "upstream-gap",
     "evidence": "memo:agent-memory-policy.v1-schema",

@@ -112,3 +112,12 @@ class AiTokenManifestV1(BaseModel):
     version: str = "1"
     manager: str = "keeper_manifest"
     tokens: list[AiCapabilityToken] = Field(default_factory=lambda: list())
+
+    @model_validator(mode="after")
+    def _unique_token_names(self) -> AiTokenManifestV1:
+        seen: set[str] = set()
+        for token in self.tokens:
+            if token.name in seen:
+                raise ValueError(f"duplicate token name {token.name!r} in ai-token.v1 manifest")
+            seen.add(token.name)
+        return self

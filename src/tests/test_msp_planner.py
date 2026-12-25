@@ -77,6 +77,7 @@ def test_plan_msp_mock_builds_managed_company_plan(tmp_path: Path) -> None:
         "delete": 0,
         "conflict": 0,
         "noop": 0,
+        "skip": 0,
     }
     assert plan["changes"][0]["kind"] == "create"
     assert plan["changes"][0]["resource_type"] == "managed_company"
@@ -127,6 +128,7 @@ def test_apply_then_plan_msp_mock_is_noop(
         "delete": 0,
         "conflict": 0,
         "noop": 1,
+        "skip": 0,
     }
     assert plan["changes"][0]["kind"] == "noop"
 

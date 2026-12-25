@@ -107,10 +107,20 @@ def _mapping_value(row: Change | Mapping[str, Any], key: str) -> dict[str, Any]:
 def _first_changed_field(
     before: Mapping[str, Any], after: Mapping[str, Any]
 ) -> tuple[str, Any, Any]:
+    redacted_before = redact(dict(before))
+    redacted_after = redact(dict(after))
     keys = sorted(set(before) | set(after))
     for key in keys:
         if before.get(key) != after.get(key):
-            return key, before.get(key), after.get(key)
+            old_val = (
+                redacted_before.get(key)
+                if isinstance(redacted_before, Mapping)
+                else before.get(key)
+            )
+            new_val = (
+                redacted_after.get(key) if isinstance(redacted_after, Mapping) else after.get(key)
+            )
+            return key, old_val, new_val
     return "fields", "live state", "manifest state"
 
 

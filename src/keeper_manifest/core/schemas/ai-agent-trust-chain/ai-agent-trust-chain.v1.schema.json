@@ -3,6 +3,8 @@
   "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/ai-agent-trust-chain/ai-agent-trust-chain.v1.schema.json",
   "title": "ai-agent-trust-chain.v1",
   "description": "AI agent trust chain \u2014 declare trust anchors and attestation policies for AI agent identity verification. Offline validation; Commander apply awaits Keeper AI identity API GA.",
+  "deprecated": true,
+  "x-keeper-deprecation-note": "Candidate for retirement: no native agent trust-chain/delegation API exists. Use keeper-policy.v1 AI Agent Access or epm-policy.v1 for enforced controls.",
   "x-keeper-live-proof": {
     "status": "upstream-gap",
     "evidence": "memo:ai-agent-trust-chain.v1-schema",

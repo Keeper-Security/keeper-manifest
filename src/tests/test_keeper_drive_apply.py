@@ -113,7 +113,7 @@ def test_keeper_drive_dry_run_conflict_skip_share_folder_file_and_unknown(
             ChangeKind.CREATE,
             "drive.file",
             "keeper_drive_file",
-            after={"name": "Report.pdf", "folder_uid_ref": "drive.root"},
+            after={"name": "Report.pdf", "folder_uid_ref": "DriveFolderUid00000001"},
         ),
         _change(ChangeKind.CREATE, "drive.unknown", "keeper_drive_widget"),
     )
@@ -245,7 +245,7 @@ def test_keeper_drive_live_share_create_and_permission_update(
             ChangeKind.CREATE,
             "drive.report",
             "keeper_drive_file",
-            after={"name": "Report.pdf", "folder_uid_ref": "keeper-drive:folders:drive.root"},
+            after={"name": "Report.pdf", "folder_uid_ref": "DriveFolderUid00000001"},
         ),
         _change(
             ChangeKind.CREATE,
@@ -329,16 +329,12 @@ def test_keeper_drive_file_create_retries_root_when_folder_key_missing(
         ),
     )
 
-    outcomes = _Provider().apply_keeper_drive_m_plan(plan, dry_run=False)
+    with pytest.raises(CapabilityError, match="refusing to fall back to vault root"):
+        _Provider().apply_keeper_drive_m_plan(plan, dry_run=False)
 
     assert calls == [
         {"title": "Report.pdf", "record_type": "file", "folder_uid": "F_ROOT"},
-        {"title": "Report.pdf", "record_type": "file", "folder_uid": None},
     ]
-    assert outcomes[1].keeper_uid == "R_REPORT"
-    assert outcomes[1].details["folder_uid"] == ""
-    assert outcomes[1].details["requested_folder_uid"] == "F_ROOT"
-    assert outcomes[1].details["placement"].startswith("root fallback")
 
 
 def test_keeper_drive_share_missing_api_fails_closed(
@@ -392,7 +388,14 @@ def test_keeper_drive_manifest_scoped_readback_noop_and_share_update() -> None:
     )
     live = {
         "folders": [{"uid_ref": "drive.root", "keeper_uid": "F_ROOT", "name": "Root"}],
-        "files": [{"uid_ref": "drive.report", "keeper_uid": "R_REPORT", "name": "Report.pdf"}],
+        "files": [
+            {
+                "uid_ref": "drive.report",
+                "keeper_uid": "R_REPORT",
+                "name": "Report.pdf",
+                "folder_uid_ref": "keeper-drive:folders:drive.root",
+            }
+        ],
         "shares": [
             {
                 "uid_ref": "drive.share",
@@ -523,9 +526,16 @@ def test_keeper_drive_discover_manifest_scoped_readback(
         }
     )
 
-    snapshot = _Provider().discover_keeper_drive(manifest)
+    params = types.SimpleNamespace(
+        nested_share_folders={"F_ROOT": {"name": "Root", "parent_uid": None}},
+        nested_share_record_data={"R_REPORT": {"data_json": {"title": "Report.pdf"}}},
+        nested_share_folder_records={"F_ROOT": {"R_REPORT"}},
+    )
+    provider = _Provider()
+    provider._get_keeper_params = lambda: params
+    snapshot = provider.discover_keeper_drive(manifest)
 
-    assert calls == [("sync", "PARAMS"), ("access", ["R_REPORT"])]
+    assert calls == [("sync", params), ("access", ["R_REPORT"])]
     assert snapshot == {
         "folders": [
             {
@@ -581,21 +591,25 @@ def test_keeper_drive_live_delete_share_file_and_folder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[str, Any]] = []
+    rec_uid = "DriveRecordUid00000001"
+    fld_uid = "DriveFolderUid00000001"
 
     _install_keeper_drive_module(
         monkeypatch,
-        create_folder=lambda *_args, **_kwargs: "F_ROOT",
-        create_record=lambda *_args, **_kwargs: "R_REPORT",
+        create_folder=lambda *_args, **_kwargs: fld_uid,
+        create_record=lambda *_args, **_kwargs: rec_uid,
     )
     drive = sys.modules["keepercommander.nested_share_folder"]
     drive.unshare_record_v3 = lambda params, **kwargs: (  # type: ignore[attr-defined]
         calls.append(("unshare", {"params": params, **kwargs})) or {"success": True}
     )
-    drive.remove_record_v3 = lambda params, removals, **_kwargs: calls.append(  # type: ignore[attr-defined]
-        ("remove_record", {"params": params, "removals": removals})
+    drive.remove_record_v3 = lambda params, removals, **_kwargs: (  # type: ignore[attr-defined]
+        calls.append(("remove_record", {"params": params, "removals": removals}))
+        or {"confirmed": True}
     )
-    drive.remove_folder_v3 = lambda params, removals, **_kwargs: calls.append(  # type: ignore[attr-defined]
-        ("remove_folder", {"params": params, "removals": removals})
+    drive.remove_folder_v3 = lambda params, removals, **_kwargs: (  # type: ignore[attr-defined]
+        calls.append(("remove_folder", {"params": params, "removals": removals}))
+        or {"confirmed": True}
     )
 
     plan = _plan(
@@ -603,49 +617,95 @@ def test_keeper_drive_live_delete_share_file_and_folder(
             ChangeKind.DELETE,
             "drive.share",
             "keeper_drive_share",
-            keeper_uid="R_REPORT",
+            keeper_uid=rec_uid,
             before={"file_uid_ref": "drive.report", "grantee": "analyst@example.com"},
         ),
         _change(
             ChangeKind.DELETE,
             "drive.report",
             "keeper_drive_file",
-            keeper_uid="R_REPORT",
+            keeper_uid=rec_uid,
             before={"name": "Report.pdf"},
         ),
         _change(
             ChangeKind.DELETE,
             "drive.root",
             "keeper_drive_folder",
-            keeper_uid="F_ROOT",
+            keeper_uid=fld_uid,
             before={"name": "Root"},
         ),
     )
+    plan.allow_delete = True
 
-    outcomes = _Provider().apply_keeper_drive_m_plan(plan, dry_run=False)
+    owned_params = types.SimpleNamespace(
+        user="owner@example.com",
+        record_owner_cache={rec_uid: types.SimpleNamespace(owner=True)},
+        nested_share_folders={fld_uid: {"name": "Root", "is_owner": True}},
+    )
+    provider = _Provider()
+    provider._get_keeper_params = lambda: owned_params
+    outcomes = provider.apply_keeper_drive_m_plan(plan, dry_run=False)
 
     assert [outcome.action for outcome in outcomes] == ["delete", "delete", "delete"]
     assert calls == [
         (
             "unshare",
             {
-                "params": "PARAMS",
-                "record_uid": "R_REPORT",
+                "params": owned_params,
+                "record_uid": rec_uid,
                 "recipient_email": "analyst@example.com",
             },
         ),
         (
             "remove_record",
             {
-                "params": "PARAMS",
-                "removals": [{"record_uid": "R_REPORT", "operation_type": "owner-trash"}],
+                "params": owned_params,
+                "removals": [{"record_uid": rec_uid, "operation_type": "owner-trash"}],
             },
         ),
         (
             "remove_folder",
             {
-                "params": "PARAMS",
-                "removals": [{"folder_uid": "F_ROOT", "operation_type": "folder-trash"}],
+                "params": owned_params,
+                "removals": [{"folder_uid": fld_uid, "operation_type": "folder-trash"}],
             },
         ),
     ]
+
+
+def test_drive_readback_does_not_echo_desired_names_or_locations(monkeypatch):
+    _install_keeper_drive_module(
+        monkeypatch,
+        create_folder=lambda *a, **k: "F",
+        create_record=lambda *a, **k: "R",
+        resolve_folder=lambda p, i: "F",
+        resolve_record=lambda p, i: "R",
+    )
+    params = types.SimpleNamespace(
+        nested_share_folders={"F": {"name": "Actual Folder", "parent_uid": "ACTUAL_PARENT"}},
+        nested_share_record_data={"R": {"data_json": {"title": "Actual File"}}},
+        nested_share_folder_records={"ACTUAL_LOCATION": {"R"}},
+    )
+    provider = _Provider()
+    provider._get_keeper_params = lambda: params
+    source = {
+        "folders": [
+            {
+                "uid_ref": "folder",
+                "name": "Desired Folder",
+                "parent_folder_uid_ref": "keeper-drive:folders:desired-parent",
+            }
+        ],
+        "files": [
+            {
+                "uid_ref": "file",
+                "name": "Desired File",
+                "folder_uid_ref": "keeper-drive:folders:folder",
+            }
+        ],
+    }
+    live = provider.discover_keeper_drive(source)
+    assert live["folders"][0]["name"] == "Actual Folder"
+    assert live["folders"][0]["parent_folder_uid_ref"] == "keeper-drive:folders:ACTUAL_PARENT"
+    assert live["files"][0]["name"] == "Actual File"
+    assert live["files"][0]["folder_uid_ref"] == "keeper-drive:folders:ACTUAL_LOCATION"

@@ -152,6 +152,26 @@ def test_validate_output_content_covers_ok_line(minimal_manifest_path: Path) -> 
     assert f"ok: {manifest.name} ({len(manifest.iter_uid_refs())} uid_refs)" in result.output
 
 
+@pytest.mark.parametrize("field", ["action", "uid_ref", "keeper_uid"])
+def test_render_outcomes_redacts_all_text_columns(
+    field: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        renderer_module,
+        "_console",
+        lambda: Console(file=io.StringIO(), width=1000, force_terminal=False, record=True),
+    )
+    values = {"uid_ref": "alert.safe", "keeper_uid": "42", "action": "recipient-failed"}
+    values[field] = "https://example.test/hook?token=renderer-secret-marker"
+    outcome = ApplyOutcome(**values, details={"error": "password=details-secret-marker"})
+
+    rendered = RichRenderer().render_outcomes([outcome])
+
+    assert "renderer-secret-marker" not in rendered
+    assert "details-secret-marker" not in rendered
+    assert "***" in rendered
+
+
 class _RendererPlan(Plan):
     def ordered(self) -> list[Change]:
         return list(self.changes)

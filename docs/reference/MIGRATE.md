@@ -284,15 +284,23 @@ ss scan --output sarif > findings.sarif
 keeper-manifest migrate from-keeper-ss findings.sarif --source-root . --require-liveness-verified --output ./ksm-migration
 ```
 
-### `migrate from-cyberark`
+### CyberArk account exports and native import
 
-**Description.** Imports CyberArk Safe/Account exports (JSON or CSV) into `keeper-vault.v1` and `pam-environment.v1` manifests.
-
-**Required options.** `--input PATH` to the CyberArk export file.
+Convert a CyberArk accounts JSON export (`value`, `accounts`, or a top-level list) into real `keeper-vault.v1` login records. Account IDs must be unique; original account metadata is preserved. File/document attachments are rejected rather than silently dropped. Value-bearing output requires explicit plaintext opt-in and files use owner-only permissions.
 
 ```bash
-keeper-manifest migrate from-cyberark --input ./cyberark-safes.json --output ./ksm-migration
+keeper-manifest import --cyberark-json ./cyberark-accounts.json --output ./cyberark-vault.yaml --allow-plaintext-output
 ```
+
+`import --from-aws`, `--from-azure`, `--from-gcp`, and `--from-cyberark --pvwa-host HOST` default to a metadata-only invocation preview: `executed: false`, with no Keeper login or cloud contact. `--dry-run` always keeps that preview behavior. AWS/Azure/GCP execution requires all of `--auto-approve`, `--provider commander`, and an explicit `--folder-uid`; the authenticated native Commander importer runs in process. This reports successful invocation, not a verified imported count. Native importer output is not echoed. CyberArk native execution from this top-level command is refused: the pinned command cannot honor the requested Vault folder scope. Use local account-export conversion or the explicit existing-configuration lane below.
+
+```bash
+keeper-manifest --provider commander --folder-uid SHARED_FOLDER_UID import --from-aws --cloud-region us-east-1 --auto-approve
+```
+
+The separate `migrate from-cyberark --server HOST` bridge prepares native PAM-import arguments. `--execute-live --config CONFIG_UID` is its explicit live execution lane: the UID must identify an accessible existing PAM configuration in the authenticated session. The target identity is checked before and after native invocation; imported counts and full resource convergence are not verified. `--execute-live --dry-run` explicitly invokes the native remote preview (which authenticates to PVWA); plain `--dry-run` remains metadata-only and does not contact PVWA. This command does not accept `--input`. Local account-export conversion uses the top-level `import --cyberark-json` command above.
+
+Native folder modes are `safe`, `ksm`, `exact`, and `flat`. Compatibility aliases `per_safe` and `single` map to `safe` and `flat`. `--safe-filter` maps to the native safe selector, and `--resources-only` maps to `skip_users`. Unsupported folder targets, platform/type filters, API-key authentication, and explicit concurrency are rejected before execution. Username/password/authentication controls are consumed by the wrapper and scoped through the native `KEEPER_CYBERARK_*` environment, then restored. Credentials must form one complete account pair; partial canonical and legacy ambient accounts are never combined. Native stdout, stderr, logging and returned payloads are discarded; failures retain a generic error type. On-prem TLS verification uses the configured CA bundle or the default trusted CA bundle unless explicitly disabled.
 
 ---
 
@@ -395,10 +403,10 @@ keeper-manifest ksm-ref inject MANIFEST
 
 When you run `keeper-manifest apply manifest.yaml` and the manifest contains any `*_ksm_ref` or `*_env_ref` keys:
 
-1. `_resolve_credential_refs_to_tmpfile()` walks the loaded document.
+1. `resolve_credential_refs_in_memory()` walks the loaded document.
 2. For each ref it calls `CredentialResolver.resolve_ref(notation)` - either a KSM read or an env-var lookup.
-3. The resolved values are written into an ephemeral tmpfile manifest. The original on-disk file is never touched.
-4. `apply` proceeds against the tmpfile, then `shred`s it.
+3. The resolved document is held strictly in memory via a `ContextVar`-scoped registry on the active `manifest_input_operation`. No plaintext temporary manifest file is written to disk, and the original on-disk file is never touched.
+4. `apply` proceeds against the in-memory resolved document and discards the context scope when the operation exits.
 
 `validate`, `plan`, `diff`, and `export` do **not** resolve refs. They emit the notation strings unchanged, which the redaction allow-list recognises and never masks. This keeps the round-trip property: `export` of a ref-bearing tenant always produces commit-safe YAML.
 
@@ -410,3 +418,13 @@ When you run `keeper-manifest apply manifest.yaml` and the manifest contains any
 - [`docs/start/MIGRATION.md`](../start/MIGRATION.md) - end-to-end walkthrough.
 - [`docs/families/KSM_INTEGRATION.md`](../families/KSM_INTEGRATION.md) - referencing KSM records from any manifest family.
 - [`src/keeper_manifest/cli/cmd_migrate.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/cli/cmd_migrate.py) and [`src/keeper_manifest/cli/cmd_ksm_ref.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/cli/cmd_ksm_ref.py) - implementation.
+
+### Cloud inventory dry runs
+
+`migrate from-aws`, `from-azure`, and `from-gcp --dry-run` list metadata without retrieving secret values or writing artifacts. Deleted, disabled, or known inaccessible items produce explicit incomplete-inventory warnings while other items continue. Metadata-only results cannot be written as generated secrets. AWS binary values and non-UTF-8 GCP payloads are preserved as base64 with an encoding marker. Empty observed values remain empty; missing values cannot request generated credentials.
+
+### `.env` parsing and report evidence
+
+The direct `.env` importer preserves empty values, matching quote pairs, escaped quotes, and multiline quoted values. It never executes source text or interpolates ambient environment variables. Exact placeholder-only values continue to be skipped. Malformed assignments, unterminated quotes, unsupported syntax or invalid encodings refuse the inventory before artifact creation.
+
+NHI control metadata is tri-state: known true, known false, or unknown. Unknown activity is not classified as dormant or reclaimable; missing controls cannot yield a full compliance score. `tier_compliance.evidence_complete` describes required controls for the inventoried rows. `capacity_compliant` describes only an explicit purchased count limit; `control_compliant` and legacy `tier_compliant` remain unknown when required evidence is missing. This is distinct from unknown entitlement. Declared policies do not prove live enforcement.

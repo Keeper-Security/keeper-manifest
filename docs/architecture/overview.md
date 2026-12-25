@@ -8,19 +8,16 @@ flowchart LR
     operator[Operator / Keeper engineer]
     agent[AI agent / MCP client]
     keeper_manifest[Keeper Manifest CLI]
-    mcp[Keeper Manifest trusted MCP]
-    mcpSafe[keeper-manifest-mcp-server<br/>untrusted read/propose tier]
-    commander[Keeper Commander Service Mode]
+    mcpSafe[keeper-manifest-mcp-server<br/>17 read/propose tools, APPLY_BLOCKED]
+    commander[Keeper Commander CLI / Service Mode]
     backend[Keeper backend]
     ksm[Keeper Secrets Manager]
     rundir[legacy migration run-dir]
 
     operator -->|validate / plan / apply| keeper_manifest
     operator -->|migration evidence| rundir
-    agent -->|trusted automation| mcp
     agent -->|read/propose only| mcpSafe
-    mcp --> keeper_manifest
-    mcpSafe -->|forced read or dry-run commands| commander
+    mcpSafe -->|child CLI validate / plan / dry-run| keeper_manifest
     keeper_manifest -->|subprocess / service provider| commander
     keeper_manifest -->|credential lookup| ksm
     commander --> backend
@@ -29,9 +26,10 @@ flowchart LR
 
 Keeper Manifest intentionally separates operator intent from live mutation. Manifests are
 reviewable YAML; plans are explicit deltas; applies require the selected
-provider and approval flags. The MCP topology mirrors that separation: the main
-Keeper Manifest repo can expose trusted apply-capable tools, while `keeper-manifest-mcp-server` exposes
-only read/propose surfaces suitable for untrusted LLM contexts.
+provider and approval flags. The single MCP server (`keeper-manifest-mcp-server`, also launched via
+`keeper-manifest mcp serve`) preserves that boundary by exposing 17 read-only and propose-only tools
+with `APPLY_BLOCKED = True`, keeping `keepercommander` out of the MCP parent process, and delegating
+`validate`, `plan`, and `apply --dry-run` to a child `keeper-manifest` CLI process.
 
 ![Operator, Keeper Manifest, MCP, Commander, Keeper Cloud, and KSM architecture](../assets/keeper-manifest-architecture-overview.svg)
 

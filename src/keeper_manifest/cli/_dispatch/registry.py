@@ -14,6 +14,7 @@ from keeper_manifest.core.ai_agent_diff import compute_ai_agent_diff
 from keeper_manifest.core.ai_policy_diff import compute_ai_policy_diff
 from keeper_manifest.core.ai_token_diff import compute_ai_token_diff
 from keeper_manifest.core.automator_diff import compute_automator_diff
+from keeper_manifest.core.capabilities import FAMILY_DESCRIPTORS, FamilyDescriptor
 from keeper_manifest.core.cloud_jit_diff import compute_cloud_jit_diff
 from keeper_manifest.core.cmmc_diff import compute_cmmc_diff
 from keeper_manifest.core.compliance_diff import compute_compliance_diff
@@ -289,3 +290,4 @@ class DispatchRegistry:
 
 plan_dispatch = _PLAN_DISPATCH
 apply_dispatch = _APPLY_DISPATCH
+FAMILY_REGISTRY: dict[str, FamilyDescriptor] = dict(FAMILY_DESCRIPTORS)

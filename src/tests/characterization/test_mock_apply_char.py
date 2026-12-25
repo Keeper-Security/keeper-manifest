@@ -46,7 +46,7 @@ def test_vault_apply_writes_current_marker_shape_and_replan_is_noop() -> None:
     live = provider.discover()
     assert len(live) == 1
     marker = live[0].marker or {}
-    assert marker["manager"] == "keeper-pam-declarative"
+    assert marker["manager"] == "keeper-manifest"
     assert marker["version"] == "1"
     assert marker["uid_ref"] == "rec.login"
     assert marker["manifest"] == manifest_name

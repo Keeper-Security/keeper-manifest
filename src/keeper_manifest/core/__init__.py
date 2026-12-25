@@ -43,7 +43,12 @@ Stable public surface:
     - to_pam_import_json, from_pam_import_json (core.normalize)
 """
 
-from keeper_manifest.core.apply_state import KNOWN_REF_PREFIXES, ApplyStateRegistry
+from keeper_manifest.core.apply_state import (
+    KNOWN_REF_PREFIXES,
+    ApplyStateRegistry,
+    DurableContextIdentity,
+)
+from keeper_manifest.core.checkpoint import ApplyRunSession, RunJournal
 from keeper_manifest.core.diff import Change, ChangeKind, compute_diff
 from keeper_manifest.core.errors import (
     CapabilityError,
@@ -61,7 +66,18 @@ try:
     from keeper_manifest.core.integrations_identity_diff import compute_identity_diff
 except ImportError:
     compute_identity_diff = None  # type: ignore[assignment]
-from keeper_manifest.core.interfaces import MetadataStore, Provider, Renderer
+from keeper_manifest.core.interfaces import (
+    ContextIdentity,
+    MetadataStore,
+    ObservationStatus,
+    ObservedSnapshot,
+    Provider,
+    RecoveryObservation,
+    Renderer,
+    SessionReadiness,
+    VerificationState,
+    VerifiedOutcome,
+)
 from keeper_manifest.core.manifest import (
     dump_manifest,
     load_and_merge_manifests,
@@ -370,8 +386,9 @@ try:
 except ImportError:
     AsyncRotationStub = BuildVsRuntimeClass = SiemReconcileResult = None  # type: ignore[assignment,misc]
     classify_secret = reconcile_siem_manifest = schedule_rotation = None  # type: ignore[assignment]
-from keeper_manifest.core.planner import Plan, build_plan
+from keeper_manifest.core.planner import Plan, PreparedPlan, PreparedStep, build_plan
 from keeper_manifest.core.redact import redact
+from keeper_manifest.core.safe_text import safe_rich_text, safe_text, safe_value
 
 try:
     from keeper_manifest.core.refusal import DEFAULT_PREDICATES, RefusalRunner, RefusalViolation
@@ -449,10 +466,15 @@ __all__ = [
     "Addon",
     "ApplyEnvelopeManifestV1",
     "ApplyStateRegistry",
+    "DurableContextIdentity",
+    "ApplyRunSession",
+    "RunJournal",
+    "RecoveryObservation",
     "CapabilityError",
     "Change",
     "ChangeKind",
     "CollisionError",
+    "ContextIdentity",
     "DatabaseTunnelSettings",
     "DeleteUnsupportedError",
     "DpopBinding",
@@ -477,6 +499,8 @@ __all__ = [
     "MspManifestV1",
     "MtlsBinding",
     "NistIdentityBinding",
+    "ObservationStatus",
+    "ObservedSnapshot",
     "OutboundEmailConfig",
     "OutboundEmailManifestV1",
     "OwnershipError",
@@ -495,6 +519,10 @@ __all__ = [
     "PamRemoteBrowser",
     "PamUser",
     "Plan",
+    "PreparedPlan",
+    "PreparedStep",
+    "VerificationState",
+    "VerifiedOutcome",
     "PolicyManifestV1",
     "PqcAlgorithm",
     "PqcComplianceFramework",
@@ -519,6 +547,7 @@ __all__ = [
     "SchemaError",
     "SecretsSyncConfig",
     "SecretsSyncManifestV1",
+    "SessionReadiness",
     "SharedFolderBlock",
     "SharedFoldersBlock",
     "SharingFolder",
@@ -598,6 +627,9 @@ __all__ = [
     "read_manifest_document",
     "redact",
     "resolve_manifest_family",
+    "safe_rich_text",
+    "safe_text",
+    "safe_value",
     "sharing_apply_order",
     "to_pam_import_json",
     "validate_manifest",

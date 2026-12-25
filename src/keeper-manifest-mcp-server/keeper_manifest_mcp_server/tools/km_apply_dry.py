@@ -16,7 +16,11 @@ from keeper_manifest_mcp_server.providers_gate import (
     _resolve_manifest_path,
     run_cli_bounded,
 )
-from keeper_manifest_mcp_server.redact import redact_text
+from keeper_manifest_mcp_server.redact import (
+    extract_manifest_secrets,
+    redact_text,
+    scrub_text_with_secrets,
+)
 from keeper_manifest_mcp_server.safety import assert_no_apply
 
 
@@ -50,9 +54,11 @@ def km_apply_dry(manifest_path: str, provider: str = "mock") -> dict[str, Any]:
     if path_error:
         return path_error
 
+    secrets = extract_manifest_secrets(path)
     try:
         cmd = [
             sys.executable,
+            "-P",
             "-m",
             "keeper_manifest.cli",
             "--provider",
@@ -60,14 +66,15 @@ def km_apply_dry(manifest_path: str, provider: str = "mock") -> dict[str, Any]:
             "apply",
             str(path),
             "--dry-run",
+            "--json",
         ]
         result = run_cli_bounded(cmd)
         return {
             "applied": False,
             "exit_code": result.returncode,
             # Redact: dry-run output may include manifest field values
-            "proposed_changes": redact_text(result.stdout.strip()),
-            "stderr": redact_text(result.stderr.strip()),
+            "proposed_changes": scrub_text_with_secrets(result.stdout.strip(), secrets),
+            "stderr": scrub_text_with_secrets(result.stderr.strip(), secrets),
             "manifest_filename": path.name,
             "provider": provider,
             "dry_run": True,
@@ -76,4 +83,9 @@ def km_apply_dry(manifest_path: str, provider: str = "mock") -> dict[str, Any]:
     except TimeoutError:
         return {"applied": False, "error": "apply --dry-run timed out", "exit_code": -1, "redacted": True}
     except Exception as exc:
-        return {"applied": False, "error": redact_text(str(exc)), "exit_code": -1, "redacted": True}
+        return {
+            "applied": False,
+            "error": scrub_text_with_secrets(str(exc), secrets) if secrets else redact_text(str(exc)),
+            "exit_code": -1,
+            "redacted": True,
+        }
