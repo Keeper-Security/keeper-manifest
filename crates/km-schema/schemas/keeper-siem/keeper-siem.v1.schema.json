@@ -83,6 +83,11 @@
           "type": "string",
           "minLength": 1
         },
+        "native_alert_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Explicit reviewed native numeric audit-alert ID pin for existing webhook writes; identity intent, not ownership proof."
+        },
         "token": {
           "type": "string",
           "pattern": "^keeper-vault:records:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
@@ -101,7 +106,13 @@
           "default": 30
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"required": ["native_alert_id"]},
+          "then": {"properties": {"type": {"const": "webhook"}}}
+        }
+      ]
     },
     "SiemRoute": {
       "type": "object",
@@ -137,6 +148,11 @@
         },
         "name": {
           "type": "string"
+        },
+        "native_alert_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Explicit reviewed native numeric audit-alert ID pin for existing writes; identity intent, not ownership proof."
         },
         "frequency": {
           "type": "string",

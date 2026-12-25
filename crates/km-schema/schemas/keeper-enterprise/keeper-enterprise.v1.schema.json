@@ -28,6 +28,18 @@
       "type": "string",
       "const": "keeper-enterprise.v1"
     },
+    "name": {
+      "description": "Optional logical manifest name used to scope ownership sidecar indexes (defaults to the manifest filename stem when omitted). Useful when an empty destroy manifest uses a different filename than the original manifest.",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "target_mc": {
       "description": "Optional MSP managed-company scope. When set, the entire manifest is applied inside the named MC's session context via Commander switch-to-mc. Required posture: caller is logged in as an MSP admin. Accepts the MC name (case-insensitive) or numeric mc_enterprise_id. Omit for direct-enterprise apply (non-MSP or apply against the MSP parent itself).",
       "oneOf": [

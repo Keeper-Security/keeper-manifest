@@ -822,6 +822,46 @@ impl KprProvider {
     // `keeper-vault.v1` Live Discovery & Apply
     // ========================================================================
 
+    /// The live side of a vault plan: the records, and the custom record types
+    /// when the manifest declares any.
+    pub async fn discover_vault_for(
+        &self,
+        manifest: &VaultManifestV1,
+    ) -> Result<Vec<LiveRecord>, KmError> {
+        let mut live = self.discover_vault_records().await?;
+        if manifest.record_types.is_empty() {
+            return Ok(live);
+        }
+        let types = self.keeper.vault().record_types().list().await.map_err(sdk_to_km_error)?;
+        // Scope 2 is "defined by this enterprise"; Keeper's own types are not ours to plan.
+        live.extend(types.into_iter().filter(|rt| rt.scope == 2).map(|rt| {
+            let fields: Vec<Value> = rt
+                .fields
+                .iter()
+                .map(|f| json!({"$ref": f.field_type, "label": f.label, "required": f.required}))
+                .collect();
+            let payload = json!({
+                "record_type_id": rt.record_type_id,
+                "content": {
+                    "$id": rt.id,
+                    "description": rt.description,
+                    "categories": rt.categories,
+                    "fields": fields,
+                },
+            });
+            LiveRecord {
+                keeper_uid: rt.record_type_id.to_string(),
+                title: rt.id.clone(),
+                resource_type: km_core::RECORD_TYPE_RESOURCE.to_string(),
+                folder_uid: None,
+                payload: payload.as_object().cloned().unwrap_or_default(),
+                marker: None,
+                owned: false,
+            }
+        }));
+        Ok(live)
+    }
+
     pub async fn discover_vault_records(&self) -> Result<Vec<LiveRecord>, KmError> {
         const VAULT_SUPPORTED_RECORD_TYPES: &[&str] = &[
             "login",
@@ -851,7 +891,11 @@ impl KprProvider {
             .await
             .map_err(sdk_to_km_error)?;
 
-        let direct_folder_uid = if let Some(root_fuid) = self.folder_uid.as_deref() {
+        // "/" stands for the records that are in no folder.
+        let no_folder = self.folder_uid.as_deref() == Some(km_core::tenant::NO_FOLDER);
+        let direct_folder_uid = if let Some(root_fuid) =
+            self.folder_uid.as_deref().filter(|_| !no_folder)
+        {
             let exists_in_folders = folders.iter().any(|f| f.uid == root_fuid)
                 || shared_folders.iter().any(|sf| sf.uid == root_fuid);
             if !exists_in_folders {
@@ -870,6 +914,9 @@ impl KprProvider {
 
         let mut out = Vec::new();
         for rec in records {
+            if no_folder && (rec.folder_uid.is_some() || !rec.folder_uids.is_empty()) {
+                continue;
+            }
             if let Some(target_uid) = direct_folder_uid {
                 let in_scope = rec.folder_uids.iter().any(|u| u == target_uid)
                     || rec.folder_uid.as_deref() == Some(target_uid);
@@ -968,7 +1015,8 @@ impl KprProvider {
                 Some("pass --folder-uid <FOLDER_UID> to scope vault mutations".to_string()),
             ));
         }
-        let target_folder = target_folder_opt.unwrap_or("");
+        let target_folder =
+            target_folder_opt.filter(|f| *f != km_core::tenant::NO_FOLDER).unwrap_or("");
 
         let mut outcomes = Vec::new();
 
@@ -1426,7 +1474,7 @@ impl KprProvider {
                                     .iter()
                                     .all(|v| v.is_null() || v.as_str() == Some(""));
                             // Never overwrite existing write-only secrets with blank values
-                            if matches!(ft.as_str(), "password" | "secret" | "pinCode") && is_blank
+                            if km_core::is_preserved_field_type(&ft) && is_blank
                             {
                                 continue;
                             }
@@ -1477,8 +1525,23 @@ impl KprProvider {
                     marker.insert("last_applied_at".to_string(), Value::String(utc_timestamp()));
 
                     if let Some(customs) = change.after.get("custom").and_then(Value::as_array) {
+                        // Clearing is needed to remove a field, so put back what must stay: secrets
+                        // that the manifest names without a value, and types it cannot express.
+                        let live: Vec<Value> = existing_rec
+                            .custom_fields
+                            .iter()
+                            .filter(|f| {
+                                !is_vault_marker_label(&f.label)
+                                    && !is_vault_marker_label(&f.field_type)
+                            })
+                            .map(|f| json!({"type": f.field_type, "label": f.label, "value": f.value}))
+                            .collect();
+                        let mut customs = km_core::keep_live_custom_secrets(customs, &live);
+                        customs.extend(live.into_iter().filter(|f| {
+                            !km_core::is_manifest_field_type(f["type"].as_str().unwrap_or(""))
+                        }));
                         builder = builder.clear_custom_fields();
-                        for c_entry in customs {
+                        for c_entry in &customs {
                             if let Some(c_obj) = c_entry.as_object() {
                                 let c_ft = c_obj
                                     .get("type")
@@ -1999,7 +2062,7 @@ impl KprProvider {
         let eff = switched.as_ref().unwrap_or(self);
 
         if family == km_schema::VAULT_FAMILY {
-            let recs = eff.discover_vault_records().await?;
+            let recs = eff.discover_vault_for(&VaultManifestV1::from_document(doc)?).await?;
             return serde_json::to_value(recs)
                 .map_err(|e| KmError::manifest(format!("failed serializing vault records: {e}")));
         }

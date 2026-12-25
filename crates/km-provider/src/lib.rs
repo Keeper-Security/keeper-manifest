@@ -29,6 +29,7 @@ pub mod kpr_vault_sharing_drive;
 pub mod ksm_client;
 pub mod mock;
 pub mod mock_families;
+pub mod tenant;
 
 pub use kpr::{
     KprConnectConfig, KprProvider, NsfTrashEntry, OtsCreatedEntry, OtsShareEntry,

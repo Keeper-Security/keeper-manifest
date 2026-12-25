@@ -406,23 +406,27 @@ impl EnterpriseSidecarIndex {
             if rec.title != title {
                 continue;
             }
-            let entries = rec
-                .notes
-                .as_deref()
-                .and_then(|n| serde_json::from_str::<Value>(n).ok())
-                .and_then(|v| v.get("entries").and_then(Value::as_object).cloned())
-                .map(|m| {
-                    m.into_iter()
-                        .filter_map(|(k, v)| v.as_object().cloned().map(|o| (k, o)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            return Ok(Self {
-                record_uid: Some(rec.uid.clone()),
-                entries,
-            });
+            return Ok(Self::parse(rec));
         }
         Ok(Self::default())
+    }
+
+    fn parse(rec: &Record) -> Self {
+        let entries = rec
+            .notes
+            .as_deref()
+            .and_then(|n| serde_json::from_str::<Value>(n).ok())
+            .and_then(|v| v.get("entries").and_then(Value::as_object).cloned())
+            .map(|m| {
+                m.into_iter()
+                    .filter_map(|(k, v)| v.as_object().cloned().map(|o| (k, o)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            record_uid: Some(rec.uid.clone()),
+            entries,
+        }
     }
 
     fn put(&mut self, key: String, uid_ref: &str, manifest_name: &str, resource_type: &str) {
@@ -814,8 +818,9 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         .unwrap_or_default();
 
     for r in &roles {
+        // By ID first: two roles can have the same name.
         let uref = role_ref_by_name
-            .get(&r.display_name.to_lowercase())
+            .get(&r.role_id.to_string())
             .cloned()
             .unwrap_or_else(|| r.role_id.to_string());
         let doc_rrow = doc_role_rows
@@ -978,8 +983,9 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
 
     let mut teams_out = Vec::with_capacity(teams.len());
     for t in &teams {
+        // By UID first: two teams can have the same name.
         let uref = team_ref_by_name
-            .get(&t.name.to_lowercase())
+            .get(&t.team_uid.to_lowercase())
             .cloned()
             .unwrap_or_else(|| t.team_uid.clone());
         let doc_trow = doc_team_rows
@@ -7664,6 +7670,129 @@ fn is_nhi_ksm_not_found(err: &keeper_sdk::Error) -> bool {
     }
     let lower = err.to_string().to_ascii_lowercase();
     lower.contains("not found") || lower.contains("does not exist")
+}
+
+// ============================================================================
+// Whole-tenant export and import
+// ============================================================================
+
+/// Live enterprise rows including memberships, which are only read when a manifest declares them.
+pub(crate) async fn discover_enterprise_full(keeper: &Keeper) -> Result<Value, KmError> {
+    let live = discover_enterprise(keeper, &json!({}), "").await?;
+    let probe = |block: &str, keys: &[&str]| -> Vec<Value> {
+        live.get(block)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                let mut item = json!({"name": row["name"], "uid_ref": row["uid_ref"]});
+                for key in keys {
+                    item[*key] = json!([]);
+                }
+                item
+            })
+            .collect()
+    };
+    let doc = json!({
+        "roles": probe("roles", &["user_uid_refs", "team_uid_refs"]),
+        "teams": probe("teams", &["user_uid_refs"]),
+    });
+    discover_enterprise(keeper, &doc, "").await
+}
+
+/// `kind:keeper_uid` to the manifest that owns it, for every manifest except `manifest_name`.
+pub(crate) async fn enterprise_owners(
+    keeper: &Keeper,
+    manifest_name: &str,
+) -> Result<BTreeMap<String, String>, KmError> {
+    let (records, _, _) = keeper.vault().sync().await.map_err(sdk_to_km_error)?;
+    let mut owners = BTreeMap::new();
+    for rec in records.iter().filter(|r| r.title.starts_with(ENTERPRISE_SIDECAR_PREFIX)) {
+        let index = EnterpriseSidecarIndex::parse(rec);
+        for (key, marker) in index.entries {
+            let owner = non_empty_str(&marker, "manifest").unwrap_or("");
+            if !owner.is_empty() && owner != manifest_name {
+                owners.insert(key, owner.to_string());
+            }
+        }
+    }
+    Ok(owners)
+}
+
+pub(crate) async fn claim_enterprise(
+    keeper: &Keeper,
+    doc: &Value,
+    manifest_name: &str,
+    claims: &[km_core::tenant::Claim],
+) -> Result<(), KmError> {
+    let nodes = keeper.enterprise().nodes().list().await.map_err(sdk_to_km_error)?;
+    let root = nodes.iter().find(|n| n.is_root || n.parent_id == 0).map_or(0, |n| n.node_id);
+    let title = enterprise_sidecar_title(root, doc, manifest_name);
+    let mut index = EnterpriseSidecarIndex::load(keeper, &title).await?;
+    for claim in claims {
+        index.put(
+            format!("{}:{}", claim.resource_type, claim.keeper_uid),
+            &claim.uid_ref,
+            manifest_name,
+            &claim.resource_type,
+        );
+    }
+    index.persist(keeper, &title, manifest_name).await
+}
+
+pub(crate) async fn company_owners(
+    keeper: &Keeper,
+    folder_uid: Option<&str>,
+    manifest_name: &str,
+) -> Result<BTreeMap<String, String>, KmError> {
+    if folder_uid.is_none() {
+        return Err(KmError::capability(
+            "ownership notes for managed companies need a private folder",
+            Some("pass --folder-uid with the UID of a folder that is not shared".to_string()),
+        ));
+    }
+    let mut owners = BTreeMap::new();
+    for row in read_marked_vault_rows(keeper, folder_uid, "", "msp_mc_ownership").await? {
+        let owner = row
+            .get("marker")
+            .and_then(Value::as_object)
+            .and_then(|m| non_empty_str(m, "manifest"))
+            .unwrap_or("");
+        if let Some(id) = row.get("mc_enterprise_id").and_then(Value::as_i64) {
+            if !owner.is_empty() && owner != manifest_name {
+                owners.insert(format!("managed_company:{id}"), owner.to_string());
+            }
+        }
+    }
+    Ok(owners)
+}
+
+pub(crate) async fn claim_companies(
+    keeper: &Keeper,
+    folder_uid: Option<&str>,
+    manifest_name: &str,
+    claims: &[km_core::tenant::Claim],
+) -> Result<(), KmError> {
+    for claim in claims {
+        let id: i64 = claim.keeper_uid.parse().map_err(|_| {
+            KmError::capability(format!("'{}' has no numeric company ID", claim.title), None)
+        })?;
+        let mut payload = Map::new();
+        payload.insert("mc_enterprise_id".to_string(), json!(id));
+        payload.insert("manager".to_string(), json!(MANAGER_NAME));
+        write_marked_vault_row(
+            keeper,
+            folder_uid,
+            None,
+            &format!("__km_mc:{id}"),
+            &format!("mc:{id}"),
+            manifest_name,
+            "msp_mc_ownership",
+            &payload,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

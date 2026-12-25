@@ -6628,7 +6628,7 @@ async fn apply_privileged_access_native(
                     })?
                     .to_string();
 
-                let raw_group = ["group_id", "_resolved_group_name", "group", "group_name"]
+                let raw_group = ["_resolved_group_id", "group_id"]
                     .into_iter()
                     .find_map(|k| {
                         src.get(k)

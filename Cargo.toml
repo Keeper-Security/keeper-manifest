@@ -10,16 +10,17 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
+rust-version = "1.95"
 license = "MIT"
 
 [workspace.dependencies]
-# Pinned to Keeper-Security/kpr v0.1.0-rc.55
-keeper-sdk = { git = "https://github.com/Keeper-Security/kpr.git", rev = "6773599a45706c5478e71471399d35757acc0d64", default-features = false, features = ["workflow-approver", "nsf"] }  # pragma: allowlist secret
-keeper-core = { git = "https://github.com/Keeper-Security/kpr.git", rev = "6773599a45706c5478e71471399d35757acc0d64", features = ["nsf"] }  # pragma: allowlist secret
-keeper-api = { git = "https://github.com/Keeper-Security/kpr.git", rev = "6773599a45706c5478e71471399d35757acc0d64", features = ["nsf"] }  # pragma: allowlist secret
-keeper-crypto = { git = "https://github.com/Keeper-Security/kpr.git", rev = "6773599a45706c5478e71471399d35757acc0d64" }  # pragma: allowlist secret
+# Pinned to Keeper-Security/kpr v0.1.0-rc.62
+keeper-sdk = { git = "https://github.com/Keeper-Security/kpr.git", rev = "dfb7955329bcd35bf5813a281a537c22b0a01dca", default-features = false, features = ["workflow-approver", "nsf"] }  # pragma: allowlist secret
+keeper-core = { git = "https://github.com/Keeper-Security/kpr.git", rev = "dfb7955329bcd35bf5813a281a537c22b0a01dca", features = ["nsf"] }  # pragma: allowlist secret
+keeper-api = { git = "https://github.com/Keeper-Security/kpr.git", rev = "dfb7955329bcd35bf5813a281a537c22b0a01dca", features = ["nsf"] }  # pragma: allowlist secret
+keeper-crypto = { git = "https://github.com/Keeper-Security/kpr.git", rev = "dfb7955329bcd35bf5813a281a537c22b0a01dca" }  # pragma: allowlist secret
 
 km-schema = { path = "crates/km-schema" }
 km-core = { path = "crates/km-core" }
@@ -41,7 +42,7 @@ sha2 = "0.10"
 hmac = "0.12"
 hkdf = "0.12"
 aes-gcm = "0.10"
-p256 = "0.13"
+p256 = { version = "0.13", features = ["ecdh"] }
 rsa = "0.10"
 ring = "0.17"
 hex = "0.4"
@@ -50,8 +51,9 @@ libc = "0.2"
 zeroize = { version = "1.8", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
-prost = "0.12"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+prost = "0.14"
+# No bundled TLS provider: the binaries install ring once at start, as the Keeper SDK expects.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 url = "2"
 tempfile = "3"
 rcgen = "0.13"

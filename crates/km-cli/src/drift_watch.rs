@@ -635,7 +635,7 @@ async fn evaluate_manifest_plan(
             let vm = VaultManifestV1::from_document(&doc)?;
             let order = vault_record_apply_order(&vm)?;
             let kpr = KprProvider::connect(kpr_cfg).await?;
-            let live = kpr.discover_vault_records().await?;
+            let live = kpr.discover_vault_for(&vm).await?;
             let mut changes = compute_vault_diff(&vm, &live, &manifest_name, allow_delete, false)?;
             for gap in kpr.unsupported_vault_capabilities(&vm) {
                 let mut conflict = Change::new(

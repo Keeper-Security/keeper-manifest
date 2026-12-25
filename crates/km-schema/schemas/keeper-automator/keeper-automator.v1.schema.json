@@ -51,6 +51,11 @@
           "type": "integer",
           "description": "Commander enterprise node ID to which this automator is attached."
         },
+        "automator_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Explicit native numeric Automator ID required to match or mutate an existing Automator."
+        },
         "url": {
           "type": "string",
           "minLength": 1,

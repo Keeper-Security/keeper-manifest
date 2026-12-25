@@ -41,19 +41,6 @@
       "type": "object",
       "required": ["name", "ks_uid", "namespace"],
       "additionalProperties": false,
-      "oneOf": [
-        {
-          "required": ["allowed_namespaces"],
-          "not": { "required": ["allow_cluster_wide"] }
-        },
-        {
-          "required": ["allow_cluster_wide"],
-          "properties": {
-            "allow_cluster_wide": { "const": true }
-          },
-          "not": { "required": ["allowed_namespaces"] }
-        }
-      ],
       "properties": {
         "name": {
           "$ref": "#/definitions/non_empty_string"
@@ -67,15 +54,39 @@
         "allowed_namespaces": {
           "type": "array",
           "minItems": 1,
-          "uniqueItems": true,
           "items": {
             "$ref": "#/definitions/non_empty_string"
           }
         },
         "allow_cluster_wide": {
-          "type": "boolean"
+          "type": "boolean",
+          "default": false
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": ["allowed_namespaces"],
+          "not": {
+            "properties": {
+              "allow_cluster_wide": {
+                "const": true
+              }
+            },
+            "required": ["allow_cluster_wide"]
+          }
+        },
+        {
+          "properties": {
+            "allow_cluster_wide": {
+              "const": true
+            }
+          },
+          "required": ["allow_cluster_wide"],
+          "not": {
+            "required": ["allowed_namespaces"]
+          }
+        }
+      ]
     },
     "external_secret_data": {
       "type": "object",

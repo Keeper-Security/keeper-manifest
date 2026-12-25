@@ -640,7 +640,7 @@ fn keeper_email_oauth_refusal_and_p2_families_plan_and_convergence() {
     let priv_path = tmp.path().join("privileged-access.yaml");
     std::fs::write(
         &priv_path,
-        "schema: keeper-privileged-access.v1\nname: cloud-pam\npam_configuration_uid_ref: PAM_CFG_01\nusers:\n  - uid_ref: user.alice\n    principal: alice@example.com\n    provider: aws\ngroups:\n  - uid_ref: grp.admins\n    name: CloudAdmins\n    provider: aws\ngroup_memberships:\n  - uid_ref: mem.alice.admins\n    user_uid_ref: keeper-privileged-access:users:user.alice\n    group_uid_ref: keeper-privileged-access:groups:grp.admins\n",
+        "schema: keeper-privileged-access.v1\nname: cloud-pam\npam_configuration_uid_ref: PAM_CFG_01\nusers:\n  - uid_ref: user.alice\n    principal: alice@example.com\n    provider: aws\ngroups:\n  - uid_ref: grp.admins\n    name: CloudAdmins\n    provider: aws\n",
     )
     .unwrap();
 

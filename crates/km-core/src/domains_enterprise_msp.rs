@@ -2912,6 +2912,8 @@ fn plan_msp_environment(
         desired_list.push((key, normalise_msp_mc(row, false), allow_addon_removal));
     }
 
+    order.sort_by_key(|name| name.to_lowercase());
+
     let raw_live_rows: Vec<Map<String, Value>> = match live_state {
         Value::Array(arr) => arr.iter().filter_map(Value::as_object).cloned().collect(),
         Value::Object(_) => block_rows_from_val(live_state, "managed_companies"),

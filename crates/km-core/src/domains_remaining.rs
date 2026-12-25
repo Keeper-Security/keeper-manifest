@@ -1358,58 +1358,30 @@ fn build_keeper_epm_object(
         .find(|&&(b, _)| b == block)
         .copied()?;
 
-    let mut keeper_uid = raw.get("keeper_uid").and_then(value_as_string_id);
-    match block {
-        "watchlists" | "approvers" | "audit_config" => {
-            if keeper_uid.is_none() {
-                keeper_uid = raw.get("id").and_then(value_as_string_id);
-            }
-        }
-        "policies" => {
-            if keeper_uid.is_none() {
-                keeper_uid = raw
-                    .get("policy_id")
-                    .or_else(|| raw.get("id"))
-                    .and_then(value_as_string_id);
-            }
-        }
-        "deployments" => {
-            if keeper_uid.is_none() {
-                keeper_uid = raw.get("deployment_uid").and_then(value_as_string_id);
-            }
-        }
-        "agents" => {
-            if keeper_uid.is_none() {
-                keeper_uid = raw.get("agent_uid").and_then(value_as_string_id);
-            }
-        }
+    let text = |k: &str| raw.get(k).and_then(value_as_string_id);
+    let keeper_uid = text("keeper_uid").or_else(|| match block {
+        "watchlists" | "approvers" | "audit_config" => text("id"),
+        "policies" => raw.get("policy_id").or_else(|| raw.get("id")).and_then(value_as_string_id),
+        "deployments" => text("deployment_uid"),
+        "agents" => text("agent_uid"),
         "approvals" => {
-            if keeper_uid.is_none() {
-                keeper_uid = raw
-                    .get("approval_uid")
-                    .or_else(|| raw.get("uid_ref"))
-                    .and_then(value_as_string_id);
-            }
+            raw.get("approval_uid").or_else(|| raw.get("uid_ref")).and_then(value_as_string_id)
         }
         "collection_links" => {
-            if keeper_uid.is_none() {
-                let col = raw
-                    .get("collection_uid")
-                    .or_else(|| raw.get("collection_uid_ref"))
-                    .and_then(value_as_string_id);
-                let ltype = raw.get("link_type").and_then(value_as_string_id);
-                let luid = raw
-                    .get("link_uid")
-                    .or_else(|| raw.get("link_uid_ref"))
-                    .or_else(|| raw.get("target_uid"))
-                    .and_then(value_as_string_id);
-                if let (Some(c), Some(t), Some(l)) = (col, ltype, luid) {
-                    keeper_uid = Some(format!("{c}:{t}:{l}"));
-                }
-            }
+            let col = raw
+                .get("collection_uid")
+                .or_else(|| raw.get("collection_uid_ref"))
+                .and_then(value_as_string_id)?;
+            let link_type = text("link_type")?;
+            let link = raw
+                .get("link_uid")
+                .or_else(|| raw.get("link_uid_ref"))
+                .or_else(|| raw.get("target_uid"))
+                .and_then(value_as_string_id)?;
+            Some(format!("{col}:{link_type}:{link}"))
         }
-        _ => {}
-    }
+        _ => None,
+    });
 
     let readonly_keys: &[&str] = match block {
         "audit_config" => &["uid_ref"],
@@ -1574,11 +1546,9 @@ fn build_keeper_epm_object(
                     .or_insert_with(|| Value::String(u));
             }
         }
-        "collection_links" => {
-            if !payload.contains_key("uid_ref") {
-                if let Some(ref coord) = keeper_uid {
-                    payload.insert("uid_ref".to_string(), Value::String(coord.clone()));
-                }
+        "collection_links" if !payload.contains_key("uid_ref") => {
+            if let Some(ref coord) = keeper_uid {
+                payload.insert("uid_ref".to_string(), Value::String(coord.clone()));
             }
         }
         _ => {}
@@ -2236,6 +2206,35 @@ fn plan_privileged_access(
                 "_resolved_group_name".to_string(),
                 Value::String(gname.clone()),
             );
+        }
+
+        // The gateway adds people to a group by the group's own ID, so a group
+        // that is not there yet, or has no ID, cannot take members in this run.
+        let group_id = live_groups
+            .get(&group_leaf.to_lowercase())
+            .or_else(|| live_groups.get(&resolved_group.to_lowercase()))
+            .and_then(|g| non_empty_str(g.get("group_id")).or_else(|| non_empty_str(g.get("id"))))
+            .map(ToOwned::to_owned);
+        match group_id.filter(|_| payload.contains_key("_pam_config_uid")) {
+            Some(id) => {
+                payload.insert("_resolved_group_id".to_string(), Value::String(id));
+            }
+            None => {
+                let mut ch = Change::new(
+                    ChangeKind::Conflict,
+                    Some(uid_ref.clone()),
+                    "privileged_group_membership",
+                    &uid_ref,
+                );
+                ch.after = payload;
+                ch.reason = Some(
+                    "unique native group ID in the user's PAM configuration is required"
+                        .to_string(),
+                );
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
+                continue;
+            }
         }
 
         let pair_key = format!(

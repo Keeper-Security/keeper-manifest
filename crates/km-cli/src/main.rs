@@ -280,6 +280,8 @@ where
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // The HTTP clients have no built-in TLS provider. A second install is harmless.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let implicit_mock = is_implicit_mock_provider(
         std::env::args_os().skip(1),
         std::env::var_os("KEEPER_MANIFEST_PROVIDER").as_deref(),
@@ -665,7 +667,7 @@ async fn cmd_validate(
                 Ok(p) => p,
                 Err(e) => return emit_km_error_prefixed_maybe_json("discovery failed", &e, as_json),
             };
-            let live = match kpr.discover_vault_records().await {
+            let live = match kpr.discover_vault_for(&vm).await {
                 Ok(r) => r,
                 Err(e) => return emit_km_error_prefixed_maybe_json("discovery failed", &e, as_json),
             };
@@ -1083,7 +1085,7 @@ async fn build_plan_bundle(
                 }
                 ProviderMode::LiveKpr => {
                     let kpr = KprProvider::connect(kpr_cfg).await?;
-                    let live = kpr.discover_vault_records().await?;
+                    let live = kpr.discover_vault_for(&vm).await?;
                     let mut ch =
                         compute_vault_diff(&vm, &live, &eff_name, allow_delete, false)?;
                     ch.extend(compute_vault_attachment_changes(

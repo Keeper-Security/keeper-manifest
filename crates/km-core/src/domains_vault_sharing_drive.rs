@@ -54,7 +54,7 @@ pub fn compute_slice1_family_plan(
             plan_vault_sharing(doc, live_state, file_stem, allow_delete)?
         }
         "keeper-drive.v1" => {
-            plan_keeper_drive(doc, live_state, file_stem, allow_delete, is_live_provider)?
+            plan_keeper_drive(doc, live_state, file_stem, allow_delete)?
         }
         "keeper-manifest-spec.v1" => {
             plan_manifest_spec(doc, live_state, file_stem, allow_delete)?
@@ -1623,7 +1623,9 @@ fn diff_sharing_folders(
 
         let mut diff_keys = Vec::new();
         for f in ["path", "parent_folder_uid_ref", "color"] {
-            if live.payload.get(f) != desired.get(f) {
+            // The path already says where a folder sits; a parent or color that
+            // the manifest leaves out is not a request to remove it.
+            if (f == "path" || desired.contains_key(f)) && live.payload.get(f) != desired.get(f) {
                 diff_keys.push(f.to_string());
             }
         }
@@ -2423,7 +2425,6 @@ fn plan_keeper_drive(
     live_state: &Value,
     file_stem: &str,
     allow_delete: bool,
-    is_live_provider: bool,
 ) -> Result<Plan, KmError> {
     let manifest_name = manifest_name_prefer_doc(doc, file_stem, "keeper-drive");
     let empty = Vec::new();
@@ -2781,7 +2782,7 @@ fn plan_keeper_drive(
         }
     }
 
-    let order = if is_live_provider {
+    let order = {
         let mut ord = compute_keeper_drive_order(folders, files, shares)?;
         let del_folders: Vec<Value> = changes
             .iter()
@@ -2808,8 +2809,6 @@ fn plan_keeper_drive(
             }
         }
         ord
-    } else {
-        Vec::new()
     };
 
     Ok(Plan::new(manifest_name, changes, order))

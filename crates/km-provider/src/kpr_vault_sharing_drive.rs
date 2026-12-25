@@ -1061,6 +1061,34 @@ fn collect_desired_sharing_targets(
     (folder_paths, sf_names, rec_shares, sf_acls)
 }
 
+/// Record references that end in the UID of a record in this vault, as an export
+/// writes them, with that UID. References that `known` resolves are left out.
+fn declared_handles(
+    doc: &Value,
+    records: &[Record],
+    known: &HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for block in ["share_records", "share_folders"] {
+        for row in doc.get(block).and_then(Value::as_array).into_iter().flatten() {
+            let leaf = row
+                .get("record_uid_ref")
+                .and_then(Value::as_str)
+                .map(strip_sharing_ref)
+                .unwrap_or("");
+            if known.contains_key(leaf) {
+                continue;
+            }
+            if let Some(uid) = km_core::tenant::uid_in_handle(leaf)
+                .filter(|uid| records.iter().any(|r| r.uid == *uid))
+            {
+                out.push((leaf.to_string(), uid.to_string()));
+            }
+        }
+    }
+    out
+}
+
 async fn discover_vault_sharing(
     keeper: &Keeper,
     folder_uid: Option<&str>,
@@ -1093,6 +1121,12 @@ async fn discover_vault_sharing(
         rec_ref_by_uid.insert(rec.uid.clone(), canonical_ref.clone());
         rec_uid_by_ref.insert(canonical_ref, rec.uid.clone());
         rec_uid_by_ref.insert(uref, rec.uid.clone());
+    }
+
+    for (leaf, uid) in declared_handles(doc, &records, &rec_uid_by_ref) {
+        rec_ref_by_uid.insert(uid.clone(), format!("keeper-vault:records:{leaf}"));
+        rec_uid_by_ref.insert(format!("keeper-vault:records:{leaf}"), uid.clone());
+        rec_uid_by_ref.insert(leaf, uid);
     }
 
     let sf_list = keeper
@@ -1475,6 +1509,10 @@ async fn apply_vault_sharing(
             rec_uid_by_ref.insert(uref.clone(), rec.uid.clone());
             rec_uid_by_ref.insert(format!("keeper-vault:records:{uref}"), rec.uid.clone());
         }
+    }
+    for (leaf, uid) in declared_handles(doc, &records, &rec_uid_by_ref) {
+        rec_uid_by_ref.insert(format!("keeper-vault:records:{leaf}"), uid.clone());
+        rec_uid_by_ref.insert(leaf, uid);
     }
 
     let sf_list = keeper
@@ -3854,6 +3892,458 @@ async fn apply_mcp_secrets_binding(
         }
     }
     Ok(outcomes)
+}
+
+// ============================================================================
+// Whole-tenant export and import
+// ============================================================================
+
+/// Folder UID to full path, for every folder in the vault.
+pub(crate) fn folder_paths(folders: &[Folder]) -> std::collections::BTreeMap<String, String> {
+    compute_folder_paths(folders).into_iter().collect()
+}
+
+const FOLDER_REF: &str = "keeper-vault-sharing:folders:";
+const SHARED_FOLDER_REF: &str = "keeper-vault-sharing:shared_folders:";
+const RECORD_REF: &str = "keeper-vault:records:";
+
+fn share_handle(parent: &str, grantee: &str) -> String {
+    let tail: String = grantee
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || "_.-".contains(c) { c } else { '-' })
+        .collect();
+    let skip = parent.len().saturating_sub(70);
+    let head = parent[skip..].trim_start_matches(['.', '-', '_']);
+    format!("{head}:{tail}").chars().take(128).collect()
+}
+
+/// Write folders, shared folders and shares as one manifest.
+pub(crate) async fn export_sharing(
+    keeper: &Keeper,
+    record_refs: &std::collections::BTreeMap<String, String>,
+    export: &mut km_core::tenant::TenantExport,
+) -> Result<(), KmError> {
+    use km_core::tenant::{handle, SHARING};
+    let (records, folders, _) = keeper.vault().sync().await.map_err(sdk_to_km_error)?;
+    let shared = keeper.vault().shared_folders().list().await.map_err(sdk_to_km_error)?;
+    let shared_uids: HashSet<&str> = shared.iter().map(|s| s.uid.as_str()).collect();
+    let claimed: HashSet<String> = records
+        .iter()
+        .filter(|r| {
+            extract_marker_from_sdk_record(r)
+                .as_ref()
+                .is_some_and(is_sharing_marker_record_marker)
+        })
+        .filter_map(extract_sharing_payload_from_sdk_record)
+        .filter_map(|p| non_empty_str(&p, "keeper_uid").map(ToOwned::to_owned))
+        .collect();
+    let paths = compute_folder_paths(&folders);
+    let record_ref = |uid: &str| {
+        format!("{RECORD_REF}{}", record_refs.get(uid).map_or(uid, String::as_str))
+    };
+    let personal = |f: &&Folder| !shared_uids.contains(f.uid.as_str()) && f.folder_type == "user_folder";
+
+    let mut out_folders = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for f in folders.iter().filter(personal) {
+        *seen.entry(normalize_sharing_path(paths.get(&f.uid).unwrap_or(&f.name))).or_default() += 1;
+    }
+    for f in folders.iter().filter(personal) {
+        let path = paths.get(&f.uid).cloned().unwrap_or_else(|| format!("/{}", f.name));
+        if claimed.contains(&f.uid) {
+            export.skip(SHARING, &path, "already managed by another manifest", &f.uid);
+        } else if seen[&normalize_sharing_path(&path)] > 1 {
+            export.skip(SHARING, &path, "another folder has the same path", &f.uid);
+        } else {
+            out_folders.push(json!({"uid_ref": handle("folder", &path, &f.uid), "path": path}));
+        }
+    }
+
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for s in &shared {
+        *names.entry(normalize_sharing_path(&s.name)).or_default() += 1;
+    }
+    let (mut out_shared, mut out_acl) = (Vec::new(), Vec::new());
+    let me = keeper
+        .session_data()
+        .map(|s| s.username.trim().to_lowercase())
+        .unwrap_or_default();
+    for info in &shared {
+        if claimed.contains(&info.uid) {
+            export.skip(SHARING, &info.name, "already managed by another manifest", &info.uid);
+            continue;
+        }
+        if names[&normalize_sharing_path(&info.name)] > 1 {
+            export.skip(SHARING, &info.name, "another shared folder has the same name", &info.uid);
+            continue;
+        }
+        let detail = match keeper.vault().shared_folders().get(&info.uid).await {
+            Ok(d) => d,
+            Err(err) => {
+                let reason = format!("could not be read: {}", redact_str(&err.to_string()));
+                export.skip(SHARING, &info.name, &reason, &info.uid);
+                continue;
+            }
+        };
+        let sf = handle("sf", &detail.name, &detail.uid);
+        out_shared.push(json!({
+            "uid_ref": sf,
+            "path": format!("/{}", detail.name.trim_start_matches('/')),
+            "defaults": {
+                "manage_users": detail.default_manage_users,
+                "manage_records": detail.default_manage_records,
+                "can_edit": detail.default_can_edit,
+                "can_share": detail.default_can_share,
+            },
+        }));
+        for member in &detail.users {
+            let email = member.username.to_lowercase();
+            // The signed-in account always keeps its own access, so it is not a grant to manage.
+            if email.is_empty() || email == me {
+                continue;
+            }
+            if member.expiration.is_some_and(|e| e > 0) {
+                let title = format!("{} / {email}", detail.name);
+                export.skip(SHARING, &title, "shares with an end date are not exported", &detail.uid);
+                continue;
+            }
+            out_acl.push(json!({
+                "kind": "grantee",
+                "uid_ref": share_handle(&sf, &email),
+                "shared_folder_uid_ref": format!("{SHARED_FOLDER_REF}{sf}"),
+                "grantee": {"kind": "user", "user_email": email},
+                "permissions": {
+                    "manage_records": member.manage_records, "manage_users": member.manage_users,
+                },
+            }));
+        }
+        for team in &detail.teams {
+            let title = format!("{} / {}", detail.name, team.name);
+            export.skip(SHARING, &title, "team grants are not exported yet", &detail.uid);
+        }
+        for entry in &detail.records {
+            if !record_refs.contains_key(&entry.record_uid) {
+                continue;
+            }
+            out_acl.push(json!({
+                "kind": "record",
+                "uid_ref": share_handle(&sf, &entry.record_uid),
+                "shared_folder_uid_ref": format!("{SHARED_FOLDER_REF}{sf}"),
+                "record_uid_ref": record_ref(&entry.record_uid),
+                "permissions": {"can_edit": entry.can_edit, "can_share": entry.can_share},
+            }));
+        }
+    }
+
+    let mut out_records = Vec::new();
+    for rec in records.iter().filter(|r| r.shared && r.owner && record_refs.contains_key(&r.uid)) {
+        let Ok(shares) = keeper.vault().records().shares(&rec.uid).await else {
+            export.skip(SHARING, &rec.title, "its shares could not be read", &rec.uid);
+            continue;
+        };
+        for user in shares.user_permissions.iter().filter(|u| !u.owner) {
+            let email = user.username.to_lowercase();
+            out_records.push(json!({
+                "uid_ref": share_handle(&record_refs[&rec.uid], &email),
+                "record_uid_ref": record_ref(&rec.uid),
+                "user_email": email,
+                "permissions": {"can_edit": user.can_edit, "can_share": user.can_share},
+            }));
+        }
+    }
+    let document = json!({
+        "schema": SHARING, "folders": out_folders, "shared_folders": out_shared,
+        "share_records": out_records, "share_folders": out_acl,
+    });
+    export.add("sharing.yaml".into(), SHARING, document, None);
+    Ok(())
+}
+
+/// One declared sharing row that matches a live object.
+struct SharingMatch {
+    key: String,
+    kind: &'static str,
+    keeper_uid: String,
+    parent: Option<String>,
+    payload: Map<String, Value>,
+}
+
+/// Match a sharing manifest to live folders and shares, and claim them when `write` is set.
+pub(crate) async fn import_sharing(
+    keeper: &Keeper,
+    folder_uid: Option<&str>,
+    doc: &Value,
+    manifest_name: &str,
+    write: bool,
+) -> Result<km_core::tenant::ImportPlan, KmError> {
+    use km_core::tenant::{uid_in_handle, Claim, ImportPlan};
+    let (records, folders, _) = keeper.vault().sync().await.map_err(sdk_to_km_error)?;
+    let shared = keeper.vault().shared_folders().list().await.map_err(sdk_to_km_error)?;
+    let shared_uids: HashSet<&str> = shared.iter().map(|s| s.uid.as_str()).collect();
+    let shared_names: HashMap<String, String> =
+        shared.iter().map(|s| (s.uid.clone(), s.name.clone())).collect();
+    let owner_name = sharing_marker_manifest_name(doc, manifest_name).to_string();
+
+    // Ownership notes of every other manifest, by the object they name.
+    let mut elsewhere: HashMap<(String, String), String> = HashMap::new();
+    let mut record_uids: HashMap<String, String> = HashMap::new();
+    let accepted = sharing_accepted_manifest_names(doc, manifest_name);
+    for rec in &records {
+        let Some(marker) = extract_marker_from_sdk_record(rec) else { continue };
+        if !is_sharing_marker_record_marker(&marker) {
+            if let Some(uid_ref) = non_empty_str(&marker, "uid_ref") {
+                record_uids.insert(uid_ref.to_string(), rec.uid.clone());
+            }
+            continue;
+        }
+        let owner = non_empty_str(&marker, "manifest").unwrap_or("");
+        if owner.is_empty() || accepted.iter().any(|a| a == owner) {
+            continue;
+        }
+        let payload = extract_sharing_payload_from_sdk_record(rec).unwrap_or_default();
+        if let (Some(kind), Some(uid)) =
+            (non_empty_str(&marker, "resource_type"), non_empty_str(&payload, "keeper_uid"))
+        {
+            elsewhere.insert((kind.to_string(), uid.to_string()), owner.to_string());
+        }
+    }
+    let live_record = |reference: &str| -> Option<String> {
+        let leaf = strip_sharing_ref(reference);
+        record_uids
+            .get(leaf)
+            .cloned()
+            .or_else(|| uid_in_handle(leaf).map(ToOwned::to_owned))
+            .filter(|uid| records.iter().any(|r| r.uid == *uid))
+    };
+    let mut ownership = SharingOwnershipIndex::build(
+        &records, &folders, &shared_uids, &shared_names, folder_uid, doc, manifest_name, &record_uids,
+    );
+
+    let paths = compute_folder_paths(&folders);
+    let block = |name: &str| -> Vec<Map<String, Value>> {
+        doc.get(name)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_object().cloned())
+            .collect()
+    };
+    let mut plan = ImportPlan::default();
+    let mut found: Vec<(String, String, SharingMatch)> = Vec::new();
+
+    for row in block("folders") {
+        let uid_ref = non_empty_str(&row, "uid_ref").unwrap_or("").to_string();
+        let path = non_empty_str(&row, "path").unwrap_or("").to_string();
+        let wanted = normalize_sharing_path(&path);
+        let hits: Vec<&Folder> = folders
+            .iter()
+            .filter(|f| !shared_uids.contains(f.uid.as_str()))
+            .filter(|f| paths.get(&f.uid).is_some_and(|p| normalize_sharing_path(p) == wanted))
+            .collect();
+        match hits.as_slice() {
+            [] => plan.missing.push(path),
+            [only] => {
+                let mut payload = Map::new();
+                payload.insert("keeper_uid".into(), json!(only.uid));
+                payload.insert("path".into(), json!(path));
+                let parent = non_empty_str(&row, "parent_folder_uid_ref").map(ToOwned::to_owned);
+                if let Some(p) = &parent {
+                    payload.insert("parent_folder_uid_ref".into(), json!(p));
+                }
+                found.push((uid_ref, path, SharingMatch {
+                    key: format!("folder:{}", only.uid),
+                    kind: "sharing_folder",
+                    keeper_uid: only.uid.clone(),
+                    parent: parent.filter(|p| p.starts_with(FOLDER_REF)),
+                    payload,
+                }));
+            }
+            many => plan.conflict(&uid_ref, format!("{} folders have the path '{path}'", many.len())),
+        }
+    }
+
+    let mut details: HashMap<String, keeper_sdk::SharedFolderDetail> = HashMap::new();
+    for row in block("shared_folders") {
+        let uid_ref = non_empty_str(&row, "uid_ref").unwrap_or("").to_string();
+        let path = non_empty_str(&row, "path").unwrap_or("").to_string();
+        let wanted = normalize_sharing_path(&path);
+        let hits: Vec<_> =
+            shared.iter().filter(|s| normalize_sharing_path(&s.name) == wanted).collect();
+        match hits.as_slice() {
+            [] => plan.missing.push(path),
+            [only] => {
+                let detail =
+                    keeper.vault().shared_folders().get(&only.uid).await.map_err(sdk_to_km_error)?;
+                let payload = json!({
+                    "keeper_uid": only.uid, "path": path, "name": path,
+                    "default_manage_records": detail.default_manage_records,
+                    "default_manage_users": detail.default_manage_users,
+                    "default_can_edit": detail.default_can_edit,
+                    "default_can_share": detail.default_can_share,
+                });
+                details.insert(uid_ref.clone(), detail);
+                found.push((uid_ref, path, SharingMatch {
+                    key: format!("sf:{}", only.uid),
+                    kind: "sharing_shared_folder",
+                    keeper_uid: only.uid.clone(),
+                    parent: None,
+                    payload: payload.as_object().cloned().unwrap_or_default(),
+                }));
+            }
+            many => plan.conflict(&uid_ref, format!("{} shared folders are named '{path}'", many.len())),
+        }
+    }
+
+    for row in block("share_folders") {
+        let uid_ref = non_empty_str(&row, "uid_ref").unwrap_or("").to_string();
+        let sf_ref = non_empty_str(&row, "shared_folder_uid_ref").unwrap_or("").to_string();
+        let Some(detail) = details.get(strip_sharing_ref(&sf_ref)) else {
+            plan.missing.push(uid_ref);
+            continue;
+        };
+        let sf = detail.uid.as_str();
+        let base = |keeper_uid: &str, kind: &str| {
+            json!({
+                "keeper_uid": keeper_uid, "kind": kind, "shared_folder_uid": sf,
+                "shared_folder_uid_ref": sf_ref,
+            })
+        };
+        let hit = match non_empty_str(&row, "kind").unwrap_or("grantee") {
+            "record" => {
+                let reference = non_empty_str(&row, "record_uid_ref").unwrap_or("");
+                live_record(reference)
+                    .and_then(|uid| detail.records.iter().find(|r| r.record_uid == uid))
+                    .map(|r| {
+                        let keeper_uid = format!("{sf}|record|{}", r.record_uid);
+                        let mut payload = base(&keeper_uid, "record");
+                        payload["record_uid"] = json!(r.record_uid);
+                        payload["record_uid_ref"] = json!(reference);
+                        payload["can_edit"] = json!(r.can_edit);
+                        payload["can_share"] = json!(r.can_share);
+                        (format!("sf_rec:{sf}:{}", r.record_uid), keeper_uid, payload)
+                    })
+            }
+            "grantee" => {
+                let grantee = row.get("grantee").and_then(Value::as_object);
+                let email = grantee
+                    .and_then(|g| non_empty_str(g, "user_email"))
+                    .map(str::to_lowercase)
+                    .unwrap_or_default();
+                detail
+                    .users
+                    .iter()
+                    .find(|u| !email.is_empty() && u.username.to_lowercase() == email)
+                    .map(|u| {
+                        let keeper_uid = format!("{sf}|user|{email}");
+                        let mut payload = base(&keeper_uid, "grantee");
+                        payload["grantee"] = json!({"kind": "user", "user_email": email});
+                        payload["user_email"] = json!(email);
+                        payload["manage_records"] = json!(u.manage_records);
+                        payload["manage_users"] = json!(u.manage_users);
+                        (format!("sf_user:{sf}:{email}"), keeper_uid, payload)
+                    })
+            }
+            _ => {
+                plan.references += 1;
+                continue;
+            }
+        };
+        match hit {
+            Some((key, keeper_uid, payload)) => found.push((uid_ref.clone(), uid_ref, SharingMatch {
+                key,
+                kind: "sharing_share_folder",
+                keeper_uid,
+                parent: Some(sf_ref.clone()),
+                payload: payload.as_object().cloned().unwrap_or_default(),
+            })),
+            None => plan.missing.push(uid_ref),
+        }
+    }
+
+    for row in block("share_records") {
+        let uid_ref = non_empty_str(&row, "uid_ref").unwrap_or("").to_string();
+        let reference = non_empty_str(&row, "record_uid_ref").unwrap_or("").to_string();
+        let email = non_empty_str(&row, "user_email").unwrap_or("").to_lowercase();
+        let Some(uid) = live_record(&reference) else {
+            plan.missing.push(uid_ref);
+            continue;
+        };
+        let shares = keeper.vault().records().shares(&uid).await.map_err(sdk_to_km_error)?;
+        let Some(user) =
+            shares.user_permissions.iter().find(|u| !u.owner && u.username.to_lowercase() == email)
+        else {
+            plan.missing.push(uid_ref);
+            continue;
+        };
+        let keeper_uid = format!("{uid}|{email}");
+        let payload = json!({
+            "keeper_uid": keeper_uid, "record_uid": uid, "record_uid_ref": reference,
+            "user_email": email, "can_edit": user.can_edit, "can_share": user.can_share,
+        });
+        found.push((uid_ref.clone(), uid_ref, SharingMatch {
+            key: format!("rec_share:{uid}:{email}"),
+            kind: "sharing_record_share",
+            keeper_uid,
+            parent: Some(reference),
+            payload: payload.as_object().cloned().unwrap_or_default(),
+        }));
+    }
+
+    let mut ready = Vec::new();
+    for (uid_ref, title, hit) in found {
+        if let Some(owner) = elsewhere.get(&(hit.kind.to_string(), hit.keeper_uid.clone())) {
+            plan.conflict(&uid_ref, format!("already managed by manifest '{owner}'"));
+        } else if ownership.get_marker(&hit.key).is_some() {
+            plan.owned += 1;
+        } else {
+            plan.claims.push(Claim {
+                resource_type: hit.kind.to_string(),
+                uid_ref: uid_ref.clone(),
+                title,
+                keeper_uid: hit.keeper_uid.clone(),
+            });
+            ready.push((uid_ref, hit));
+        }
+    }
+    if write && plan.conflicts.is_empty() && !ready.is_empty() {
+        let mut cached = None;
+        let home =
+            ensure_sharing_marker_folder(keeper, folder_uid, &mut cached, &folders, &shared_uids)
+                .await?;
+        if home.as_deref().is_some_and(|h| in_shared_folder(h, &folders, &shared_uids)) {
+            return Err(KmError::capability(
+                "ownership notes for folders and shares need a private folder",
+                Some("pass --folder-uid with the UID of a folder that is not shared".to_string()),
+            ));
+        }
+        for (uid_ref, hit) in ready {
+            upsert_py_sharing_marker_record(
+                keeper,
+                &mut ownership,
+                home.as_deref(),
+                hit.key,
+                &uid_ref,
+                &owner_name,
+                hit.kind,
+                hit.parent.as_deref(),
+                hit.payload,
+            )
+            .await?;
+        }
+    }
+    Ok(plan)
+}
+
+fn in_shared_folder(uid: &str, folders: &[Folder], shared: &HashSet<&str>) -> bool {
+    let mut at = Some(uid.to_string());
+    for _ in 0..64 {
+        let Some(here) = at else { return false };
+        if shared.contains(here.as_str()) {
+            return true;
+        }
+        at = folders.iter().find(|f| f.uid == here).and_then(|f| f.parent_uid.clone());
+    }
+    true
 }
 
 #[cfg(test)]

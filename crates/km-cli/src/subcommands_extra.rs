@@ -248,6 +248,7 @@ pub struct AdoptArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct ImportArgs {
+    /// One manifest, or a folder written by `export --tenant`.
     pub manifest_path: Option<PathBuf>,
     #[arg(long)]
     pub auto_approve: bool,
@@ -283,9 +284,21 @@ pub struct ImportArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct ExportArgs {
-    pub commander_json: PathBuf,
+    /// A PAM project file to convert. Leave it out with `--tenant`.
+    #[arg(required_unless_present = "tenant", conflicts_with = "tenant")]
+    pub commander_json: Option<PathBuf>,
+    /// Read the live tenant instead of a file. Needs `--provider kpr` and `-o FOLDER`.
+    #[arg(long, requires = "output")]
+    pub tenant: bool,
+    /// With `--tenant`: export only this schema. May be used more than once.
+    #[arg(long = "family", requires = "tenant")]
+    pub families: Vec<String>,
+    /// With `--tenant`: also write record notes. Notes can hold secrets, so check them.
+    #[arg(long, requires = "tenant")]
+    pub include_notes: bool,
     #[arg(long)]
     pub name: Option<String>,
+    /// Write to this file (else stdout). With `--tenant`: the folder to create.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     #[arg(long)]
@@ -1266,7 +1279,7 @@ pub async fn dispatch_extra_command(
         ExtraCommands::Pull(a) => cmd_pull(a, provider, kpr_cfg).await,
         ExtraCommands::Adopt(a) => cmd_adopt(a, provider, kpr_cfg).await,
         ExtraCommands::Import(a) => cmd_import(a, provider, kpr_cfg).await,
-        ExtraCommands::Export(a) => cmd_export(a),
+        ExtraCommands::Export(a) => cmd_export(a, provider, kpr_cfg).await,
         ExtraCommands::Snapshot(a) => cmd_snapshot(a, provider, kpr_cfg).await,
         ExtraCommands::History(a) => cmd_history(a, provider, kpr_cfg).await,
         ExtraCommands::Audit(a) => cmd_audit(a, provider, kpr_cfg).await,
@@ -2279,6 +2292,18 @@ pub async fn cmd_import(args: &ImportArgs, provider: &str, kpr_cfg: &KprConnectC
         eprintln!("error: missing MANIFEST_PATH for import");
         return EXIT_CHANGES_OR_SCHEMA;
     };
+    if mpath.is_dir() || is_live_provider(provider) {
+        if !is_live_provider(provider) {
+            return emit_err(&KmError::capability("importing a folder needs --provider kpr", None));
+        }
+        if mpath.is_dir() {
+            return import_folder(mpath, kpr_cfg, args).await;
+        }
+        return match KprProvider::connect(kpr_cfg).await {
+            Ok(kpr) => import_manifest(mpath, &kpr, args).await,
+            Err(e) => emit_err(&e),
+        };
+    }
     let (family, doc, _) = match load_validated_doc(mpath) {
         Ok(t) => t,
         Err(e) => return emit_err(&e),
@@ -2287,23 +2312,9 @@ pub async fn cmd_import(args: &ImportArgs, provider: &str, kpr_cfg: &KprConnectC
         Ok(v) => v,
         Err(e) => return emit_err(&e),
     };
-    let is_live_prov = matches!(provider.trim().to_ascii_lowercase().as_str(), "kpr" | "commander");
-    let (live_kpr, live) = if is_live_prov {
-        let kpr = match KprProvider::connect(kpr_cfg).await {
-            Ok(p) => p,
-            Err(e) => return emit_err(&e),
-        };
-        let r = match kpr.discover_vault_records().await {
-            Ok(recs) => recs,
-            Err(e) => return emit_err(&e),
-        };
-        (Some(kpr), r)
-    } else {
-        let r = match fetch_provider_records(provider, kpr_cfg).await {
-            Ok(recs) => recs,
-            Err(e) => return emit_err(&e),
-        };
-        (None, r)
+    let live = match fetch_provider_records(provider, kpr_cfg).await {
+        Ok(recs) => recs,
+        Err(e) => return emit_err(&e),
     };
     let stem = mpath.file_stem().and_then(|s| s.to_str()).unwrap_or("manifest");
     let mname = crate::effective_doc_manifest_name(&doc, &family, stem);
@@ -2313,47 +2324,212 @@ pub async fn cmd_import(args: &ImportArgs, provider: &str, kpr_cfg: &KprConnectC
     };
     let updates = changes.iter().filter(|c| c.kind == ChangeKind::Update).count();
     let conflicts = changes.iter().filter(|c| c.kind == ChangeKind::Conflict).count();
-    if !args.dry_run && conflicts == 0 {
-        if let Some(ref kpr) = live_kpr {
-            let targets: Vec<(String, String, String)> = changes
-                .iter()
-                .filter(|c| c.kind == ChangeKind::Update)
-                .filter_map(|c| {
-                    let kuid = c.keeper_uid.as_deref()?.trim();
-                    let uref = c.uid_ref.as_deref()?.trim();
-                    if kuid.is_empty() || uref.is_empty() {
-                        None
-                    } else {
-                        Some((
-                            kuid.to_string(),
-                            uref.to_string(),
-                            c.resource_type.clone(),
-                        ))
-                    }
-                })
-                .collect();
-            if !targets.is_empty() {
-                if !args.auto_approve
-                    && !crate::confirm_interactive(&format!(
-                        "Adopt {} live record(s) into manifest '{mname}'?",
-                        targets.len()
-                    ))
-                {
-                    eprintln!("aborted: pass --auto-approve to adopt non-interactively");
-                    return EXIT_GENERIC;
-                }
-                if let Err(e) = kpr.adopt_records_live(&targets, &mname).await {
-                    return emit_err(&e);
-                }
-            }
-        }
-    }
     println!("import ({mname}): {updates} adoptable record(s), {conflicts} conflict(s)");
     if conflicts > 0 { EXIT_CONFLICT } else { EXIT_OK }
 }
 
-pub fn cmd_export(args: &ExportArgs) -> u8 {
-    let raw = match load_raw_value(&args.commander_json) {
+fn is_live_provider(provider: &str) -> bool {
+    matches!(provider.trim().to_ascii_lowercase().as_str(), "kpr" | "commander")
+}
+
+/// Claim existing live objects for one manifest. Records ownership and changes nothing else.
+async fn import_manifest(
+    path: &Path,
+    provider: &KprProvider,
+    args: &ImportArgs,
+) -> u8 {
+    let (family, doc, _) = match load_validated_doc(path) {
+        Ok(t) => t,
+        Err(e) => return emit_err(&e),
+    };
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("manifest");
+    let name = crate::effective_doc_manifest_name(&doc, &family, stem);
+    let scoped;
+    let provider = match doc.get("target_mc").filter(|v| !v.is_null()) {
+        Some(company) => match provider.with_target_mc(company).await {
+            Ok(p) => {
+                scoped = p;
+                &scoped
+            }
+            Err(e) => return emit_err(&e),
+        },
+        None => provider,
+    };
+    let plan = match provider.plan_import(&family, &doc, &name).await {
+        Ok(p) => p,
+        Err(e) => return emit_err(&e),
+    };
+    println!(
+        "import ({name}): {} to claim, {} already owned, {} referenced, {} not found, {} conflict(s)",
+        plan.claims.len(),
+        plan.owned,
+        plan.references,
+        plan.missing.len(),
+        plan.conflicts.len()
+    );
+    for claim in &plan.claims {
+        println!("  claim {} {}", claim.resource_type, redact_str(&claim.title));
+    }
+    if !plan.missing.is_empty() {
+        let names: Vec<_> = plan.missing.iter().take(5).map(|m| redact_str(m)).collect();
+        eprintln!("not found live, so not claimed: {} ({})", plan.missing.len(), names.join(", "));
+    }
+    if !plan.conflicts.is_empty() {
+        for (uid_ref, reason) in &plan.conflicts {
+            eprintln!("conflict: {uid_ref}: {reason}");
+        }
+        eprintln!("nothing was claimed; resolve the conflicts first.");
+        return EXIT_CONFLICT;
+    }
+    if plan.claims.is_empty() || args.dry_run {
+        return EXIT_OK;
+    }
+    if !args.auto_approve
+        && !crate::confirm_interactive(&format!(
+            "Claim {} live object(s) for manifest '{name}'?",
+            plan.claims.len()
+        ))
+    {
+        eprintln!("aborted: pass --auto-approve to import without a question");
+        return EXIT_GENERIC;
+    }
+    match provider.write_claims(&family, &doc, &name, &plan).await {
+        Ok(count) => {
+            println!("claimed {count} live object(s); nothing else was changed");
+            EXIT_OK
+        }
+        Err(e) => emit_err(&e),
+    }
+}
+
+/// The manifests in an export folder with the Keeper folder each one belongs to.
+fn import_entries(folder: &Path) -> Result<Vec<(PathBuf, Option<String>)>, KmError> {
+    use km_core::tenant::{INDEX_NAME, TENANT_FAMILIES};
+    let index = folder.join(INDEX_NAME);
+    if index.is_file() {
+        let doc = load_raw_value(&index)?;
+        let mut out = Vec::new();
+        for row in doc.get("manifests").and_then(Value::as_array).into_iter().flatten() {
+            let file = row.get("file").and_then(Value::as_str).unwrap_or("");
+            let plain = Path::new(file).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+            if file.is_empty() || !plain {
+                return Err(KmError::manifest(format!("{INDEX_NAME} names a file outside the folder")));
+            }
+            let home = row.get("folder_uid").and_then(Value::as_str).map(ToOwned::to_owned);
+            out.push((folder.join(file), home));
+        }
+        return Ok(out);
+    }
+    let mut found: Vec<(usize, PathBuf)> = Vec::new();
+    for (path, doc) in collect_manifests_in_dir(folder) {
+        if let Some(family) = doc.get("schema").and_then(Value::as_str) {
+            let rank = TENANT_FAMILIES
+                .iter()
+                .position(|f| *f == family)
+                .unwrap_or(TENANT_FAMILIES.len());
+            found.push((rank, PathBuf::from(path)));
+        }
+    }
+    found.sort();
+    Ok(found.into_iter().map(|(_, path)| (path, None)).collect())
+}
+
+/// Import every manifest in a folder. One failure does not stop the others.
+async fn import_folder(folder: &Path, kpr_cfg: &KprConnectConfig, args: &ImportArgs) -> u8 {
+    let entries = match import_entries(folder) {
+        Ok(e) if e.is_empty() => {
+            eprintln!("error: no manifests found in {}", folder.display());
+            return EXIT_GENERIC;
+        }
+        Ok(e) => e,
+        Err(e) => return emit_err(&e),
+    };
+    let provider = match KprProvider::connect(kpr_cfg).await {
+        Ok(p) => p,
+        Err(e) => return emit_err(&e),
+    };
+    let given = provider.folder_uid().map(ToOwned::to_owned);
+    let mut failed = Vec::new();
+    for (path, home) in &entries {
+        println!("\n== {}", path.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+        let scoped = provider.with_folder_uid(home.clone().or_else(|| given.clone()));
+        let code = import_manifest(path, &scoped, args).await;
+        if code != EXIT_OK {
+            failed.push((path, code));
+        }
+    }
+    println!("\nimported {} of {} manifests", entries.len() - failed.len(), entries.len());
+    for (path, code) in &failed {
+        eprintln!("  needs attention (exit {code}): {}", path.display());
+    }
+    failed.iter().map(|(_, code)| *code).max().unwrap_or(EXIT_OK)
+}
+
+async fn export_tenant(args: &ExportArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    use km_core::tenant::{check_families, INDEX_NAME};
+    let families = match check_families(&args.families) {
+        Ok(f) => f,
+        Err(reason) => {
+            eprintln!("error: {reason}");
+            return EXIT_CHANGES_OR_SCHEMA;
+        }
+    };
+    let Some(folder) = args.output.as_deref() else {
+        eprintln!("error: --tenant needs -o FOLDER");
+        return EXIT_CHANGES_OR_SCHEMA;
+    };
+    let empty = std::fs::read_dir(folder).map(|mut d| d.next().is_none());
+    if folder.exists() && !matches!(empty, Ok(true)) {
+        eprintln!("error: {} already exists and is not an empty folder", folder.display());
+        return EXIT_GENERIC;
+    }
+    if !is_live_provider(provider) {
+        return emit_err(&KmError::capability("export --tenant needs --provider kpr", None));
+    }
+    let kpr = match KprProvider::connect(kpr_cfg).await {
+        Ok(p) => p,
+        Err(e) => return emit_err(&e),
+    };
+    let export = match kpr.export_tenant(&families, args.include_notes).await {
+        Ok(e) => e,
+        Err(e) => return emit_err(&e),
+    };
+    if let Err(e) = std::fs::create_dir_all(folder) {
+        return emit_err(&KmError::manifest(format!("cannot create {}: {e}", folder.display())));
+    }
+    let mut files: Vec<(&str, &Value)> =
+        export.files.iter().map(|f| (f.path.as_str(), &f.document)).collect();
+    let index = export.index();
+    files.push((INDEX_NAME, &index));
+    for (name, document) in files {
+        let text = match serde_yaml::to_string(document) {
+            Ok(t) => t,
+            Err(e) => return emit_err(&KmError::manifest(e.to_string())),
+        };
+        if let Err(e) = write_secret_text_output(Some(&folder.join(name)), &text, false) {
+            return emit_err(&e);
+        }
+    }
+    for file in &export.files {
+        println!("wrote {}: {} objects", file.path, file.objects);
+    }
+    println!("wrote {INDEX_NAME}: {} entries need your attention", export.skipped.len());
+    if args.include_notes {
+        eprintln!("warning: notes are written as they are; check them before you commit");
+    }
+    println!("Next: keeper-manifest --provider kpr import {} --dry-run", folder.display());
+    EXIT_OK
+}
+
+pub async fn cmd_export(args: &ExportArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    if args.tenant {
+        return export_tenant(args, provider, kpr_cfg).await;
+    }
+    let Some(ref commander_json) = args.commander_json else {
+        eprintln!("error: missing COMMANDER_JSON for export");
+        return EXIT_CHANGES_OR_SCHEMA;
+    };
+    let raw = match load_raw_value(commander_json) {
         Ok(v) => v,
         Err(e) => return emit_err(&e),
     };
@@ -4531,7 +4707,7 @@ async fn evaluate_manifest_for_ci(
             let vm = VaultManifestV1::from_document(&doc)?;
             let order = vault_record_apply_order(&vm)?;
             let kpr = KprProvider::connect(kpr_cfg).await?;
-            let live = kpr.discover_vault_records().await?;
+            let live = kpr.discover_vault_for(&vm).await?;
             let changes = compute_vault_diff(&vm, &live, &manifest_name, allow_delete, false)?;
             Plan::new(manifest_name.clone(), changes, order)
         }
@@ -5113,11 +5289,7 @@ fn validate_record_no_embedded_nul(
         ))
     };
     match node {
-        Value::String(s) => {
-            if s.contains('\0') {
-                return Err(nul_err());
-            }
-        }
+        Value::String(s) if s.contains('\0') => return Err(nul_err()),
         Value::Array(arr) => {
             for item in arr {
                 validate_record_no_embedded_nul(item, env_key, record_desc)?;

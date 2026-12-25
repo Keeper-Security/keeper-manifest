@@ -177,7 +177,7 @@ fn implicit_mock_apply_hint_seal_unredacted_0600_and_manifest_name_lineage() {
 fn bundle_keygen_strict_verify_doctor_warnings_json_errors_diff_and_reports() {
     let tmp = TempDir::new().unwrap();
 
-    // 1. `doctor --json` reports version 0.2.0, warns on `os-keychain://` stub, and `--strict` exits 2 when unconfigured
+    // 1. `doctor --json` reports its version, warns on `os-keychain://` stub, and `--strict` exits 2 when unconfigured
     let stub_cfg = tmp.path().join("commander-stub.json");
     fs::write(
         &stub_cfg,
@@ -191,7 +191,7 @@ fn bundle_keygen_strict_verify_doctor_warnings_json_errors_diff_and_reports() {
     );
     assert_eq!(doc_warn.code, 0);
     let doc_json = doc_warn.json();
-    assert_eq!(doc_json["version"], "0.2.0");
+    assert_eq!(doc_json["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(doc_json["live_auth_ready"], false);
     assert!(
         doc_json["warnings"]

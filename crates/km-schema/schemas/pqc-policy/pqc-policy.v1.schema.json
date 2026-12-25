@@ -3,6 +3,8 @@
   "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/pqc-policy/pqc-policy.v1.schema.json",
   "title": "pqc-policy.v1",
   "description": "Post-quantum cryptography policy \u2014 declare PQC algorithm preferences and key rotation schedules. Offline validation; Commander apply awaits PQC API GA.",
+  "deprecated": true,
+  "x-keeper-deprecation-note": "Candidate for retirement: ML-KEM transport key wrapping is enabled automatically across all commercial regions in Commander 18.2.0+; there is no tenant PQC policy API.",
   "x-keeper-live-proof": {
     "status": "upstream-gap",
     "evidence": "memo:pqc-policy.v1-schema",

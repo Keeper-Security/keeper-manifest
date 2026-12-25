@@ -24,6 +24,7 @@ pub mod domains_pam_workflow;
 pub mod domains_remaining;
 pub mod governance;
 pub mod migrate_and_gen;
+pub mod tenant;
 
 pub const MANAGER_NAME: &str = "keeper-manifest";
 pub const LEGACY_MANAGER_NAME: &str = "keeper-pam-declarative";
@@ -408,16 +409,13 @@ impl Plan {
             })
             .collect();
 
-        let skip_len = self.skips().len();
         let mut summary = Map::new();
         summary.insert("create".to_string(), json!(self.creates().len()));
         summary.insert("update".to_string(), json!(self.updates().len()));
         summary.insert("delete".to_string(), json!(self.deletes().len()));
         summary.insert("conflict".to_string(), json!(self.conflicts().len()));
         summary.insert("noop".to_string(), json!(self.noops().len()));
-        if skip_len > 0 {
-            summary.insert("skip".to_string(), json!(skip_len));
-        }
+        summary.insert("skip".to_string(), json!(self.skips().len()));
 
         json!({
             "manifest_name": redact_str(&self.manifest_name),
@@ -1127,6 +1125,103 @@ pub fn ksm_apply_order(manifest: &KsmManifestV1) -> Result<Vec<String>, KmError>
 // Vault Diff Engine (`compute_vault_diff`)
 // ============================================================================
 
+/// Resource type of a custom record type definition in plans.
+pub const RECORD_TYPE_RESOURCE: &str = "record_type";
+
+type RecordTypeShape = (String, Vec<String>, Vec<(String, String, bool)>);
+
+fn record_type_name(def: &Value) -> Option<String> {
+    let content = def.get("content");
+    [
+        def.get("$id"),
+        content.and_then(|c| c.get("$id")),
+        def.get("name"),
+        content.and_then(|c| c.get("name")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|s| !s.is_empty())
+    .map(ToOwned::to_owned)
+}
+
+/// The parts of a record type that both a manifest and Keeper hold, in one form.
+fn record_type_shape(def: &Value) -> RecordTypeShape {
+    let get = |k: &str| def.get("content").and_then(|c| c.get(k)).or_else(|| def.get(k));
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let rows = |k: &str| get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+    let fields = rows("fields")
+        .iter()
+        .map(|f| match f.as_str() {
+            Some(name) => (name.trim().to_string(), String::new(), false),
+            None => (
+                text(f.get("$ref").or_else(|| f.get("ref")).or_else(|| f.get("type"))),
+                text(f.get("label")),
+                f.get("required").and_then(Value::as_bool).unwrap_or(false),
+            ),
+        })
+        .collect();
+    let categories = rows("categories")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .collect();
+    (text(get("description")), categories, fields)
+}
+
+/// Plan the custom record types of a vault manifest.
+///
+/// Keeper has nowhere to keep an ownership marker on a record type, so a type
+/// is matched by name, and a difference shows as an update for the operator to
+/// read before apply. Types the manifest does not name are never listed.
+fn compute_vault_record_type_changes(
+    manifest: &VaultManifestV1,
+    live: &[&LiveRecord],
+    manifest_name: &str,
+) -> Result<Vec<Change>, KmError> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut changes = Vec::new();
+    for def in &manifest.record_types {
+        let name = record_type_name(def).ok_or_else(|| {
+            KmError::manifest("keeper-vault.v1 record_types[] entry requires content.$id or name")
+        })?;
+        if !seen.insert(name.to_lowercase()) {
+            return Err(KmError::schema(format!("duplicate manifest record type key: {name}")));
+        }
+        let uid_ref = def
+            .get("uid_ref")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&name)
+            .to_string();
+        let mut after = def.as_object().cloned().unwrap_or_default();
+        let found = live.iter().find(|r| r.title.eq_ignore_ascii_case(&name));
+        let kind = match found {
+            None => ChangeKind::Create,
+            Some(r) if record_type_shape(&Value::Object(r.payload.clone())) == record_type_shape(def) => {
+                ChangeKind::Noop
+            }
+            Some(_) => ChangeKind::Update,
+        };
+        after.insert(
+            "marker".to_string(),
+            Value::Object(encode_marker(&uid_ref, manifest_name, RECORD_TYPE_RESOURCE, None)),
+        );
+        let mut ch = Change::new(kind, Some(uid_ref), RECORD_TYPE_RESOURCE, name);
+        if let Some(r) = found {
+            ch.keeper_uid = Some(r.keeper_uid.clone());
+            ch.before = r.payload.clone();
+        }
+        if kind == ChangeKind::Noop {
+            ch.reason = Some("no drift".to_string());
+        }
+        ch.after = after;
+        changes.push(ch);
+    }
+    Ok(changes)
+}
+
 pub fn compute_vault_diff(
     manifest: &VaultManifestV1,
     raw_live_records: &[LiveRecord],
@@ -1134,8 +1229,19 @@ pub fn compute_vault_diff(
     allow_delete: bool,
     adopt: bool,
 ) -> Result<Vec<Change>, KmError> {
+    let live_types: Vec<&LiveRecord> = raw_live_records
+        .iter()
+        .filter(|r| r.resource_type == RECORD_TYPE_RESOURCE)
+        .collect();
+    // Adoption only marks records as managed; it never writes a record type.
+    let type_changes = if adopt {
+        Vec::new()
+    } else {
+        compute_vault_record_type_changes(manifest, &live_types, manifest_name)?
+    };
     let live_records: Vec<LiveRecord> = raw_live_records
         .iter()
+        .filter(|r| r.resource_type != RECORD_TYPE_RESOURCE)
         .map(|lr| {
             let mut copy = lr.clone();
             copy.resource_type = normalize_vault_record_type(&copy.resource_type);
@@ -1261,7 +1367,7 @@ pub fn compute_vault_diff(
         }
     }
 
-    let mut changes = Vec::new();
+    let mut changes = type_changes;
     for (idx, (uid_ref, rtype, title, payload)) in desired_rows.iter().enumerate() {
         let live_opt = matches[idx].map(|mi| &live_records[mi]);
         if let Some(live) = live_opt {
@@ -1851,6 +1957,72 @@ fn norm_field_label(entry: &Map<String, Value>) -> String {
         .to_ascii_lowercase()
 }
 
+fn compact_field_type(raw: &str) -> String {
+    raw.replace('_', "").to_ascii_lowercase()
+}
+
+/// Live values that a manifest is not expected to repeat. An update must not drop them just
+/// because the manifest leaves them out or names them without a value.
+pub fn is_preserved_field_type(raw: &str) -> bool {
+    matches!(
+        compact_field_type(raw).as_str(),
+        "password" | "onetimecode" | "passkey" | "keypair" | "pincode" | "secret" | "fileref"
+    )
+}
+
+fn is_plain_custom_type(raw: &str) -> bool {
+    matches!(
+        compact_field_type(raw).as_str(),
+        "login" | "url" | "email" | "phone" | "text" | "name" | "host"
+    )
+}
+
+/// Whether a manifest can express this field type. Keeper has more, such as one-time codes.
+pub fn is_manifest_field_type(raw: &str) -> bool {
+    is_plain_custom_type(raw)
+        || matches!(
+            compact_field_type(raw).as_str(),
+            "fileref" | "password" | "address" | "secretquestion" | "securityquestion"
+                | "multiline" | "secret" | "pincode" | "paymentcard" | "bankaccount" | "keypair"
+        )
+}
+
+/// Fill each secret custom field that the manifest names without a value.
+///
+/// Such a row means "this secret exists and is not kept in Git", so the live value stands.
+/// A plain field without a value still means an empty field.
+pub fn keep_live_custom_secrets(desired: &[Value], live: &[Value]) -> Vec<Value> {
+    let key = |row: &Map<String, Value>| {
+        let kind = row.get("type").and_then(Value::as_str).unwrap_or("");
+        (compact_field_type(kind), norm_field_label(row))
+    };
+    desired
+        .iter()
+        .map(|entry| {
+            let Some(row) = entry.as_object() else { return entry.clone() };
+            let Some(kind) = row.get("type").and_then(Value::as_str) else { return entry.clone() };
+            let blank = match row.get("value") {
+                None | Some(Value::Null) => true,
+                Some(Value::Array(v)) => v.iter().all(|x| x.is_null() || x.as_str() == Some("")),
+                Some(Value::String(s)) => s.is_empty(),
+                Some(_) => false,
+            };
+            let referenced = ["value_ksm_ref", "value_env_ref"]
+                .iter()
+                .any(|k| row.get(*k).is_some_and(|v| !v.is_null()));
+            let current = live.iter().find(|l| l.as_object().is_some_and(|l| key(l) == key(row)));
+            // A share link or a URL with a password is as secret as a password field.
+            let secret = !is_plain_custom_type(kind)
+                || is_secret_key_name(&norm_field_label(row))
+                || current.is_some_and(|l| redact_value(l) != *l);
+            match current {
+                Some(current) if blank && !referenced && secret => current.clone(),
+                _ => entry.clone(),
+            }
+        })
+        .collect()
+}
+
 fn canonical_typed_fields(entries: &[Value]) -> Vec<Value> {
     let mut norm: Vec<(String, String, Value)> = entries
         .iter()
@@ -1920,7 +2092,7 @@ fn diff_vault_login_fields(live: &Map<String, Value>, desired: &Map<String, Valu
                             .and_then(Value::as_str)
                             .map(normalize_vault_field_type)
                             .unwrap_or_default();
-                        if WRITE_ONLY_TYPES.contains(&ft.as_str())
+                        if is_preserved_field_type(&ft)
                             && is_blank_vals(d_obj.get("value").and_then(Value::as_array))
                         {
                             d_obj.insert("value".to_string(), Value::Array(vec![]));
@@ -1953,6 +2125,13 @@ fn diff_vault_login_fields(live: &Map<String, Value>, desired: &Map<String, Valu
                         .unwrap_or_default();
                     let lbl = norm_field_label(l_obj);
 
+                    // A live credential that the manifest does not declare is kept, so it is not drift.
+                    if is_preserved_field_type(&ft)
+                        && !desired_keys.iter().any(|(_, declared)| *declared == ft)
+                    {
+                        continue;
+                    }
+
                     // Filter auto-injected empty fields, `generate: true` password, or attachment `fileRef` not declared in desired
                     if !desired_keys.contains(&(lbl.clone(), ft.clone()))
                         && (is_blank_vals(l_obj.get("value").and_then(Value::as_array))
@@ -1963,7 +2142,7 @@ fn diff_vault_login_fields(live: &Map<String, Value>, desired: &Map<String, Valu
                     }
 
                     let mut next_obj = l_obj.clone();
-                    if WRITE_ONLY_TYPES.contains(&ft.as_str()) {
+                    if is_preserved_field_type(&ft) {
                         for d in &normalized_desired {
                             if let Some(d_obj) = d.as_object() {
                                 let d_ft = d_obj
@@ -1977,7 +2156,7 @@ fn diff_vault_login_fields(live: &Map<String, Value>, desired: &Map<String, Valu
                                     if d_blank {
                                         // Desired has empty password (`generate: true`) -> suppress drift!
                                         next_obj.insert("value".to_string(), Value::Array(vec![]));
-                                    } else if l_blank {
+                                    } else if l_blank && WRITE_ONLY_TYPES.contains(&ft.as_str()) {
                                         // Live write-only field masked -> promote to desired
                                         if let Some(dv) = d_obj.get("value") {
                                             next_obj.insert("value".to_string(), dv.clone());
@@ -2017,7 +2196,21 @@ fn diff_vault_login_fields(live: &Map<String, Value>, desired: &Map<String, Valu
         canonical_typed_fields(&filtered)
     };
 
-    if filter_custom(live.get("custom")) != filter_custom(desired.get("custom")) {
+    let live_custom: Vec<Value> = live
+        .get("custom")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        // A type that no manifest can express is kept by updates, so it is not drift.
+        .filter(|e| e.get("type").and_then(Value::as_str).is_none_or(is_manifest_field_type))
+        .cloned()
+        .collect();
+    let empty = Vec::new();
+    let wanted = keep_live_custom_secrets(
+        desired.get("custom").and_then(Value::as_array).unwrap_or(&empty),
+        &live_custom,
+    );
+    if filter_custom(Some(&Value::Array(live_custom))) != filter_custom(Some(&Value::Array(wanted))) {
         changed.push("custom".to_string());
     }
 
