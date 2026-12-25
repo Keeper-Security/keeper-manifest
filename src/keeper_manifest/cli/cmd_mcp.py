@@ -28,4 +28,5 @@ def mcp_serve() -> None:
             err=True,
         )
         sys.exit(EXIT_GENERIC)
-    mcp_main()
+    # Pass no arguments: ``mcp serve`` belongs to this CLI, not to the server.
+    sys.exit(mcp_main([]))
