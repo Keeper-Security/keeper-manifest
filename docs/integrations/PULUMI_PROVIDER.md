@@ -39,7 +39,7 @@ Install editable package roots from `preview/pulumi/`; contributor scaffold note
 
 ## What's supported today
 
-- Dynamic-provider skeleton demonstrating `pulumi preview` → `keeper-manifest plan --json` and `pulumi up` → `keeper-manifest apply --auto-approve` bridging (subject to whichever families your manifest references actually support live).
+- Dynamic-provider skeleton demonstrating `pulumi preview` → `keeper-manifest plan --json` and `pulumi up` → `keeper-manifest apply --plan <file> --expected-plan-sha256 <sha256> --auto-approve` bridging (subject to whichever families your manifest references actually support live).
 
 [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) unaffected - treat bridging honesty same as workstation CLI constraints.
 

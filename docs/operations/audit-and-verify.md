@@ -36,14 +36,14 @@ keeper-manifest verify ./migration-run-dir
 
 Optional strict flags:
 
-| Option                   | Meaning                                   |
-| ------------------------ | ----------------------------------------- |
-| `--strict`    | Require all migration integrity artifacts |
-| `--require-signed`       | Require `SHA256SUMS.txt.minisig`          |
-| `--minisign-pubkey FILE` | Public key used to verify the signature   |
+| Option                         | Meaning                                   |
+| ------------------------------ | ----------------------------------------- |
+| `--strict`                     | Require all migration integrity artifacts |
+| `--require-output-signature`   | Require `SHA256SUMS.txt.minisig`          |
+| `--signature-pubkey FILE`      | Public key used to verify the signature   |
 
 ```bash
-keeper-manifest verify ./migration-run-dir --require-signed --minisign-pubkey keeper.pub
+keeper-manifest verify ./migration-run-dir --require-output-signature --signature-pubkey keeper.pub
 ```
 
 ### Gotchas

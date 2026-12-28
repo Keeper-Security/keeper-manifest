@@ -245,7 +245,7 @@ subprocess). Apply requires MSP admin session and tenant `msp_permits.allowed_mc
 | Create | `managed_company` | yes (with tenant permit) | In-process `MSPAddCommand.execute` |
 | Update | `managed_company` | yes (with tenant permit) | In-process `MSPUpdateCommand.execute` |
 | Delete | `managed_company` | yes (with tenant permit) | In-process `MSPRemoveCommand.execute` |
-| Import marker write | `managed_company` | no upstream gap | No stable marker path |
+| Import (ownership only) | `managed_company` | yes | Private ownership note in the signed-in account's vault; the company does not change (Python-only in this release) |
 | Non-MC resource types | any | no | Raises `CapabilityError` |
 
 ### 4.7 PAM workflow, SaaS rotation, PAM extended, EPM, tunnel, and access
@@ -304,7 +304,6 @@ Keeper Manifest behaviour:
 | Rotation scheduling apply | Top-level `rotation-policy.v1` scheduling readback remains partial; nested `resources[].users[].rotation_settings` is live-proven for generated PAM users with six-field Quartz CRON | Use nested PAM user rotation where it matches the workflow; keep broader schedule ownership behind preview review | Partial readback |
 | KSM config-output redemption | Token add is wired when Commander exposes `secrets-manager token add`; config-output redemption has no steady-state Commander surface | Use Secrets Manager console or redeem token out-of-band | Product/API surface gap |
 | MSP apply without tenant permit | `msp_permits.allowed_mc_products` required on tenant | Request MSP permit from Keeper; validate-only with `keeper-manifest plan` | Upstream tenant-capability |
-| MSP import marker write | No stable marker anchor for managed-company records | Use mock provider for full lifecycle testing | Design pending |
 | Enterprise enforcement readback | Commander writes `enterprise-role --enforcement` but does not return the enforcement payload in `/enterprise` readback | Use `--plan-ignore-fields enforcements`; re-apply remains idempotent for other fields | Upstream export gap |
 | `record-update` (subprocess) | Version-fragile typed-field syntax | In-process `record_management.update_record` API used instead | N/A - Keeper Manifest workaround ships |
 | Standalone declarative JIT lifecycle | Keeper Commander has `pam connection jit` runtime/session primitives but no complete declarative JIT policy lifecycle/readback contract | Use manifest import/extend for `jit_settings` and workflow/access workarounds | Future Commander surface |
@@ -348,7 +347,7 @@ older bundled binaries and the pinned Python module.
 
 ## 9. Product integrations (separate from Commander verbs)
 
-Keeper Manifest ships GitOps, agent, and cluster adapters that do **not** map 1:1 to a single Commander subprocess. They orchestrate the same `validate` / `plan` / `apply` / `export-hcl` / `drift-watch` CLI and libraries.
+Keeper Manifest ships GitOps, agent, and cluster adapters that do **not** map 1:1 to a single Commander subprocess. They orchestrate the same `validate` / `plan` / `apply` / `drift-watch` CLI and libraries.
 
 | Integration | Location / entry | Notes |
 |---|---|---|
@@ -361,9 +360,9 @@ Keeper Manifest ships GitOps, agent, and cluster adapters that do **not** map 1:
 | LangChain tools | `keeper_manifest.integrations.langchain.get_keeper_manifest_tools` | Requires `langchain` installed in environment |
 | ESO webhook bridge | `keeper_manifest.integrations.eso_bridge` | Design: `integrations/kubernetes/README.md` |
 | Kubernetes operator (prototype) | `keeper_manifest.integrations.k8s/` | Design: `integrations/kubernetes/README.md` |
-| OPA policy gate | `keeper-manifest validate --policy` | `docs/security/POLICY_AS_CODE.md` |
+| OPA policy gate | Python library OPA bridge (no `validate --policy` CLI flag) | `docs/security/POLICY_AS_CODE.md` |
 | Drift daemon (preview) | `keeper-manifest drift-watch`, `KEEPER_MANIFEST_PREVIEW=drift-watch` | `docs/families/DRIFT_WATCH.md` |
-| HCL round-trip | `keeper-manifest validate --as-hcl`, `keeper-manifest export-hcl` | Extra `[hcl]` (`python-hcl2`) |
+| HCL round-trip | Library / planned (no `validate --as-hcl` or `export-hcl` CLI command) | Extra `[hcl]` (`python-hcl2`) |
 
 ---
 

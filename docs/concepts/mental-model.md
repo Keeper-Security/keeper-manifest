@@ -74,7 +74,7 @@ keeper-manifest apply my-first-setup.yaml --provider commander
 
 Review the plan and type `yes`.
 
-In automation, pass `--auto-approve`.
+In automation against a live provider, pass `--plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve` (where `plan_sha256` is the canonical digest emitted by `keeper-manifest plan --json --out plan.json`).
 
 ### 4. Ownership markers are the safety rule
 

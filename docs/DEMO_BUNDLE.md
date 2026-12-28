@@ -33,7 +33,7 @@ keeper-manifest validate examples/use-cases/pam-administrator/acme-pam-baseline.
 keeper-manifest plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml --provider mock
 
 # Apply against live tenant
-keeper-manifest apply manifests/pam-baseline.yaml --provider commander --folder-uid <UID>
+keeper-manifest --provider commander --folder-uid <UID> apply manifests/pam-baseline.yaml
 
 ```
 
@@ -112,8 +112,7 @@ keeper-manifest apply "$MANIFEST" --provider mock --dry-run
 ### Path 2 - Developer workflow (5 min)
 
 ```bash
-keeper-manifest fmt examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-keeper-manifest lint examples/use-cases/pam-administrator/acme-pam-baseline.yaml
+keeper-manifest validate examples/use-cases/pam-administrator/acme-pam-baseline.yaml
 keeper-manifest ci-check examples/use-cases/pam-administrator/
 keeper-manifest generate-workflow --platform github \
   --manifest examples/use-cases/pam-administrator/acme-pam-baseline.yaml \
@@ -121,16 +120,16 @@ keeper-manifest generate-workflow --platform github \
 keeper-manifest plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml --provider mock --explain
 ```
 
-Covers: `fmt`, `lint`, `ci-check`, `generate-workflow`, and `plan --explain`.
+Covers: `validate`, `ci-check`, `generate-workflow`, and `plan --explain`.
 
 ### Path 3 - Secret lifecycle (5 min)
 
 ```bash
 keeper-manifest staleness-report examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-keeper-manifest orphan-detect examples/use-cases/pam-administrator/acme-pam-baseline.yaml --provider mock
+keeper-manifest --provider mock orphan-detect --manifest-dir examples/use-cases/pam-administrator/
 keeper-manifest audit-refs examples/use-cases/
 keeper-manifest rotation-coverage examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-keeper-manifest snapshot examples/use-cases/pam-administrator/acme-pam-baseline.yaml --format spdx
+keeper-manifest snapshot --format spdx
 ```
 
 Covers: staleness, orphan detection, ref audit, rotation coverage, and SBOM export.
@@ -231,7 +230,7 @@ Security posture is summarized in [`SECURITY.md`](https://github.com/Keeper-Secu
 |----------|---------|-----|
 | CRITICAL | LangChain ApplyTool defaulted to `--auto-approve` unconditionally | `dry_run=True` default; `_validate_manifest_path()` |
 | HIGH | `MIN_SECRET_LENGTH=16` - short OTP tokens leaked through redaction | Lowered to 4; double-redaction guard |
-| HIGH | SSRF via IMDS - all URL validators accepted `169.254.169.254` | `src/keeper_manifest/core/url_guard.py` blocks link-local/IMDS hosts |
+| HIGH | SSRF via IMDS - all URL validators accepted `169.254.169.254` | `src/keeper_manifest/core/boundaries/net.py` blocks link-local/IMDS hosts |
 | HIGH | OPA `policy_path` passed to `opa eval` without validation | `_validate_policy_path()`: extension + existence check |
 | MEDIUM | `_consteq` timing oracle via early-exit on length mismatch | `hmac.compare_digest` |
 
@@ -296,7 +295,7 @@ Use [CAPABILITY_STATUS.md](capabilities/CAPABILITY_STATUS.md) and the generated 
 
 ## Open questions for the review
 
-1. **Commander API timeline.** Sixteen upstream-gap families unlock when Commander APIs land. Each is a prepared wave of ~2h work. What is the ship target for those surfaces?
+1. **Commander API timeline.** Sixteen upstream-gap families unlock when Commander APIs land. Each can be implemented once the upstream Commander API ships. What is the ship target for those surfaces?
 
 2. **Support scope.** These Keeper-published tools use the Community OSS model described in [SUPPORT.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/SUPPORT.md).
 

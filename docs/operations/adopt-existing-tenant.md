@@ -15,9 +15,15 @@ export        →   edit / review   →   import
 
 `discover` helps you find what is not under management yet.
 
-### Step 1 - turn your live PAM into a manifest
+### Step 1 - turn your live tenant or PAM JSON into manifests
 
-Export a Commander-shaped PAM project JSON into a manifest. Credential values are redacted to `generate: true`.
+**Whole-tenant export (Python-only in this release):** write read-only manifests without secret values into a clean directory for vault, PAM, sharing, KSM, enterprise, and MSP families:
+
+```bash
+keeper-manifest --provider commander export --tenant -o manifests/adopted/
+```
+
+Or export a single Commander-shaped PAM project JSON into a manifest (credential values are redacted to `generate: true`):
 
 ```bash
 keeper-manifest export project.json -o manifests/prod-pam.yaml
@@ -42,12 +48,14 @@ keeper-manifest --provider commander validate manifests/prod-pam.yaml --online
 
 ### Step 3 - adopt the live records
 
-`import` finds live records that match your manifest and writes ownership markers.
+`import` records ownership of existing live objects that match your manifest (or every manifest in a folder) across vault, PAM, sharing, KSM, enterprise, and MSP (**ownership-only; Python-only in this release**). It changes nothing else:
 
 ```bash
-keeper-manifest --provider commander import manifests/prod-pam.yaml --dry-run
-keeper-manifest --provider commander import manifests/prod-pam.yaml
+keeper-manifest --provider commander import manifests/adopted/ --dry-run
+keeper-manifest --provider commander import manifests/adopted/
 ```
+
+Rust `v0.2.0` (`keeper-manifest-rs`) does not yet implement whole-tenant `export --tenant` or 6-family `import`.
 
 `import` accepts `--auto-approve` and `--dry-run`. It does not take `--uid-ref`.
 

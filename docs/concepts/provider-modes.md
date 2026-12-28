@@ -31,7 +31,8 @@ Wraps [Keeper Commander](https://docs.keeper.io/en/keeperpam/commander-cli) to m
 
 ```bash
 keeper-manifest plan my-setup.yaml --provider commander
-keeper-manifest apply my-setup.yaml --provider commander --auto-approve
+keeper-manifest plan --provider commander --json --out plan.json my-setup.yaml
+keeper-manifest apply --provider commander --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve my-setup.yaml
 ```
 
 Use it for real applies from your desktop. Start with [Authentication](../start/LOGIN.md).

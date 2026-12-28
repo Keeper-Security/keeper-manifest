@@ -21,10 +21,12 @@ Schema-only rows include **Roadmap** families (waiting on Keeper/Commander APIs)
 
 | Tier | Families |
 | --- | ---: |
-| Supported (Commander-backed, live-proven slices) | 44 |
-| Preview (partial or external-dependency gated) | 14 |
-| Schema-only, REST/env, or CLI shim | 0 |
+| Supported (`public_tier: supported`) | 36 |
+| Preview (`public_tier: preview`) | 16 |
+| Upstream gap (`public_tier: upstream-gap`) | 6 |
 | **Registered schemas (canonical)** | **58** |
+
+By execution lane (`family_lane_counts()` in `src/keeper_manifest/core/capabilities.py`): `44` commander, `4` partial, `2` rest_env, `2` shim, `6` upstream_gap (`discover_mode`: `13` yes, `32` partial, `13` no).
 
 Deprecated duplicate schema paths are excluded from support counts. The authoritative row-by-row table is [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md); the machine matrix is [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md).
 

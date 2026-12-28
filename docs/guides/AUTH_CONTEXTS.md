@@ -37,7 +37,8 @@ Plan and apply MSP-owned infrastructure from the MSP admin session:
 ```bash
 keeper-manifest --provider commander plan infra.msp.yaml --json
 keeper-manifest --provider commander apply infra.msp.yaml --dry-run
-keeper-manifest --provider commander apply infra.msp.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out infra.plan.json infra.msp.yaml
+keeper-manifest --provider commander apply --plan infra.plan.json --expected-plan-sha256 <plan_sha256> --auto-approve infra.msp.yaml
 ```
 
 Then switch credentials and apply tenant-owned vault or KSM resources:
@@ -45,7 +46,8 @@ Then switch credentials and apply tenant-owned vault or KSM resources:
 ```bash
 keeper-manifest --provider commander plan tenant-vault.yaml --json
 keeper-manifest --provider commander apply tenant-vault.yaml --dry-run
-keeper-manifest --provider commander apply tenant-vault.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out vault.plan.json tenant-vault.yaml
+keeper-manifest --provider commander apply --plan vault.plan.json --expected-plan-sha256 <plan_sha256> --auto-approve tenant-vault.yaml
 ```
 
 For CI, use distinct secret sets and job names so reviews can see which identity

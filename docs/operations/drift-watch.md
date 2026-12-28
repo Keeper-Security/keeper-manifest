@@ -24,8 +24,7 @@ export KEEPER_MANIFEST_PREVIEW=drift-watch
 export KEEPER_MANIFEST_PREVIEW=drift-watch
 export GITHUB_TOKEN=ghp_...
 
-keeper-manifest drift-watch manifests/prod-pam.yaml \
-  --provider commander \
+keeper-manifest --provider commander drift-watch manifests/prod-pam.yaml \
   --interval 300 \
   --github-repo "your-org/tenant-manifests" \
   --pr-base main
@@ -34,13 +33,13 @@ keeper-manifest drift-watch manifests/prod-pam.yaml \
 ### Alert to Slack or ServiceNow instead
 
 ```bash
-keeper-manifest drift-watch manifests/prod-pam.yaml \
-  --provider commander --interval 300 \
+keeper-manifest --provider commander drift-watch manifests/prod-pam.yaml \
+  --interval 300 \
   --slack-webhook "$SLACK_WEBHOOK" \
   --slack-channel "#pam-alerts"
 
-keeper-manifest drift-watch manifests/prod-pam.yaml \
-  --provider commander --interval 300 \
+keeper-manifest --provider commander drift-watch manifests/prod-pam.yaml \
+  --interval 300 \
   --servicenow-instance dev12345.service-now.com \
   --servicenow-api-key "user:password"
 ```
@@ -86,8 +85,8 @@ Health and delivery deduplication state is written atomically (`0600`, `O_NOFOLL
 * `--dry-run` always suppresses auto-apply.
 
 ```bash
-keeper-manifest drift-watch manifests/prod-pam.yaml \
-  --provider commander --interval 300 \
+keeper-manifest --provider commander drift-watch manifests/prod-pam.yaml \
+  --interval 300 \
   --auto-apply --require-clean-git
 ```
 
