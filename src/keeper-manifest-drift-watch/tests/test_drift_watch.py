@@ -169,7 +169,13 @@ def test_notify_slack_with_channel_override() -> None:
         slack_webhook_url="https://hooks.slack.com/fake",
         slack_channel="#ops",
     )
-    with patch("keeper_manifest.core.url_guard._SAFE_URL_OPENER.open") as mock_open:
+    with (
+        patch(
+            "socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+        ),
+        patch("keeper_manifest.core.boundaries.net.safe_urlopen") as mock_open,
+    ):
         mock_open.return_value.__enter__ = lambda s: s
         mock_open.return_value.__exit__ = MagicMock(return_value=False)
         _notify_slack(drift, cfg)
@@ -690,7 +696,7 @@ def test_km27_restart_persistent_0600_dedup_and_row_intent_sensitivity(tmp_path)
                 "subprocess.run",
                 return_value=MagicMock(returncode=2, stdout=json.dumps(plan_doc), stderr=""),
             ),
-            patch("keeper_manifest.core.url_guard.safe_urlopen", side_effect=_fake_urlopen),
+            patch("keeper_manifest.core.boundaries.net.safe_urlopen", side_effect=_fake_urlopen),
             patch(
                 "keeper_manifest_drift_watch.drift_watch._open_github_pr",
                 side_effect=_fake_open_pr,
@@ -778,7 +784,7 @@ def test_km27_per_channel_retry_and_health_and_recovery_transitions(tmp_path) ->
         )
         with (
             patch("subprocess.run", return_value=proc_result),
-            patch("keeper_manifest.core.url_guard.safe_urlopen", side_effect=_fake_urlopen),
+            patch("keeper_manifest.core.boundaries.net.safe_urlopen", side_effect=_fake_urlopen),
             patch(
                 "keeper_manifest_drift_watch.drift_watch._open_github_pr",
                 side_effect=_fake_open_pr,
@@ -919,6 +925,7 @@ def test_km27_shim_watch_config_without_repo_dir_opens_pr_cleanly_in_watch_loop(
     tmp_path,
 ) -> None:
     import json
+    from pathlib import Path
 
     from keeper_manifest.shim._drift_watch import WatchConfig as ShimWatchConfig
 
@@ -944,9 +951,10 @@ def test_km27_shim_watch_config_without_repo_dir_opens_pr_cleanly_in_watch_loop(
 
     def _fake_subprocess_run(cmd: list[str], **_kwargs: object) -> MagicMock:
         seen_cmds.append(list(cmd))
-        if cmd[:2] == ["keeper-manifest", "plan"]:
+        exe = Path(cmd[0]).name
+        if exe == "keeper-manifest" and cmd[1] == "plan":
             return MagicMock(returncode=2, stdout=json.dumps(drift_doc), stderr="")
-        if cmd[:3] == ["gh", "pr", "create"]:
+        if exe == "gh" and cmd[1:3] == ["pr", "create"]:
             return MagicMock(
                 returncode=0, stdout="https://github.com/org/repo/pull/42\n", stderr=""
             )
@@ -959,7 +967,7 @@ def test_km27_shim_watch_config_without_repo_dir_opens_pr_cleanly_in_watch_loop(
         with pytest.raises(KeyboardInterrupt):
             watch_loop(shim_cfg)  # type: ignore[arg-type]
 
-    assert any(c[:3] == ["gh", "pr", "create"] for c in seen_cmds)
+    assert any(Path(c[0]).name == "gh" and c[1:3] == ["pr", "create"] for c in seen_cmds)
     persisted = json.loads(state_file.read_text(encoding="utf-8"))
     assert persisted["healthy"] is True
 

@@ -8,11 +8,15 @@ from keeper_manifest_mcp_server.mock_provider import MockProvider, plan_yaml
 from keeper_manifest_mcp_server.paths import (
     manifest_max_bytes,
     read_safe_manifest_text,
-    resolve_safe_manifest_path,
     workspace_root,
 )
 from keeper_manifest_mcp_server.providers_gate import validate_mcp_int, validate_mcp_string
 from keeper_manifest_mcp_server.receipt import build_receipt
+from keeper_manifest_mcp_server.redact import (
+    extract_manifest_secrets_checked,
+    format_malformed_manifest_message,
+    scrub_value_with_secrets,
+)
 from keeper_manifest_mcp_server.safety import tool_response
 
 
@@ -31,11 +35,17 @@ def propose_rotation(
         inputs: dict[str, Any] = {"record_uid": checked_uid, "reason": checked_reason}
         if checked_path is not None:
             inputs["manifest_path"] = checked_path
-        return _plan_result(
-            "keeper-manifest.propose_rotation",
-            inputs,
-            MockProvider.from_path(checked_path).propose_rotation(record_uid=checked_uid, reason=checked_reason),
+        provider = MockProvider.from_path(checked_path)
+        result: dict[str, Any] = scrub_value_with_secrets(
+            _plan_result(
+                "keeper-manifest.propose_rotation",
+                inputs,
+                provider.propose_rotation(record_uid=checked_uid, reason=checked_reason),
+                extra_secrets=provider.manifest_secrets,
+            ),
+            provider.manifest_secrets,
         )
+        return result
 
     return tool_response(_run)
 
@@ -55,11 +65,17 @@ def propose_revoke(
         inputs: dict[str, Any] = {"principal_uid": checked_uid, "reason": checked_reason}
         if checked_path is not None:
             inputs["manifest_path"] = checked_path
-        return _plan_result(
-            "keeper-manifest.propose_revoke",
-            inputs,
-            MockProvider.from_path(checked_path).propose_revoke(principal_uid=checked_uid, reason=checked_reason),
+        provider = MockProvider.from_path(checked_path)
+        result: dict[str, Any] = scrub_value_with_secrets(
+            _plan_result(
+                "keeper-manifest.propose_revoke",
+                inputs,
+                provider.propose_revoke(principal_uid=checked_uid, reason=checked_reason),
+                extra_secrets=provider.manifest_secrets,
+            ),
+            provider.manifest_secrets,
         )
+        return result
 
     return tool_response(_run)
 
@@ -79,11 +95,19 @@ def propose_offboard(
     return tool_response(_run)
 
 
-def _plan_result(tool: str, inputs: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+def _plan_result(
+    tool: str,
+    inputs: dict[str, Any],
+    plan: dict[str, Any],
+    *,
+    extra_secrets: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    scrubbed_inputs: dict[str, Any] = scrub_value_with_secrets(inputs, extra_secrets)
+    scrubbed_plan: dict[str, Any] = scrub_value_with_secrets(plan, extra_secrets)
     return {
-        "plan": plan_yaml(plan),
-        "plan_object": plan,
-        "receipt": build_receipt(tool=tool, inputs=inputs, plan=plan),
+        "plan": plan_yaml(scrubbed_plan),
+        "plan_object": scrubbed_plan,
+        "receipt": build_receipt(tool=tool, inputs=scrubbed_inputs, plan=scrubbed_plan),
         "mock_provider_only": True,
         "applied": False,
     }
@@ -94,23 +118,30 @@ def _offboard_result(
     *,
     manifest_path: str | None = None,
 ) -> dict[str, Any]:
-    plan = MockProvider.from_path(manifest_path).propose_offboard(principal_uid=principal_uid)
-    plan_text = plan_yaml(plan)
+    provider = MockProvider.from_path(manifest_path)
+    plan = provider.propose_offboard(principal_uid=principal_uid)
     inputs: dict[str, Any] = {"principal_uid": principal_uid}
     if manifest_path is not None:
         inputs["manifest_path"] = manifest_path
-    return {
-        "plan": plan_text,
-        "cascading_plan": plan_text,
-        "plan_object": plan,
-        "receipt": build_receipt(
-            tool="keeper-manifest.propose_offboard",
-            inputs=inputs,
-            plan=plan,
-        ),
-        "mock_provider_only": True,
-        "applied": False,
-    }
+    scrubbed_inputs: dict[str, Any] = scrub_value_with_secrets(inputs, provider.manifest_secrets)
+    scrubbed_plan: dict[str, Any] = scrub_value_with_secrets(plan, provider.manifest_secrets)
+    plan_text = plan_yaml(scrubbed_plan)
+    result: dict[str, Any] = scrub_value_with_secrets(
+        {
+            "plan": plan_text,
+            "cascading_plan": plan_text,
+            "plan_object": scrubbed_plan,
+            "receipt": build_receipt(
+                tool="keeper-manifest.propose_offboard",
+                inputs=scrubbed_inputs,
+                plan=scrubbed_plan,
+            ),
+            "mock_provider_only": True,
+            "applied": False,
+        },
+        provider.manifest_secrets,
+    )
+    return result
 
 
 def propose_keeper_ss_migration(
@@ -133,7 +164,9 @@ def propose_keeper_ss_migration(
             raise ValueError("findings_path and app_name are required")
         if not isinstance(require_liveness_verified, bool):
             raise ValueError("require_liveness_verified must be a boolean")
-        p = resolve_safe_manifest_path(checked_path, allowed_suffixes={".sarif", ".json"})
+        p, findings_text = read_safe_manifest_text(checked_path, allowed_suffixes={".sarif", ".json"})
+        extraction = extract_manifest_secrets_checked(findings_text, suffix=p.suffix)
+        extra_secrets = extraction.secrets if extraction.parsed_ok else ()
         allowed_root = workspace_root()
         candidates, bridge_meta = load_keeper_ss_findings(
             p,
@@ -142,6 +175,7 @@ def propose_keeper_ss_migration(
             allowed_root=allowed_root,
             max_bytes=manifest_max_bytes(),
             allow_external_sources=allowed_root is None,
+            findings_text=findings_text,
         )
         mig_plan = build_plan(candidates, p.parent, app_name=checked_app, include_file_plans=False)
         bridge_manifest = build_secret_scanner_bridge_manifest(
@@ -157,11 +191,16 @@ def propose_keeper_ss_migration(
             "bridge_manifest": bridge_manifest,
             "uid_map": mig_plan.uid_map,
         }
-        return _plan_result(
-            "keeper-manifest.propose_keeper_ss_migration",
-            {"findings_path": checked_path, "app_name": checked_app},
-            plan_obj,
+        result: dict[str, Any] = scrub_value_with_secrets(
+            _plan_result(
+                "keeper-manifest.propose_keeper_ss_migration",
+                {"findings_path": checked_path, "app_name": checked_app},
+                plan_obj,
+                extra_secrets=extra_secrets,
+            ),
+            extra_secrets,
         )
+        return result
 
     return tool_response(_run)
 
@@ -222,6 +261,9 @@ def nhi_audit(
         assert checked is not None
         checked_limit = validate_mcp_int(tier_limit, field="tier_limit")
         path, text = read_safe_manifest_text(checked)
+        extraction = extract_manifest_secrets_checked(text, suffix=path.suffix)
+        if not extraction.parsed_ok:
+            raise ValueError(format_malformed_manifest_message(extraction))
         document = read_manifest_document_string(text, suffix=path.suffix)
         effective_limit = checked_limit if checked_limit > 0 else None
         report = run_nhi_audit_report(
@@ -229,10 +271,15 @@ def nhi_audit(
             manifest_documents=[(f"manifest:{path.name}", document)],
             tier_limit=effective_limit,
         )
-        return _plan_result(
-            "keeper-manifest.nhi_audit",
-            {"manifest_path": manifest_path, "tier_limit": tier_limit},
-            report,
+        result: dict[str, Any] = scrub_value_with_secrets(
+            _plan_result(
+                "keeper-manifest.nhi_audit",
+                {"manifest_path": manifest_path, "tier_limit": tier_limit},
+                report,
+                extra_secrets=extraction.secrets,
+            ),
+            extraction.secrets,
         )
+        return result
 
     return tool_response(_run)

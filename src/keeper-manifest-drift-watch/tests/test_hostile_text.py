@@ -44,14 +44,20 @@ def test_notify_slack_sanitizes_manifest_path() -> None:
     )
     captured: list[bytes] = []
 
-    def fake_open(req, timeout=10, allow_localhost=False):  # noqa: ANN001, ARG001
+    def fake_open(req, timeout=10, allow_localhost=False, allow_http=False):  # noqa: ANN001, ARG001
         captured.append(req.data)
         cm = MagicMock()
         cm.__enter__ = lambda s: s
         cm.__exit__ = MagicMock(return_value=False)
         return cm
 
-    with patch("keeper_manifest.core.url_guard.safe_urlopen", side_effect=fake_open):
+    with (
+        patch(
+            "socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+        ),
+        patch("keeper_manifest.core.boundaries.net.safe_urlopen", side_effect=fake_open),
+    ):
         assert _notify_slack(drift, cfg) is True
 
     assert captured
@@ -76,7 +82,7 @@ def test_notify_servicenow_sanitizes_manifest_path() -> None:
     )
     captured: list[bytes] = []
 
-    def fake_open(req, timeout=15):  # noqa: ANN001, ARG001
+    def fake_open(req, timeout=15, **_kw):  # noqa: ANN001, ARG001
         captured.append(req.data)
         resp = MagicMock()
         resp.read.return_value = b'{"result": {"number": "INC001"}}'
@@ -84,7 +90,7 @@ def test_notify_servicenow_sanitizes_manifest_path() -> None:
         resp.__exit__ = MagicMock(return_value=False)
         return resp
 
-    with patch("keeper_manifest.core.url_guard.safe_urlopen", side_effect=fake_open):
+    with patch("keeper_manifest.core.boundaries.net.safe_urlopen", side_effect=fake_open):
         assert _notify_servicenow(drift, cfg) == "INC001"
 
     payload = json.loads(captured[0].decode())

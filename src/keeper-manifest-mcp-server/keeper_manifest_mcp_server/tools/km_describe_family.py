@@ -68,17 +68,26 @@ def km_describe_family(family_id: str) -> dict[str, Any]:
     # example_path is best-effort; empty when installed as a wheel without examples/
     example_path: str | None = None
     try:
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
         examples_dir = _REPO_ROOT / "examples"
         if examples_dir.is_dir():
-            for yaml_file in [*examples_dir.rglob("*.yaml"), *examples_dir.rglob("*.yml")]:
-                try:
-                    content = yaml_file.read_text(encoding="utf-8")[:65536]
-                    if checked_family in content:
-                        example_path = str(yaml_file.relative_to(_REPO_ROOT))
-                        break
-                except OSError:
-                    continue
-    except OSError:
+            with km_fs.WorkspaceRoot(examples_dir) as examples_root:
+                for yaml_file in [*examples_dir.rglob("*.yaml"), *examples_dir.rglob("*.yml")]:
+                    try:
+                        rel_example = yaml_file.relative_to(examples_dir)
+                        content = km_fs.read_bytes(
+                            examples_root,
+                            rel_example,
+                            max_bytes=65536,
+                            label="example manifest",
+                        ).decode("utf-8", errors="replace")
+                        if checked_family in content:
+                            example_path = str(yaml_file.relative_to(_REPO_ROOT))
+                            break
+                    except (OSError, ValueError):
+                        continue
+    except (OSError, ValueError):
         pass
 
     return {

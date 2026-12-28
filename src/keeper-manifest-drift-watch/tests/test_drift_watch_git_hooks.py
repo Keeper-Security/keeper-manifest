@@ -104,7 +104,7 @@ def _git_subcommand(argv: list[str]) -> str:
 
 
 def _assert_safe_git_prefix(argv: list[str]) -> None:
-    assert argv[0] == "git"
+    assert os.path.isabs(argv[0]) and Path(argv[0]).name == "git"
     assert argv[1] == "--no-pager"
     assert argv[2] == "-c"
     assert argv[3].startswith("core.hooksPath=")
@@ -250,7 +250,7 @@ def test_open_github_pr_scopes_tokens_to_push_and_gh_only(
         env_raw = kwargs.get("env")
         env_copy = dict(env_raw) if isinstance(env_raw, dict) else None
         captured.append((argv, env_copy))
-        if argv[0] == "gh":
+        if Path(argv[0]).name == "gh":
             return subprocess.CompletedProcess(
                 argv, 0, stdout="https://github.com/org/repo/pull/1\n", stderr=""
             )
@@ -279,8 +279,8 @@ def test_open_github_pr_scopes_tokens_to_push_and_gh_only(
 
     for argv, env_map in captured:
         assert env_map is not None
-        if argv[0] == "gh":
-            assert argv[:3] == ["gh", "pr", "create"]
+        if Path(argv[0]).name == "gh":
+            assert os.path.isabs(argv[0]) and argv[1:3] == ["pr", "create"]
             assert env_map.get("GITHUB_TOKEN") == _TOKEN_CANARY
             assert env_map.get("GH_TOKEN") == _GH_CANARY
             continue
