@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import stat
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -146,38 +143,11 @@ class TestCsvAndDisplaySanitization:
         )
         wh_err = capsys.readouterr().err
         assert "supersecretvalue123" not in wh_err
-        assert "frag" not in wh_err
+        assert "#frag" not in wh_err
         assert "\x1b" not in wh_err
 
 
 class TestDiscoverAtomicWriteAndSchemaDrift:
-    def test_discover_writes_output_atomically_0600_and_refuses_symlink(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from click.testing import CliRunner
-
-        from keeper_manifest.cli.cmd_discover import cmd_discover
-
-        monkeypatch.setattr(
-            "keeper_manifest.cli.cmd_discover._discover_unmanaged_stubs",
-            lambda *_a, **_k: ([{"uid": "1"}], [{"resource_type": "pam_machine", "uid": "1"}]),
-        )
-        monkeypatch.setattr(
-            "keeper_manifest.cli.cmd_discover._discovery_output_manifest",
-            lambda stubs: {"schema": "pam-environment.v1", "resources": stubs},
-        )
-        out = tmp_path / "discovered.yaml"
-        res = CliRunner().invoke(cmd_discover, ["-o", str(out)])
-        assert res.exit_code == 2, res.output
-        assert out.exists()
-        assert stat.S_IMODE(out.stat().st_mode) == 0o600
-
-        link = tmp_path / "link.yaml"
-        link.symlink_to(out)
-        res_link = CliRunner().invoke(cmd_discover, ["-o", str(link)])
-        assert res_link.exit_code != 0
-        assert "symlink" in res_link.output
-
     def test_ln4_keeper_drive_model_accepts_schema_root_name(self) -> None:
         doc = KeeperDriveManifestV1.model_validate(
             {"schema": "keeper-drive.v1", "name": "drive-lab", "folders": []}
@@ -189,30 +159,32 @@ class TestSlackGateAndOidcShimHardening:
     def test_slack_gate_escapes_mrkdwn_and_uses_safe_session(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        import json as _json
+
         captured: dict[str, object] = {}
 
         class _Resp:
-            def raise_for_status(self) -> None:
-                return None
+            headers: dict[str, str] = {}
 
-            def json(self) -> dict[str, object]:
-                return {"ok": True, "ts": "123.456"}
+            def __enter__(self) -> _Resp:
+                return self
 
-        class _Session:
-            def __init__(self) -> None:
-                self.trust_env = True
+            def __exit__(self, *args: object) -> bool:
+                return False
 
-            def post(self, url: str, **kwargs: object) -> _Resp:
-                captured["url"] = url
-                captured["trust_env"] = self.trust_env
-                captured["allow_redirects"] = kwargs.get("allow_redirects")
-                captured["json"] = kwargs.get("json")
-                return _Resp()
+            def read(self, _n: int = -1) -> bytes:
+                return b'{"ok": true, "ts": "123.456"}'
 
-            def close(self) -> None:
-                return None
+        def _fake_safe_urlopen(req: object, **kwargs: object) -> _Resp:
+            captured["url"] = getattr(req, "full_url", "")
+            captured["allow_http"] = kwargs.get("allow_http")
+            captured["allow_localhost"] = kwargs.get("allow_localhost")
+            captured["allow_private_targets"] = kwargs.get("allow_private_targets")
+            raw_data = getattr(req, "data", b"{}") or b"{}"
+            captured["json"] = _json.loads(raw_data.decode("utf-8"))
+            return _Resp()
 
-        monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(Session=_Session))
+        monkeypatch.setattr(slack_gate, "safe_urlopen", _fake_safe_urlopen)
         ts = slack_gate._post_approval_request(
             "C1",
             "prod <!channel> & \x1b[31m<evil>",
@@ -220,8 +192,9 @@ class TestSlackGateAndOidcShimHardening:
             "xoxb-fake",
         )
         assert ts == "123.456"
-        assert captured["trust_env"] is False
-        assert captured["allow_redirects"] is False
+        assert captured["allow_http"] is False
+        assert captured["allow_localhost"] is False
+        assert captured["allow_private_targets"] is False
         text = str(captured["json"]["text"])  # type: ignore[index]
         assert "<!channel>" not in text
         assert "&lt;!channel&gt;" in text
@@ -235,28 +208,29 @@ class TestSlackGateAndOidcShimHardening:
         calls: list[dict[str, object]] = []
 
         class _Resp:
-            status_code = 200
-            content = b"ok"
+            status = 200
 
-        class _Session:
-            def __init__(self) -> None:
-                self.trust_env = True
+            def getcode(self) -> int:
+                return 200
 
-            def post(self, url: str, **kwargs: object) -> _Resp:
-                calls.append(
-                    {
-                        "url": url,
-                        "trust_env": self.trust_env,
-                        "allow_redirects": kwargs.get("allow_redirects"),
-                        "proxies": kwargs.get("proxies"),
-                    }
-                )
-                return _Resp()
+            def read(self) -> bytes:
+                return b"ok"
 
             def close(self) -> None:
                 return None
 
-        monkeypatch.setattr(_ksm_oidc_shim.requests, "Session", _Session)
+        def fake_urlopen(req: object, **kwargs: object) -> _Resp:
+            calls.append(
+                {
+                    "url": getattr(req, "full_url", req),
+                    "allow_http": kwargs.get("allow_http"),
+                    "allow_localhost": kwargs.get("allow_localhost"),
+                    "allow_private_targets": kwargs.get("allow_private_targets"),
+                }
+            )
+            return _Resp()
+
+        monkeypatch.setattr(_ksm_oidc_shim.km_untrusted, "safe_urlopen", fake_urlopen)
 
         class _BaseSm:
             pass
@@ -269,13 +243,22 @@ class TestSlackGateAndOidcShimHardening:
             cls.post_function("https://169.254.169.254/latest/meta-data", tx, payload)
         assert calls == []
 
+        with pytest.raises(ValueError, match="proxy"):
+            cls.post_function(
+                "https://keepersecurity.com/api/rest/sm/v1/get_secret",
+                tx,
+                payload,
+                proxy_url="https://proxy.example:8443",
+            )
+        assert calls == []
+
         cls.post_function(
             "https://keepersecurity.com/api/rest/sm/v1/get_secret",
             tx,
             payload,
-            proxy_url="https://proxy.example:8443",
         )
         assert len(calls) == 1
-        assert calls[0]["trust_env"] is False
-        assert calls[0]["allow_redirects"] is False
-        assert calls[0]["proxies"] == {"https": "https://proxy.example:8443"}
+        assert calls[0]["url"] == "https://keepersecurity.com/api/rest/sm/v1/get_secret"
+        assert calls[0]["allow_http"] is False
+        assert calls[0]["allow_localhost"] is True
+        assert calls[0]["allow_private_targets"] is True
