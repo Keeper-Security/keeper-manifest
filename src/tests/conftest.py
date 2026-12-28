@@ -4,8 +4,12 @@
 
 from __future__ import annotations
 
+import importlib
 import os
+import sys
+from collections.abc import Mapping
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -30,6 +34,19 @@ for _ci_var in ("CI", "GITHUB_ACTIONS", "GITLAB_CI"):
 # Point integration tests at the committed demo run-dir fixture so
 # test_e2e_synthetic.py works without requiring an external checkout.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# `uv run` prepends the checkout's `.venv/bin` to PATH, which places editable
+# console scripts inside the repository tree where untrusted-checkout guards
+# intentionally refuse to execute them (and shadows system `keeper` probes).
+# Drop only the repo-local `.venv/bin` entry so `uv run pytest` matches direct
+# `.venv/bin/pytest` invocations without weakening any executable guard.
+_REPO_VENV_BIN = os.path.normcase(os.path.abspath(str(_REPO_ROOT / ".venv" / "bin")))
+if "PATH" in os.environ:
+    os.environ["PATH"] = os.pathsep.join(
+        entry
+        for entry in os.environ["PATH"].split(os.pathsep)
+        if not (entry and os.path.normcase(os.path.abspath(entry)) == _REPO_VENV_BIN)
+    )
 _DEFAULT_DEMO_RUN_DIR = (
     _REPO_ROOT / "examples" / "03-rehearse-vs-apply" / "fixtures" / "demo-run-dir"
 )
@@ -113,6 +130,88 @@ def strip_keeper_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     for var in _KEEPER_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
+
+
+def assert_checkout_module_origins(
+    expected_roots: Mapping[str, Path],
+    modules: Mapping[str, ModuleType] | None = None,
+) -> dict[str, str]:
+    """Fail with ``pytest.UsageError`` if any checked package or loaded submodule
+    resolves outside its expected checkout directory.
+    """
+    if modules is None:
+        for pkg in expected_roots:
+            importlib.import_module(pkg)
+        target_modules: Mapping[str, ModuleType] = sys.modules
+    else:
+        target_modules = modules
+
+    origins: dict[str, str] = {}
+    for pkg, expected_dir in expected_roots.items():
+        expected_resolved = expected_dir.resolve()
+        prefix = f"{pkg}."
+        matched = [
+            (name, mod)
+            for name, mod in list(target_modules.items())
+            if name == pkg or name.startswith(prefix)
+        ]
+        for mod_name, mod in sorted(matched, key=lambda item: item[0]):
+            mod_file = getattr(mod, "__file__", None)
+            if mod_file is not None:
+                origin_path = Path(mod_file).resolve()
+                if not origin_path.is_relative_to(expected_resolved):
+                    raise pytest.UsageError(
+                        f"Checkout origin mismatch for module {mod_name!r}: "
+                        f"loaded from {origin_path}, expected under {expected_resolved}"
+                    )
+                origin_str = str(origin_path)
+            else:
+                raw_paths = list(getattr(mod, "__path__", ()) or ())
+                if not raw_paths:
+                    raise pytest.UsageError(
+                        f"Checkout origin mismatch for module {mod_name!r}: "
+                        f"missing __file__ and __path__, expected under {expected_resolved}"
+                    )
+                resolved_paths: list[str] = []
+                for entry in raw_paths:
+                    entry_path = Path(entry).resolve()
+                    if not entry_path.is_relative_to(expected_resolved):
+                        raise pytest.UsageError(
+                            f"Checkout origin mismatch for namespace module {mod_name!r}: "
+                            f"__path__ entry {entry_path}, expected under {expected_resolved}"
+                        )
+                    resolved_paths.append(str(entry_path))
+                origin_str = ", ".join(resolved_paths)
+            if mod_name == pkg:
+                origins[pkg] = origin_str
+
+        if pkg not in origins:
+            raise pytest.UsageError(
+                f"Checkout origin mismatch for module {pkg!r}: "
+                f"package not loaded, expected under {expected_resolved}"
+            )
+
+    return origins
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Assert ``keeper_manifest`` resolves inside this checkout."""
+    expected_pkg = _REPO_ROOT / "src" / "keeper_manifest"
+    if (expected_pkg / "__init__.py").is_file():
+        assert_checkout_module_origins({"keeper_manifest": expected_pkg})
+
+
+def pytest_report_header(config: pytest.Config) -> list[str]:
+    """Report the resolved ``keeper_manifest`` module origin in pytest output."""
+    expected_pkg = _REPO_ROOT / "src" / "keeper_manifest"
+    if not (expected_pkg / "__init__.py").is_file():
+        return []
+    import keeper_manifest
+
+    mod_file = getattr(keeper_manifest, "__file__", None)
+    if mod_file is not None:
+        return [f"keeper_manifest origin: {Path(mod_file).resolve()}"]
+    return []
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

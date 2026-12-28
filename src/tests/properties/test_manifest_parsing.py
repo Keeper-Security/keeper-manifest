@@ -19,7 +19,9 @@ from keeper_manifest.cli.cmd_adopt import (
     _verify_audit_log,
 )
 from keeper_manifest.core.errors import ManifestError, SchemaError
+from keeper_manifest.core.field_names import canonical_collision_key
 from keeper_manifest.core.manifest import read_manifest_document_string
+from keeper_manifest.core.metadata import is_reserved_system_label
 from keeper_manifest.core.vault_models import VaultManifestV1, load_vault_manifest
 
 pytestmark = pytest.mark.property
@@ -298,11 +300,16 @@ def test_vault_yaml_mixed_manifest_round_trip(
 
 @settings(max_examples=25, deadline=None)
 @given(
-    st.dictionaries(
-        st.from_regex(r"[A-Za-z0-9_-]{1,16}", fullmatch=True),
-        SAFE_TEXT,
+    st.lists(
+        st.tuples(
+            st.from_regex(r"[A-Za-z0-9_-]{1,16}", fullmatch=True).filter(
+                lambda k: bool(canonical_collision_key(k)) and not is_reserved_system_label(k)
+            ),
+            SAFE_TEXT,
+        ),
         max_size=5,
-    )
+        unique_by=lambda pair: canonical_collision_key(pair[0]),
+    ).map(dict)
 )
 def test_vault_yaml_custom_key_values_round_trip(custom_values: dict[str, str]) -> None:
     custom = [{"key": key, "value": value} for key, value in custom_values.items()]
