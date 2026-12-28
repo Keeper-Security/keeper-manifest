@@ -31,6 +31,33 @@ def test_operator_module_importable_without_kopf() -> None:
     assert hasattr(mod, "_run_keeper_manifest_apply")
 
 
+_FAKE_PLAN_SHA = "a" * 64
+
+
+def _materialize_fake_plan_out(
+    cmd: list[str],
+    stdout_json: str,
+    *,
+    mode: int = 0o600,
+    include_sha: bool = True,
+    plan_sha256: str = _FAKE_PLAN_SHA,
+) -> str:
+    import json
+    import os
+
+    if "--out" not in cmd:
+        return stdout_json
+    out_path = cmd[cmd.index("--out") + 1]
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write("{}\n")
+    os.chmod(out_path, mode)
+    if not include_sha:
+        return stdout_json
+    payload = json.loads(stdout_json)
+    payload["plan_sha256"] = plan_sha256
+    return json.dumps(payload)
+
+
 def _plan_json(
     *,
     create: int = 0,
@@ -347,14 +374,25 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
             assert rec_out["planSummary"]["conflict"] == 0
 
     # 2. Positive converged dry_run=False: pre-plan rc=2 JSON + apply rc=0 human text + post-plan rc=0 JSON -> reconcile succeeds!
+    observed_plan_paths: list[str] = []
+
     def converged_live_side_effect(cmd, **_kw):  # type: ignore[no-untyped-def]
         if cmd[1] == "apply":
+            assert "--plan" in cmd
+            assert "--expected-plan-sha256" in cmd
+            assert cmd[cmd.index("--expected-plan-sha256") + 1] == _FAKE_PLAN_SHA
+            assert "--auto-approve" in cmd
+            observed_plan_paths.append(cmd[cmd.index("--plan") + 1])
             return MagicMock(returncode=0, stdout="Applied 1 change.\n", stderr="")
         if not hasattr(converged_live_side_effect, "plan_calls"):
             converged_live_side_effect.plan_calls = 0  # type: ignore[attr-defined]
         converged_live_side_effect.plan_calls += 1  # type: ignore[attr-defined]
         if converged_live_side_effect.plan_calls == 1:  # type: ignore[attr-defined]
-            return MagicMock(returncode=2, stdout=_plan_json(create=1, noop=1), stderr="")
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_fake_plan_out(cmd, _plan_json(create=1, noop=1)),
+                stderr="",
+            )
         return MagicMock(
             returncode=0,
             stdout=_plan_json(
@@ -386,6 +424,7 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
             "conflict": 0,
             "noop": 2,
         }
+    assert observed_plan_paths and not pathlib.Path(observed_plan_paths[0]).exists()
 
     # Also verify already-clean dry_run=False (pre-plan rc=0 with 0 pending changes) succeeds without invoking apply.
     clean_live_calls: list[list[str]] = []
@@ -402,7 +441,11 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
     # 3. Apply timeout MUST NOT return prior plan rc=0 or rc=2 as success!
     def plan_ok_apply_timeout(cmd, **_kw):  # type: ignore[no-untyped-def]
         if cmd[1] == "plan":
-            return MagicMock(returncode=2, stdout=_plan_json(create=1), stderr="")
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_fake_plan_out(cmd, _plan_json(create=1)),
+                stderr="",
+            )
         raise subprocess.TimeoutExpired(cmd="keeper-manifest apply", timeout=1)
 
     with patch("subprocess.run", side_effect=plan_ok_apply_timeout):
@@ -425,7 +468,11 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
 
         def _plan_ok_apply_bad(cmd, _rc=bad_apply_rc, **_kw):  # type: ignore[no-untyped-def]
             if cmd[1] == "plan":
-                return MagicMock(returncode=2, stdout=_plan_json(create=1), stderr="")
+                return MagicMock(
+                    returncode=2,
+                    stdout=_materialize_fake_plan_out(cmd, _plan_json(create=1)),
+                    stderr="",
+                )
             return MagicMock(returncode=_rc, stdout="partial text\n", stderr=secret_stderr)
 
         with patch("subprocess.run", side_effect=_plan_ok_apply_bad):
@@ -496,7 +543,11 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
                 return MagicMock(returncode=0, stdout="Applied partially\n", stderr="")
             _idx[0] += 1
             if _idx[0] == 1:
-                return MagicMock(returncode=2, stdout=_plan_json(update=1, noop=1), stderr="")
+                return MagicMock(
+                    returncode=2,
+                    stdout=_materialize_fake_plan_out(cmd, _plan_json(update=1, noop=1)),
+                    stderr="",
+                )
             return _bp
 
         with patch("subprocess.run", side_effect=_unconverged_post_plan):
@@ -561,7 +612,11 @@ def test_km26_r2_k8s_operator_accepts_real_skip_only_plan_envelopes(
         if cmd[1] == "apply":
             return MagicMock(returncode=0, stdout="Applied 1 change\n", stderr="")
         if len([c for c in calls if c == "plan"]) == 1:
-            return MagicMock(returncode=2, stdout=create_plan_json, stderr="")
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_fake_plan_out(cmd, create_plan_json),
+                stderr="",
+            )
         return MagicMock(returncode=0, stdout=skip_plan_json, stderr="")
 
     with patch("subprocess.run", side_effect=live_skip_post):
@@ -574,15 +629,24 @@ def test_km26_r2_k8s_operator_accepts_real_skip_only_plan_envelopes(
 def test_operator_explicit_commander_for_every_phase(dry_run: bool) -> None:
     mod = _load_operator()
     assert mod is not None
-    replies = [MagicMock(returncode=2, stdout=_plan_json(create=1), stderr="")]
-    if not dry_run:
-        replies.extend(
-            [
-                MagicMock(returncode=0, stdout="", stderr=""),
-                MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr=""),
-            ]
-        )
-    with patch("subprocess.run", side_effect=replies) as run:
+    phase_idx = [0]
+
+    def _run(cmd, **_kw):  # type: ignore[no-untyped-def]
+        phase_idx[0] += 1
+        if phase_idx[0] == 1:
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_fake_plan_out(cmd, _plan_json(create=1)),
+                stderr="",
+            )
+        if phase_idx[0] == 2:
+            assert cmd[cmd.index("--expected-plan-sha256") + 1] == _FAKE_PLAN_SHA
+            assert "--plan" in cmd
+            assert "--auto-approve" in cmd
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr="")
+
+    with patch("subprocess.run", side_effect=_run) as run:
         result = mod._run_keeper_manifest_apply(
             "schema: keeper-vault.v1\nrecords: []\n", {}, dry_run
         )
@@ -593,3 +657,30 @@ def test_operator_explicit_commander_for_every_phase(dry_run: bool) -> None:
     for call in run.call_args_list:
         cmd = call.args[0]
         assert cmd[cmd.index("--provider") + 1] == "commander"
+
+
+@pytest.mark.parametrize(
+    ("include_sha", "mode"),
+    [(False, 0o600), (True, 0o644)],
+)
+def test_operator_refuses_live_apply_without_private_plan_and_sha(
+    include_sha: bool, mode: int
+) -> None:
+    mod = _load_operator()
+    assert mod is not None
+    calls: list[list[str]] = []
+
+    def _run(cmd, **_kw):  # type: ignore[no-untyped-def]
+        calls.append(cmd)
+        return MagicMock(
+            returncode=2,
+            stdout=_materialize_fake_plan_out(
+                cmd, _plan_json(create=1), mode=mode, include_sha=include_sha
+            ),
+            stderr="",
+        )
+
+    with patch("subprocess.run", side_effect=_run):
+        res = mod._run_keeper_manifest_apply("schema: keeper-vault.v1\nrecords: []\n", {}, False)
+    assert res["ok"] is False
+    assert all(c[1] != "apply" for c in calls)

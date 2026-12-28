@@ -379,3 +379,212 @@ def test_bootstrap_rejects_existing_config_when_overwrite_false(
             config_out=existing,
         )
     assert "already exists" in str(exc_info.value).lower()
+
+
+def test_411_bootstrap_rejects_empty_sdk_response_without_readback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """411 holdout: empty RecordsModifyResponse + missing record_cache fails closed without retry."""
+    import json
+    import os
+
+    from keepercommander import api as kc_api
+    from keepercommander import utils as kc_utils
+    from keepercommander.proto import record_pb2
+
+    params = FakeKeeperParams()
+    params.data_key = os.urandom(32)
+    params.enterprise_ec_key = None
+    params.record_type_cache = {}
+    params.forbid_rsa = True
+    params.user = "synthetic@example.invalid"
+    params.shared_folder_cache = {}
+    params.subfolder_record_cache = {}
+
+    monkeypatch.setattr(
+        kc_api,
+        "communicate_rest",
+        lambda _p, _rq, _ep: record_pb2.RecordsModifyResponse().SerializeToString(),
+    )
+    monkeypatch.setattr(kc_api, "attach_security_data", lambda _p, _rec, ra: ra)
+
+    add_calls: list[str] = []
+
+    class EmptyResponseRecordAdd:
+        def execute(self, call_params: Any, **_kwargs: Any) -> str:
+            uid = kc_utils.generate_uid()
+            add_calls.append(uid)
+            ok = kc_api.add_record_v3(
+                call_params,
+                {
+                    "record_uid": uid,
+                    "record_key_unencrypted": os.urandom(32),
+                    "data_unencrypted": json.dumps(
+                        {"type": "login", "title": "app admin login", "fields": [], "custom": []}
+                    ),
+                    "client_modified_time": 1_700_000_000_000,
+                },
+            )
+            assert ok is True
+            return uid
+
+    monkeypatch.setattr(bootstrap_module, "RecordAddCommand", EmptyResponseRecordAdd)
+
+    with pytest.raises(CapabilityError, match="record_cache|readback|uncertain|missing"):
+        bootstrap_module._resolve_admin_record(
+            params=params,
+            app_name="app",
+            admin_record_uid=None,
+            create_admin_record=True,
+            partial={"step": "admin_record"},
+        )
+    assert len(add_calls) == 1
+    assert params.sync_calls == 1
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "missing_record_cache",
+        "unowned",
+        "missing_owner_entry",
+        "in_shared_folder",
+        "in_unexpected_subfolder_when_root",
+        "missing_from_target_folder",
+        "wrong_folder_when_targeted",
+        "mismatched_embedded_uid",
+        "wrong_type",
+        "wrong_title",
+    ],
+)
+def test_411_bootstrap_create_record_readback_rejects_bad_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+) -> None:
+    """411 holdout: _create_record requires exact cache entry, ownership, folder, type, title."""
+    import json
+
+    target_folder = "USERFOLDERUID000000001"
+    other_folder = "OTHERFOLDERUID00000002"
+    shared_folder = "SHAREDFOLDERUID0000003"
+    created_uid = "CREATEDRECUID000000001"
+
+    use_target_folder = tamper in {"missing_from_target_folder", "wrong_folder_when_targeted"}
+    params = SimpleNamespace(
+        record_cache={},
+        record_owner_cache={},
+        folder_cache={
+            target_folder: SimpleNamespace(type="user_folder", parent_uid=None),
+            other_folder: SimpleNamespace(type="user_folder", parent_uid=None),
+            shared_folder: SimpleNamespace(type="shared_folder", parent_uid=None),
+        },
+        shared_folder_cache={shared_folder: {"records": []}},
+        subfolder_record_cache={},
+    )
+    sync_calls: list[int] = []
+    monkeypatch.setattr(
+        bootstrap_module,
+        "commander_api",
+        SimpleNamespace(sync_down=lambda _p: sync_calls.append(1)),
+    )
+    from keeper_manifest.providers import _commander_facade
+
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _p: None),
+    )
+
+    class FakeAdd:
+        def execute(self, p: Any, **kwargs: Any) -> str:
+            data = json.loads(kwargs["data"])
+            if tamper == "wrong_type":
+                data["type"] = "encryptedNotes"
+            elif tamper == "wrong_title":
+                data["title"] = "wrong-title"
+            if tamper != "missing_record_cache":
+                embedded_uid = (
+                    "DIFFERENTRECUID0000009" if tamper == "mismatched_embedded_uid" else created_uid
+                )
+                p.record_cache[created_uid] = {
+                    "record_uid": embedded_uid,
+                    "version": 3,
+                    "data_unencrypted": json.dumps(data),
+                }
+            if tamper == "unowned":
+                p.record_owner_cache[created_uid] = SimpleNamespace(owner=False)
+            elif tamper != "missing_owner_entry":
+                p.record_owner_cache[created_uid] = SimpleNamespace(owner=True)
+
+            if tamper == "in_shared_folder":
+                p.shared_folder_cache[shared_folder] = {"records": [{"record_uid": created_uid}]}
+            elif tamper == "in_unexpected_subfolder_when_root":
+                p.subfolder_record_cache[other_folder] = {created_uid}
+            elif tamper == "missing_from_target_folder":
+                p.subfolder_record_cache[target_folder] = set()
+            elif tamper == "wrong_folder_when_targeted":
+                p.subfolder_record_cache[other_folder] = {created_uid}
+            elif use_target_folder:
+                p.subfolder_record_cache[target_folder] = {created_uid}
+            return created_uid
+
+    monkeypatch.setattr(bootstrap_module, "RecordAddCommand", FakeAdd)
+
+    with pytest.raises(CapabilityError):
+        bootstrap_module._create_record(
+            params=params,
+            record_data={"type": "login", "title": "expected-boot", "fields": [], "custom": []},
+            partial={"step": "admin_record"},
+            folder_uid=target_folder if use_target_folder else None,
+        )
+    assert len(sync_calls) == 1
+
+
+def test_411_bootstrap_create_record_accepts_verified_root_and_personal_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """411 positive control: verified exact readback succeeds for root and owned user folder."""
+    target_folder = "USERFOLDERUID000000001"
+    created_uid = "CREATEDRECUID000000002"
+    for folder_arg in (None, target_folder):
+        params = SimpleNamespace(
+            record_cache={},
+            record_owner_cache={},
+            folder_cache={target_folder: SimpleNamespace(type="user_folder", parent_uid=None)},
+            shared_folder_cache={},
+            subfolder_record_cache={},
+        )
+        monkeypatch.setattr(
+            bootstrap_module,
+            "commander_api",
+            SimpleNamespace(sync_down=lambda _p: None),
+        )
+        from keeper_manifest.providers import _commander_facade
+
+        monkeypatch.setattr(
+            _commander_facade,
+            "keeper_api_module",
+            lambda: SimpleNamespace(sync_down=lambda _p: None),
+        )
+
+        class FakeAdd:
+            def execute(self, p: Any, **kwargs: Any) -> str:
+                p.record_cache[created_uid] = {
+                    "record_uid": created_uid,
+                    "version": 3,
+                    "data_unencrypted": kwargs["data"],
+                }
+                p.record_owner_cache[created_uid] = SimpleNamespace(owner=True)
+                p.subfolder_record_cache[folder_arg or ""] = {created_uid}
+                return created_uid
+
+        monkeypatch.setattr(bootstrap_module, "RecordAddCommand", FakeAdd)
+        assert (
+            bootstrap_module._create_record(
+                params=params,
+                record_data={"type": "login", "title": "verified-boot", "fields": [], "custom": []},
+                partial={},
+                folder_uid=folder_arg,
+            )
+            == created_uid
+        )

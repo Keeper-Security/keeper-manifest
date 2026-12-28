@@ -171,7 +171,15 @@ def test_km28_policy_check_configured_aggregates_fail_closed_precedence(
         stderr="",
         stdout=json.dumps({"result": [{"expressions": [{"value": []}]}]}),
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _stub_opa(opa_ok))
+    monkeypatch.setattr(
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: name,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", _stub_opa(opa_ok))
     res_allowed = policy_check(clean_doc, policy_path=str(rego), engine="opa")
     assert res_allowed["decision"] == "allowed"
     assert res_allowed["status"] == "ok"
@@ -189,7 +197,7 @@ def test_km28_policy_check_configured_aggregates_fail_closed_precedence(
         stderr="",
         stdout=json.dumps({"result": [{"expressions": [{"value": ["rego: missing approval"]}]}]}),
     )
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _stub_opa(opa_deny))
+    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", _stub_opa(opa_deny))
     monkeypatch.setenv("KEEPER_MANIFEST_POLICY_PATH", str(rego))
     res_ext_refused = policy_check(clean_doc)
     assert res_ext_refused["decision"] == "refused"
@@ -203,7 +211,7 @@ def test_km28_policy_check_configured_aggregates_fail_closed_precedence(
     def missing_opa(*_args: object, **_kwargs: object) -> object:
         raise FileNotFoundError("opa binary missing")
 
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", missing_opa)
+    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", missing_opa)
     res_unavail_clean = policy_check(clean_doc)
     assert res_unavail_clean["decision"] == "unavailable"
     assert res_unavail_clean["status"] == "unavailable"
@@ -216,7 +224,9 @@ def test_km28_policy_check_configured_aggregates_fail_closed_precedence(
 
     # 4. Precedence: error > unavailable > refused > allowed
     opa_malformed = MagicMock(returncode=0, stderr="", stdout="{}")
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _stub_opa(opa_malformed))
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.subprocess.run", _stub_opa(opa_malformed)
+    )
     res_err_over_refused = policy_check(violating_doc)
     assert res_err_over_refused["decision"] == "error"
     assert res_err_over_refused["status"] == "error"
@@ -259,7 +269,15 @@ def test_km28_policy_check_scrubs_secret_canaries_from_raised_exceptions_and_vio
     )
     opa_caps = MagicMock(returncode=0, stderr="", stdout='{"builtins": []}')
     monkeypatch.setattr(
-        "keeper_manifest.policy.engine.subprocess.run",
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: name,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.subprocess.run",
         lambda cmd, *a, **k: (
             opa_caps
             if isinstance(cmd, list) and cmd[:2] == ["opa", "capabilities"]

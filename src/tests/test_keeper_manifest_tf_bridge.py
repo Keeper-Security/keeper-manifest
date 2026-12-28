@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import os
 import subprocess
 import sys
 import types
@@ -97,7 +96,10 @@ def test_main_rejects_non_string_query_values(monkeypatch: pytest.MonkeyPatch) -
     assert "manifest_path" in result["json_parse_error"]
 
 
-def test_bridge_script_treats_keeper_manifest_exit_2_as_informational(tmp_path: Path) -> None:
+def test_bridge_script_treats_keeper_manifest_exit_2_as_informational(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     fake_keeper = fake_bin / "keeper-manifest"
@@ -110,20 +112,19 @@ def test_bridge_script_treats_keeper_manifest_exit_2_as_informational(tmp_path: 
         encoding="utf-8",
     )
     fake_keeper.chmod(0o755)
-    env = os.environ.copy()
-    env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
-
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps({"manifest_path": "manifest.yaml", "provider": "mock"}),
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
+    payload = json.dumps({"manifest_path": "manifest.yaml", "provider": "mock"}).encode("utf-8")
+    monkeypatch.setattr(sys, "stdin", _stdin_from_bytes(payload))
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", output)
+    monkeypatch.setattr(
+        keeper_manifest_tf_bridge,
+        "_resolve_safe_km_bin",
+        lambda _name: str(fake_keeper),
     )
 
-    assert result.returncode == 0
-    payload = json.loads(result.stdout)
-    assert payload["exit_code"] == "2"
-    assert payload["create"] == "1"
-    assert payload["manifest_name"] == "tf-smoke"
+    keeper_manifest_tf_bridge.main()
+
+    payload_out = json.loads(output.getvalue())
+    assert payload_out["exit_code"] == "2"
+    assert payload_out["create"] == "1"
+    assert payload_out["manifest_name"] == "tf-smoke"

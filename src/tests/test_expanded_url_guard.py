@@ -11,14 +11,14 @@ import urllib.request
 
 import pytest
 
-from keeper_manifest.core import url_guard
+from keeper_manifest.core.boundaries import net as net_guard
 
 
 def test_shared_address_space_is_private_unless_explicitly_allowed():
-    assert url_guard.is_private_host("100.64.1.2")
+    assert net_guard.is_private_host("100.64.1.2")
     with pytest.raises(ValueError):
-        url_guard.validate_outbound_url("https://100.64.1.2", allow_private_targets=False)
-    assert url_guard.require_safe_url(
+        net_guard.validate_outbound_url("https://100.64.1.2", allow_private_targets=False)
+    assert net_guard.require_safe_url(
         "http://127.0.0.1:8200", allow_http=True, allow_localhost=True, allow_private_targets=True
     )
 
@@ -26,10 +26,9 @@ def test_shared_address_space_is_private_unless_explicitly_allowed():
 def test_guard_rejects_explicit_proxy_requests(monkeypatch):
     request = urllib.request.Request("https://service.example.test/resource")
     request.set_proxy("proxy.example.test:8080", "http")
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a: [(2, 1, 6, "", ("8.8.8.8", 443))])
-    monkeypatch.setattr(url_guard._SAFE_URL_OPENER, "open", lambda *_a, **_k: object())
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [(2, 1, 6, "", ("8.8.8.8", 443))])
     with pytest.raises(ValueError, match="proxy"):
-        url_guard.safe_urlopen(request, timeout=1)
+        net_guard.safe_urlopen(request, timeout=1)
 
 
 def _server_context(tmp_path):
@@ -112,7 +111,7 @@ def test_pinned_connection_keeps_real_sni_hostname_and_certificate_validation(
 
     monkeypatch.setattr(socket, "create_connection", connect)
     context = ssl.create_default_context(cafile=str(certificate) if trusted else None)
-    connection = url_guard._PinnedHTTPSConnection(
+    connection = net_guard._PinnedHTTPSConnection(
         host, pinned_ip="8.8.8.8", context=context, timeout=2
     )
     try:
@@ -163,8 +162,9 @@ def test_guarded_https_handler_pins_address_and_blocks_credential_redirects(tmp_
 
     def resolve(host, *_a, **_k):
         lookups.append(host)
-        # A connection to the hostname after validation would return IMDS.
-        ip = "8.8.8.8" if len(lookups) <= 2 else "169.254.169.254"
+        # Single-shot DNS resolution: even if a subsequent lookup would return IMDS,
+        # the connection is pinned to the single resolved IP from the first lookup.
+        ip = "8.8.8.8" if len(lookups) == 1 else "169.254.169.254"
         return [(2, 1, 6, "", (ip, 443))]
 
     def connect(address, *_a, **_k):
@@ -176,25 +176,16 @@ def test_guarded_https_handler_pins_address_and_blocks_credential_redirects(tmp_
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
     monkeypatch.setattr(socket, "create_connection", connect)
     monkeypatch.setenv("HTTPS_PROXY", "http://untrusted-proxy.example:8080")
-    monkeypatch.setattr(
-        url_guard,
-        "_SAFE_URL_OPENER",
-        urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
-            url_guard._NoRedirectHandler(),
-            url_guard._PinnedHTTPSHandler(),
-        ),
-    )
     request = urllib.request.Request(
         "https://service.example.test/resource",
         headers={"Authorization": "Bearer synthetic-credential"},
     )
     try:
         with pytest.raises(urllib.error.HTTPError) as failure:
-            url_guard.safe_urlopen(request, timeout=2)
+            net_guard.safe_urlopen(request, timeout=2)
         assert failure.value.code == 302
         assert targets == [("8.8.8.8", 443)]
-        assert lookups == ["service.example.test", "service.example.test"]
+        assert lookups == ["service.example.test"]
         assert b"Host: service.example.test" in requests[0]
         assert b"Authorization: Bearer synthetic-credential" in requests[0]
     finally:

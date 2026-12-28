@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import stat
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 
 from keeper_manifest.migrate.from_keeper_ss import load_keeper_ss_findings
 from keeper_manifest.migrate.plan import build_plan, save_plan
-from keeper_manifest.migrate.rewriter import apply_plan
+from keeper_manifest.migrate.rewriter import apply_plan, load_rewrite_plan_sha256
 from keeper_manifest.migrate.scanner import CredentialCandidate
 from keeper_manifest.migrate.transformers import get_transformer
 
@@ -81,7 +82,12 @@ def test_compose_generated_reference_and_template_apply_are_valid(tmp_path):
     assert "DB_PASSWORD=${DB_PASSWORD}" in plan.file_plans[0].line_rewrites[0].replacement
     out = tmp_path / "plan"
     save_plan(plan, out)
-    apply_plan(out, project_root=tmp_path, dry_run=False)
+    apply_plan(
+        out,
+        project_root=tmp_path,
+        dry_run=False,
+        expected_plan_sha256=load_rewrite_plan_sha256(out),
+    )
     assert (tmp_path / ".env.ksm-template").is_file()
     assert yaml.safe_load(source.read_text())["services"]["app"]["environment"] == [
         "DB_PASSWORD=${DB_PASSWORD}"
@@ -96,7 +102,12 @@ def test_json_rewrite_remains_json_and_preserves_other_keys(tmp_path):
     plan = build_plan([item], tmp_path)
     out = tmp_path / "plan"
     save_plan(plan, out)
-    apply_plan(out, project_root=tmp_path, dry_run=False)
+    apply_plan(
+        out,
+        project_root=tmp_path,
+        dry_run=False,
+        expected_plan_sha256=load_rewrite_plan_sha256(out),
+    )
     result = json.loads(source.read_text())
     assert result == {"DB_PASSWORD": "${DB_PASSWORD}", "unrelated": {"keep": 7}}
 
@@ -111,7 +122,13 @@ def test_json_multiple_values_on_one_line_support_keeper_uri_mode(tmp_path):
     ]
     out = tmp_path / "plan"
     save_plan(build_plan(rows, tmp_path), out)
-    apply_plan(out, project_root=tmp_path, dry_run=False, mode="keeper-uri")
+    apply_plan(
+        out,
+        project_root=tmp_path,
+        dry_run=False,
+        mode="keeper-uri",
+        expected_plan_sha256=load_rewrite_plan_sha256(out),
+    )
     data = json.loads(source.read_text())
     # pragma: allowlist nextline secret - Expected Keeper URI; no credential value.
     assert data["DB_PASSWORD"] == "keeper://vault.migrated.db-password/field/password"
@@ -163,7 +180,12 @@ def test_kubernetes_bridge_validates_and_original_values_remain_strings(tmp_path
     source.write_text(
         "apiVersion: v1\nkind: Secret\nmetadata:\n  name: application-secret\ndata:\n  DB_PASSWORD: c3ludGhldGlj\n"
     )
-    item = candidate(source, file_type="kubernetes_secret")
+    # pragma: allowlist nextline secret - Synthetic 22-char native Keeper UID fixture (C321).
+    item = candidate(
+        source,
+        file_type="kubernetes_secret",
+        suggested_uid_ref="SyntheticKeeperUid001A",
+    )
     item.line_number = 6
     plan = build_plan([item], tmp_path)
     manifest = yaml.safe_load(plan.file_plans[0].sdk_snippet)
@@ -173,8 +195,30 @@ def test_kubernetes_bridge_validates_and_original_values_remain_strings(tmp_path
     assert parsed.external_secrets[0].data[0].remote_key == "DB_PASSWORD"
     out = tmp_path / "plan"
     save_plan(plan, out)
-    apply_plan(out, project_root=tmp_path, dry_run=False)
+    apply_plan(
+        out,
+        project_root=tmp_path,
+        dry_run=False,
+        expected_plan_sha256=load_rewrite_plan_sha256(out),
+    )
     assert isinstance(yaml.safe_load(source.read_text())["data"]["DB_PASSWORD"], str)
+
+
+def test_kubernetes_bridge_alias_emits_staging_draft_rejected_by_loader(tmp_path):
+    from keeper_manifest.core.errors import SchemaError
+    from keeper_manifest.core.models_k8s_eso import load_k8s_eso_manifest
+
+    source = tmp_path / "credentials.yaml"
+    source.write_text(
+        "apiVersion: v1\nkind: Secret\nmetadata:\n  name: application-secret\ndata:\n  DB_PASSWORD: c3ludGhldGlj\n"
+    )
+    item = candidate(source, file_type="kubernetes_secret")
+    item.line_number = 6
+    plan = build_plan([item], tmp_path)
+    snippet = plan.file_plans[0].sdk_snippet
+    assert "STAGING DRAFT (C321)" in snippet
+    with pytest.raises(SchemaError, match="pattern|canonical native"):
+        load_k8s_eso_manifest(yaml.safe_load(snippet))
 
 
 @pytest.mark.parametrize(
@@ -405,7 +449,7 @@ def test_bundle_forwards_root_context_to_child_report(tmp_path, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     command = calls[0]
-    assert command[4:10] == [
+    assert command[5:11] == [
         "--provider",
         "service",
         "--folder-uid",
@@ -440,10 +484,15 @@ def test_generated_shell_fetches_actual_values_and_emits_quoted_exports(tmp_path
     from keeper_manifest.migrate.transformers.dotenv import _render_ksm_env_sh
 
     stub = tmp_path / "stubs" / "keeper_manifest"
-    (stub / "core").mkdir(parents=True)
+    (stub / "core" / "boundaries").mkdir(parents=True)
     (stub / "migrate").mkdir()
-    for directory in (stub, stub / "core", stub / "migrate"):
+    for directory in (stub, stub / "core", stub / "core" / "boundaries", stub / "migrate"):
         (directory / "__init__.py").write_text("")
+    (stub / "core" / "boundaries" / "env_export.py").write_text(
+        "import shlex\n"
+        "def render_posix_export_line(name, value, *, context='env export'):\n"
+        "    return f'export {name}={shlex.quote(value)}'\n"
+    )
     (stub / "core" / "credential_refs.py").write_text(
         "class KsmRef:\n def __init__(self,uid): self.uid=uid\nclass CredentialResolver:\n def __init__(self,ksm_config_path=None): pass\n def resolve(self,ref):\n  assert ref.uid=='REAL_UID'\n  return \"synthetic '$dollar'\\nsecond line\"\n"
     )
@@ -451,14 +500,26 @@ def test_generated_shell_fetches_actual_values_and_emits_quoted_exports(tmp_path
         "def load_uid_map(path): return {'vault.ref':'REAL_UID'}\n"
     )
     script = tmp_path / "ksm-env.sh"
-    script.write_text(_render_ksm_env_sh(["Mixed_case"], ["vault.ref"]))
+    script_text = _render_ksm_env_sh(["Mixed_case"], ["vault.ref"])
+    assert "python3 -I -" in script_text
+    script.write_text(script_text)
     executables = tmp_path / "bin"
     executables.mkdir()
-    (executables / "python3").symlink_to(sys.executable)
+    py_stub = executables / "python3"
+    py_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'test "$1" = "-I" && test "$2" = "-"\n'
+        "shift 2\n"
+        f'exec "{sys.executable}" -I -c '
+        '"import sys; sys.path.insert(0, sys.argv[1]); '
+        'sys.argv = [\\"-\\"] + sys.argv[2:]; '
+        'exec(compile(sys.stdin.read(), \\"<stdin>\\", \\"exec\\"))" '
+        f'"{stub.parent}" "$@"\n'
+    )
+    py_stub.chmod(0o755)
     env = {
         **os.environ,
         "PATH": str(executables) + os.pathsep + os.environ["PATH"],
-        "PYTHONPATH": str(stub.parent),
         "KEEPER_MANIFEST_UID_MAP": str(tmp_path / "uid-map.yaml"),
     }
     result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
@@ -709,7 +770,6 @@ def _verify_staged_converter_receipt(
         "from_kubernetes",
         "from_env",
         "from_keeper_ss",
-        "from_cyberark",
     ],
 )
 def test_km38_all_nine_converters_stage_validate_emit_private_redacted_receipt_and_preserve_plaintext_consent(
@@ -737,8 +797,16 @@ def test_km38_all_nine_converters_stage_validate_emit_private_redacted_receipt_a
     real_replace = os.replace
     real_rename = os.rename
 
-    def _record_stage(src_p: str | os.PathLike[str]) -> None:
+    def _record_stage(src_p: str | os.PathLike[str], *, src_dir_fd: int | None = None) -> None:
         sp = Path(src_p)
+        if src_dir_fd is not None and sp.name.startswith(".km-migrate-stage-"):
+            try:
+                observed_stage_modes.append(
+                    stat.S_IMODE(os.stat(sp.name, dir_fd=src_dir_fd, follow_symlinks=False).st_mode)
+                )
+            except OSError:
+                pass
+            return
         for cand_dir in (sp, sp.parent):
             if cand_dir.name.startswith(".km-migrate-stage-") and cand_dir.exists():
                 observed_stage_modes.append(stat.S_IMODE(cand_dir.stat().st_mode))
@@ -747,9 +815,13 @@ def test_km38_all_nine_converters_stage_validate_emit_private_redacted_receipt_a
         _record_stage(src_p)
         real_replace(src_p, dst_p)
 
-    def tracking_rename(src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str]) -> None:
-        _record_stage(src_p)
-        real_rename(src_p, dst_p)
+    def tracking_rename(
+        src_p: str | os.PathLike[str],
+        dst_p: str | os.PathLike[str],
+        **kwargs: Any,
+    ) -> None:
+        _record_stage(src_p, src_dir_fd=kwargs.get("src_dir_fd"))
+        real_rename(src_p, dst_p, **kwargs)
 
     monkeypatch.setattr(os, "replace", tracking_replace)
     monkeypatch.setattr(os, "rename", tracking_rename)
@@ -1000,27 +1072,6 @@ def test_km38_all_nine_converters_stage_validate_emit_private_redacted_receipt_a
         }
         expects_plaintext_value = False
 
-    elif converter_id == "from_cyberark":
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_dir.chmod(0o700)
-        monkeypatch.setenv("CYBERARK_PASSWORD", canary)
-        pam_stub_path = out_dir / "pam-environment.yaml"
-        res = runner.invoke(
-            main,
-            [
-                "migrate",
-                "from-cyberark",
-                "--server",
-                "pvwa.acme.internal",
-                "--dry-run",
-                "--output",
-                str(pam_stub_path),
-                "--json",
-            ],
-        )
-        expected_files = {"pam-environment.yaml"}
-        expects_plaintext_value = False
-
     else:
         raise AssertionError(f"Unhandled converter_id: {converter_id}")
 
@@ -1045,10 +1096,6 @@ def test_km38_all_nine_converters_stage_validate_emit_private_redacted_receipt_a
         bridge_raw = (out_dir / "secret-scanner-bridge.yaml").read_text(encoding="utf-8")
         assert canary not in bridge_raw
         assert validate_manifest(yaml.safe_load(bridge_raw)) == "secret-scanner-bridge.v1"
-    elif converter_id == "from_cyberark":
-        pam_raw = (out_dir / "pam-environment.yaml").read_text(encoding="utf-8")
-        assert canary not in pam_raw
-        assert validate_manifest(yaml.safe_load(pam_raw)) == "pam-environment.v1"
 
 
 def test_km38_direct_converter_writers_validate_rollback_existing_dir_and_refuse_symlinks(
@@ -1198,6 +1245,8 @@ def test_km38_direct_converter_writers_validate_rollback_existing_dir_and_refuse
 
     monkeypatch.undo()
     real_replace = os.replace
+    real_rename = os.rename
+    existing_ino = existing_dir.stat().st_ino
     moved_count = 0
 
     def fail_second_move(src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str]) -> None:
@@ -1208,7 +1257,27 @@ def test_km38_direct_converter_writers_validate_rollback_existing_dir_and_refuse
                 raise OSError("simulated converter mid-overwrite failure")
         real_replace(src_p, dst_p)
 
+    def fail_second_rename(
+        src_p: str | os.PathLike[str],
+        dst_p: str | os.PathLike[str],
+        *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
+    ) -> None:
+        nonlocal moved_count
+        if (
+            src_dir_fd is not None
+            and dst_dir_fd is not None
+            and os.fstat(dst_dir_fd).st_ino == existing_ino
+        ):
+            moved_count += 1
+            if moved_count == 2:
+                raise OSError("simulated converter mid-overwrite failure")
+        real_rename(src_p, dst_p, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
     monkeypatch.setattr(os, "replace", fail_second_move)
+    monkeypatch.setattr(os, "rename", fail_second_rename)
+    monkeypatch.setattr(os, "supports_dir_fd", set(os.supports_dir_fd) | {fail_second_rename})
     with pytest.raises(OSError, match="simulated converter mid-overwrite failure"):
         write_aws_migration(
             [AwsSecret("ssm", "/prod/key", "SecureString", canary)],

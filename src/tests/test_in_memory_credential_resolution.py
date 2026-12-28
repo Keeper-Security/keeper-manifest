@@ -54,6 +54,9 @@ class _CapturingProvider:
     def discover(self) -> list[dict[str, Any]]:
         return []
 
+    def discover_trashed_records(self) -> list[dict[str, Any]]:
+        return []
+
     def discover_managed_companies(self) -> list[dict[str, Any]]:
         return []
 
@@ -151,7 +154,8 @@ def test_live_single_manifest_apply_keeps_resolved_secret_in_memory(
         click.Command("apply"),
         obj={"provider": "commander", "renderer": _Renderer(), "folder_uid": "FOLDER1"},
     )
-    options = ApplyOptions(auto_approve=True, dry_run=False)
+    monkeypatch.setattr(click, "confirm", lambda *a, **kw: True)
+    options = ApplyOptions(auto_approve=False, dry_run=False)
     with pytest.raises(SystemExit) as exc:
         run_apply_command_body(cli, ctx, manifest, options)
 

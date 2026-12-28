@@ -156,6 +156,7 @@ def test_write_marker_persists_typed_record_returns_true(
     """TypedRecord (regular vault record) → _write_marker writes marker, returns True."""
     update_calls: list[Any] = []
     typed_record = _TypedRecordStub()
+    typed_record.record_uid = "REC-UID-FAKE"
     _install_keepercommander_stubs(
         monkeypatch,
         record_uid="REC-UID-FAKE",
@@ -165,7 +166,19 @@ def test_write_marker_persists_typed_record_returns_true(
 
     from keeper_manifest.providers._commander_mixins.vault import _VaultMixin
 
-    provider = _ProviderForMarkerTest(SimpleNamespace(record_owner_cache={}))
+    provider = _ProviderForMarkerTest(
+        SimpleNamespace(
+            record_owner_cache={},
+            record_cache={
+                "REC-UID-FAKE": {
+                    "record_uid": "REC-UID-FAKE",
+                    "revision": 1,
+                    "version": 3,
+                    "data_unencrypted": '{"type": "general", "title": "t"}',
+                }
+            },
+        )
+    )
     bound_method = _VaultMixin._write_marker.__get__(provider, _ProviderForMarkerTest)
 
     result = bound_method("REC-UID-FAKE", {"manifest_name": "test"})

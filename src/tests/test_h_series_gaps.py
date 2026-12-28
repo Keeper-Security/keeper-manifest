@@ -44,7 +44,7 @@ from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
 def _make_provider(monkeypatch: pytest.MonkeyPatch, **extra: Any) -> CommanderCliProvider:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/local/bin/keeper",
     )
     for var in (

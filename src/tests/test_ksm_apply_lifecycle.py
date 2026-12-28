@@ -105,10 +105,20 @@ def test_ksm_app_delete_requires_allow_delete_guard(
     assert "nothing to do." in guarded.output
     assert provider.discover_ksm_apps()[0]["uid_ref"] == "app.api"
 
-    deleted = _run(["--provider", "mock", "apply", str(path), "--allow-delete", "--auto-approve"])
+    deleted = _run(
+        [
+            "--provider",
+            "mock",
+            "apply",
+            str(path),
+            "--allow-delete",
+            "--allow-empty-delete",
+            "--auto-approve",
+        ]
+    )
 
-    assert provider.discover_ksm_apps() == []
     assert deleted.exit_code == EXIT_OK, deleted.output
+    assert provider.discover_ksm_apps() == []
     assert "delete" in deleted.output
 
 
@@ -136,7 +146,7 @@ def test_commander_apply_ksm_plan_calls_add_new_v5_app(monkeypatch) -> None:
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda operation: operation())
     monkeypatch.setattr(provider, "_ksm_app_rows", lambda: [])
     monkeypatch.setattr(
-        provider, "_write_marker", lambda uid, marker: markers.append((uid, marker))
+        provider, "_write_marker", lambda uid, marker: markers.append((uid, marker)) or True
     )
     provider._ksm_app_rows_cache = None
     change = Change(

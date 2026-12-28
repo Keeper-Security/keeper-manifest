@@ -224,14 +224,38 @@ def test_allow_delete_still_applies_current_manifest_orphan_removal(
     provider.seed([_live("vault", "orphan")])
     monkeypatch.setattr(cli, "MockProvider", lambda manifest_name: provider)
     if entrypoint == "click":
-        result = CliRunner().invoke(
+        refused = CliRunner().invoke(
             cli.main,
             ["--provider", "mock", "apply", str(path), "--allow-delete", "--auto-approve"],
         )
+        assert refused.exit_code == cli.EXIT_CAPABILITY
+        assert "allow-empty-delete" in refused.output
+        assert len(provider.discover()) == 1
+
+        result = CliRunner().invoke(
+            cli.main,
+            [
+                "--provider",
+                "mock",
+                "apply",
+                str(path),
+                "--allow-delete",
+                "--allow-empty-delete",
+                "--auto-approve",
+            ],
+        )
         code = result.exit_code
     else:
-        code = cli._apply_manifest(
+        refused_code = cli._apply_manifest(
             path, "mock", cli.ApplyOptions(allow_delete=True, auto_approve=True)
+        )
+        assert refused_code == cli.EXIT_CAPABILITY
+        assert len(provider.discover()) == 1
+
+        code = cli._apply_manifest(
+            path,
+            "mock",
+            cli.ApplyOptions(allow_delete=True, allow_empty_delete=True, auto_approve=True),
         )
     assert code == cli.EXIT_OK
     assert provider.discover() == []

@@ -25,7 +25,7 @@ def _k8s_eso_manifest() -> K8sEsoManifestV1:
                     "target_k8s_secret": "database-secret",
                     "data": [
                         {
-                            "keeper_uid_ref": "keeper-vault:records:DB_UID",
+                            "keeper_uid_ref": "AAAAAAAAAAAAAAAAAAAAAQ",
                             "remote_key": "password",
                             "property": "password",
                         }
@@ -98,6 +98,11 @@ def test_k8s_eso_read_live_fails_closed_on_timeout_and_nonzero(monkeypatch) -> N
     from keeper_manifest.providers import k8s_eso_provider
 
     provider = K8sEsoProvider()
+    monkeypatch.setattr(
+        k8s_eso_provider,
+        "resolve_safe_keeper_executable",
+        lambda _name: "/usr/bin/true",
+    )
 
     def _timeout(*_a, **_kw):
         raise subprocess.TimeoutExpired(cmd=["kubectl"], timeout=120)
@@ -117,3 +122,109 @@ def test_k8s_eso_read_live_fails_closed_on_timeout_and_nonzero(monkeypatch) -> N
         provider._read_live_cluster_secret_stores()
     with pytest.raises(CapabilityError, match="exit code 1"):
         provider._read_live_external_secrets("prod")
+
+
+def test_c316_external_secret_namespace_must_be_in_allowed_namespaces() -> None:
+    import pytest
+
+    from keeper_manifest.core.errors import CapabilityError, SchemaError
+    from keeper_manifest.core.models_k8s_eso import (
+        EsoStore,
+        ExternalSecret,
+        ExternalSecretData,
+        load_k8s_eso_manifest,
+    )
+
+    def _doc(
+        *,
+        store_ns: str = "security",
+        allowed_namespaces: list[str] | None = None,
+        allow_cluster_wide: bool = False,
+        secret_ns: str | None = None,
+    ) -> dict[str, object]:
+        store: dict[str, object] = {
+            "name": "keeper-store",
+            "ks_uid": "KSM_CONFIG_UID",
+            "namespace": store_ns,
+        }
+        if allow_cluster_wide:
+            store["allow_cluster_wide"] = True
+        else:
+            store["allowed_namespaces"] = allowed_namespaces
+        secret: dict[str, object] = {
+            "name": "billing-secret",
+            "store_ref": "keeper-store",
+            "target_k8s_secret": "billing-secret",  # pragma: allowlist secret
+            "data": [
+                {
+                    "keeper_uid_ref": "AAAAAAAAAAAAAAAAAAAAAQ",
+                    "remote_key": "password",
+                }
+            ],
+        }
+        if secret_ns is not None:
+            secret["namespace"] = secret_ns
+        return {
+            "schema": "keeper-k8s-eso.v1",
+            "eso_stores": [store],
+            "external_secrets": [secret],
+        }
+
+    # Allowed explicit namespace passes loader and plan.
+    allowed = load_k8s_eso_manifest(
+        _doc(
+            allowed_namespaces=["payments", "billing"],
+            secret_ns="billing",  # pragma: allowlist secret
+        )  # pragma: allowlist secret
+    )
+    assert (
+        K8sEsoProvider.offline_plan(allowed).changes[1].after["metadata"]["namespace"] == "billing"
+    )
+
+    # Disallowed explicit namespace (payments vs billing) fails closed in loader.
+    with pytest.raises(SchemaError, match="billing.*payments"):
+        load_k8s_eso_manifest(
+            _doc(allowed_namespaces=["payments"], secret_ns="billing")  # pragma: allowlist secret
+        )
+
+    # Disallowed inherited default namespace also fails closed.
+    with pytest.raises(SchemaError, match="security.*payments"):
+        load_k8s_eso_manifest(
+            _doc(store_ns="security", allowed_namespaces=["payments"], secret_ns=None)
+        )
+
+    # allow_cluster_wide=True permits any namespace.
+    cluster_wide = load_k8s_eso_manifest(_doc(allow_cluster_wide=True, secret_ns="billing"))
+    assert (
+        K8sEsoProvider.offline_plan(cluster_wide).changes[1].after["metadata"]["namespace"]
+        == "billing"
+    )
+
+    # Defensive provider guard rejects disallowed namespace even if Pydantic validation was bypassed.
+    bypassed = K8sEsoManifestV1.model_construct(
+        k8s_eso_schema="keeper-k8s-eso.v1",
+        eso_stores=[
+            EsoStore(
+                name="keeper-store",
+                ks_uid="KSM_CONFIG_UID",
+                namespace="payments",
+                allowed_namespaces=["payments"],
+            )
+        ],
+        external_secrets=[
+            ExternalSecret(
+                name="billing-secret",
+                store_ref="keeper-store",
+                target_k8s_secret="billing-secret",  # pragma: allowlist secret
+                namespace="billing",
+                data=[ExternalSecretData(keeper_uid_ref="AAAAAAAAAAAAAAAAAAAAAQ", remote_key="pw")],
+            )
+        ],
+    )
+    with pytest.raises(ValueError, match="billing.*payments"):
+        K8sEsoProvider.offline_plan(bypassed)
+
+    fake_plan = K8sEsoProvider.offline_plan(allowed)
+    fake_plan._k8s_eso_manifest = bypassed
+    with pytest.raises(CapabilityError, match="billing.*payments"):
+        K8sEsoProvider().apply(fake_plan, dry_run=True)

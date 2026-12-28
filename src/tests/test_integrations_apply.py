@@ -1120,7 +1120,9 @@ def test_discover_identity_configuration_returns_scim_endpoints(
 
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     provider = CommanderCliProvider(folder_uid=None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: "PARAMS")
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())

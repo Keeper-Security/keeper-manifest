@@ -80,7 +80,15 @@ def test_cedar_v4_cli_invocation_and_deny_rc2(
         captured["request"] = json.loads(Path(cmd[req_idx]).read_text(encoding="utf-8"))
         return MagicMock(returncode=2, stdout="\nDENY\n", stderr="")
 
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _fake_run)
+    monkeypatch.setattr(
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: name,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", _fake_run)
     result = policy_engine.validate_with_cedar(
         {"name": "x", "optional": None, "nested": {"keep": 1, "drop": None}},
         str(policy),
@@ -109,7 +117,15 @@ def test_cedar_rc2_allow_fails_closed(tmp_path: Path, monkeypatch: pytest.Monkey
     policy = tmp_path / "p.cedar"
     policy.write_text("permit(principal, action, resource);\n", encoding="utf-8")
     monkeypatch.setattr(
-        "keeper_manifest.policy.engine.subprocess.run",
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: name,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.subprocess.run",
         lambda *_a, **_kw: MagicMock(returncode=2, stdout="\nALLOW\n", stderr=""),
     )
     result = policy_engine.validate_with_cedar({"name": "x"}, str(policy))
@@ -147,6 +163,7 @@ def test_kubectl_env_scrub_and_kubeconfig_guards(
     cfg.write_text("apiVersion: v1\n", encoding="utf-8")
     monkeypatch.setenv("KEEPER_PASSWORD", "kp-secret")
     monkeypatch.setenv("KEEPER_TOTP_SECRET", "kt-secret")
+    monkeypatch.setattr(k8s_eso_provider, "resolve_safe_keeper_executable", lambda _name: "kubectl")
     monkeypatch.setenv("KEEPER_MANIFEST_KUBECONFIG", str(cfg))
     cmd, env = k8s_eso_provider._kubectl_command_and_env("get", "pods")
     assert "KEEPER_PASSWORD" not in env
@@ -336,7 +353,6 @@ def test_msp_license_and_provider_helpers_unlimited_and_active_users() -> None:
 def test_msp_diff_omitted_file_plan_and_flat_rate_addon_are_noop() -> None:
     manifest = MspManifestV1.model_validate(
         {
-            "version": "1",
             "schema": "msp-environment.v1",
             "name": "test-msp",
             "managed_companies": [
