@@ -16,6 +16,7 @@ class JitApprovalMode(StrEnum):
 
 
 class JitAccessWindow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     duration_minutes: int = Field(
         60,
         ge=1,
@@ -35,6 +36,7 @@ class JitAccessWindow(BaseModel):
 
 
 class JitApprovalGate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     mode: JitApprovalMode = JitApprovalMode.auto
     approvers: list[str] = Field(
         default_factory=list,
@@ -55,7 +57,7 @@ class JitApprovalGate(BaseModel):
 
 
 class JitResource(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     uid_ref: str = Field(..., description="Keeper Manifest uid_ref of the PAM resource to grant")
     role: str = Field("read", description="Access role: read | admin | custom")
@@ -63,6 +65,22 @@ class JitResource(BaseModel):
         True,
         description="Require requestor to supply a justification string",
     )
+    approval_required: bool | None = None
+    principal: str | None = None
+    username: str | None = None
+    user: str | None = None
+    requester: str | None = None
+    pam_config_uid: str | None = None
+    pam_config_uid_ref: str | None = None
+    pam_configuration_uid_ref: str | None = None
+    save_record: bool | str | None = None
+    display_name: str | None = None
+    domain: str | None = None
+    folder_uid: str | None = None
+    gateway: str | None = None
+    rotation_on_revoke: bool | None = None
+    rotation_record_uid: str | None = None
+    pam_user_record_uid: str | None = None
 
 
 class RotationOnRelease(BaseModel):
@@ -72,6 +90,8 @@ class RotationOnRelease(BaseModel):
     confirmed in the current platform floor. validate + plan ship; apply is blocked
     until Commander exposes the verb.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     policy_ref: str = Field(
         ...,
@@ -86,7 +106,7 @@ class RotationOnRelease(BaseModel):
 
 
 class JitPolicy(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     name: str
     description: str | None = None
@@ -106,12 +126,28 @@ class JitPolicy(BaseModel):
             "Preview-gated: apply path requires Commander runtime hook confirmation."
         ),
     )
+    approval_required: bool | None = None
+    principal: str | None = None
+    username: str | None = None
+    user: str | None = None
+    requester: str | None = None
+    pam_config_uid: str | None = None
+    pam_config_uid_ref: str | None = None
+    pam_configuration_uid_ref: str | None = None
+    save_record: bool | str | None = None
+    display_name: str | None = None
+    domain: str | None = None
+    folder_uid: str | None = None
+    gateway: str | None = None
+    rotation_on_revoke: bool | None = None
+    rotation_record_uid: str | None = None
+    pam_user_record_uid: str | None = None
 
 
 class JitManifestV1(BaseModel):
     """Root model for a jit-access.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("jit-access.v1", alias="schema")
     name: str

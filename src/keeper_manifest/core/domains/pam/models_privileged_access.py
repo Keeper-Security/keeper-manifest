@@ -14,6 +14,7 @@ from pydantic import (
     model_validator,
 )
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.errors import SchemaError
 
 PRIVILEGED_ACCESS_FAMILY: Literal["keeper-privileged-access.v1"] = "keeper-privileged-access.v1"
@@ -133,7 +134,7 @@ class PrivilegedAccessManifestV1(_PrivilegedAccessModel):
 
 
 def _ref_uid(ref: str) -> str:
-    return ref.rsplit(":", 1)[-1]
+    return canonical_ref_key(ref)
 
 
 def load_privileged_access_manifest(document: dict[str, Any]) -> PrivilegedAccessManifestV1:

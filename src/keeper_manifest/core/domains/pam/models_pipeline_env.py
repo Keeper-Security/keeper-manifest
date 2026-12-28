@@ -23,6 +23,7 @@ class PipelineProvider(StrEnum):
 
 
 class EphemeralResourceSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     uid_ref: str = Field(
         ...,
         description="uid_ref of the PAM resource to provision ephemerally",
@@ -46,6 +47,7 @@ class EphemeralResourceSpec(BaseModel):
 
 
 class PipelineEphemeralEnvironment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
     description: str | None = None
     provider: PipelineProvider = PipelineProvider.github_actions
@@ -78,7 +80,7 @@ class PipelineEphemeralEnvironment(BaseModel):
 class PipelineEphemeralManifestV1(BaseModel):
     """Root model for a pipeline-ephemeral-environment.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field(
         "pipeline-ephemeral-environment.v1",

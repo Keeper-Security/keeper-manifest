@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.errors import SchemaError
 
 SAAS_ROTATION_FAMILY: Literal["keeper-saas-rotation.v1"] = "keeper-saas-rotation.v1"
@@ -106,7 +107,7 @@ class SaaSRotationManifestV1(_SaaSRotationModel):
 
 
 def _ref_uid(ref: str) -> str:
-    return ref.rsplit(":", 1)[-1]
+    return canonical_ref_key(ref)
 
 
 def load_saas_rotation_manifest(document: dict[str, Any]) -> SaaSRotationManifestV1:

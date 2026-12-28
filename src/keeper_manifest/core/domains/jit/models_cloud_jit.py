@@ -18,6 +18,7 @@ class CloudProvider(StrEnum):
 
 
 class AwsJitConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     account_id: str = Field(..., description="AWS account ID")
     permission_set_arn: str = Field(
         ...,
@@ -31,6 +32,7 @@ class AwsJitConfig(BaseModel):
 
 
 class AzureJitConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     subscription_id: str = Field(..., description="Azure subscription ID")
     role_definition_id: str = Field(..., description="Azure role definition GUID")
     tenant_id: str = Field(..., description="Azure tenant ID")
@@ -39,6 +41,7 @@ class AzureJitConfig(BaseModel):
 
 
 class GcpJitConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     project_id: str = Field(..., description="GCP project ID")
     role: str = Field(..., description="GCP IAM role, e.g. roles/compute.admin")
     organization_id: str | None = Field(None)
@@ -46,6 +49,7 @@ class GcpJitConfig(BaseModel):
 
 
 class CloudJitPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
     description: str | None = None
     provider: CloudProvider
@@ -66,7 +70,7 @@ class CloudJitPolicy(BaseModel):
 class CloudJitManifestV1(BaseModel):
     """Root model for a cloud-jit.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("cloud-jit.v1", alias="schema")
     name: str
