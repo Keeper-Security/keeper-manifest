@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import defaultdict
@@ -15,6 +16,13 @@ from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_li
 if TYPE_CHECKING:
     from keeper_manifest.migrate.plan import FileMigrationPlan
     from keeper_manifest.migrate.scanner import CredentialCandidate
+
+
+K8S_ESO_RESOLVED_HEADER = "# Replace the KSM config secret name and logical Keeper handles with real UIDs before applying.\n"
+K8S_ESO_STAGING_HEADER = (
+    "# STAGING DRAFT (C321): replace ks_uid and every unresolved keeper_uid_ref alias "
+    "with a canonical 22-char native Keeper record UID before loading or applying.\n"
+)
 
 
 class KubernetesTransformer(BaseTransformer):
@@ -77,8 +85,9 @@ class KubernetesTransformer(BaseTransformer):
         ]
         manual_steps = [
             "Install External Secrets Operator (ESO) in your cluster",
+            "Replace ks_uid and every unresolved keeper_uid_ref alias with canonical 22-char native Keeper record UIDs before applying",
             "Apply the ClusterSecretStore: kubectl apply -f eso-secret-store.yaml",
-            "Apply the generated keeper-k8s-eso.v1 manifest with keeper-manifest apply",
+            "Apply the resolved keeper-k8s-eso.v1 manifest with keeper-manifest apply",
             "Delete the original Kubernetes Secret after ESO is syncing",
         ]
 
@@ -97,8 +106,18 @@ class KubernetesTransformer(BaseTransformer):
         )
 
 
+def _eso_bridge_name(source_name: str) -> str:
+    """Return a DNS-safe (<=63 char), 96-bit collision-resistant ExternalSecret name (C331/C369)."""
+    digest = hashlib.sha256(source_name.encode("utf-8")).hexdigest()[:24]
+    sanitized = re.sub(r"[^a-z0-9-]+", "-", source_name.lower()).strip("-")
+    prefix = sanitized[:34].rstrip("-")
+    if prefix:
+        return f"{prefix}-{digest}-ksm"
+    return f"secret-{digest}-ksm"
+
+
 def _render_eso_manifest(file_path: Path, candidates: list[CredentialCandidate]) -> str:
-    from keeper_manifest.core.models_k8s_eso import K8sEsoManifestV1
+    from keeper_manifest.core.models_k8s_eso import KEEPER_UID_RE, K8sEsoManifestV1
     from keeper_manifest.core.resource_limits import read_yaml_file_limited
 
     source = read_yaml_file_limited(
@@ -112,37 +131,43 @@ def _render_eso_manifest(file_path: Path, candidates: list[CredentialCandidate])
     metadata = source.get("metadata", {}) if isinstance(source, dict) else {}
     name = str(metadata.get("name") or file_path.stem)
     namespace = str(metadata.get("namespace") or "default")
-    bridge_name = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:59] + "-ksm"
-    manifest = K8sEsoManifestV1.model_validate(
-        {
-            "schema": "keeper-k8s-eso.v1",
-            "eso_stores": [
-                {
-                    "name": "keeper-secret-store",
-                    "ks_uid": "replace-with-ksm-config-secret",
-                    "namespace": namespace,
-                    "allowed_namespaces": [namespace],
-                }
-            ],
-            "external_secrets": [
-                {
-                    "name": bridge_name,
-                    "store_ref": "keeper-secret-store",
-                    "target_k8s_secret": name,
-                    "namespace": namespace,
-                    "data": [
-                        {
-                            "keeper_uid_ref": c.suggested_uid_ref,
-                            "remote_key": c.key_name,
-                            "property": "password",
-                        }
-                        for c in candidates
-                    ],
-                }
-            ],
-        }
+    bridge_name = _eso_bridge_name(name)
+    doc = {
+        "schema": "keeper-k8s-eso.v1",
+        "eso_stores": [
+            {
+                "name": "keeper-secret-store",
+                "ks_uid": "replace-with-ksm-config-secret",
+                "namespace": namespace,
+                "allowed_namespaces": [namespace],
+            }
+        ],
+        "external_secrets": [
+            {
+                "name": bridge_name,
+                "store_ref": "keeper-secret-store",
+                "target_k8s_secret": name,
+                "namespace": namespace,
+                "data": [
+                    {
+                        "keeper_uid_ref": c.suggested_uid_ref,
+                        "remote_key": c.key_name,
+                        "property": "password",
+                    }
+                    for c in candidates
+                ],
+            }
+        ],
+    }
+    all_native_uids = bool(candidates) and all(
+        KEEPER_UID_RE.fullmatch(c.suggested_uid_ref) for c in candidates
     )
-    return (
-        "# Replace the KSM config secret name and logical Keeper handles with real UIDs before applying.\n"
-        + yaml.safe_dump(manifest.model_dump(by_alias=True, exclude_none=True), sort_keys=False)
-    )
+    if all_native_uids:
+        manifest = K8sEsoManifestV1.model_validate(doc)
+        return K8S_ESO_RESOLVED_HEADER + yaml.safe_dump(
+            manifest.model_dump(by_alias=True, exclude_none=True), sort_keys=False
+        )
+    # C321: migration cannot invent native 22-char Keeper record UIDs from a Kubernetes Secret.
+    # Emit an explicit staging draft; load_k8s_eso_manifest and K8sEsoProvider keep rejecting
+    # unresolved aliases until every keeper_uid_ref is replaced with a native Keeper UID.
+    return K8S_ESO_STAGING_HEADER + yaml.safe_dump(doc, sort_keys=False)

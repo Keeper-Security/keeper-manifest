@@ -7,8 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from keeper_manifest.shim._runtime import _capture_direct, _optional_path, _run_keeper_manifest_main
+from keeper_manifest.core.path_guard import is_symlink_or_junction
+from keeper_manifest.shim._runtime import (
+    _capture_direct,
+    _optional_path,
+    _run_keeper_manifest_main,
+    _validate_shim_arg,
+)
 from keeper_manifest.shim._types import ImportResult, ShimCommandResult
+
+_MAX_ADOPT_MANIFEST_BYTES = 10 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -31,9 +39,10 @@ def _build_adopt_argv(
     run_dir: Path,
     options: _AdoptOptions,
 ) -> list[str]:
+    run_dir_str = _validate_shim_arg(str(run_dir), label="adopt run_dir")
     args = [
         "adopt",
-        str(run_dir),
+        run_dir_str,
         "--suspect-threshold",
         str(options.suspect_threshold),
     ]
@@ -57,14 +66,43 @@ def _build_adopt_argv(
     )
     for flag, value in option_pairs:
         if value is not None:
-            args.extend([flag, str(value)])
+            args.extend([flag, _validate_shim_arg(str(value), label=f"adopt {flag}")])
     return args
 
 
 def _read_manifest_optional(path: Path | None) -> str | None:
-    if path is None or not path.exists():
+    if path is None:
         return None
-    return path.read_text(encoding="utf-8")
+    if is_symlink_or_junction(path):
+        raise ValueError(f"adopt output manifest must not be a symlink or junction: {path}")
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+    abs_path = path.expanduser()
+    if not abs_path.is_absolute():
+        abs_path = Path.cwd() / abs_path
+    try:
+        with km_fs.WorkspaceRoot(abs_path.parent, label="adopt manifest") as root:
+            return km_fs.read_text(
+                root,
+                abs_path.name,
+                max_bytes=_MAX_ADOPT_MANIFEST_BYTES,
+                label="adopt output manifest",
+            )
+    except FileNotFoundError:
+        return None
+    except km_fs.ResourceLimitError as exc:
+        raise ValueError(
+            f"adopt output manifest exceeds {_MAX_ADOPT_MANIFEST_BYTES} bytes: {path}"
+        ) from exc
+    except ValueError as exc:
+        msg = str(exc)
+        if "unreadable: FileNotFoundError" in msg:
+            return None
+        if "symlink" in msg.lower():
+            raise ValueError(f"adopt output manifest must not be a symlink: {path}") from exc
+        if "regular file" in msg.lower():
+            raise ValueError(f"adopt output manifest must be a regular file: {path}") from exc
+        raise
 
 
 def _run_adopt(args: Sequence[str]) -> int | None:

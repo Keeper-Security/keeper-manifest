@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from keeper_manifest.core.resource_limits import read_text_limited
 
 if TYPE_CHECKING:
-    from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite
+    from keeper_manifest.migrate.plan import FileMigrationPlan
     from keeper_manifest.migrate.scanner import CredentialCandidate
 
 DEFAULT_MIGRATE_MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -75,10 +75,3 @@ class BaseTransformer(ABC):
 
     def sdk_snippet(self, env_vars: list[str], *, config_path: str = "ksm-config.json") -> str:
         return ""
-
-
-# Import here to avoid circular - FileMigrationPlan lives in plan.py
-def _import_plan() -> tuple[type[FileMigrationPlan], type[LineRewrite]]:
-    from keeper_manifest.migrate.plan import FileMigrationPlan, LineRewrite  # noqa: PLC0415
-
-    return FileMigrationPlan, LineRewrite

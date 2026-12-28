@@ -2,27 +2,32 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 import re
-import shutil
-import stat
-import tempfile
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import yaml
-
-from keeper_manifest.core.path_guard import atomic_write_text
+from keeper_manifest.core.boundaries import fs
+from keeper_manifest.core.path_guard import (
+    _FORBIDDEN_REPO_WRITE_FILENAMES_NORM,
+    _FORBIDDEN_REPO_WRITE_SEGMENTS_NORM,
+    atomic_write_text,
+    is_windows_unsafe_path_name,
+    normalize_path_name,
+    unsafe_segment_spelling_reason,
+)
 from keeper_manifest.core.redact import (
     REDACTED,
     extract_structured_secrets,
     redact_command_output,
     scrub_diagnostic_context,
+)
+from keeper_manifest.core.resource_limits import (
+    json_loads_limited,
+    yaml_safe_load_unique,
 )
 from keeper_manifest.core.schema import validate_manifest
 
@@ -95,58 +100,9 @@ def scrub_migration_payload(
     return _scrub_tokens(scrubbed)
 
 
-_OS_ROOT_ALIAS_NAMES = frozenset({"tmp", "var", "etc"})
-
-
-def _is_canonical_os_root_alias(candidate: Path) -> bool:
-    """Return True when *candidate* is a canonical macOS root alias (/tmp, /var, /etc)."""
-    if candidate.parent != Path("/") or candidate.name not in _OS_ROOT_ALIAS_NAMES:
-        return False
-    expected_target = Path("/private") / candidate.name
-    try:
-        link_dest = candidate.parent / os.readlink(candidate)
-        return (
-            link_dest == expected_target
-            and not expected_target.is_symlink()
-            and candidate.resolve(strict=True) == expected_target
-        )
-    except OSError:
-        return False
-
-
 def reject_symlink_path(path: Path, *, check_children: bool = False) -> Path:
     """Reject symlinked paths or parent segments BEFORE calling .resolve()."""
-    raw_value = os.fspath(path)
-    if "\x00" in raw_value:
-        raise ValueError("migration path contains a NUL byte")
-    expanded = Path(raw_value).expanduser()
-    if expanded.is_symlink():
-        raise ValueError(f"refusing symlinked migration path: {expanded}")
-    for candidate in expanded.parents:
-        if candidate.is_symlink() and not _is_canonical_os_root_alias(candidate):
-            raise ValueError(f"refusing symlinked migration path: {candidate}")
-    if check_children and expanded.exists():
-        if not expanded.is_dir():
-            raise ValueError(f"migration output path is not a directory: {expanded}")
-        for root, dirs, names in os.walk(expanded, followlinks=False):
-            root_path = Path(root)
-            for entry_name in (*dirs, *names):
-                child = root_path / entry_name
-                if child.is_symlink():
-                    raise ValueError(f"refusing symlink inside migration output directory: {child}")
-    return expanded
-
-
-def prepare_plaintext_output(output_dir: Path, *, allow_plaintext: bool) -> None:
-    """Require explicit consent and private directory permissions for secret output."""
-    if not allow_plaintext:
-        raise ValueError(
-            "refusing to write plaintext migration artifacts; rerun with "
-            "--allow-plaintext-output after reviewing the destination"
-        )
-    expanded = reject_symlink_path(output_dir, check_children=True)
-    expanded.mkdir(parents=True, exist_ok=True, mode=0o700)
-    expanded.chmod(0o700)
+    return fs.reject_symlink_path(path, check_children=check_children, label="migration")
 
 
 def write_private_text(path: Path, content: str) -> None:
@@ -161,46 +117,48 @@ def _validate_relative_artifact_key(raw_key: str) -> PurePosixPath:
     if _CONTROL_CHARS_RE.search(raw_key):
         raise ValueError("staged artifact path contains control characters")
     normalized = raw_key.replace("\\", "/")
+    if len(normalized) >= 2 and normalized[0].isalpha() and normalized[1] == ":":
+        raise ValueError(f"staged artifact path must be relative: {raw_key!r}")
     rel_posix = PurePosixPath(normalized)
     if rel_posix.is_absolute() or normalized.startswith("/"):
         raise ValueError(f"staged artifact path must be relative: {raw_key!r}")
     parts = rel_posix.parts
     if not parts or any(part in {"", ".", ".."} for part in parts):
         raise ValueError(f"staged artifact path contains invalid segment: {raw_key!r}")
-    if any(part.startswith(".") for part in parts[:-1]):
-        raise ValueError(f"staged artifact path may not target hidden directories: {raw_key!r}")
+    for part in parts:
+        unsafe_win = is_windows_unsafe_path_name(part)
+        if unsafe_win is not None:
+            raise ValueError(f"staged artifact path: {unsafe_win}")
+        unsafe_spelling = unsafe_segment_spelling_reason(part)
+        if unsafe_spelling is not None:
+            raise ValueError(f"staged artifact path: {unsafe_spelling}")
+    for part in parts[:-1]:
+        if part.startswith(".") or normalize_path_name(part).startswith("."):
+            raise ValueError(f"staged artifact path may not target hidden directories: {raw_key!r}")
+        if normalize_path_name(part) in _FORBIDDEN_REPO_WRITE_SEGMENTS_NORM:
+            raise ValueError(
+                f"staged artifact path targets forbidden directory {part!r}: {raw_key!r}"
+            )
+    if normalize_path_name(parts[-1]) in _FORBIDDEN_REPO_WRITE_FILENAMES_NORM:
+        raise ValueError(
+            f"staged artifact path targets forbidden filename {parts[-1]!r}: {raw_key!r}"
+        )
     if rel_posix.as_posix() == RECEIPT_FILENAME:
         raise ValueError(f"{RECEIPT_FILENAME} is reserved for the staged publisher")
     return rel_posix
 
 
-def _write_staged_file(path: Path, content: str, *, mode: int) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    fd = os.open(path, flags, mode)
-    try:
-        if hasattr(os, "fchmod"):  # absent on native Windows; mode is POSIX-only
-            os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except BaseException:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        raise
-
-
 def _validate_rewrite_plan_json(raw_text: str) -> None:
     from keeper_manifest.migrate.rewriter import _validate_file_plans_shape  # noqa: PLC0415
 
-    try:
-        parsed = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"rewrite-plan.json is not valid JSON: {exc}") from exc
+    parsed = json_loads_limited(
+        raw_text,
+        max_bytes=5 * 1024 * 1024,
+        max_depth=64,
+        label="rewrite-plan.json",
+        byte_limit_name="KEEPER_MANIFEST_MAX_REWRITE_PLAN_BYTES",
+        depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+    )
     if not isinstance(parsed, dict):
         raise ValueError("rewrite-plan.json must be a JSON object")
     uid_map = parsed.get("uid_map")
@@ -215,7 +173,7 @@ def _validate_staged_artifact(rel_posix: PurePosixPath, raw_text: str) -> str | 
         _validate_rewrite_plan_json(raw_text)
         return None
     if rel_str == "uid-map.yaml":
-        loaded_map = yaml.safe_load(raw_text)
+        loaded_map = yaml_safe_load_unique(raw_text)
         if loaded_map is not None and not isinstance(loaded_map, dict):
             raise ValueError("uid-map.yaml must parse to a mapping")
         return None
@@ -228,7 +186,7 @@ def _validate_staged_artifact(rel_posix: PurePosixPath, raw_text: str) -> str | 
         "secret-scanner-bridge.yaml",
         "pam-environment.yaml",
     }
-    parsed = yaml.safe_load(raw_text)
+    parsed = yaml_safe_load_unique(raw_text)
     if mandatory_manifest:
         if not isinstance(parsed, dict):
             raise ValueError(f"{rel_str} must be a valid Keeper Manifest mapping")
@@ -257,7 +215,6 @@ def publish_migration_bundle(
     if not artifacts:
         raise ValueError("cannot publish an empty migration artifact bundle")
 
-    target_dir = reject_symlink_path(output_dir, check_children=True)
     normalized_items: list[tuple[PurePosixPath, str, int]] = []
     seen_paths: set[str] = set()
     for raw_key, content in artifacts.items():
@@ -273,47 +230,12 @@ def publish_migration_bundle(
         )
         normalized_items.append((rel_posix, content, file_mode))
 
-    parent_dir = target_dir.parent if str(target_dir.parent) != "" else Path(".")
-    reject_symlink_path(target_dir)
-    parent_dir.mkdir(parents=True, exist_ok=True)
-    reject_symlink_path(target_dir)
+    safe_converter = (
+        re.sub(r"[^a-zA-Z0-9_.-]+", "-", scrub_migration_text(str(converter)).strip()).strip("-")
+        or "migrate"
+    )
 
-    stage_dir = Path(tempfile.mkdtemp(prefix=".km-migrate-stage-", dir=str(parent_dir)))
-    stage_dir.chmod(0o700)
-    try:
-        receipt_artifacts: list[dict[str, Any]] = []
-        for rel_posix, content, file_mode in normalized_items:
-            staged_path = stage_dir.joinpath(*rel_posix.parts)
-            for parent in reversed(staged_path.parents):
-                if parent == stage_dir or stage_dir not in parent.parents and parent != stage_dir:
-                    continue
-                parent.mkdir(exist_ok=True, mode=0o700)
-                parent.chmod(0o700)
-            if staged_path.parent != stage_dir:
-                staged_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                curr = staged_path.parent
-                while curr != stage_dir and stage_dir in curr.parents:
-                    curr.chmod(0o700)
-                    curr = curr.parent
-            _write_staged_file(staged_path, content, mode=file_mode)
-            detected_schema = _validate_staged_artifact(rel_posix, content)
-            raw_bytes = staged_path.read_bytes()
-            receipt_artifacts.append(
-                {
-                    "path": rel_posix.as_posix(),
-                    "sha256": hashlib.sha256(raw_bytes).hexdigest(),
-                    "bytes": len(raw_bytes),
-                    "schema": detected_schema,
-                    "mode": f"{file_mode:04o}",
-                }
-            )
-
-        safe_converter = (
-            re.sub(r"[^a-zA-Z0-9_.-]+", "-", scrub_migration_text(str(converter)).strip()).strip(
-                "-"
-            )
-            or "migrate"
-        )
+    def _build_receipt(receipt_artifacts: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
         receipt_doc: dict[str, Any] = {
             "schema": RECEIPT_SCHEMA,
             "converter": safe_converter,
@@ -328,98 +250,17 @@ def publish_migration_bundle(
             },
             "artifacts": receipt_artifacts,
         }
-        receipt_text = json.dumps(receipt_doc, indent=2) + "\n"
-        _write_staged_file(stage_dir / RECEIPT_FILENAME, receipt_text, mode=0o600)
+        return receipt_doc, json.dumps(receipt_doc, indent=2) + "\n"
 
-        reject_symlink_path(target_dir, check_children=True)
-        if not target_dir.exists():
-            stage_dir.chmod(0o700)
-            os.replace(stage_dir, target_dir)
-            target_dir.chmod(0o700)
-            return receipt_doc
-
-        backup_dir = Path(tempfile.mkdtemp(prefix=".km-migrate-backup-", dir=str(parent_dir)))
-        backup_dir.chmod(0o700)
-        prev_mode = stat.S_IMODE(target_dir.lstat().st_mode)
-        target_dir.chmod(0o700)
-
-        backed_up: list[tuple[Path, Path]] = []
-        created_files: list[Path] = []
-        created_dirs: list[Path] = []
-        commit_order: list[PurePosixPath] = [item[0] for item in normalized_items]
-        commit_order.append(PurePosixPath(RECEIPT_FILENAME))
-
-        try:
-            for rel_posix in commit_order:
-                src_file = stage_dir.joinpath(*rel_posix.parts)
-                dst_file = target_dir.joinpath(*rel_posix.parts)
-                if dst_file.parent != target_dir:
-                    missing_parents: list[Path] = []
-                    probe = dst_file.parent
-                    while probe != target_dir:
-                        if probe.is_symlink():
-                            raise ValueError(
-                                f"refusing symlink inside migration output directory: {probe}"
-                            )
-                        if not probe.exists():
-                            missing_parents.append(probe)
-                        probe = probe.parent
-                    for new_dir in reversed(missing_parents):
-                        new_dir.mkdir(mode=0o700)
-                        new_dir.chmod(0o700)
-                        created_dirs.append(new_dir)
-                if dst_file.is_symlink():
-                    raise ValueError(
-                        f"refusing symlink inside migration output directory: {dst_file}"
-                    )
-                if dst_file.exists():
-                    if dst_file.is_dir():
-                        raise ValueError(
-                            f"cannot overwrite directory with migration file: {dst_file}"
-                        )
-                    bak_file = backup_dir.joinpath(*rel_posix.parts)
-                    bak_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    os.replace(dst_file, bak_file)
-                    backed_up.append((dst_file, bak_file))
-                else:
-                    created_files.append(dst_file)
-                os.replace(src_file, dst_file)
-        except BaseException as commit_exc:
-            for new_file in reversed(created_files):
-                try:
-                    new_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            restore_failures: list[str] = []
-            for dst_file, bak_file in reversed(backed_up):
-                try:
-                    if bak_file.exists():
-                        os.replace(bak_file, dst_file)
-                except OSError as restore_exc:
-                    restore_failures.append(f"{dst_file} (backup: {bak_file}: {restore_exc})")
-            for new_dir in reversed(created_dirs):
-                try:
-                    new_dir.rmdir()
-                except OSError:
-                    pass
-            try:
-                target_dir.chmod(prev_mode or 0o700)
-            except OSError:
-                pass
-            if not restore_failures:
-                shutil.rmtree(backup_dir, ignore_errors=True)
-                raise
-            shutil.rmtree(stage_dir, ignore_errors=True)
-            raise OSError(
-                f"{commit_exc}; automatic rollback incomplete — recoverable backups preserved "
-                f"in {backup_dir}: {', '.join(restore_failures)}"
-            ) from commit_exc
-
-        shutil.rmtree(backup_dir, ignore_errors=True)
-        shutil.rmtree(stage_dir, ignore_errors=True)
-        target_dir.chmod(0o700)
-        return receipt_doc
-    except BaseException:
-        if stage_dir.exists():
-            shutil.rmtree(stage_dir, ignore_errors=True)
-        raise
+    return fs.publish_staged_bundle(
+        output_dir,
+        normalized_items,
+        receipt_filename=RECEIPT_FILENAME,
+        build_receipt=_build_receipt,
+        validate_artifact=_validate_staged_artifact,
+        stage_prefix=".km-migrate-stage-",
+        backup_prefix=".km-migrate-backup-",
+        max_file_bytes=10 * 1024 * 1024,
+        limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+        label="migration output",
+    )

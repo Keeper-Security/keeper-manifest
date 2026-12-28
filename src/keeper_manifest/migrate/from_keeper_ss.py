@@ -9,7 +9,6 @@ and ``secret-scanner-bridge.v1`` declarative manifests.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -17,11 +16,17 @@ from typing import Any
 
 import click
 
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.boundaries.output import emit_terminal
 from keeper_manifest.core.errors import ManifestError
+from keeper_manifest.core.path_guard import reject_symlink_ancestors
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
+    ResourceLimitError,
     json_loads_limited,
+    read_bytes_confined,
     read_bytes_limited,
+    read_text_confined,
     read_text_limited,
 )
 from keeper_manifest.migrate.output import (
@@ -112,21 +117,48 @@ def _sarif_level_to_severity(level: str, rule_id: str = "") -> str:
 
 
 def _extract_source_line_key(
-    file_path: Path, line_number: int, *, max_bytes: int | None = None
+    file_path: Path,
+    line_number: int,
+    *,
+    max_bytes: int | None = None,
+    confine_root: Path | None = None,
 ) -> tuple[str | None, str | None, int]:
     """Read *line_number* (1-indexed) from *file_path* if present and extract key + redacted context."""
-    if not file_path.is_file() or line_number < 1:
+    if line_number < 1:
         return None, None, 0
-    try:
-        raw_text = read_bytes_limited(
-            file_path,
-            max_bytes=max_bytes if max_bytes is not None else _DEFAULT_MAX_FINDINGS_BYTES,
-            label="scanner source",
-            limit_name="scanner max_bytes",
-        ).decode("utf-8", errors="ignore")
-        lines = raw_text.splitlines()
-    except OSError:
-        return None, None, 0
+    byte_limit = max_bytes if max_bytes is not None else _DEFAULT_MAX_FINDINGS_BYTES
+    if confine_root is not None:
+        try:
+            _, raw_bytes = read_bytes_confined(
+                confine_root,
+                file_path,
+                max_bytes=byte_limit,
+                label="scanner source",
+                limit_name="scanner max_bytes",
+            )
+            raw_text = raw_bytes.decode("utf-8", errors="ignore")
+            lines = raw_text.splitlines()
+        except ResourceLimitError as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                return None, None, 0
+            if "exceed" in str(exc):
+                raise
+            raise ValueError("scanner source path outside workspace root") from exc
+        except OSError:
+            return None, None, 0
+    else:
+        if not file_path.is_file():
+            return None, None, 0
+        try:
+            raw_text = read_bytes_limited(
+                file_path,
+                max_bytes=byte_limit,
+                label="scanner source",
+                limit_name="scanner max_bytes",
+            ).decode("utf-8", errors="ignore")
+            lines = raw_text.splitlines()
+        except OSError:
+            return None, None, 0
     if line_number > len(lines):
         return None, None, 0
     raw_line = lines[line_number - 1]
@@ -144,6 +176,12 @@ def _extract_source_line_key(
 
 def _resolve_source_path(candidate: Path, *, source_root: Path, allowed_root: Path | None) -> Path:
     """Resolve a scanner source and enforce an optional caller-owned boundary."""
+    if allowed_root is not None:
+        raw_target = candidate if candidate.is_absolute() else (source_root / candidate)
+        try:
+            reject_symlink_ancestors(raw_target, allowed_root, label="scanner source path")
+        except ValueError as exc:
+            raise ValueError("scanner source path outside workspace root") from exc
     resolved = (
         (source_root / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
     )
@@ -250,12 +288,18 @@ def _parse_sarif_runs(
 
             uri_clean = uri.removeprefix("file://")
             candidate_path = Path(uri_clean)
+            raw_source_target = (
+                candidate_path if candidate_path.is_absolute() else (source_root / candidate_path)
+            )
             resolved_path = _resolve_source_path(
                 candidate_path, source_root=source_root, allowed_root=allowed_root
             )
 
             src_key, src_context, src_col = _extract_source_line_key(
-                resolved_path, line_number, max_bytes=max_bytes
+                raw_source_target if allowed_root is not None else resolved_path,
+                line_number,
+                max_bytes=max_bytes,
+                confine_root=allowed_root,
             )
             raw_key = str(props.get("key_name") or props.get("variable") or src_key or "")
             if not raw_key and msg_text:
@@ -354,15 +398,21 @@ def _parse_json_findings(
         severity = sev_raw if sev_raw in ("CRITICAL", "HIGH", "MEDIUM", "LOW") else "HIGH"
 
         candidate_path = Path(raw_file)
+        raw_source_target = (
+            candidate_path if candidate_path.is_absolute() else (source_root / candidate_path)
+        )
         resolved_path = _resolve_source_path(
             candidate_path, source_root=source_root, allowed_root=allowed_root
         )
         src_key, src_context, src_col = _extract_source_line_key(
-            resolved_path, line_number, max_bytes=max_bytes
+            raw_source_target if allowed_root is not None else resolved_path,
+            line_number,
+            max_bytes=max_bytes,
+            confine_root=allowed_root,
         )
         raw_key = str(row.get("key") or row.get("key_name") or src_key or "")
         key_name = _sanitize_key_name(raw_key, rule_id, line_number)
-        file_type = str(row.get("file_type") or detect_file_type(resolved_path))
+        file_type = detect_file_type(resolved_path)
         if file_type == "unknown" and resolved_path.suffix == "":
             file_type = "dotenv"
 
@@ -404,30 +454,43 @@ def load_keeper_ss_findings(
     allowed_root: Path | None = None,
     max_bytes: int | None = None,
     allow_external_sources: bool = False,
+    findings_text: str | None = None,
 ) -> tuple[list[CredentialCandidate], list[dict[str, Any]]]:
     """Load bounded scanner findings with sources confined to the selected root.
 
     The findings file may live outside an explicitly selected source_root.
     Integrations with their own documented path opt-out may explicitly permit
     external sources; an allowed_root always takes precedence over that opt-out.
+    When *findings_text* is supplied by a descriptor-confined caller (such as MCP),
+    it is parsed directly without reopening *findings_path*.
     """
     root = (source_root or Path(findings_path).parent).resolve()
     source_boundary = (
         allowed_root if allowed_root is not None else (None if allow_external_sources else root)
     )
     byte_limit = max_bytes if max_bytes is not None else _DEFAULT_MAX_FINDINGS_BYTES
-    path = Path(findings_path).resolve()
-    if allowed_root is not None:
+    if findings_text is not None:
+        raw_text = findings_text
+    elif allowed_root is not None:
         try:
-            path.relative_to(allowed_root.resolve())
-        except ValueError as exc:
+            _, raw_text = read_text_confined(
+                allowed_root,
+                Path(findings_path),
+                max_bytes=byte_limit,
+                label="scanner findings",
+                limit_name="scanner max_bytes",
+            )
+        except ResourceLimitError as exc:
             raise ValueError("scanner findings path outside workspace root") from exc
-    raw_text = read_text_limited(
-        path,
-        max_bytes=byte_limit,
-        label="scanner findings",
-        limit_name="scanner max_bytes",
-    )
+    else:
+        reject_symlink_path(Path(findings_path))
+        path = Path(findings_path).resolve()
+        raw_text = read_text_limited(
+            path,
+            max_bytes=byte_limit,
+            label="scanner findings",
+            limit_name="scanner max_bytes",
+        )
     payload = json_loads_limited(
         raw_text,
         max_bytes=byte_limit,
@@ -599,7 +662,7 @@ def from_keeper_ss_cmd(
                     "bridge_manifest": bridge_manifest,
                 }
             )
-            click.echo(scrub_migration_text(json.dumps(payload_empty, indent=2)))
+            km_output.emit_json(payload_empty)
             return
         click.echo("No actionable findings in Keeper Secrets Scanner report.")
         return
@@ -632,10 +695,10 @@ def from_keeper_ss_cmd(
                 "uid_map": plan.uid_map,
             }
         )
-        click.echo(scrub_migration_text(json.dumps(payload_full, indent=2)))
+        km_output.emit_json(payload_full)
         return
 
-    click.echo(f"Imported {plan.total_credentials} Keeper Secrets Scanner finding(s) -> {out}")
+    emit_terminal(f"Imported {plan.total_credentials} Keeper Secrets Scanner finding(s) -> {out}")
 
 
 __all__ = [

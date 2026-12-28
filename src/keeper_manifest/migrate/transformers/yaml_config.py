@@ -9,6 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from keeper_manifest.core.boundaries.env_export import render_ksm_env_eval_hint
 from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 
 if TYPE_CHECKING:
@@ -97,12 +98,12 @@ class YamlTransformer(BaseTransformer):
 
 
 def _yaml_sdk_snippet(candidates: list[CredentialCandidate]) -> str:
-    return textwrap.dedent("""\
+    return textwrap.dedent(f"""\
         # Inject KSM credentials as env vars before starting your app:
         #   keeper-manifest run -- java -jar app.jar
         #   keeper-manifest run -- rails server
         #   keeper-manifest run -- uvicorn app:main
         #
         # Or export and run:
-        #   eval "$(./ksm-env.sh)" && java -jar app.jar
+        #   {render_ksm_env_eval_hint()} && java -jar app.jar
     """)

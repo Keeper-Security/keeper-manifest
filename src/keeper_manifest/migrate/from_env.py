@@ -18,8 +18,11 @@ from typing import Any
 import click
 import yaml
 
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries.output import emit_err, emit_terminal
 from keeper_manifest.core.errors import ManifestError
-from keeper_manifest.core.resource_limits import ResourceLimitError, read_text_limited
+from keeper_manifest.core.path_guard import is_symlink_or_junction
+from keeper_manifest.core.resource_limits import ResourceLimitError
 from keeper_manifest.core.schema import validate_manifest
 from keeper_manifest.migrate.output import (
     publish_migration_bundle,
@@ -133,79 +136,97 @@ def discover_env_entries_with_summary(
 ) -> tuple[list[EnvEntry], EnvDiscoverySummary]:
     """Read .env files from path with explicit fail-closed or partial-summary accounting."""
     files: list[Path] = []
-    if path.is_symlink():
+    if is_symlink_or_junction(path):
         return [], EnvDiscoverySummary(selected=0, processed=0, skipped=0, failed=0)
-    if path.is_file():
-        files = [path]
-    else:
-        for root, dirs, names in os.walk(path, followlinks=False):
-            dirs[:] = [name for name in dirs if not (Path(root) / name).is_symlink()]
-            for name in names:
-                if (
-                    name == ".env"
-                    or fnmatch.fnmatch(name, ".env.*")
-                    or fnmatch.fnmatch(name, "*.env")
-                ):
-                    candidate = Path(root) / name
-                    if not candidate.is_symlink():
-                        files.append(candidate)
-        files.sort()
-
-    total_selected = len(files)
-    processed = 0
-    skipped = 0
-    failed = 0
-    if total_selected > _MAX_ENV_FILES:
+    root_dir = path if path.is_dir() else path.parent
+    try:
+        pinned_root = km_fs.WorkspaceRoot(root_dir, label="migrate from-env root")
+    except (OSError, ValueError):
         if not allow_partial:
-            raise ValueError(
-                f"cannot read .env input safely: {total_selected} files exceed {_MAX_ENV_FILES}-file cap"
-            )
-        skipped += total_selected - _MAX_ENV_FILES
-        files = files[:_MAX_ENV_FILES]
+            raise ValueError("cannot read .env input safely: root directory rejected") from None
+        return [], EnvDiscoverySummary(selected=0, processed=0, skipped=0, failed=0)
+    with pinned_root:
+        if path.is_file():
+            files = [path]
+        else:
+            for root, dirs, names in os.walk(path, followlinks=False):
+                dirs[:] = [name for name in dirs if not is_symlink_or_junction(Path(root) / name)]
+                for name in names:
+                    if (
+                        name == ".env"
+                        or fnmatch.fnmatch(name, ".env.*")
+                        or fnmatch.fnmatch(name, "*.env")
+                    ):
+                        candidate = Path(root) / name
+                        if not is_symlink_or_junction(candidate):
+                            files.append(candidate)
+            files.sort()
 
-    entries: list[EnvEntry] = []
-    for file_path in files:
-        if file_path.is_symlink():
-            skipped += 1
-            continue
-        try:
-            text = read_text_limited(
-                file_path,
-                max_bytes=_MAX_ENV_FILE_BYTES,
-                label=str(file_path),
-                limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
-            )
-        except ResourceLimitError as exc:
-            # ResourceLimitError wraps both size-cap violations and unreadable descriptors.
+        total_selected = len(files)
+        processed = 0
+        skipped = 0
+        failed = 0
+        if total_selected > _MAX_ENV_FILES:
             if not allow_partial:
                 raise ValueError(
-                    "cannot read .env input safely: encoding or input limit rejected"
-                ) from None
-            if "exceed" in str(exc).lower():
+                    f"cannot read .env input safely: {total_selected} files exceed {_MAX_ENV_FILES}-file cap"
+                )
+            skipped += total_selected - _MAX_ENV_FILES
+            files = files[:_MAX_ENV_FILES]
+
+        entries: list[EnvEntry] = []
+        for file_path in files:
+            if is_symlink_or_junction(file_path):
                 skipped += 1
-            else:
+                continue
+            try:
+                rel_path = file_path.relative_to(root_dir)
+            except ValueError:
+                if not allow_partial:
+                    raise ValueError(
+                        "cannot read .env input safely: path escapes scan root"
+                    ) from None
+                skipped += 1
+                continue
+            try:
+                text = km_fs.read_text(
+                    pinned_root,
+                    rel_path,
+                    max_bytes=_MAX_ENV_FILE_BYTES,
+                    label=str(file_path),
+                    limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+                )
+            except ResourceLimitError as exc:
+                # ResourceLimitError wraps both size-cap violations and unreadable descriptors.
+                if not allow_partial:
+                    raise ValueError(
+                        "cannot read .env input safely: encoding or input limit rejected"
+                    ) from None
+                if "exceed" in str(exc).lower():
+                    skipped += 1
+                else:
+                    failed += 1
+                continue
+            except (OSError, ValueError, UnicodeError):
+                if not allow_partial:
+                    raise ValueError(
+                        "cannot read .env input safely: encoding or input limit rejected"
+                    ) from None
                 failed += 1
-            continue
-        except (OSError, UnicodeError):
-            if not allow_partial:
-                raise ValueError(
-                    "cannot read .env input safely: encoding or input limit rejected"
-                ) from None
-            failed += 1
-            continue
+                continue
 
-        try:
-            parsed_pairs = _parse_env_values(text)
-        except ValueError:
-            if not allow_partial:
-                raise
-            failed += 1
-            continue
+            try:
+                parsed_pairs = _parse_env_values(text)
+            except ValueError:
+                if not allow_partial:
+                    raise
+                failed += 1
+                continue
 
-        entries.extend(
-            EnvEntry(source=str(file_path), key=key, value=value) for key, value in parsed_pairs
-        )
-        processed += 1
+            entries.extend(
+                EnvEntry(source=str(file_path), key=key, value=value) for key, value in parsed_pairs
+            )
+            processed += 1
 
     return entries, EnvDiscoverySummary(
         selected=total_selected,
@@ -308,7 +329,7 @@ def _guide(count: int) -> str:
 ## Steps
 
 1. Review `vault-import.yaml` -- each KEY becomes one KSM record.
-2. `keeper-manifest apply vault-import.yaml` -- creates the records.
+2. `keeper-manifest --provider commander apply vault-import.yaml` -- creates the records.
 3. Fill in `uid-map.yaml` with the UIDs printed by apply.
 4. `keeper-manifest migrate apply . --uid-map uid-map.yaml` -- rewrites your .env files.
 5. Add `*.env` to `.gitignore` or remove values from your .env files.
@@ -343,22 +364,21 @@ def from_env_cmd(
     except ValueError as exc:
         raise click.ClickException(scrub_migration_text(str(exc))) from None
     if allow_partial:
-        click.echo(
+        emit_err(
             f"Discovery summary: selected={summary.selected} processed={summary.processed} "
-            f"skipped={summary.skipped} failed={summary.failed}",
-            err=True,
+            f"skipped={summary.skipped} failed={summary.failed}"
         )
     if not entries:
-        click.echo("No .env entries found.", err=True)
+        emit_err("No .env entries found.")
         return
-    click.echo(f"Found {len(entries)} .env entries from {path!r}", err=True)
+    emit_err(f"Found {len(entries)} .env entries from {path!r}")
     if dry_run:
         for entry in entries:
-            click.echo(f"  {entry.key} ({entry.source})")
+            emit_terminal(f"  {entry.key} ({entry.source})")
         return
     out = Path(output_dir)
     try:
         write_env_migration(entries, out, allow_plaintext=allow_plaintext_output)
     except (ValueError, ManifestError, OSError) as exc:
         raise click.ClickException(scrub_migration_text(str(exc))) from exc
-    click.echo(f"Migration artifacts written to {out}", err=True)
+    emit_err(f"Migration artifacts written to {out}")

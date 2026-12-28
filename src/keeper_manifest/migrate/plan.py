@@ -35,7 +35,13 @@ from typing import Any
 
 import yaml
 
-from keeper_manifest.core.resource_limits import read_bytes_limited
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.path_guard import is_symlink_or_junction
+from keeper_manifest.core.safe_text import (
+    markdown_code_fence,
+    safe_shell_command_hint,
+    safe_text,
+)
 from keeper_manifest.migrate.output import publish_migration_bundle, reject_symlink_path
 from keeper_manifest.migrate.scanner import CredentialCandidate, deduplicate, group_by_file
 
@@ -166,7 +172,12 @@ def save_plan(
     _validate_environment_references(plan.candidates)
     serialized_file_plans = [_serialize_file_plan(fp) for fp in plan.file_plans]
     resolved_out = output_dir.expanduser().resolve(strict=False)
-    extras = _prepare_extra_files(serialized_file_plans, output_dir)
+    extras = _prepare_extra_files(
+        serialized_file_plans,
+        output_dir,
+        allow_existing=True,
+        source_root=plan.source_root,
+    )
 
     artifacts: dict[str, str] = {}
     executable_paths: set[str] = set()
@@ -180,7 +191,7 @@ def save_plan(
         "# Credentials are auto-generated (generate: true) - no values in this file.\n"
         "#\n"
         "# STEP 1: Apply this manifest to create the KSM records:\n"
-        "#   keeper-manifest apply vault-import.yaml\n"
+        "#   keeper-manifest --provider commander apply vault-import.yaml\n"
         "#\n"
         "# STEP 2: Fill in uid-map.yaml with UIDs from KSM, then:\n"
         "#   keeper-manifest migrate apply ./ --uid-map uid-map.yaml\n"
@@ -235,8 +246,8 @@ def save_plan(
             "# records can be grouped in the Vault browser.\n"
             "#\n"
             "# Apply order:\n"
-            "#   1. keeper-manifest apply vault-import.yaml       # creates records\n"
-            "#   2. keeper-manifest apply vault-folders.yaml       # creates folder\n"
+            "#   1. keeper-manifest --provider commander apply vault-import.yaml  # creates records\n"
+            "#   2. keeper-manifest --provider commander apply vault-folders.yaml  # creates folder\n"
             "#\n"
             "# Applying places every migrated record directly into the named\n"
             "# folder via share_folders[].kind=record - no manual Vault browser\n"
@@ -500,13 +511,22 @@ def _build_file_plan(
 
     transformer = get_transformer(file_type)
     fp = transformer.build_file_plan(file_path, candidates, uid_map, env_var_map, source_root)
-    if file_path.is_file() and not file_path.is_symlink():
-        raw_bytes = read_bytes_limited(
-            file_path,
-            max_bytes=10 * 1024 * 1024,
-            label="migration source file",
-            limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+    if file_path.is_file() and not is_symlink_or_junction(file_path):
+        anchor = source_root if source_root.is_dir() else file_path.parent
+        rel_path = (
+            file_path.relative_to(anchor)
+            if file_path.is_relative_to(anchor)
+            else Path(file_path.name)
         )
+        pin_dir = anchor if file_path.is_relative_to(anchor) else file_path.parent
+        with km_fs.WorkspaceRoot(pin_dir, label="migration plan source root") as wr:
+            raw_bytes = km_fs.read_bytes(
+                wr,
+                rel_path,
+                max_bytes=10 * 1024 * 1024,
+                label="migration source file",
+                limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+            )
         fp.source_sha256 = hashlib.sha256(raw_bytes).hexdigest()
         raw_lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
         for rw in fp.line_rewrites:
@@ -533,21 +553,61 @@ def _serialize_file_plan(fp: FileMigrationPlan) -> dict[str, Any]:
 # ── Guide renderer ────────────────────────────────────────────────────────────
 
 
+def _markdown_code_span(value: str) -> str:
+    """Render *value* as a single-line CommonMark code span safe against backtick breakout."""
+    cleaned = safe_text(value, mode="plain", allow_newlines=False)
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", cleaned)), default=0)
+    delim = "`" * (longest + 1)
+    if (
+        cleaned.startswith("`")
+        or cleaned.endswith("`")
+        or (cleaned.startswith(" ") and cleaned.endswith(" ") and bool(cleaned.strip()))
+    ):
+        return f"{delim} {cleaned} {delim}"
+    return f"{delim}{cleaned}{delim}"
+
+
 def _render_guide(plan: MigrationPlan) -> str:
     files_summary = "\n".join(
-        f"  - `{fp.source_file.name}` ({len(fp.line_rewrites)} credential(s))"
+        f"  - {_markdown_code_span(fp.source_file.name)} ({len(fp.line_rewrites)} credential(s))"
         for fp in plan.file_plans
     )
     manual_steps = []
     for fp in plan.file_plans:
+        safe_name = _markdown_code_span(fp.source_file.name)
+        safe_name_single = safe_text(fp.source_file.name, mode="plain", allow_newlines=False)
         for step in fp.manual_steps:
-            summary, separator, code = step.partition("\n")
-            rendered = f"  - [{fp.source_file.name}] {summary}"
+            render_step = (
+                step.replace(fp.source_file.name, safe_name_single)
+                if "\n" in fp.source_file.name or "\r" in fp.source_file.name
+                else step
+            )
+            summary, separator, code = render_step.partition("\n")
+            safe_summary = safe_text(summary, mode="markdown", allow_newlines=False)
+            rendered = f"  - [{safe_name}] {safe_summary}"
             if separator:
-                rendered += f"\n\n```python\n{code.rstrip()}\n```\n"
+                safe_code = safe_text(code.rstrip(), mode="plain", allow_newlines=True)
+                rendered += f"\n\n{markdown_code_fence(safe_code, lang='python')}\n"
             manual_steps.append(rendered)
+    manual_steps_block = "\n".join(manual_steps) or "  *(none - all changes can be automated)*"
+    safe_folder_span = _markdown_code_span(plan.vault_folder_slug)
 
-    return textwrap.dedent(f"""\
+    source_arg = f"{str(plan.source_root).rstrip('/')}/"
+    inject_sdk_cmd = safe_shell_command_hint(
+        ["keeper-manifest", "migrate", "inject-sdk", source_arg],
+        surface="plain",
+        path_indices=frozenset({3}),
+    )
+    if inject_sdk_cmd is not None:
+        step4_block = markdown_code_fence(inject_sdk_cmd, lang="bash")
+    else:
+        step4_block = (
+            "Run `keeper-manifest migrate inject-sdk` manually against your source directory "
+            "(omitted because the source path contains characters that cannot be quoted safely "
+            "for a single-line shell command)."
+        )
+
+    guide = textwrap.dedent(f"""\
         # KSM Migration Guide
 
         Generated by `keeper-manifest migrate plan`.
@@ -556,7 +616,7 @@ def _render_guide(plan: MigrationPlan) -> str:
 
         **{plan.total_credentials}** credential(s) across **{len(plan.file_plans)}** file(s):
 
-        {files_summary}
+        __FILES_SUMMARY__
 
         ---
 
@@ -565,7 +625,7 @@ def _render_guide(plan: MigrationPlan) -> str:
         ### Step 1: Create KSM records
 
         ```bash
-        keeper-manifest apply vault-import.yaml
+        keeper-manifest --provider commander apply vault-import.yaml
         ```
 
         This creates {plan.unique_keys} KSM record(s) with auto-generated passwords.
@@ -575,11 +635,11 @@ def _render_guide(plan: MigrationPlan) -> str:
         ### Step 1b (optional): Group migrated records under a named folder
 
         ```bash
-        keeper-manifest apply vault-folders.yaml
+        keeper-manifest --provider commander apply vault-folders.yaml
         ```
 
         Companion manifest (validates against `keeper-vault-sharing.v1`). Creates
-        the user folder `{plan.vault_folder_slug}` so the migrated records can be
+        the user folder {safe_folder_span} so the migrated records can be
         grouped in the Vault browser. Skip if you prefer records to live at the
         operator project folder root.
 
@@ -609,9 +669,7 @@ def _render_guide(plan: MigrationPlan) -> str:
 
         ### Step 4 (optional): Inject KSM SDK into your code
 
-        ```bash
-        keeper-manifest migrate inject-sdk {plan.source_root}/
-        ```
+        __STEP4_BLOCK__
 
         ---
 
@@ -619,7 +677,7 @@ def _render_guide(plan: MigrationPlan) -> str:
 
         Some changes cannot be automated safely:
 
-        {chr(10).join(manual_steps) or "  *(none - all changes can be automated)*"}
+        __MANUAL_STEPS__
 
         ---
 
@@ -630,3 +688,13 @@ def _render_guide(plan: MigrationPlan) -> str:
         - Rotate all migrated credentials after confirming KSM access works.
         - Run `git log --all -S "CREDENTIAL_STRING" -- .` to verify no values are in git history.
     """)
+    replacements = {
+        "__FILES_SUMMARY__": files_summary,
+        "__STEP4_BLOCK__": step4_block,
+        "__MANUAL_STEPS__": manual_steps_block,
+    }
+    return re.sub(
+        r"__(?:FILES_SUMMARY|STEP4_BLOCK|MANUAL_STEPS)__",
+        lambda m: replacements[m.group(0)],
+        guide,
+    )

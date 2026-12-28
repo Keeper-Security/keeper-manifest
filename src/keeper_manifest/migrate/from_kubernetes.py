@@ -15,12 +15,14 @@ from typing import Any
 import click
 import yaml
 
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries.output import emit_terminal, emit_terminal_fields
 from keeper_manifest.core.errors import ManifestError
+from keeper_manifest.core.path_guard import is_symlink_or_junction
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     check_yaml_alias_budget,
     json_loads_limited,
-    read_text_limited,
     serialized_nesting_depth,
 )
 from keeper_manifest.core.schema import validate_manifest
@@ -49,24 +51,32 @@ def discover_k8s_secrets(
     namespace_filter: str | None = None,
 ) -> list[K8sSecret]:
     """Read Kubernetes Secret YAML/JSON manifests from a file or directory."""
-    files = _manifest_files(path)
+    if is_symlink_or_junction(path):
+        return []
+    root_dir = path if path.is_dir() else path.parent
+    try:
+        pinned_root = km_fs.WorkspaceRoot(root_dir, label="migrate from-kubernetes root")
+    except (OSError, ValueError):
+        return []
     secrets: list[K8sSecret] = []
-    for file_path in files:
-        for doc in _load_documents(file_path):
-            if not isinstance(doc, dict):
-                continue
-            if str(doc.get("kind") or "").lower() != "secret":
-                continue
-            raw_metadata = doc.get("metadata")
-            metadata: dict[Any, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
-            namespace = str(metadata.get("namespace") or "default")
-            if namespace_filter and namespace != namespace_filter:
-                continue
-            name = str(metadata.get("name") or file_path.stem)
-            secrets.extend(_secrets_from_data(file_path, namespace, name, doc.get("data")))
-            secrets.extend(
-                _secrets_from_string_data(file_path, namespace, name, doc.get("stringData"))
-            )
+    with pinned_root:
+        files = _manifest_files(path)
+        for file_path in files:
+            for doc in _load_documents(file_path, pinned_root=pinned_root, root_dir=root_dir):
+                if not isinstance(doc, dict):
+                    continue
+                if str(doc.get("kind") or "").lower() != "secret":
+                    continue
+                raw_metadata = doc.get("metadata")
+                metadata: dict[Any, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
+                namespace = str(metadata.get("namespace") or "default")
+                if namespace_filter and namespace != namespace_filter:
+                    continue
+                name = str(metadata.get("name") or file_path.stem)
+                secrets.extend(_secrets_from_data(file_path, namespace, name, doc.get("data")))
+                secrets.extend(
+                    _secrets_from_string_data(file_path, namespace, name, doc.get("stringData"))
+                )
     return secrets
 
 
@@ -131,43 +141,101 @@ def from_kubernetes_cmd(
     secrets = discover_k8s_secrets(path, namespace_filter=namespace_filter)
     if dry_run:
         for secret, uid_ref in zip(secrets, _resolve_uid_refs(secrets), strict=True):
-            click.echo(f"{uid_ref}\t{secret.namespace}/{secret.name}\t{secret.key}")
+            emit_terminal_fields((uid_ref, f"{secret.namespace}/{secret.name}", secret.key))
         return
 
     try:
         write_k8s_migration(secrets, output_dir, allow_plaintext=allow_plaintext_output)
     except (ValueError, ManifestError, OSError) as exc:
         raise click.ClickException(scrub_migration_text(str(exc))) from exc
-    click.echo(f"wrote {output_dir}")
+    emit_terminal(f"wrote {output_dir}")
 
 
 def _manifest_files(path: Path) -> list[Path]:
-    if path.is_symlink():
+    if is_symlink_or_junction(path):
         return []
     if path.is_file():
         return [path]
     suffixes = {".yaml", ".yml", ".json"}
     files: list[Path] = []
     for root, dirs, names in os.walk(path, followlinks=False):
-        dirs[:] = [name for name in dirs if not (Path(root) / name).is_symlink()]
+        dirs[:] = [name for name in dirs if not is_symlink_or_junction(Path(root) / name)]
         for name in names:
             candidate = Path(root) / name
-            if not candidate.is_symlink() and candidate.suffix.lower() in suffixes:
+            if not is_symlink_or_junction(candidate) and candidate.suffix.lower() in suffixes:
                 files.append(candidate)
                 if len(files) >= 1000:
                     return sorted(files)
     return sorted(files)
 
 
-def _load_documents(path: Path) -> list[Any]:
+def _safe_load_all_unique(raw: str, *, max_documents: int = 101) -> list[Any]:
+    """Load bounded YAML documents while rejecting duplicate mapping keys."""
+    loader = yaml.SafeLoader(raw)
+    documents: list[Any] = []
     try:
-        text = read_text_limited(
-            path,
-            max_bytes=10 * 1024 * 1024,
-            label=str(path),
-            limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
-        )
-    except (OSError, ResourceLimitError, UnicodeError):
+        while loader.check_node():
+            if len(documents) >= max_documents:
+                break
+            root = loader.get_node()
+            if root is None:
+                documents.append(None)
+                continue
+            pending: list[Any] = [root]
+            visited: set[int] = set()
+            while pending:
+                node = pending.pop()
+                if id(node) in visited:
+                    continue
+                visited.add(id(node))
+                if isinstance(node, yaml.MappingNode):
+                    keys: set[tuple[str, str]] = set()
+                    for key_node, value_node in node.value:
+                        if isinstance(key_node, yaml.ScalarNode):
+                            key = (key_node.tag, key_node.value)
+                            if key in keys:
+                                raise yaml.constructor.ConstructorError(
+                                    "while constructing a mapping",
+                                    node.start_mark,
+                                    f"found duplicate key {key_node.value!r}",
+                                    key_node.start_mark,
+                                )
+                            keys.add(key)
+                        pending.extend((key_node, value_node))
+                elif isinstance(node, yaml.SequenceNode):
+                    pending.extend(node.value)
+            documents.append(loader.construct_document(root))
+        return documents
+    finally:
+        loader.dispose()
+
+
+def _load_documents(
+    path: Path,
+    *,
+    pinned_root: km_fs.WorkspaceRoot | None = None,
+    root_dir: Path | None = None,
+) -> list[Any]:
+    try:
+        if pinned_root is not None and root_dir is not None:
+            rel_path = path.relative_to(root_dir)
+            text = km_fs.read_text(
+                pinned_root,
+                rel_path,
+                max_bytes=10 * 1024 * 1024,
+                label=str(path),
+                limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+            )
+        else:
+            with km_fs.WorkspaceRoot(path.parent, label="migrate from-kubernetes file root") as wr:
+                text = km_fs.read_text(
+                    wr,
+                    path.name,
+                    max_bytes=10 * 1024 * 1024,
+                    label=str(path),
+                    limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+                )
+    except (OSError, ValueError, ResourceLimitError, UnicodeError):
         return []
     if path.suffix.lower() == ".json":
         try:
@@ -186,13 +254,7 @@ def _load_documents(path: Path) -> list[Any]:
         if serialized_nesting_depth(text) > 64:
             return []
         check_yaml_alias_budget(text, max_depth=64)
-        documents: list[Any] = []
-        document_iter = iter(yaml.safe_load_all(text))
-        for _ in range(101):
-            try:
-                documents.append(next(document_iter))
-            except StopIteration:
-                break
+        documents = _safe_load_all_unique(text, max_documents=101)
         if len(documents) > 100:
             return []
         return documents
