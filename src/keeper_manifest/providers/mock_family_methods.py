@@ -8,15 +8,15 @@ from typing import Any, Protocol, cast
 from keeper_manifest.core.interfaces import ApplyOutcome
 
 try:
-    from keeper_manifest.core.models_ai_agent import AI_AGENT_FAMILY
+    from keeper_manifest.core.domains.ai.models_ai_agent import AI_AGENT_FAMILY
 except ImportError:
     AI_AGENT_FAMILY = "ai-agent.v1"
 try:
-    from keeper_manifest.core.models_keeper_drive import KEEPER_DRIVE_FAMILY
+    from keeper_manifest.core.domains.vault.models_keeper_drive import KEEPER_DRIVE_FAMILY
 except ImportError:
     KEEPER_DRIVE_FAMILY = "keeper-drive.v1"
 try:
-    from keeper_manifest.core.models_nhi import NHI_FAMILY
+    from keeper_manifest.core.domains.ai.models_nhi import NHI_FAMILY
 except ImportError:
     NHI_FAMILY = "nhi-agent.v1"
 from keeper_manifest.core.planner import Plan

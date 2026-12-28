@@ -8,10 +8,10 @@ from copy import deepcopy
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
+from keeper_manifest.core.domains.msp.models_msp import managed_company_marker
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.metadata import encode_marker, utc_timestamp
-from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
-from keeper_manifest.core.models_msp import managed_company_marker
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers import mock_apply_capabilities
 

@@ -195,10 +195,20 @@ def build_pam_workflow_apply_argvs(
 def _build_workflow_create_argv(
     record_uid: str, ws: dict[str, Any], emails: list[str]
 ) -> list[str]:
+    tz = ws.get("allowed_timezone")
+    if isinstance(tz, str) and tz.strip():
+        raise ValueError(
+            "workflow_settings.allowed_timezone is unsupported by Commander "
+            "`pam workflow create` (no --timezone option); remove allowed_timezone "
+            "before applying (C322)"
+        )
     argv = ["pam", "workflow", "create", record_uid]
     an = ws.get("approvals_needed")
     if an is not None:
         argv.extend(["-n", str(int(an))])
+    elif ws.get("require_mfa") and not emails:
+        # Commander defaults approvals_needed to 1 and fails if no approvers are given (C322).
+        argv.extend(["-n", "0"])
     if ws.get("checkout_needed"):
         argv.append("-co")
     if ws.get("start_access_on_approval"):
@@ -218,15 +228,19 @@ def _build_workflow_create_argv(
     tr = _time_range(ws)
     if tr:
         argv.extend(["--time-range", tr])
-    tz = ws.get("allowed_timezone")
-    if isinstance(tz, str) and tz.strip():
-        argv.extend(["--timezone", tz.strip()])
     for email in emails:
         argv.extend(["-u", email])
     return argv
 
 
 def _build_workflow_update_argv(record_uid: str, ws: dict[str, Any]) -> list[str] | None:
+    tz = ws.get("allowed_timezone")
+    if isinstance(tz, str) and tz.strip():
+        raise ValueError(
+            "workflow_settings.allowed_timezone is unsupported by Commander "
+            "`pam workflow update` (no --timezone option); remove allowed_timezone "
+            "before applying (C322)"
+        )
     argv = ["pam", "workflow", "update", record_uid]
     had = False
     if ws.get("approvals_needed") is not None:
@@ -251,10 +265,6 @@ def _build_workflow_update_argv(record_uid: str, ws: dict[str, Any]) -> list[str
     tr = _time_range(ws)
     if tr:
         argv.extend(["--time-range", tr])
-        had = True
-    tz = ws.get("allowed_timezone")
-    if isinstance(tz, str) and tz.strip():
-        argv.extend(["--timezone", tz.strip()])
         had = True
     if not had:
         return None

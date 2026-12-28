@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries import exec as km_exec
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries.exec import resolve_safe_keeper_executable
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord, Provider
@@ -25,37 +29,27 @@ _TERRAFORM_TIMEOUT_SECONDS = 300
 
 
 def _terraform_child_env() -> dict[str, str]:
-    """Copy the current environment without ``KEEPER_*`` or ``TF_CLI_ARGS*`` variables."""
+    """Copy the current environment without ``KEEPER_*``, ``KSM_*``, or ``TF_CLI_ARGS*`` vars."""
     return {
         k: v
         for k, v in os.environ.items()
-        if not k.upper().startswith("KEEPER_") and not k.upper().startswith("TF_CLI_ARGS")
+        if not k.upper().startswith(("KEEPER_", "KSM_", "TF_CLI_ARGS"))
     }
 
 
 def _resolve_terraform_bin(workdir: Path) -> str:
-    """Resolve ``terraform`` from absolute non-CWD/non-workdir ``PATH`` entries."""
-    raw_path = os.environ.get("PATH", "")
-    blocked_dirs = {
-        os.path.realpath(os.getcwd()),
-        os.path.realpath(str(workdir)),
-    }
-    safe_entries: list[str] = []
-    for entry in raw_path.split(os.pathsep):
-        if not entry or entry == "." or not os.path.isabs(entry):
-            continue
-        if os.path.realpath(entry) in blocked_dirs:
-            continue
-        safe_entries.append(entry)
-    if safe_entries:
-        resolved = shutil.which("terraform", path=os.pathsep.join(safe_entries))
-        if resolved:
-            return resolved
-    raise CapabilityError(
-        reason="terraform not found",
-        next_action="install terraform on a trusted PATH directory (not the workspace or CWD)",
-        resource_type=TERRAFORM_FAMILY,
-    )
+    """Resolve ``terraform`` via the shared safe executable resolver."""
+    try:
+        return resolve_safe_keeper_executable("terraform", cwd=workdir)
+    except (FileNotFoundError, ValueError) as exc:
+        raise CapabilityError(
+            reason=f"terraform not found or refused on PATH: {exc}",
+            next_action=(
+                "install terraform on a trusted PATH directory "
+                "(not a git checkout, temp dir, venv, or workspace)"
+            ),
+            resource_type=TERRAFORM_FAMILY,
+        ) from exc
 
 
 class TerraformProvider(Provider):
@@ -85,8 +79,19 @@ class TerraformProvider(Provider):
         desired_hcl = render_terraform_hcl(manifest)
         target = resolved_workdir / GENERATED_TF
         _reject_generated_symlink(target)
+        from keeper_manifest.core.resource_limits import read_text_limited  # noqa: PLC0415
+
         file_missing = not target.is_file()
-        hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
+        hcl_changed = (
+            not file_missing
+            and read_text_limited(
+                target,
+                max_bytes=5 * 1024 * 1024,
+                label="generated Terraform file",
+                limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+            )
+            != desired_hcl
+        )
         if file_missing:
             plan = _create_plan(manifest)
         elif hcl_changed:
@@ -102,6 +107,7 @@ class TerraformProvider(Provider):
                 reason=f"generated HCL file {GENERATED_TF} matches desired mappings",
             )
         plan._terraform_manifest = manifest
+        plan._terraform_workspace_digest = _workspace_hcl_digest(resolved_workdir)
         return plan
 
     def plan(
@@ -130,20 +136,36 @@ class TerraformProvider(Provider):
         desired_hcl = render_terraform_hcl(manifest)
         target = self.workdir / GENERATED_TF
         _reject_generated_symlink(target)
+        from keeper_manifest.core.resource_limits import read_text_limited  # noqa: PLC0415
+
         file_missing = not target.is_file()
-        hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
+        hcl_changed = (
+            not file_missing
+            and read_text_limited(
+                target,
+                max_bytes=5 * 1024 * 1024,
+                label="generated Terraform file",
+                limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+            )
+            != desired_hcl
+        )
 
         terraform_bin = _resolve_terraform_bin(self.workdir)
         try:
-            result = subprocess.run(
+            resolved = km_exec.UserCommandExec.resolve_and_audit(
                 [terraform_bin, "plan", "-json"],
                 cwd=self.workdir,
-                env=_terraform_child_env(),
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=_TERRAFORM_TIMEOUT_SECONDS,
             )
+            with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+                result = km_exec.UserCommandExec.run(
+                    resolved,
+                    env=_terraform_child_env(),
+                    stdout=out_file.fileno(),
+                    stderr=err_file.fileno(),
+                    timeout=_TERRAFORM_TIMEOUT_SECONDS,
+                )
+                out_file.seek(0)
+                stdout_bytes = out_file.read()
         except FileNotFoundError as exc:
             raise CapabilityError(
                 reason="terraform not found",
@@ -170,6 +192,7 @@ class TerraformProvider(Provider):
                 reason=f"generated HCL file {GENERATED_TF} is missing; will be created",
             )
             plan._terraform_manifest = manifest
+            plan._terraform_workspace_digest = _workspace_hcl_digest(self.workdir)
             return plan
 
         if hcl_changed:
@@ -179,15 +202,23 @@ class TerraformProvider(Provider):
                 reason=f"generated HCL file {GENERATED_TF} differs from desired mappings",
             )
             plan._terraform_manifest = manifest
+            plan._terraform_workspace_digest = _workspace_hcl_digest(self.workdir)
             return plan
 
-        has_changes = _terraform_plan_has_changes(result.stdout)
+        if isinstance(result.stdout, str):
+            stdout_text = result.stdout
+        elif isinstance(result.stdout, bytes):
+            stdout_text = result.stdout.decode("utf-8", errors="replace")
+        else:
+            stdout_text = stdout_bytes.decode("utf-8", errors="replace")
+        has_changes = _terraform_plan_has_changes(stdout_text)
         plan = _mapping_plan(
             manifest,
             ChangeKind.UPDATE if has_changes else ChangeKind.NOOP,
             reason=None if has_changes else "terraform plan reported no changes",
         )
         plan._terraform_manifest = manifest
+        plan._terraform_workspace_digest = _workspace_hcl_digest(self.workdir)
         return plan
 
     def apply(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
@@ -219,20 +250,81 @@ class TerraformProvider(Provider):
                 next_action="set allow_execution=True only for a trusted workspace",
                 resource_type=TERRAFORM_FAMILY,
             )
+        expected_ws_digest = getattr(plan, "_terraform_workspace_digest", None)
+        if not expected_ws_digest:
+            raise CapabilityError(
+                reason=(
+                    "Terraform plan is missing the reviewed workspace digest "
+                    "(cannot verify unrelated HCL/tfvars did not drift)"
+                ),
+                next_action="build plans with TerraformProvider.plan(manifest) before applying",
+                resource_type=TERRAFORM_FAMILY,
+            )
+        current_ws_digest = _workspace_hcl_digest(self.workdir)
+        if current_ws_digest != expected_ws_digest:
+            raise CapabilityError(
+                reason=(
+                    "Terraform workspace files changed after Keeper plan review "
+                    "(unrelated or modified HCL/tfvars not covered by the reviewed plan)"
+                ),
+                next_action=(
+                    "re-run `keeper-manifest plan` to review the updated workspace before applying"
+                ),
+                resource_type=TERRAFORM_FAMILY,
+            )
         _write_generated_hcl(target, render_terraform_hcl(manifest))
         terraform_bin = _resolve_terraform_bin(self.workdir)
-        commands = [[terraform_bin, "plan"], [terraform_bin, "apply", "-auto-approve"]]
 
         try:
-            for command in commands:
-                subprocess.run(
-                    command,
+            tf_env = _terraform_child_env()
+            with km_fs.private_temp_root(prefix="km-tf-plan-") as tmp_root:
+                plan_file = tmp_root.path / "plan.tfplan"
+                plan_cmd = [terraform_bin, "plan", f"-out={plan_file}"]
+                resolved_plan = km_exec.UserCommandExec.resolve_and_audit(
+                    plan_cmd,
                     cwd=self.workdir,
-                    env=_terraform_child_env(),
-                    check=True,
-                    text=True,
+                )
+                plan_proc = km_exec.UserCommandExec.run(
+                    resolved_plan,
+                    env=tf_env,
                     timeout=_TERRAFORM_TIMEOUT_SECONDS,
                 )
+                if plan_proc.returncode != 0:
+                    raise CapabilityError(
+                        reason=f"terraform plan failed with exit code {plan_proc.returncode}",
+                        next_action="inspect terraform stderr and generated keeper_pam_generated.tf",
+                        resource_type=TERRAFORM_FAMILY,
+                    )
+                try:
+                    plan_stat = os.lstat(plan_file)
+                except OSError as exc:
+                    raise CapabilityError(
+                        reason="terraform plan did not create the expected saved plan file",
+                        next_action="inspect terraform stderr and ensure the workspace supports `-out`",
+                        resource_type=TERRAFORM_FAMILY,
+                    ) from exc
+                if not stat.S_ISREG(plan_stat.st_mode):
+                    raise CapabilityError(
+                        reason="terraform saved plan path is not a regular file",
+                        next_action="inspect the private temp directory and retry terraform apply",
+                        resource_type=TERRAFORM_FAMILY,
+                    )
+                apply_cmd = [terraform_bin, "apply", str(plan_file)]
+                resolved_apply = km_exec.UserCommandExec.resolve_and_audit(
+                    apply_cmd,
+                    cwd=self.workdir,
+                )
+                apply_proc = km_exec.UserCommandExec.run(
+                    resolved_apply,
+                    env=tf_env,
+                    timeout=_TERRAFORM_TIMEOUT_SECONDS,
+                )
+                if apply_proc.returncode != 0:
+                    raise CapabilityError(
+                        reason=f"terraform apply failed with exit code {apply_proc.returncode}",
+                        next_action="inspect terraform stderr and generated keeper_pam_generated.tf",
+                        resource_type=TERRAFORM_FAMILY,
+                    )
         except FileNotFoundError as exc:
             raise CapabilityError(
                 reason="terraform not found",
@@ -290,6 +382,103 @@ def render_terraform_hcl(manifest: TerraformIntegrationManifestV1) -> str:
     )
 
 
+_WORKSPACE_INPUT_SUFFIXES = (".tf", ".tf.json", ".tfvars", ".tfvars.json")
+
+
+def _workspace_hcl_digest(workdir: Path) -> str:
+    """Compute a deterministic SHA-256 digest over Terraform workspace inputs and env.
+
+    Walks *workdir* recursively (skipping ``.terraform`` and ``.git``) and fails
+    closed on symlinked subdirectories or input files so an external writer
+    cannot alter applied intent via a symlink target (C317 residual). Also binds
+    ``.terraform/environment`` and the effective child environment
+    (``TF_WORKSPACE``, ``TF_VAR_*``, ``TF_DATA_DIR``, etc.) without logging any
+    values. Excludes top-level ``GENERATED_TF`` (written by ``apply``).
+    """
+    hasher = hashlib.sha256()
+    if not workdir.is_dir():
+        hasher.update(b"<missing-workdir>")
+        return hasher.hexdigest()
+    entries: list[tuple[str, bytes]] = []
+    for root, dirs, files in os.walk(workdir, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in {".terraform", ".git"})
+        root_path = Path(root)
+        for d in dirs:
+            dpath = root_path / d
+            if dpath.is_symlink():
+                rel = dpath.relative_to(workdir).as_posix()
+                raise CapabilityError(
+                    reason=(
+                        f"refusing symlinked directory {rel!r} inside Terraform workspace (C317)"
+                    ),
+                    next_action="replace the symlink with a real directory or exclude it",
+                    resource_type=TERRAFORM_FAMILY,
+                )
+        for name in sorted(files):
+            fpath = root_path / name
+            rel = fpath.relative_to(workdir).as_posix()
+            if rel == GENERATED_TF:
+                continue
+            if name == ".terraform.lock.hcl" or name.endswith(_WORKSPACE_INPUT_SUFFIXES):
+                if fpath.is_symlink():
+                    raise CapabilityError(
+                        reason=(
+                            f"refusing symlinked Terraform input {rel!r} inside workspace (C317)"
+                        ),
+                        next_action="replace the symlink with a regular file inside the workspace",
+                        resource_type=TERRAFORM_FAMILY,
+                    )
+                if fpath.is_file():
+                    try:
+                        data = km_fs.read_bytes_limited(
+                            fpath,
+                            max_bytes=5 * 1024 * 1024,
+                            label="Terraform workspace input",
+                            limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                        )
+                    except OSError:
+                        data = b"<unreadable>"
+                    entries.append((rel, data))
+    tf_env_file = workdir / ".terraform" / "environment"
+    if tf_env_file.is_symlink():
+        raise CapabilityError(
+            reason="refusing symlinked .terraform/environment file (C317)",
+            next_action="remove the symlink and select a normal Terraform workspace",
+            resource_type=TERRAFORM_FAMILY,
+        )
+    if tf_env_file.is_file():
+        try:
+            env_data = km_fs.read_bytes_limited(
+                tf_env_file,
+                max_bytes=64 * 1024,
+                label="Terraform active workspace file",
+                limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+            )
+        except OSError:
+            env_data = b"<unreadable>"
+        entries.append((".terraform/environment", env_data))
+    for rel, data in sorted(entries, key=lambda item: item[0]):
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\x00")
+        hasher.update(str(len(data)).encode("ascii"))
+        hasher.update(b":")
+        hasher.update(data)
+        hasher.update(b"\n")
+    # Bind effective Terraform child env (TF_WORKSPACE, TF_VAR_*, TF_DATA_DIR, etc.).
+    env_hasher = hashlib.sha256()
+    for k, v in sorted(_terraform_child_env().items()):
+        if k.upper().startswith(
+            ("TF_", "AWS_", "AZURE_", "ARM_", "GOOGLE_", "GCLOUD_", "CLOUDSDK_")
+        ):
+            env_hasher.update(k.encode("utf-8"))
+            env_hasher.update(b"=")
+            env_hasher.update(v.encode("utf-8"))
+            env_hasher.update(b"\x00")
+    hasher.update(b"__env__:")
+    hasher.update(env_hasher.digest())
+    return hasher.hexdigest()
+
+
 def _reject_generated_symlink(target: Path) -> None:
     if target.is_symlink():
         raise CapabilityError(
@@ -300,20 +489,21 @@ def _reject_generated_symlink(target: Path) -> None:
 
 
 def _write_generated_hcl(target: Path, content: str) -> None:
-    """Replace atomically so a raced symlink cannot redirect the generated file."""
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=target.parent, prefix=f".{target.name}.", delete=False
-    ) as temporary:
-        temp_path = Path(temporary.name)
-        try:
-            temporary.write(content)
-        except BaseException:
-            temp_path.unlink(missing_ok=True)
-            raise
-    try:
-        os.replace(temp_path, target)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    """Replace atomically anchored on ``dir_fd`` so ancestor swaps cannot redirect output."""
+    from keeper_manifest.core.path_guard import (  # noqa: PLC0415
+        _SUPPORTS_DIR_FD,
+        write_text_atomic_dirfd,
+        write_text_atomic_fallback,
+    )
+
+    if (
+        _SUPPORTS_DIR_FD
+        and bool(getattr(os, "O_DIRECTORY", 0))
+        and bool(getattr(os, "O_NOFOLLOW", 0))
+    ):
+        write_text_atomic_dirfd(target, content, label="generated Terraform file", mode=0o600)
+        return
+    write_text_atomic_fallback(target, content, mode=0o600, label="generated Terraform file")
 
 
 def _render_mapping(row: TerraformResourceMapping) -> str:

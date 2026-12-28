@@ -15,20 +15,20 @@ from collections.abc import Callable
 from typing import Any
 
 import keeper_manifest._obs as _obs
-from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.redact import redact_command_output, scrub_diagnostic_context
-from keeper_manifest.core.url_guard import (
+from keeper_manifest.core.boundaries.net import (
     require_safe_url as _require_safe_url,
 )
-from keeper_manifest.core.url_guard import (
+from keeper_manifest.core.boundaries.net import (
     safe_urlopen,
 )
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.redact import redact_command_output, scrub_diagnostic_context
 
 _DONE_STATUSES = {"completed", "complete", "success", "succeeded", "done"}
 _FAIL_STATUSES = {"failed", "failure", "error", "expired", "cancelled", "canceled"}
 
 # Hardening: prevent SSRF / scheme-abuse (file://, gopher://, ftp://, etc.) AND
-# cloud IMDS endpoints (169.254.169.254 etc.).  Both are blocked by url_guard.
+# cloud IMDS endpoints (169.254.169.254 etc.).  Both are blocked by core.boundaries.net.
 _MAX_RESPONSE_BYTES = 1_048_576
 _RESPONSE_CHUNK_BYTES = 65_536
 # Service Mode can perform tenant-scale operations; five minutes avoids
@@ -243,12 +243,6 @@ def _validate_base_url(base_url: str) -> str:
                 "file://, gopher://, ftp://, and cloud IMDS addresses are blocked"
             ),
         ) from exc
-    parsed = urllib.parse.urlparse(base_url)
-    if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
-        raise CapabilityError(
-            reason="http:// service-mode URLs are only allowed for localhost; use https:// for remote hosts",
-            next_action="switch KEEPER_SERVICE_URL to https:// or run the service locally",
-        )
     return base_url.rstrip("/")
 
 
@@ -641,7 +635,11 @@ class CommanderServiceClient:
                 try:
                     try:
                         urlopen_ctx = safe_urlopen(
-                            request, timeout=req_timeout, allow_private_targets=True
+                            request,
+                            timeout=req_timeout,
+                            allow_http=True,
+                            allow_private_targets=True,
+                            max_response_bytes=_MAX_RESPONSE_BYTES + 1,
                         )
                     except TypeError:
                         urlopen_ctx = safe_urlopen(request, timeout=req_timeout)

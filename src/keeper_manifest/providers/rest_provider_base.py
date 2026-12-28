@@ -86,7 +86,9 @@ class KeeperRestProvider:
     def _rest_post(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
         """POST a dict payload through Commander ``communicate_rest`` and return a dict."""
         try:
-            from keepercommander import api
+            from keeper_manifest.providers._commander_facade import import_commander_module
+
+            api = import_commander_module("keepercommander.api")
         except ImportError as exc:
             raise CapabilityError(
                 reason=f"Keeper REST provider requires keepercommander: {exc}",
@@ -228,18 +230,50 @@ def _response_to_dict(response: Any) -> dict[str, Any]:
         data = bytes(response)
         if not data:
             return {}
+        from keeper_manifest.core.resource_limits import (  # noqa: PLC0415
+            ResourceLimitError,
+            json_loads_limited,
+        )
+
         try:
             decoded = data.decode("utf-8")
-            parsed = json.loads(decoded)
+            parsed = json_loads_limited(
+                decoded,
+                max_bytes=16 * 1024 * 1024,
+                max_depth=64,
+                label="REST response",
+                byte_limit_name="KEEPER_MANIFEST_MAX_RESPONSE_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+            )
             return parsed if isinstance(parsed, dict) else {"result": parsed}
         except (UnicodeDecodeError, json.JSONDecodeError):
             return {"raw": base64.urlsafe_b64encode(data).decode("ascii")}
+        except ResourceLimitError as exc:
+            if isinstance(exc.__cause__, json.JSONDecodeError):
+                return {"raw": base64.urlsafe_b64encode(data).decode("ascii")}
+            raise
     if isinstance(response, str):
+        from keeper_manifest.core.resource_limits import (  # noqa: PLC0415
+            ResourceLimitError,
+            json_loads_limited,
+        )
+
         try:
-            parsed = json.loads(response)
+            parsed = json_loads_limited(
+                response,
+                max_bytes=16 * 1024 * 1024,
+                max_depth=64,
+                label="REST response",
+                byte_limit_name="KEEPER_MANIFEST_MAX_RESPONSE_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+            )
             return parsed if isinstance(parsed, dict) else {"result": parsed}
         except json.JSONDecodeError:
             return {"result": response}
+        except ResourceLimitError as exc:
+            if isinstance(exc.__cause__, json.JSONDecodeError):
+                return {"result": response}
+            raise
     return {"result": response}
 
 
