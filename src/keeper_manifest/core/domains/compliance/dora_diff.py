@@ -2,58 +2,57 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import (
-    Change,
-    classify_live_item_change,
-    extract_live_collection,
+from keeper_manifest.core._diff_kernel import (
+    CollectionDiffSpec,
+    FamilyDiffSpec,
+    make_family_diff,
 )
 from keeper_manifest.core.domains.compliance.models_dora import DoraProfileManifestV1
 
 
-def compute_dora_diff(
-    manifest: DoraProfileManifestV1,
-    live: Mapping[str, Any] | None = None,
-    *,
-    manifest_name: str | None = None,
-    allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
-) -> list[Change]:
-    """Emit diff rows for every declared DORA control resource."""
-    live_index = extract_live_collection(
-        live,
-        ("controls",),
+def _dora_uid_ref(control: Any, name: str, idx: int) -> str:
+    article = getattr(control, "article", None)
+    paragraph = getattr(control, "paragraph", None)
+    if article and paragraph:
+        return f"{article}.{paragraph}"
+    return str(article or getattr(control, "uid_ref", None) or f"{name}.{idx}")
+
+
+def _dora_payload(control: Any, manifest: Any) -> dict[str, Any]:
+    payload = control.model_dump(mode="python", exclude_none=True)
+    payload["mode"] = "mapping-report-only"
+    payload["output_dir"] = manifest.reporting.output_dir
+    return payload
+
+
+_SPEC = FamilyDiffSpec(
+    live_keys=("controls",),
+    live_unsupported_error=(
         "dora-profile.v1 live readback requires a Keeper compliance-profile "
-        "writer/readback API - pass live=None",
-    )
-
-    name = manifest_name or "dora-profile.v1"
-    changes: list[Change] = []
-
-    for idx, control in enumerate(manifest.controls):
-        payload = control.model_dump(mode="python", exclude_none=True)
-        article = getattr(control, "article", None)
-        paragraph = getattr(control, "paragraph", None)
-        uid_ref = str(
-            f"{article}.{paragraph}"
-            if article and paragraph
-            else article or getattr(control, "uid_ref", None) or f"{name}.{idx}"
-        )
-        payload["mode"] = "mapping-report-only"
-        payload["output_dir"] = manifest.reporting.output_dir
-        changes.append(
-            classify_live_item_change(
-                uid_ref=uid_ref,
-                resource_type="dora_mapping_report",
-                title=str(article) if article else uid_ref,
-                payload=payload,
-                manifest_name=name,
-                live_index=live_index,
+        "writer/readback API - pass live=None"
+    ),
+    default_manifest_name="dora-profile.v1",
+    collections=(
+        CollectionDiffSpec(
+            attr="controls",
+            resource_type="dora_mapping_report",
+            uid_ref_fn=_dora_uid_ref,
+            title_fn=lambda ctrl, _name, _idx, uid_ref: str(
+                getattr(ctrl, "article", None) or uid_ref
             ),
-        )
+            payload_fn=_dora_payload,
+        ),
+    ),
+)
 
-    return changes
-
+compute_dora_diff = make_family_diff(
+    _SPEC,
+    DoraProfileManifestV1,
+    name="compute_dora_diff",
+    doc="Emit diff rows for every declared DORA control resource.",
+    module=__name__,
+)
 
 __all__ = ["compute_dora_diff"]

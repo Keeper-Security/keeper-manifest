@@ -42,6 +42,8 @@ class NhiAgentKind(StrEnum):
 class NhiRotationPolicy(BaseModel):
     """Rotation policy for an NHI credential."""
 
+    model_config = ConfigDict(extra="forbid")
+
     interval_days: int = Field(
         default=90,
         ge=1,
@@ -66,6 +68,8 @@ class NhiRotationPolicy(BaseModel):
 class NhiScopeBinding(BaseModel):
     """Access scope bound to an NHI - what it can access."""
 
+    model_config = ConfigDict(extra="forbid")
+
     resource_uid_ref: str = Field(description="Keeper Manifest uid_ref of the PAM resource")
     permission: str = Field(
         default="read",
@@ -85,6 +89,8 @@ class NhiAgent(BaseModel):
     identity that needs declarative lifecycle management: creation, rotation,
     scope binding, and revocation.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     uid_ref: str = Field(description="Stable manifest identifier")
     display_name: str = Field(description="Human-readable name for this NHI")
@@ -114,6 +120,8 @@ class NhiAgent(BaseModel):
 
 class NhiManifestV1(BaseModel):
     """Top-level nhi-agent.v1 manifest."""
+
+    model_config = ConfigDict(extra="forbid")
 
     family: str = Field(default="nhi-agent.v1")
     name: str

@@ -8,7 +8,13 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from keeper_manifest.core.credential_refs import (
+    CNAPP_SECRET_ENV_ALLOWLIST,
+    CNAPP_SECRET_ENV_PATTERN,
+    validate_allowed_env_var,
+)
 
 
 class _StrictModel(BaseModel):
@@ -110,6 +116,23 @@ class CnappConfig(_StrictModel):
         default="KEEPER_CNAPP_CLIENT_SECRET",
         description="Environment variable holding the provider OAuth client secret",
     )
+
+    @field_validator("client_secret_env")
+    @classmethod
+    def _validate_client_secret_env(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return value
+        try:
+            return validate_allowed_env_var(
+                value,
+                allowed_exact=CNAPP_SECRET_ENV_ALLOWLIST,
+                allowed_pattern=CNAPP_SECRET_ENV_PATTERN,
+                require_allowlist=True,
+                label="client_secret_env",
+            )
+        except Exception as exc:
+            raise ValueError(str(exc)) from exc
+
     api_endpoint_url: str | None = Field(
         default=None,
         description="Provider GraphQL / API endpoint URL",

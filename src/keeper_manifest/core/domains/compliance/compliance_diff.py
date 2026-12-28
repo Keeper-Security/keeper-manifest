@@ -45,6 +45,12 @@ def compute_compliance_diff(
         payload["report"] = str(control.report)
         payload["output_dir"] = manifest.output_dir
         payload["output_path"] = _evidence_output_path(manifest.output_dir, control)
+        scope_payload = manifest.scope.model_dump(mode="python", exclude_none=True)
+        if scope_payload.get("manifest_paths") or scope_payload.get("node") is not None:
+            payload["scope"] = scope_payload
+        state_payload = manifest.state.model_dump(mode="python", exclude_none=True)
+        if state_payload:
+            payload["state"] = state_payload
         payload["mode"] = "evidence-generation-only"
         control_id = str(getattr(control, "control_id", "") or "")
         changes.append(

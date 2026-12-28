@@ -23,7 +23,7 @@ class SakAgent(StrEnum):
 
 
 class SakKsmBinding(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     ksm_app_uid_ref: str = Field(..., description="KSM application UID ref")
     allowed_secret_refs: list[str] = Field(
@@ -33,7 +33,7 @@ class SakKsmBinding(BaseModel):
 
 
 class SakCommanderBinding(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     config_uid_ref: str | None = Field(None, description="Commander config record UID ref")
     allowed_commands: list[str] = Field(
@@ -43,7 +43,7 @@ class SakCommanderBinding(BaseModel):
 
 
 class SakPolicy(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     uid_ref: str
     enabled_skills: list[SakSkill] = Field(
@@ -61,7 +61,7 @@ class SakPolicy(BaseModel):
 
 
 class AgentKitManifestV1(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True, populate_by_name=True)
+    model_config = ConfigDict(str_strip_whitespace=True, populate_by_name=True, extra="forbid")
 
     schema_: str = Field("keeper-agent-kit.v1", alias="schema")
     name: str

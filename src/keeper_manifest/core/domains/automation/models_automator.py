@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, TypeAlias
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 AUTOMATOR_FAMILY = "keeper-automator.v1"
 NativeAutomatorId: TypeAlias = Annotated[int, Field(strict=True, gt=0)]
@@ -23,6 +23,7 @@ def normalise_automator_id(value: Any) -> int | None:
 
 
 class AutomatorEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     uid_ref: str
     name: str
     node_id: int
@@ -39,7 +40,7 @@ class AutomatorManifestV1(BaseModel):
     )
     automators: list[AutomatorEntry] = Field(default_factory=lambda: list())
 
-    model_config = {"populate_by_name": True}
+    model_config = {"populate_by_name": True, "extra": "forbid"}
 
     @model_validator(mode="after")
     def _uid_refs_unique(self) -> AutomatorManifestV1:

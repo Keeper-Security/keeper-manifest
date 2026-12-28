@@ -35,6 +35,7 @@ class PqcComplianceFramework(StrEnum):
 
 
 class PqcResourceRequirement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     uid_ref: str = Field(
         ...,
         description="Keeper Manifest uid_ref of the record/resource requiring PQC",
@@ -54,7 +55,7 @@ class PqcResourceRequirement(BaseModel):
 class PqcPolicyManifestV1(BaseModel):
     """Root model for a pqc-policy.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("pqc-policy.v1", alias="schema")
     name: str
