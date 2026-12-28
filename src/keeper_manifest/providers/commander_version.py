@@ -6,15 +6,15 @@ import importlib.metadata as _meta
 import inspect
 import os
 import re
-import shutil
 import subprocess
 import sys
 from functools import lru_cache
-from importlib import import_module
 from typing import Any, cast
 
+from keeper_manifest.core.boundaries import exec as km_exec
+from keeper_manifest.core.boundaries.exec import resolve_safe_keeper_executable
 from keeper_manifest.core.capabilities import CapabilityProfile, parse_semver_tuple
-from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
+from keeper_manifest.providers._commander_facade import import_commander_module
 
 
 def commander_version() -> str:
@@ -33,22 +33,13 @@ def keeper_binary_version() -> str | None:
     standalone ``keeper`` binary. Use this helper when an operator may have a
     different binary installed than the package imported by keeper-manifest.
     """
-    binary = shutil.which("keeper")
-    if not binary:
-        return None
-    binary = os.path.abspath(binary)
     try:
-        with private_child_cwd() as cwd:
-            result = subprocess.run(
-                [binary, "--version"],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=5,
-                cwd=cwd,
-                env=child_env_for_private_cwd(),
-            )
-    except (OSError, subprocess.SubprocessError):
+        resolve_safe_keeper_executable("keeper")
+    except (FileNotFoundError, ValueError):
+        return None
+    try:
+        result = km_exec.TrustedToolExec(timeout=5).run(["keeper", "--version"])
+    except (FileNotFoundError, ValueError, OSError, subprocess.SubprocessError):
         return None
 
     out = (result.stdout or result.stderr or "").strip()
@@ -121,12 +112,12 @@ def _command_class(module_name: str, class_name: str) -> type[Any] | None:
             or module_name.startswith("keepercommander.commands.automator.")
         ) and module_name not in sys.modules:
             try:
-                import_module("keepercommander.commands.enterprise")
+                import_commander_module("keepercommander.commands.enterprise")
             except ImportError:
                 pass
-        module = import_module(module_name)
+        module = import_commander_module(module_name)
         cls = getattr(module, class_name)
-    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander command probe
+    except (ImportError, AttributeError, TypeError):
         return None
     return cls if isinstance(cls, type) else None
 
@@ -341,7 +332,7 @@ def supports_pam_cnapp_commands() -> bool:
         root_commands = _subcommand_names(root_cls())
         config_commands = _subcommand_names(config_cls())
         queue_commands = _subcommand_names(queue_cls())
-    except Exception:  # noqa: BLE001 - optional Commander group probe
+    except (AttributeError, TypeError, ValueError):
         return False
 
     return (
@@ -363,7 +354,7 @@ def supports_notification_center_commands() -> bool:
         return False
     try:
         subcommands = _subcommand_names(root_cls())
-    except Exception:  # noqa: BLE001
+    except (AttributeError, TypeError, ValueError):
         return False
     return {"list", "approve", "deny"} <= subcommands
 
@@ -549,8 +540,8 @@ def supports_service_mode_federated_login() -> bool:
     if get_commander_version() < (18, 1, 11):
         return False
     try:
-        mod = import_module("keepercommander.federated_login")
-    except Exception:  # noqa: BLE001 - optional Commander module probe
+        mod = import_commander_module("keepercommander.federated_login")
+    except (ImportError, AttributeError, TypeError):
         return False
     federated_cls = getattr(mod, "FederatedLogin", None)
     return isinstance(federated_cls, type) and callable(getattr(mod, "from_environment", None))
@@ -665,8 +656,8 @@ def supports_ai_agent_enforcements() -> bool:
     if get_commander_version() < (18, 2, 0):
         return False
     try:
-        constants = import_module("keepercommander.constants")
-    except Exception:  # noqa: BLE001
+        constants = import_commander_module("keepercommander.constants")
+    except (ImportError, AttributeError, TypeError):
         return False
     enforcements = getattr(constants, "ENFORCEMENTS", None)
     if not isinstance(enforcements, dict):
@@ -698,7 +689,7 @@ def supports_rdp_drive_redirection_path() -> bool:
         return hasattr(instance, "driveRedirectionPath") or hasattr(
             instance, "drive_redirection_path"
         )
-    except Exception:  # noqa: BLE001 - defensive fallback for optional Commander class init
+    except (AttributeError, TypeError, ValueError):
         return False
 
 
@@ -765,8 +756,8 @@ def supports_secrets_manager_token_add() -> bool:
     need binary-side diagnostics.
     """
     try:
-        module = import_module("keepercommander.commands.ksm")
-    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander KSM probe
+        module = import_commander_module("keepercommander.commands.ksm")
+    except (ImportError, AttributeError, TypeError):
         return False
     command_cls = getattr(module, "KSMCommand", None)
     if not isinstance(command_cls, type):
@@ -795,8 +786,8 @@ def supports_secrets_manager_token_add() -> bool:
 def supports_secrets_manager_usage_report() -> bool:
     """Probe the imported package for native ``secrets-manager usage`` JSON reports."""
     try:
-        module = import_module("keepercommander.commands.ksm")
-    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander KSM probe
+        module = import_commander_module("keepercommander.commands.ksm")
+    except (ImportError, AttributeError, TypeError):
         return False
     command_cls = getattr(module, "KSMCommand", None)
     if not isinstance(command_cls, type):
@@ -875,22 +866,13 @@ def supports_tree_format_json_shares() -> bool:
         return True
     if get_commander_version() < (18, 0, 14):
         return False
-    binary = shutil.which("keeper")
-    if not binary:
-        return False
-    binary = os.path.abspath(binary)
     try:
-        with private_child_cwd() as cwd:
-            result = subprocess.run(
-                [binary, "tree", "--help"],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=5,
-                cwd=cwd,
-                env=child_env_for_private_cwd(),
-            )
-    except (OSError, subprocess.SubprocessError):
+        resolve_safe_keeper_executable("keeper")
+    except (FileNotFoundError, ValueError):
+        return False
+    try:
+        result = km_exec.TrustedToolExec(timeout=5).run(["keeper", "tree", "--help"])
+    except (FileNotFoundError, ValueError, OSError, subprocess.SubprocessError):
         return False
     help_text = f"{result.stdout or ''}\n{result.stderr or ''}".casefold()
     has_format_json = "--format" in help_text and "json" in help_text
@@ -922,8 +904,8 @@ def _proto_message_has_fields(
 def supports_proto_api_request() -> bool:
     """Probe the imported package for consumed ``APIRequest_pb2`` messages, fields, and enums."""
     try:
-        mod = import_module("keepercommander.proto.APIRequest_pb2")
-    except Exception:  # noqa: BLE001
+        mod = import_commander_module("keepercommander.proto.APIRequest_pb2")
+    except (ImportError, AttributeError, TypeError):
         return False
     return (
         hasattr(mod, "TWO_FA_CT_TOTP")
@@ -950,8 +932,8 @@ def supports_proto_api_request() -> bool:
 def supports_proto_enterprise() -> bool:
     """Probe the imported package for consumed ``enterprise_pb2`` device approval messages/fields."""
     try:
-        mod = import_module("keepercommander.proto.enterprise_pb2")
-    except Exception:  # noqa: BLE001
+        mod = import_commander_module("keepercommander.proto.enterprise_pb2")
+    except (ImportError, AttributeError, TypeError):
         return False
     return (
         _proto_message_has_fields(mod, "ApproveUserDevicesRequest", ("deviceRequests",))
@@ -977,8 +959,8 @@ def supports_proto_enterprise() -> bool:
 def supports_proto_pam() -> bool:
     """Probe the imported package for consumed ``pam_pb2`` rotation schedule messages/fields."""
     try:
-        mod = import_module("keepercommander.proto.pam_pb2")
-    except Exception:  # noqa: BLE001
+        mod = import_commander_module("keepercommander.proto.pam_pb2")
+    except (ImportError, AttributeError, TypeError):
         return False
     return (
         _proto_message_has_fields(mod, "PAMGenericUidsRequest", ("uids",))
@@ -993,8 +975,8 @@ def supports_proto_pam() -> bool:
 
 def _sdk_package_importable() -> bool:
     try:
-        return import_module("keepercommander") is not None
-    except Exception:  # noqa: BLE001
+        return import_commander_module("keepercommander") is not None
+    except (ImportError, AttributeError, TypeError):
         return False
 
 
@@ -1056,7 +1038,7 @@ def build_commander_capability_profile(provider: str = "commander") -> Capabilit
             try:
                 if bool(probe_fn()):
                     sdk_caps.add(cap_name)
-            except Exception:  # noqa: BLE001
+            except (ImportError, AttributeError, TypeError):
                 continue
 
     return CapabilityProfile(

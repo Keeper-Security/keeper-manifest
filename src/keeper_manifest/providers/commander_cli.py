@@ -37,17 +37,17 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import subprocess  # noqa: F401
 from collections.abc import Mapping
 from typing import Any
 
+from keeper_manifest.core.boundaries.exec import resolve_safe_keeper_executable
 from keeper_manifest.core.errors import CapabilityError, CollisionError
 from keeper_manifest.core.interfaces import Provider
 from keeper_manifest.core.metadata import utc_timestamp  # noqa: F401
 
 try:
-    from keeper_manifest.core.models_policy import (
+    from keeper_manifest.core.domains.policy.models_policy import (
         POLICY_FAMILY,
         policy_upstream_gap_reasons,
     )
@@ -264,11 +264,6 @@ _MSP_CREATE_ONLY_UNSUPPORTED_REASON = (
     "CommanderCliProvider MSP apply only supports managed-company create/update/delete via "
     "`msp-add`, `msp-update`, and `msp-remove`; import marker writes remain unsupported"
 )
-_MSP_MARKER_UNSUPPORTED_REASON = (
-    "MSP managed-company marker writes are not implemented on CommanderCliProvider "
-    "(Commander 18.0.0 exposes `msp-add` / `msp-update` / `msp-remove`, but no "
-    "managed-company metadata field or marker writer)"
-)
 _MSP_MANAGED_COMPANY_RESOURCE_TYPES = {"managed_company", "managedCompany"}
 _ENTERPRISE_CONFIG_RESOURCE_TYPES = {
     "enterprise_config",
@@ -342,7 +337,7 @@ def _keepercommander_installed_tuple() -> tuple[int, ...]:
 def _supports_rotation_info_json() -> bool:
     try:
         from .commander_version import supports_rotation_info_json
-    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander feature probe
+    except ImportError:
         return False
     return supports_rotation_info_json()
 
@@ -350,23 +345,15 @@ def _supports_rotation_info_json() -> bool:
 def _supports_secrets_manager_token_add() -> bool:
     try:
         from .commander_version import supports_secrets_manager_token_add
-    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander feature probe
+    except ImportError:
         return False
     return supports_secrets_manager_token_add()
-
-
-def _v18_project_import_server_dedup() -> bool:
-    try:
-        from .commander_version import v18_project_import_server_dedup
-    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander feature probe
-        return False
-    return v18_project_import_server_dedup()
 
 
 def _supports_pam_project_export() -> bool:
     try:
         from .commander_version import supports_pam_project_export
-    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander feature probe
+    except ImportError:
         return False
     return supports_pam_project_export()
 
@@ -374,21 +361,9 @@ def _supports_pam_project_export() -> bool:
 def _supports_pam_connection_ai() -> bool:
     try:
         from .commander_version import supports_pam_connection_ai
-    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander feature probe
+    except ImportError:
         return False
     return supports_pam_connection_ai()
-
-
-def _v18_rotation_info_json() -> bool:
-    return _supports_rotation_info_json()
-
-
-def _v18_sm_token_add() -> bool:
-    return _supports_secrets_manager_token_add()
-
-
-def _v18_project_export_native() -> bool:
-    return _supports_pam_project_export()
 
 
 def _ensure_keepercommander_version_for_apply() -> None:
@@ -527,7 +502,7 @@ def _detect_unsupported_capabilities(
 
     if source.get("schema") == POLICY_FAMILY:
         try:
-            from keeper_manifest.core.models_policy import policy_manifest_from_dict
+            from keeper_manifest.core.domains.policy.models_policy import policy_manifest_from_dict
         except ImportError:
             return [
                 "keeper-policy.v1 is not implemented in this build (missing keeper_manifest.core.models_policy)"
@@ -736,6 +711,9 @@ from keeper_manifest.providers._commander_mixins import (  # noqa: E402
     _VaultMixin,
     _WorkflowEpmMixin,
 )
+from keeper_manifest.providers._commander_mixins.adoption import (  # noqa: E402
+    _AdoptionMixin,
+)
 
 
 class CommanderCliProvider(
@@ -758,6 +736,7 @@ class CommanderCliProvider(
     _KeeperDriveMixin,
     _TunnelMixin,
     _ComplianceMixin,
+    _AdoptionMixin,
     Provider,
 ):
     """Commander-backed provider - see module docstring."""
@@ -813,6 +792,11 @@ class CommanderCliProvider(
         self._session_generation: int = 0
         self._last_gateway_ha_observation: Any | None = None
         self._ksm_app_rows_cache: list[dict[str, str]] | None = None
+        from keeper_manifest.providers._gateway.read_cache import (  # noqa: PLC0415
+            ReadSnapshotCache,
+        )
+
+        self._read_cache = ReadSnapshotCache()
         self._service_mode = (
             _env_truthy(os.environ.get("KEEPER_SERVICE_MODE"))
             if service_mode is None
@@ -832,20 +816,44 @@ class CommanderCliProvider(
         self._service_client: Any | None = service_client
         self._service_ready = False
 
-        self._bin_path = shutil.which(self._bin)
-        if self._bin_path and not os.path.isabs(self._bin_path):
-            self._bin_path = os.path.abspath(self._bin_path)
+        try:
+            if os.sep in self._bin or (os.altsep and os.altsep in self._bin):
+                self._bin_path = resolve_safe_keeper_executable(
+                    self._bin, explicit_operator_pin=True
+                )
+            else:
+                self._bin_path = resolve_safe_keeper_executable(self._bin)
+        except (FileNotFoundError, PermissionError, ValueError) as exc:
+            self._bin_path = None
+            if not self._service_mode:
+                raise CapabilityError(
+                    reason=f"keeper CLI not found or refused on PATH (looked up '{self._bin}'): {exc}",
+                    next_action="install Keeper Commander in a trusted directory or set KEEPER_BIN",
+                ) from exc
         if self._bin_path:
             self._bin = self._bin_path
-        if not self._bin_path and not self._service_mode:
-            raise CapabilityError(
-                reason=f"keeper CLI not found on PATH (looked up '{self._bin}')",
-                next_action="install Keeper Commander or set KEEPER_BIN",
-            )
 
     def commander_capability_profile(self) -> Any:
         """Return runtime :class:`CapabilityProfile` probed from imported Commander SDK."""
         return commander_capability_profile()
+
+    def plan_sidecar_reconciliations(
+        self,
+        manifest: Any,
+        live_records: Any,
+        changes: Any,
+    ) -> list[Any]:
+        """Return read-only sidecar ``Change`` rows bound to source digests and target UIDs."""
+        from keeper_manifest.providers._commander_handlers._vault_records import (  # noqa: PLC0415
+            plan_sidecar_reconciliations_for_provider,
+        )
+
+        return plan_sidecar_reconciliations_for_provider(
+            self,
+            manifest,
+            live_records,
+            changes,
+        )
 
 
 __all__ = [

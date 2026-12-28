@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.ai_policy_diff import compute_ai_policy_diff
 from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.domains.ai.ai_policy_diff import compute_ai_policy_diff
+from keeper_manifest.core.domains.ai.models_ai_policy import AI_POLICY_FAMILY, AiPolicyManifestV1
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
-from keeper_manifest.core.models_ai_policy import AI_POLICY_FAMILY, AiPolicyManifestV1
 from keeper_manifest.core.planner import Plan, build_plan
 from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 from keeper_manifest.providers._commander_mixins._shared import (
@@ -104,9 +104,11 @@ class AiPolicyProvider(KeeperRestProvider):
         if not targets:
             return None
         try:
-            import importlib  # noqa: PLC0415
+            from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+                import_commander_module,
+            )
 
-            keeper_ai_settings = importlib.import_module(
+            keeper_ai_settings = import_commander_module(
                 "keepercommander.commands.pam_import.keeper_ai_settings"
             )
         except ImportError:
@@ -157,9 +159,11 @@ class AiPolicyProvider(KeeperRestProvider):
         if not actionable:
             return None
         try:
-            import importlib  # noqa: PLC0415
+            from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+                import_commander_module,
+            )
 
-            keeper_ai_settings = importlib.import_module(
+            keeper_ai_settings = import_commander_module(
                 "keepercommander.commands.pam_import.keeper_ai_settings"
             )
         except ImportError:

@@ -23,13 +23,11 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import sys
-import tempfile
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord, Provider
@@ -45,6 +43,12 @@ from keeper_manifest.providers._commander_facade import (
     pam_project_kcm_cleanup_command_class,
     pam_project_kcm_import_command_class,
     record_remove_command_class,
+)
+from keeper_manifest.providers._write_leases import (
+    acquire_write_lease,
+    consume_write_lease,
+    params_tenant_context,
+    require_verified_owner_flag,
 )
 from keeper_manifest.providers.commander_cli import (
     _detect_unsupported_capabilities,
@@ -217,50 +221,47 @@ class _CommanderSdkAdapter:
     ) -> Mapping[str, Any]:
         params = self._params_or_login()
         subcommand = project_subcommand or ("extend" if has_existing else "import")
-        temp_path: Path | None = None
-        secure_dir: str | None = None
         try:
             if subcommand in {"import", "extend"}:
                 payload = to_pam_import_json(manifest_source)
-                secure_dir = tempfile.mkdtemp(prefix=".km-pam-")
-                os.chmod(secure_dir, 0o700)
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".json", delete=False, dir=secure_dir
-                ) as handle:
-                    os.chmod(handle.name, 0o600)
-                    json.dump(payload, handle, indent=2)
-                    temp_path = Path(handle.name)
-                os.chmod(temp_path, 0o600)
-                if subcommand == "extend":
-                    extra = dict(command_kwargs or {})
-                    config_uid = _resolve_pam_extend_config_uid(
-                        plan=plan,
-                        manifest_source=manifest_source,
-                        payload=payload,
-                        command_kwargs=extra,
+                with km_fs.private_temp_root(prefix=".km-pam-") as tmp_root:
+                    temp_path = km_fs.write_text_atomic(
+                        tmp_root,
+                        "pam-project.json",
+                        json.dumps(payload, indent=2),
+                        mode=0o600,
+                        label="commander sdk pam project payload",
                     )
-                    extend_kwargs: dict[str, Any] = {
-                        "config": config_uid,
-                        "file_name": str(temp_path),
-                        "dry_run": dry_run,
-                    }
-                    res_folder = resources_folder or extra.get("resources_folder")
-                    usr_folder = users_folder or extra.get("users_folder")
-                    if res_folder:
-                        extend_kwargs["resources_folder"] = str(res_folder)
-                    if usr_folder:
-                        extend_kwargs["users_folder"] = str(usr_folder)
-                    result = pam_project_extend_command_class()().execute(
-                        params,
-                        **extend_kwargs,
-                    )
-                else:
-                    result = pam_project_import_command_class()().execute(
-                        params,
-                        project_name=plan.manifest_name,
-                        file_name=str(temp_path),
-                        dry_run=dry_run,
-                    )
+                    if subcommand == "extend":
+                        extra = dict(command_kwargs or {})
+                        config_uid = _resolve_pam_extend_config_uid(
+                            plan=plan,
+                            manifest_source=manifest_source,
+                            payload=payload,
+                            command_kwargs=extra,
+                        )
+                        extend_kwargs: dict[str, Any] = {
+                            "config": config_uid,
+                            "file_name": str(temp_path),
+                            "dry_run": dry_run,
+                        }
+                        res_folder = resources_folder or extra.get("resources_folder")
+                        usr_folder = users_folder or extra.get("users_folder")
+                        if res_folder:
+                            extend_kwargs["resources_folder"] = str(res_folder)
+                        if usr_folder:
+                            extend_kwargs["users_folder"] = str(usr_folder)
+                        result = pam_project_extend_command_class()().execute(
+                            params,
+                            **extend_kwargs,
+                        )
+                    else:
+                        result = pam_project_import_command_class()().execute(
+                            params,
+                            project_name=plan.manifest_name,
+                            file_name=str(temp_path),
+                            dry_run=dry_run,
+                        )
             elif subcommand in {"kcm-import", "kcm-cleanup"}:
                 from keeper_manifest.providers.commander_version import (
                     supports_pam_project_kcm_commands,
@@ -296,23 +297,36 @@ class _CommanderSdkAdapter:
                 reason=f"Commander SDK pam project apply failed: {type(exc).__name__}: {safe_exc}",
                 next_action="inspect Commander SDK output and retry after fixing the manifest",
             ) from None
-        finally:
-            if temp_path is not None:
-                temp_path.unlink(missing_ok=True)
-            if secure_dir is not None:
-                shutil.rmtree(secure_dir, ignore_errors=True)
 
     def _delete_record(self, keeper_uid: str) -> None:
         params = self._params_or_login()
         owners = getattr(params, "record_owner_cache", None)
-        if (
-            not isinstance(owners, Mapping)
-            or getattr(owners.get(keeper_uid), "owner", None) is not True
-        ):
+        owner_ok = require_verified_owner_flag(owners, keeper_uid)
+        if not owner_ok:
             raise OwnershipError(
                 reason=f"Commander SDK record delete refused: native ownership is unverified for {keeper_uid!r}",
                 next_action="delete only records owned by the authenticated account",
             )
+        tenant_id, mc_context_id = params_tenant_context(params)
+        cache = getattr(params, "record_cache", None)
+        cached_row = cache.get(keeper_uid) if isinstance(cache, Mapping) else None
+        revision = str(
+            (cached_row.get("revision") if isinstance(cached_row, Mapping) else None)
+            or "verified-owner"
+        )
+        _verified, lease = acquire_write_lease(
+            [{"uid": keeper_uid, "title": keeper_uid}],
+            id_key=lambda item: str(item["uid"]),
+            name_key=lambda item: str(item["title"]),
+            action="delete",
+            tenant_id=tenant_id,
+            mc_context_id=mc_context_id,
+            resource_type="record",
+            observed_revision=revision,
+            owner_proof=owner_ok,
+            target_id=keeper_uid,
+            entity_label="record",
+        )
         try:
             RecordRemoveCommand = record_remove_command_class()
         except CapabilityError as exc:
@@ -320,6 +334,15 @@ class _CommanderSdkAdapter:
                 reason="Commander SDK record delete command is unavailable",
                 next_action="upgrade keepercommander or use CommanderServiceProvider for deletes",
             ) from exc
+        tenant_id, mc_context_id = params_tenant_context(params)
+        consume_write_lease(
+            lease,
+            target_id=keeper_uid,
+            action="delete",
+            tenant_id=tenant_id,
+            mc_context_id=mc_context_id,
+            observed_revision=revision,
+        )
         RecordRemoveCommand().execute(params, record=keeper_uid, force=True)
 
 

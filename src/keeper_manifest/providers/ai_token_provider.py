@@ -2,21 +2,35 @@
 
 from __future__ import annotations
 
-import importlib
+import json
 from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.ai_token_diff import compute_ai_token_diff
 from keeper_manifest.core.diff import ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.domains.ai.ai_token_diff import compute_ai_token_diff
+from keeper_manifest.core.domains.ai.models_ai_token import AiTokenManifestV1
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import ApplyOutcome
-from keeper_manifest.core.models_ai_token import AiTokenManifestV1
 from keeper_manifest.core.planner import Plan, build_plan
 from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
+from keeper_manifest.providers._commander_facade import import_commander_module
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_vault_session_synced,
     _is_live_commander_params,
 )
+from keeper_manifest.providers._gateway import (
+    IntentAuthorityIssuer,
+    KsmClientMutateIntent,
+    KsmClientReadbackSnapshot,
+    UncertainWriteEffectError,
+    execute_sealed_operation,
+    startup_scope_from_params,
+)
+from keeper_manifest.providers._gateway._contracts_ksm import (
+    _extract_ksm_clients_strict,
+    _verify_ksm_app_owned,
+)
+from keeper_manifest.providers._write_leases import acquire_write_lease
 from keeper_manifest.providers.rest_provider_base import (
     KeeperRestProvider,
     config_from_response,
@@ -167,23 +181,127 @@ class AiTokenProvider(KeeperRestProvider):
         if not actionable:
             return None
         try:
-            ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
+            ksm_mod: Any = import_commander_module("keepercommander.commands.ksm")
             params = self._get_keeper_params()
             if _is_live_commander_params(params) and not bool(
                 getattr(params, "record_cache", None)
             ):
                 _ensure_vault_session_synced(params)
+
+            def _readback_ai_token_app(
+                target_uid: str, _wo: Any, *, bypass_cache: bool = True
+            ) -> KsmClientReadbackSnapshot:
+                _ = bypass_cache
+                if _is_live_commander_params(params):
+                    _ensure_vault_session_synced(params)
+                info_fn = getattr(ksm_mod.KSMCommand, "get_app_info", None)
+                app_info = info_fn(params, str(target_uid)) if callable(info_fn) else None
+                return KsmClientReadbackSnapshot(
+                    params=params,
+                    ksm_command=ksm_mod.KSMCommand,
+                    app_info=app_info,
+                )
+
+            def _app_observed_revision(target_uid: str) -> str:
+                records = getattr(params, "record_cache", None)
+                record = records.get(target_uid) if isinstance(records, Mapping) else None
+                rev = record.get("revision") if isinstance(record, Mapping) else None
+                if rev is not None and not isinstance(rev, bool) and str(rev).strip():
+                    return str(rev).strip()
+                return "verified-native-ksm-app-owner"
+
+            def _read_before_client_ids(target_uid: str) -> tuple[str, ...]:
+                info_fn = getattr(ksm_mod.KSMCommand, "get_app_info", None)
+                if not callable(info_fn):
+                    raise CapabilityError(
+                        reason=(
+                            f"{AI_TOKEN_FAMILY}: KSM client operation requires native "
+                            "KSMCommand.get_app_info readback"
+                        ),
+                        next_action="upgrade keepercommander and retry",
+                    )
+                before_raw = info_fn(params, target_uid)
+                before_map = _extract_ksm_clients_strict(
+                    before_raw, target_uid, label=AI_TOKEN_FAMILY
+                )
+                if not isinstance(before_map, Mapping):
+                    raise UncertainWriteEffectError(
+                        reason=(
+                            f"{AI_TOKEN_FAMILY}: get_app_info returned missing or empty "
+                            "application state"
+                        ),
+                        resource_type="ksm_client",
+                        next_action="verify KSM client state via get_app_info before retrying",
+                    )
+                return tuple(before_map.keys())
+
             outcomes: list[ApplyOutcome] = []
             for change, app_uid, client_name, ttl_min, scopes in actionable:
+                scope = startup_scope_from_params(params)
                 if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
-                    ksm_mod.KSMCommand.add_client(
+                    _verify_ksm_app_owned(
                         params,
-                        app_name_or_uid=app_uid,
+                        ksm_mod.KSMCommand,
+                        app_uid,
+                        label=AI_TOKEN_FAMILY,
+                        require_command_identity=True,
+                    )
+                    before_ids = _read_before_client_ids(app_uid)
+                    observed_rev = _app_observed_revision(app_uid)
+                    intent = KsmClientMutateIntent(
+                        action="add",
+                        target_uid=app_uid,
+                        count=1,
+                        before_client_ids=before_ids,
                         client_name=client_name,
                         unlock_ip=False,
                         first_access_expire_on=ttl_min,
                         access_expire_in_min=ttl_min,
-                        count=1,
+                        use_keyword_app_arg=True,
+                        silent=True,
+                        require_tokens=False,
+                        family=AI_TOKEN_FAMILY,
+                    )
+                    _verified, write_lease = acquire_write_lease(
+                        [{"uid": app_uid, "title": app_uid}],
+                        id_key=lambda item: str(item["uid"]),
+                        name_key=lambda item: str(item["title"]),
+                        action="update",
+                        tenant_id=scope.tenant_id,
+                        mc_context_id=scope.mc_context_id,
+                        resource_type="ksm_client",
+                        observed_revision=observed_rev,
+                        owner_proof=True,
+                        target_id=app_uid,
+                        entity_label="AI token KSM client",
+                    )
+                    authority = IntentAuthorityIssuer.issue_direct_cli(
+                        intent,
+                        canonical_bytes=json.dumps(
+                            {
+                                "action": "add",
+                                "target_uid": intent.target_uid,
+                                "count": intent.count,
+                                "family": intent.family,
+                            },
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ).encode("utf-8"),
+                        params=params,
+                        scope=scope,
+                        lease=write_lease,
+                        observed_revision=observed_rev,
+                    )
+                    execute_sealed_operation(
+                        authority,
+                        scope=scope,
+                        params=params,
+                        lease=write_lease,
+                        command_cls=ksm_mod.KSMCommand,
+                        observed_revision=observed_rev,
+                        readback=_readback_ai_token_app,
+                        uid_ref=change.uid_ref or "",
+                        resource_type="ai_capability_token",
                     )
                     native_op = "KSMCommand.add_client"
                 else:
@@ -195,11 +313,72 @@ class AiTokenProvider(KeeperRestProvider):
                             ),
                             next_action="upgrade keepercommander or remove the KSM client manually",
                         )
-                    ksm_mod.KSMCommand.remove_client(
+                    before_payload: Mapping[str, Any] = (
+                        change.before if isinstance(change.before, Mapping) else {}
+                    )
+                    raw_cid = (
+                        before_payload.get("client_id")
+                        or before_payload.get("client_uid")
+                        or client_name
+                    )
+                    _verify_ksm_app_owned(
                         params,
-                        app_name_or_uid=app_uid,
-                        client_names_and_hashes=[client_name],
+                        ksm_mod.KSMCommand,
+                        app_uid,
+                        label=AI_TOKEN_FAMILY,
+                        require_command_identity=True,
+                    )
+                    before_ids = _read_before_client_ids(app_uid)
+                    observed_rev = _app_observed_revision(app_uid)
+                    intent = KsmClientMutateIntent(
+                        action="remove",
+                        target_uid=app_uid,
+                        client_ids=(raw_cid,),
+                        before_client_ids=before_ids,
                         force=True,
+                        use_keyword_app_arg=True,
+                        family=AI_TOKEN_FAMILY,
+                    )
+                    _verified, write_lease = acquire_write_lease(
+                        [{"uid": app_uid, "title": app_uid}],
+                        id_key=lambda item: str(item["uid"]),
+                        name_key=lambda item: str(item["title"]),
+                        action="delete",
+                        tenant_id=scope.tenant_id,
+                        mc_context_id=scope.mc_context_id,
+                        resource_type="ksm_client",
+                        observed_revision=observed_rev,
+                        owner_proof=True,
+                        target_id=app_uid,
+                        entity_label="AI token KSM client",
+                    )
+                    authority = IntentAuthorityIssuer.issue_direct_cli(
+                        intent,
+                        canonical_bytes=json.dumps(
+                            {
+                                "action": "remove",
+                                "target_uid": intent.target_uid,
+                                "client_count": len(intent.client_ids),
+                                "family": intent.family,
+                            },
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ).encode("utf-8"),
+                        params=params,
+                        scope=scope,
+                        lease=write_lease,
+                        observed_revision=observed_rev,
+                    )
+                    execute_sealed_operation(
+                        authority,
+                        scope=scope,
+                        params=params,
+                        lease=write_lease,
+                        command_cls=ksm_mod.KSMCommand,
+                        observed_revision=observed_rev,
+                        readback=_readback_ai_token_app,
+                        uid_ref=change.uid_ref or "",
+                        resource_type="ai_capability_token",
                     )
                     native_op = "KSMCommand.remove_client"
                 outcomes.append(
@@ -219,7 +398,7 @@ class AiTokenProvider(KeeperRestProvider):
                     )
                 )
             return outcomes
-        except CapabilityError:
+        except (CapabilityError, OwnershipError, PermissionError, TypeError, ValueError):
             raise
         except Exception as exc:  # noqa: BLE001
             known_secrets = extract_structured_secrets([(c.before, c.after) for c in plan.changes])

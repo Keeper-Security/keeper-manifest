@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from keeper_manifest.core.domains.integrations.integrations_events_diff import compute_events_diff
+from keeper_manifest.core.domains.integrations.models_integrations_events import (
+    EVENTS_FAMILY,
+    EventsManifestV1,
+)
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.integrations_events_diff import compute_events_diff
-from keeper_manifest.core.models_integrations_events import EVENTS_FAMILY, EventsManifestV1
 from keeper_manifest.core.planner import Plan, build_plan
 from keeper_manifest.providers.rest_provider_base import (
     KeeperRestProvider,
