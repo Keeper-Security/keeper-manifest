@@ -7,7 +7,6 @@ SPIRE exposes JWKS at: http://<server>:8081/v1/jwks/<trust_domain>
 from __future__ import annotations
 
 import base64
-import json
 import os
 import re
 import tempfile
@@ -18,12 +17,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1, SpiffeIdentityRule
+from keeper_manifest.core.boundaries.net import (
+    _is_localhost,
+    format_url_origin,
+    require_safe_url,
+    safe_urlopen,
+)
+from keeper_manifest.core.domains.spiffe.models_spiffe import (
+    SpiffeBindingManifestV1,
+    SpiffeIdentityRule,
+)
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
+    json_loads_limited,
     positive_int_env,
 )
-from keeper_manifest.core.url_guard import _is_localhost, require_safe_url, safe_urlopen
 
 _TRUST_DOMAIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$")
 
@@ -43,18 +51,8 @@ def _validate_trust_domain(trust_domain: str) -> str:
 
 
 def _scrub_url_for_error(url: str) -> str:
-    """Strip userinfo, query parameters, and fragment from a URL before logging/erroring."""
-    try:
-        parsed = urllib.parse.urlparse(url)
-    except ValueError:
-        return "<invalid-url>"
-    host = parsed.hostname or ""
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = f"{host}:{parsed.port}" if parsed.port else host
-    if not parsed.scheme or not netloc:
-        return "<redacted-url>"
-    return urllib.parse.urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
+    """Return origin-only form (scheme + host + optional port) before logging/erroring."""
+    return format_url_origin(url)
 
 
 try:
@@ -123,6 +121,8 @@ class SpiffeRuleEvaluator:
         if match_mode == "prefix":
             return spiffe_id.startswith(pattern)
         if match_mode == "regex":
+            if len(spiffe_id) > _MAX_SPIFFE_ID_LEN:
+                return False
             try:
                 _validate_regex_pattern(pattern)
                 return re.fullmatch(pattern, spiffe_id) is not None
@@ -175,23 +175,36 @@ class SpiffeRuntime:
             ) from exc
         try:
             max_bytes = positive_int_env("KEEPER_MANIFEST_MAX_SPIRE_JWKS_BYTES", 1 * 1024 * 1024)
+            max_depth = positive_int_env("KEEPER_MANIFEST_MAX_PARSE_DEPTH", 64)
             with safe_urlopen(
                 url,
                 timeout=self.timeout_seconds,
+                allow_http=is_loopback_jwks,
                 allow_localhost=is_loopback_jwks,
                 allow_private_targets=False,
+                max_response_bytes=max_bytes + 1,
             ) as response:
                 raw_content = response.read(max_bytes + 1)
                 if len(raw_content) > max_bytes:
                     raise ResourceLimitError(
                         f"SPIRE JWKS response exceeds KEEPER_MANIFEST_MAX_SPIRE_JWKS_BYTES={max_bytes}"
                     )
-            data = json.loads(raw_content.decode("utf-8"))
+            data = json_loads_limited(
+                raw_content,
+                max_bytes=max_bytes,
+                max_depth=max_depth,
+                label="SPIRE JWKS response",
+                byte_limit_name="KEEPER_MANIFEST_MAX_SPIRE_JWKS_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+            )
         except ResourceLimitError as exc:
-            raise SpiffeRuntimeError(
-                "SPIRE JWKS response exceeds the configured size limit",
-                next_action=str(exc),
-            ) from exc
+            detail = str(exc)
+            msg = (
+                "SPIRE JWKS response exceeds the configured depth limit"
+                if "depth" in detail.lower()
+                else "SPIRE JWKS response exceeds the configured size limit"
+            )
+            raise SpiffeRuntimeError(msg, next_action=detail) from exc
         except Exception as exc:
             raise SpiffeRuntimeError(
                 "failed to fetch SPIRE JWKS",
@@ -406,7 +419,22 @@ def _result_from_claims(
     )
 
 
+_MAX_SPIFFE_ID_LEN = 2048
+_MAX_JWT_BYTES = 65_536
+_MAX_JWT_JSON_DEPTH = 32
+_MAX_REGEX_LEN = 512
+_MAX_REGEX_QUANTIFIERS = 32
+_MAX_REGEX_GROUP_DEPTH = 8
+_MAX_REGEX_REPEAT_BOUND = 64
+_BRACE_QUANTIFIER_RE = re.compile(r"\{(\d+)(?:,(\d*))?\}")
+
+
 def _decode_unverified_claims(token: str) -> dict[str, Any]:
+    if len(token.encode("utf-8")) > _MAX_JWT_BYTES:
+        raise SpiffeRuntimeError(
+            "JWT-SVID exceeds the maximum allowed size",
+            next_action="mint a fresh compact JWT-SVID with `cd scripts/spire && bash bootstrap.sh`",
+        )
     parts = token.split(".")
     if len(parts) < 2:
         raise SpiffeRuntimeError(
@@ -414,7 +442,20 @@ def _decode_unverified_claims(token: str) -> dict[str, Any]:
             next_action="pass --jwt or --jwt-file containing a compact JWT-SVID",
         )
     try:
-        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+        raw_payload = _b64url_decode(parts[1])
+        payload = json_loads_limited(
+            raw_payload,
+            max_bytes=_MAX_JWT_BYTES,
+            max_depth=_MAX_JWT_JSON_DEPTH,
+            label="JWT-SVID payload",
+            byte_limit_name="KEEPER_MANIFEST_MAX_JWT_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+        )
+    except ResourceLimitError as exc:
+        raise SpiffeRuntimeError(
+            "JWT-SVID payload exceeds the configured size or depth limit",
+            next_action=str(exc),
+        ) from exc
     except Exception as exc:
         raise SpiffeRuntimeError(
             "JWT-SVID payload is not valid JSON",
@@ -449,14 +490,199 @@ def _trust_domain_from_spiffe_id(spiffe_id: str) -> str:
     return rest.split("/", 1)[0]
 
 
+def _parse_quantifier(pattern: str, pos: int) -> tuple[bool, int]:
+    """Parse a quantifier at *pos*.
+
+    Returns ``(is_repeating, next_pos)`` where ``is_repeating`` is True when the
+    quantifier can match 2+ repetitions (``*``, ``+``, ``{m,}``, ``{m,n}`` with
+    ``n != 1``, or ``{m}`` with ``m > 1``). Raises ``ValueError`` for oversized
+    bounds.
+    """
+    n = len(pattern)
+    ch = pattern[pos]
+    if ch in ("*", "+"):
+        nxt = pos + 1
+        if nxt < n and pattern[nxt] in ("?", "+"):
+            nxt += 1
+        return True, nxt
+    if ch == "?":
+        nxt = pos + 1
+        if nxt < n and pattern[nxt] in ("?", "+"):
+            nxt += 1
+        return False, nxt
+    if ch == "{":
+        match = _BRACE_QUANTIFIER_RE.match(pattern, pos)
+        if match is not None:
+            low = int(match.group(1))
+            high_raw = match.group(2)
+            if low > _MAX_REGEX_REPEAT_BOUND:
+                raise ValueError(f"SPIFFE regex quantifier bound exceeds {_MAX_REGEX_REPEAT_BOUND}")
+            if high_raw is None:
+                # Exact {m}
+                is_rep = low > 1
+            elif high_raw == "":
+                # Unbounded {m,}
+                is_rep = True
+            else:
+                high = int(high_raw)
+                if high < low:
+                    raise ValueError("SPIFFE regex contains invalid quantifier range")
+                if high > _MAX_REGEX_REPEAT_BOUND:
+                    raise ValueError(
+                        f"SPIFFE regex quantifier bound exceeds {_MAX_REGEX_REPEAT_BOUND}"
+                    )
+                is_rep = high > 1
+            nxt = match.end()
+            if nxt < n and pattern[nxt] in ("?", "+"):
+                nxt += 1
+            return is_rep, nxt
+    return False, pos
+
+
+def _group_alternation_is_ambiguous(body: str) -> bool:
+    """Return True if a repeated alternation group contains empty/overlapping branches."""
+    branches: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    in_class = False
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body):
+            cur.append(body[i : i + 2])
+            i += 2
+            continue
+        if in_class:
+            cur.append(ch)
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            cur.append(ch)
+        elif ch == "(":
+            depth += 1
+            cur.append(ch)
+        elif ch == ")":
+            depth -= 1
+            cur.append(ch)
+        elif ch == "|" and depth == 0:
+            branches.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    branches.append("".join(cur))
+    if len(branches) <= 1:
+        return False
+    if any(not b or "." in b for b in branches):
+        return True
+    for idx, left in enumerate(branches):
+        for right in branches[idx + 1 :]:
+            if left == right or left.startswith(right) or right.startswith(left):
+                return True
+    return False
+
+
 def _validate_regex_pattern(pattern: str) -> None:
-    """Reject oversized and obviously catastrophic backtracking patterns."""
-    if len(pattern) > 512:
-        raise ValueError("SPIFFE regex exceeds the 512-character limit")
-    if len(re.findall(r"[+*?]|\{\d+(?:,\d*)?\}", pattern)) > 32:
-        raise ValueError("SPIFFE regex contains too many quantifiers")
-    if re.search(r"\([^()]{0,256}[+*][^()]{0,256}\)[+*]", pattern):
-        raise ValueError("SPIFFE regex contains nested quantifiers")
+    """Reject oversized, deeply nested, and catastrophic backtracking patterns."""
+    if len(pattern) > _MAX_REGEX_LEN:
+        raise ValueError(f"SPIFFE regex exceeds the {_MAX_REGEX_LEN}-character limit")
+
+    # Stack entries: [start_idx_of_body, has_any_quantifier, has_alt]
+    stack: list[list[Any]] = [[0, False, False]]
+    quantifier_count = 0
+    in_class = False
+    i = 0
+    n = len(pattern)
+
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                raise ValueError("SPIFFE regex ends with a dangling escape")
+            nxt = pattern[i + 1]
+            if not in_class and nxt.isdigit() and nxt != "0":
+                raise ValueError("SPIFFE regex backreferences are not permitted")
+            i += 2
+            continue
+
+        if in_class:
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+
+        if ch == "[":
+            in_class = True
+            i += 1
+            if i < n and pattern[i] == "^":
+                i += 1
+            if i < n and pattern[i] == "]":
+                i += 1
+            continue
+
+        if ch == "(":
+            if len(stack) > _MAX_REGEX_GROUP_DEPTH:
+                raise ValueError("SPIFFE regex group nesting exceeds limit")
+            body_start = i + 1
+            if pattern[i : i + 3] == "(?:":
+                body_start = i + 3
+                i += 3
+            elif pattern[i : i + 2] == "(?":
+                raise ValueError("SPIFFE regex inline extensions are not permitted")
+            else:
+                i += 1
+            stack.append([body_start, False, False])
+            continue
+
+        if ch == "|":
+            stack[-1][2] = True
+            i += 1
+            continue
+
+        if ch == ")":
+            if len(stack) <= 1:
+                raise ValueError("SPIFFE regex has unmatched closing parenthesis")
+            body_start, body_has_quant, body_has_alt = stack.pop()
+            body = pattern[body_start:i]
+            i += 1
+            if i < n and pattern[i] in ("*", "+", "?", "{"):
+                is_rep, next_i = _parse_quantifier(pattern, i)
+                if next_i != i:
+                    quantifier_count += 1
+                    if quantifier_count > _MAX_REGEX_QUANTIFIERS:
+                        raise ValueError("SPIFFE regex contains too many quantifiers")
+                    if body_has_quant:
+                        raise ValueError("SPIFFE regex contains nested quantifiers")
+                    if is_rep and body_has_alt and _group_alternation_is_ambiguous(body):
+                        raise ValueError("SPIFFE regex contains ambiguous repeated alternation")
+                    if is_rep:
+                        stack[-1][1] = True
+                    i = next_i
+                    continue
+            if body_has_quant:
+                stack[-1][1] = True
+            continue
+
+        if ch in ("*", "+", "?", "{"):
+            is_rep, next_i = _parse_quantifier(pattern, i)
+            if next_i != i:
+                quantifier_count += 1
+                if quantifier_count > _MAX_REGEX_QUANTIFIERS:
+                    raise ValueError("SPIFFE regex contains too many quantifiers")
+                if is_rep:
+                    stack[-1][1] = True
+                i = next_i
+                continue
+
+        i += 1
+
+    if in_class:
+        raise ValueError("SPIFFE regex has unclosed character class")
+    if len(stack) != 1:
+        raise ValueError("SPIFFE regex has unclosed group")
 
 
 def _expires_at(value: Any) -> str:

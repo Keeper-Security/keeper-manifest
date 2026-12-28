@@ -10,8 +10,11 @@
     "notes": "Mock apply returns mapping-report outcomes. Commander apply is not a DORA policy write path."
   },
   "type": "object",
-  "required": ["schema", "name"],
-  "additionalProperties": true,
+  "required": [
+    "schema",
+    "name"
+  ],
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
@@ -30,30 +33,56 @@
       "default": "keeper_manifest"
     },
     "entity_name": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "lei_code": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "controls": {
       "type": "array",
       "default": [],
       "items": {
         "type": "object",
-        "required": ["article", "control_description", "status"],
-        "additionalProperties": true,
+        "required": [
+          "article",
+          "control_description",
+          "status"
+        ],
+        "additionalProperties": false,
         "properties": {
           "article": {
-            "enum": ["art-5", "art-9", "art-10", "art-11", "art-12", "art-16", "art-28"]
+            "enum": [
+              "art-5",
+              "art-9",
+              "art-10",
+              "art-11",
+              "art-12",
+              "art-16",
+              "art-28"
+            ]
           },
           "paragraph": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "control_description": {
             "type": "string"
           },
           "status": {
-            "enum": ["satisfied", "partial", "not_applicable", "gap"]
+            "enum": [
+              "satisfied",
+              "partial",
+              "not_applicable",
+              "gap"
+            ]
           },
           "keeper_resources": {
             "type": "array",
@@ -78,14 +107,17 @@
             "default": []
           },
           "remediation_note": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
     },
     "reporting": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "output_dir": {
           "type": "string",
@@ -108,10 +140,16 @@
       }
     },
     "reviewed_by": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "review_date": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "mapping_report_only": {
       "type": "boolean",

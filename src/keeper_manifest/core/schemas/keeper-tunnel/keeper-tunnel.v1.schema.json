@@ -13,12 +13,139 @@
   "required": [
     "schema"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "keeper-tunnel.v1",
       "description": "Must be 'keeper-tunnel.v1'"
+    },
+    "tunnels": {
+      "items": {
+        "$ref": "#/$defs/TunnelConfig"
+      },
+      "title": "Tunnels",
+      "type": "array"
+    },
+    "gateway_bindings": {
+      "items": {
+        "$ref": "#/$defs/TunnelGatewayBinding"
+      },
+      "title": "Gateway Bindings",
+      "type": "array"
+    },
+    "host_mappings": {
+      "items": {
+        "$ref": "#/$defs/TunnelHostMapping"
+      },
+      "title": "Host Mappings",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "TunnelConfig": {
+      "additionalProperties": false,
+      "description": "One PAM tunnel definition.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "protocol": {
+          "default": "tcp",
+          "enum": [
+            "ssh",
+            "rdp",
+            "http",
+            "tcp"
+          ],
+          "title": "Protocol",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "title": "TunnelConfig",
+      "type": "object"
+    },
+    "TunnelGatewayBinding": {
+      "additionalProperties": false,
+      "description": "Binding between a tunnel and a gateway/configuration identity.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "tunnel_uid_ref": {
+          "pattern": "^keeper-tunnel:tunnels:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Tunnel Uid Ref",
+          "type": "string"
+        },
+        "gateway_uid_ref": {
+          "minLength": 1,
+          "title": "Gateway Uid Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "tunnel_uid_ref",
+        "gateway_uid_ref"
+      ],
+      "title": "TunnelGatewayBinding",
+      "type": "object"
+    },
+    "TunnelHostMapping": {
+      "additionalProperties": false,
+      "description": "One local-to-remote tunnel host mapping.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "tunnel_uid_ref": {
+          "pattern": "^keeper-tunnel:tunnels:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Tunnel Uid Ref",
+          "type": "string"
+        },
+        "host": {
+          "minLength": 1,
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "tunnel_uid_ref",
+        "host",
+        "port"
+      ],
+      "title": "TunnelHostMapping",
+      "type": "object"
     }
   }
 }

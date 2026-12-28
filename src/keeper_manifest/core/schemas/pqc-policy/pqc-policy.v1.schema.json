@@ -13,14 +13,146 @@
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "pqc-policy.v1",
       "description": "Must be 'pqc-policy.v1'"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "frameworks": {
+      "items": {
+        "$ref": "#/$defs/PqcComplianceFramework"
+      },
+      "title": "Frameworks",
+      "type": "array"
+    },
+    "default_algorithm": {
+      "$ref": "#/$defs/PqcAlgorithm",
+      "default": "kyber-768"
+    },
+    "migration_deadline": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Global deadline for all resources unless overridden per-resource",
+      "title": "Migration Deadline"
+    },
+    "requirements": {
+      "items": {
+        "$ref": "#/$defs/PqcResourceRequirement"
+      },
+      "title": "Requirements",
+      "type": "array"
+    },
+    "audit_log": {
+      "default": true,
+      "title": "Audit Log",
+      "type": "boolean"
+    }
+  },
+  "$defs": {
+    "PqcAlgorithm": {
+      "enum": [
+        "kyber-768",
+        "kyber-1024",
+        "dilithium-3",
+        "hybrid-classical-pqc"
+      ],
+      "title": "PqcAlgorithm",
+      "type": "string"
+    },
+    "PqcComplianceFramework": {
+      "enum": [
+        "nsm-10",
+        "nist-pqc",
+        "fedramp-pqc",
+        "bsi-pqc"
+      ],
+      "title": "PqcComplianceFramework",
+      "type": "string"
+    },
+    "PqcMigrationStatus": {
+      "enum": [
+        "not_started",
+        "in_progress",
+        "completed",
+        "exempt"
+      ],
+      "title": "PqcMigrationStatus",
+      "type": "string"
+    },
+    "PqcResourceRequirement": {
+      "properties": {
+        "uid_ref": {
+          "description": "Keeper Manifest uid_ref of the record/resource requiring PQC",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "required_algorithm": {
+          "$ref": "#/$defs/PqcAlgorithm",
+          "default": "kyber-768"
+        },
+        "migration_deadline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO 8601 date by which PQC must be enabled, e.g. 2027-12-31",
+          "title": "Migration Deadline"
+        },
+        "current_status": {
+          "$ref": "#/$defs/PqcMigrationStatus",
+          "default": "not_started"
+        },
+        "exemption_justification": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required when current_status=exempt",
+          "title": "Exemption Justification"
+        }
+      },
+      "required": [
+        "uid_ref"
+      ],
+      "title": "PqcResourceRequirement",
+      "type": "object",
+      "additionalProperties": false
     }
   }
 }

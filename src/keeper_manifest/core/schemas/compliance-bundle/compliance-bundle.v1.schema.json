@@ -10,8 +10,11 @@
     "notes": "Apply may generate evidence files. Vault attestation records are planned references until a safe Commander write path exists."
   },
   "type": "object",
-  "required": ["schema", "name"],
-  "additionalProperties": true,
+  "required": [
+    "schema",
+    "name"
+  ],
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
@@ -32,13 +35,19 @@
     "frameworks": {
       "type": "array",
       "items": {
-        "enum": ["fedramp-high", "fedramp-moderate", "soc2-type2", "iso27001", "nist-csf"]
+        "enum": [
+          "fedramp-high",
+          "fedramp-moderate",
+          "soc2-type2",
+          "iso27001",
+          "nist-csf"
+        ]
       },
       "default": []
     },
     "scope": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "manifest_paths": {
           "type": "array",
@@ -48,7 +57,10 @@
           "default": []
         },
         "node": {
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -57,8 +69,13 @@
       "default": [],
       "items": {
         "type": "object",
-        "required": ["control_id", "description", "report", "evidence_file"],
-        "additionalProperties": true,
+        "required": [
+          "control_id",
+          "description",
+          "report",
+          "evidence_file"
+        ],
+        "additionalProperties": false,
         "properties": {
           "control_id": {
             "type": "string"
@@ -86,7 +103,10 @@
             "type": "string"
           },
           "attestation_record_uid_ref": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
@@ -96,8 +116,11 @@
       "default": [],
       "items": {
         "type": "object",
-        "required": ["uid_ref", "title"],
-        "additionalProperties": true,
+        "required": [
+          "uid_ref",
+          "title"
+        ],
+        "additionalProperties": false,
         "properties": {
           "uid_ref": {
             "type": "string"
@@ -117,7 +140,10 @@
             "default": []
           },
           "notes": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
@@ -128,10 +154,13 @@
     },
     "state": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "last_generated_at": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "format": "date-time"
         }
       }

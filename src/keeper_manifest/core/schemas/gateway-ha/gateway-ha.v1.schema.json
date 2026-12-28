@@ -18,7 +18,7 @@
   "required": [
     "schema"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
@@ -46,7 +46,7 @@
   "$defs": {
     "member": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "required": [
         "uid_ref"
       ],
@@ -77,7 +77,7 @@
     },
     "health_check": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "interval_seconds": {
           "type": "integer",
@@ -103,7 +103,7 @@
     },
     "cluster": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "required": [
         "name"
       ],

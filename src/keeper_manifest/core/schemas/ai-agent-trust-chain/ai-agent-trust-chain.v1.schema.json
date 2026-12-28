@@ -13,14 +13,156 @@
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "ai-agent-trust-chain.v1",
       "description": "Must be 'ai-agent-trust-chain.v1'"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/AgentDelegationRule"
+      },
+      "title": "Rules",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "AgentDelegationRule": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "orchestrator_uid_ref": {
+          "description": "uid_ref of the nhi-agent.v1 orchestrator identity",
+          "title": "Orchestrator Uid Ref",
+          "type": "string"
+        },
+        "sub_agent_uid_refs": {
+          "description": "uid_refs of nhi-agent.v1 sub-agent identities that may receive delegation",
+          "items": {
+            "type": "string"
+          },
+          "title": "Sub Agent Uid Refs",
+          "type": "array"
+        },
+        "mode": {
+          "$ref": "#/$defs/DelegationMode",
+          "default": "attenuation"
+        },
+        "attestation": {
+          "$ref": "#/$defs/AttestationRequirement",
+          "default": "signed_jwt"
+        },
+        "scope": {
+          "$ref": "#/$defs/DelegationScope"
+        },
+        "audit_log": {
+          "default": true,
+          "title": "Audit Log",
+          "type": "boolean"
+        },
+        "revoke_on_orchestrator_exit": {
+          "default": true,
+          "description": "Auto-revoke all sub-agent delegations when orchestrator session ends",
+          "title": "Revoke On Orchestrator Exit",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "orchestrator_uid_ref"
+      ],
+      "title": "AgentDelegationRule",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "AttestationRequirement": {
+      "enum": [
+        "none",
+        "signed_jwt",
+        "spiffe",
+        "ksm_token"
+      ],
+      "title": "AttestationRequirement",
+      "type": "string"
+    },
+    "DelegationMode": {
+      "enum": [
+        "attenuation",
+        "projection",
+        "impersonation"
+      ],
+      "title": "DelegationMode",
+      "type": "string"
+    },
+    "DelegationScope": {
+      "properties": {
+        "uid_refs": {
+          "description": "Keeper Manifest uid_refs the sub-agent may access under this delegation",
+          "items": {
+            "type": "string"
+          },
+          "title": "Uid Refs",
+          "type": "array"
+        },
+        "max_ttl_seconds": {
+          "default": 900,
+          "description": "Maximum credential lifetime for delegated access",
+          "maximum": 3600,
+          "minimum": 60,
+          "title": "Max Ttl Seconds",
+          "type": "integer"
+        },
+        "allow_re_delegation": {
+          "default": false,
+          "description": "Whether the sub-agent may further delegate to its own sub-agents",
+          "title": "Allow Re Delegation",
+          "type": "boolean"
+        },
+        "scopes": {
+          "description": "Permission scopes: read, execute, write (subset of orchestrator's)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Scopes",
+          "type": "array"
+        }
+      },
+      "title": "DelegationScope",
+      "type": "object",
+      "additionalProperties": false
     }
   }
 }

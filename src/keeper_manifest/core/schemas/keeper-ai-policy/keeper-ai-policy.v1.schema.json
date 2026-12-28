@@ -11,14 +11,166 @@
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "keeper-ai-policy.v1",
       "description": "Must be 'keeper-ai-policy.v1'"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "policies": {
+      "items": {
+        "$ref": "#/$defs/AiSessionPolicy"
+      },
+      "title": "Policies",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "AiSessionPolicy": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "applies_to_pam_config_uid_refs": {
+          "description": "uid_refs of pam_configurations this policy monitors. Empty = all.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Applies To Pam Config Uid Refs",
+          "type": "array"
+        },
+        "recording_required": {
+          "default": true,
+          "description": "Require session recording for all sessions under this policy",
+          "title": "Recording Required",
+          "type": "boolean"
+        },
+        "anomaly_rules": {
+          "items": {
+            "$ref": "#/$defs/AnomalyRule"
+          },
+          "title": "Anomaly Rules",
+          "type": "array"
+        },
+        "baseline_window_days": {
+          "default": 30,
+          "description": "Days of session history used to build behavioral baseline",
+          "minimum": 7,
+          "title": "Baseline Window Days",
+          "type": "integer"
+        },
+        "audit_log": {
+          "default": true,
+          "title": "Audit Log",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "AiSessionPolicy",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "AnomalyRule": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "pattern": {
+          "description": "Anomaly pattern type: 'unusual_hour', 'high_command_rate', 'sensitive_data_access', 'geo_anomaly', 'credential_stuffing'",
+          "title": "Pattern",
+          "type": "string"
+        },
+        "sensitivity": {
+          "$ref": "#/$defs/AnomalySensitivity",
+          "default": "medium"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/SessionAction"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "cooldown_minutes": {
+          "default": 15,
+          "description": "Minutes before re-alerting on same pattern (0 = no cooldown)",
+          "minimum": 0,
+          "title": "Cooldown Minutes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "pattern"
+      ],
+      "title": "AnomalyRule",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "AnomalySensitivity": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "AnomalySensitivity",
+      "type": "string"
+    },
+    "SessionAction": {
+      "enum": [
+        "alert",
+        "terminate",
+        "record",
+        "notify_approver"
+      ],
+      "title": "SessionAction",
+      "type": "string"
     }
   }
 }

@@ -11,14 +11,217 @@
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "db-access-policy.v1",
       "description": "Must be 'db-access-policy.v1'"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/DbAccessRule"
+      },
+      "title": "Rules",
+      "type": "array"
+    },
+    "default_audit": {
+      "$ref": "#/$defs/DbSessionAudit"
+    }
+  },
+  "$defs": {
+    "DbAccessRule": {
+      "properties": {
+        "uid_ref": {
+          "description": "Keeper Manifest uid_ref of the pamDatabase resource",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "db_engine": {
+          "$ref": "#/$defs/DbEngine"
+        },
+        "account_mode": {
+          "$ref": "#/$defs/DbAccountMode",
+          "default": "jit_checkout"
+        },
+        "jit_ttl_minutes": {
+          "anyOf": [
+            {
+              "maximum": 10080,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "JIT session TTL; required when account_mode=jit_ephemeral",
+          "title": "Jit Ttl Minutes"
+        },
+        "allowed_users": {
+          "description": "Keeper user emails or uid_refs permitted to open sessions",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Users",
+          "type": "array"
+        },
+        "sql_assist": {
+          "$ref": "#/$defs/SqlAssistMode",
+          "default": "disabled"
+        },
+        "audit": {
+          "$ref": "#/$defs/DbSessionAudit"
+        },
+        "max_concurrent_sessions": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Concurrent Sessions"
+        },
+        "db_proxy_enabled": {
+          "default": false,
+          "description": "Enable KeeperDB Proxy for passwordless local-port database access",
+          "title": "Db Proxy Enabled",
+          "type": "boolean"
+        },
+        "db_proxy_local_port": {
+          "anyOf": [
+            {
+              "maximum": 65535,
+              "minimum": 1024,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Local port for KeeperDB Proxy (default: auto-assigned)",
+          "title": "Db Proxy Local Port"
+        },
+        "idle_timeout_minutes": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Auto-close idle sessions after N minutes",
+          "title": "Idle Timeout Minutes"
+        },
+        "max_session_duration_minutes": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Maximum allowed session duration in minutes",
+          "title": "Max Session Duration Minutes"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "db_engine"
+      ],
+      "title": "DbAccessRule",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "DbAccountMode": {
+      "enum": [
+        "jit_ephemeral",
+        "jit_checkout",
+        "standing"
+      ],
+      "title": "DbAccountMode",
+      "type": "string"
+    },
+    "DbEngine": {
+      "enum": [
+        "mysql",
+        "postgresql",
+        "mssql",
+        "oracle",
+        "mongodb",
+        "redis"
+      ],
+      "title": "DbEngine",
+      "type": "string"
+    },
+    "DbSessionAudit": {
+      "properties": {
+        "record_queries": {
+          "default": true,
+          "title": "Record Queries",
+          "type": "boolean"
+        },
+        "retain_days": {
+          "default": 365,
+          "maximum": 3650,
+          "minimum": 1,
+          "title": "Retain Days",
+          "type": "integer"
+        },
+        "alert_on_ddl": {
+          "default": true,
+          "description": "Alert when DROP/ALTER/TRUNCATE detected in session",
+          "title": "Alert On Ddl",
+          "type": "boolean"
+        },
+        "alert_on_bulk_export": {
+          "default": true,
+          "description": "Alert when SELECT returning >10k rows detected",
+          "title": "Alert On Bulk Export",
+          "type": "boolean"
+        }
+      },
+      "title": "DbSessionAudit",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "SqlAssistMode": {
+      "enum": [
+        "disabled",
+        "read_only_assist",
+        "full_assist"
+      ],
+      "title": "SqlAssistMode",
+      "type": "string"
     }
   }
 }

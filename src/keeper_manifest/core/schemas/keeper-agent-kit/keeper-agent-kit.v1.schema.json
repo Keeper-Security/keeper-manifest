@@ -13,14 +13,169 @@
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "keeper-agent-kit.v1",
       "description": "Must be 'keeper-agent-kit.v1'"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "policies": {
+      "items": {
+        "$ref": "#/$defs/SakPolicy"
+      },
+      "title": "Policies",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "SakAgent": {
+      "enum": [
+        "claude-code",
+        "cursor",
+        "codex",
+        "github-copilot",
+        "vscode-copilot",
+        "generic"
+      ],
+      "title": "SakAgent",
+      "type": "string"
+    },
+    "SakCommanderBinding": {
+      "properties": {
+        "config_uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Commander config record UID ref",
+          "title": "Config Uid Ref"
+        },
+        "allowed_commands": {
+          "description": "Allowed Commander commands (empty = all)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Commands",
+          "type": "array"
+        }
+      },
+      "title": "SakCommanderBinding",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "SakKsmBinding": {
+      "properties": {
+        "ksm_app_uid_ref": {
+          "description": "KSM application UID ref",
+          "title": "Ksm App Uid Ref",
+          "type": "string"
+        },
+        "allowed_secret_refs": {
+          "description": "Allowed KSM record UID refs (empty = all in app)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Secret Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ksm_app_uid_ref"
+      ],
+      "title": "SakKsmBinding",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "SakPolicy": {
+      "properties": {
+        "uid_ref": {
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "enabled_skills": {
+          "description": "Which SAK skills to enable",
+          "items": {
+            "$ref": "#/$defs/SakSkill"
+          },
+          "title": "Enabled Skills",
+          "type": "array"
+        },
+        "enabled_agents": {
+          "description": "Which AI agents can use this kit",
+          "items": {
+            "$ref": "#/$defs/SakAgent"
+          },
+          "title": "Enabled Agents",
+          "type": "array"
+        },
+        "ksm_binding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SakKsmBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "commander_binding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SakCommanderBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "audit_log_enabled": {
+          "default": true,
+          "title": "Audit Log Enabled",
+          "type": "boolean"
+        },
+        "session_timeout_minutes": {
+          "default": 60,
+          "maximum": 480,
+          "minimum": 1,
+          "title": "Session Timeout Minutes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uid_ref"
+      ],
+      "title": "SakPolicy",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "SakSkill": {
+      "enum": [
+        "keeper-secrets",
+        "keeper-admin",
+        "keeper-setup"
+      ],
+      "title": "SakSkill",
+      "type": "string"
     }
   }
 }

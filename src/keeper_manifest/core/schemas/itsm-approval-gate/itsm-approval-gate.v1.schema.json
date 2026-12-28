@@ -11,14 +11,161 @@
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "itsm-approval-gate.v1",
       "description": "Must be 'itsm-approval-gate.v1'"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "gates": {
+      "items": {
+        "$ref": "#/$defs/ItsmApprovalGate"
+      },
+      "title": "Gates",
+      "type": "array"
+    },
+    "default_gate": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Name of gate applied when no specific gate is requested",
+      "title": "Default Gate"
+    }
+  },
+  "$defs": {
+    "ItsmApprovalGate": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "platform": {
+          "$ref": "#/$defs/ItsmPlatform",
+          "default": "servicenow"
+        },
+        "instance_url_env": {
+          "default": "SERVICENOW_INSTANCE_URL",
+          "description": "Env var holding the ServiceNow/Jira instance base URL",
+          "title": "Instance Url Env",
+          "type": "string"
+        },
+        "api_token_env": {
+          "default": "ITSM_API_TOKEN",
+          "description": "Env var holding the API token / OAuth2 token",
+          "title": "Api Token Env",
+          "type": "string"
+        },
+        "change_category": {
+          "$ref": "#/$defs/ItsmChangeCategory",
+          "default": "normal"
+        },
+        "required_state": {
+          "$ref": "#/$defs/ItsmApprovalState",
+          "default": "approved"
+        },
+        "policy": {
+          "$ref": "#/$defs/ItsmGatePolicy",
+          "default": "require_approved"
+        },
+        "assignment_group": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ServiceNow assignment group or Jira SM team for the change request",
+          "title": "Assignment Group"
+        },
+        "auto_create_ticket": {
+          "default": false,
+          "description": "Auto-create a change request if none is supplied",
+          "title": "Auto Create Ticket",
+          "type": "boolean"
+        },
+        "ticket_template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ServiceNow change template sys_id or Jira SM request type ID",
+          "title": "Ticket Template"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ItsmApprovalGate",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "ItsmApprovalState": {
+      "enum": [
+        "approved",
+        "approved_with_conditions",
+        "pending",
+        "rejected"
+      ],
+      "title": "ItsmApprovalState",
+      "type": "string"
+    },
+    "ItsmChangeCategory": {
+      "enum": [
+        "normal",
+        "standard",
+        "emergency"
+      ],
+      "title": "ItsmChangeCategory",
+      "type": "string"
+    },
+    "ItsmGatePolicy": {
+      "enum": [
+        "block_on_pending",
+        "require_approved",
+        "require_implementation_window"
+      ],
+      "title": "ItsmGatePolicy",
+      "type": "string"
+    },
+    "ItsmPlatform": {
+      "enum": [
+        "servicenow",
+        "jira_sm"
+      ],
+      "title": "ItsmPlatform",
+      "type": "string"
     }
   }
 }

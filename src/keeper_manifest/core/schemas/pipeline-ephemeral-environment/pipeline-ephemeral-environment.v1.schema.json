@@ -13,14 +13,179 @@
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "pipeline-ephemeral-environment.v1",
       "description": "Must be 'pipeline-ephemeral-environment.v1'"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "environments": {
+      "items": {
+        "$ref": "#/$defs/PipelineEphemeralEnvironment"
+      },
+      "title": "Environments",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "EphemeralResourceSpec": {
+      "properties": {
+        "uid_ref": {
+          "description": "uid_ref of the PAM resource to provision ephemerally",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "credential_scope": {
+          "default": "read",
+          "description": "Credential scope for this resource: read | execute | write",
+          "title": "Credential Scope",
+          "type": "string"
+        },
+        "rotate_on_destroy": {
+          "default": true,
+          "description": "Rotate the credential immediately when environment is destroyed",
+          "title": "Rotate On Destroy",
+          "type": "boolean"
+        },
+        "inject_as_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CI env var name to inject the credential into (e.g. DB_PASSWORD)",
+          "title": "Inject As Env"
+        },
+        "inject_as_secret": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CI secret name (GitHub Actions secret, GitLab CI variable)",
+          "title": "Inject As Secret"
+        }
+      },
+      "required": [
+        "uid_ref"
+      ],
+      "title": "EphemeralResourceSpec",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "PipelineEphemeralEnvironment": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "provider": {
+          "$ref": "#/$defs/PipelineProvider",
+          "default": "github_actions"
+        },
+        "trigger_on": {
+          "description": "Pipeline events that trigger environment creation",
+          "items": {
+            "type": "string"
+          },
+          "title": "Trigger On",
+          "type": "array"
+        },
+        "branch_pattern": {
+          "default": "*",
+          "description": "Branch pattern (glob) for which to create environments",
+          "title": "Branch Pattern",
+          "type": "string"
+        },
+        "resources": {
+          "items": {
+            "$ref": "#/$defs/EphemeralResourceSpec"
+          },
+          "title": "Resources",
+          "type": "array"
+        },
+        "max_lifetime_minutes": {
+          "default": 60,
+          "description": "Hard limit on environment lifetime - destroy regardless of pipeline state",
+          "maximum": 480,
+          "minimum": 5,
+          "title": "Max Lifetime Minutes",
+          "type": "integer"
+        },
+        "destroy_on_completion": {
+          "default": true,
+          "description": "Destroy environment when pipeline job completes",
+          "title": "Destroy On Completion",
+          "type": "boolean"
+        },
+        "audit_log": {
+          "default": true,
+          "title": "Audit Log",
+          "type": "boolean"
+        },
+        "isolate_per_pr": {
+          "default": true,
+          "description": "Create separate environments per PR (not shared across PRs)",
+          "title": "Isolate Per Pr",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "PipelineEphemeralEnvironment",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "PipelineProvider": {
+      "enum": [
+        "github_actions",
+        "gitlab_ci",
+        "jenkins",
+        "circleci",
+        "buildkite",
+        "generic"
+      ],
+      "title": "PipelineProvider",
+      "type": "string"
     }
   }
 }

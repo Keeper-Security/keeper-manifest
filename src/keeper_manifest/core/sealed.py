@@ -53,6 +53,9 @@ _PAM_CREDENTIAL_KEYS = frozenset(
         "password",
         "private_pem_key",
         "otp",
+        "totp_seed",
+        "traffic_encryption_seed",
+        "trafficEncryptionSeed",
         "aws_secret_access_key",
         "az_client_secret",
         "gcp_service_account_key",
@@ -65,7 +68,8 @@ _PAM_CREDENTIAL_KEYS = frozenset(
 # configurations). Suffix matching keeps provider-prefixed variants covered.
 _SCALAR_CREDENTIAL_KEY_RE = re.compile(
     r"(?:^|_)(?:password|passphrase|private_key|private_pem_key|client_secret"
-    r"|secret_access_key|service_account_key|api_key|api_token|access_token|otp)$"
+    r"|secret_access_key|service_account_key|api_key|api_token|access_token|otp"
+    r"|totp_seed|traffic_encryption_seed|trafficencryptionseed)$"
 )
 _SECRET_LABEL_TOKENS = (
     "apikey",
@@ -81,6 +85,7 @@ _SECRET_LABEL_TOKENS = (
     "webhook",
     "onetimecode",
     "totp",
+    "trafficencryptionseed",
 )
 
 
@@ -223,12 +228,19 @@ def _walk(node: Any, path: str, findings: list[CredentialFinding]) -> None:
 
 def _walk_dict(node: dict[str, Any], path: str, findings: list[CredentialFinding]) -> None:
     from keeper_manifest.core.credential_refs import CREDENTIAL_REF_KEYS  # noqa: PLC0415
+    from keeper_manifest.core.redact import _SECRET_TOKENS_COMPACT  # noqa: PLC0415
 
     # ── Keeper vault record field: {"type": "password", "value": [...]} ──────
     if "type" in node and "value" in node:
         field_type = str(node.get("type") or "").lower().replace("_", "").replace("-", "")
         label = str(node.get("label") or node.get("key") or "")
         label_compact = re.sub(r"[^a-z0-9]", "", label.lower())
+        label_words = set(
+            re.findall(
+                r"[a-z0-9]+",
+                re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", label).lower(),
+            )
+        )
         secret_label = any(
             token in label_compact
             for token in (
@@ -245,8 +257,16 @@ def _walk_dict(node: dict[str, Any], path: str, findings: list[CredentialFinding
                 "webhook",
                 "onetimecode",
                 "totp",
+                "bearer",
+                "signingkey",
+                "encryptionkey",
+                "recoverycode",
+                "backupcode",
+                "pincode",
+                *_SECRET_TOKENS_COMPACT,
             )
-        )
+            if len(token) >= 4
+        ) or bool(label_words & {"pw", "pin", "cvv", "cvc", "ssn", "otp"})
         if field_type not in _SAFE_VAULT_FIELD_TYPES or secret_label:
             value = node["value"]
             if not _is_empty(value):
