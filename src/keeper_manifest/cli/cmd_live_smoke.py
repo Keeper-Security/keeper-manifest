@@ -80,15 +80,46 @@ def live_smoke(
     """Run the live-tenant smoke loop and write a sanitized proof transcript."""
     from keeper_manifest.cli._live.runbook import iter_default_phases, make_workdir_cleanup
     from keeper_manifest.cli._live.transcript import Transcript, secret_leak_check
+    from keeper_manifest.core.path_guard import atomic_write_text, is_symlink_or_junction
+    from keeper_manifest.core.resource_limits import ResourceLimitError, read_text_limited
 
     if commander_pin is None:
         pin_path = Path(__file__).resolve().parents[3] / ".commander-pin"
-        commander_pin = pin_path.read_text().strip() if pin_path.exists() else "unknown"
+        if pin_path.exists():
+            try:
+                commander_pin = read_text_limited(
+                    pin_path,
+                    max_bytes=4096,
+                    label=".commander-pin",
+                    limit_name="COMMANDER_PIN_MAX_BYTES",
+                ).strip()
+            except ResourceLimitError as exc:
+                from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
 
-    workdir.mkdir(parents=True, exist_ok=True)
+                km_output.emit_err(f"live-smoke: cannot read .commander-pin: {exc}")
+                sys.exit(EXIT_GENERIC)
+        else:
+            commander_pin = "unknown"
+
+    from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+    if is_symlink_or_junction(workdir):
+        km_output.emit_err(f"live-smoke: refusing symlinked workdir: {workdir}")
+        sys.exit(EXIT_GENERIC)
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+    with km_fs.OperatorOutputRoot(workdir, label="live-smoke workdir"):
+        pass
     empty = workdir / "_smoke_empty.yml"
+    if is_symlink_or_junction(empty):
+        km_output.emit_err(f"live-smoke: refusing symlinked placeholder: {empty}")
+        sys.exit(EXIT_GENERIC)
     if not empty.exists():
-        empty.write_text('version: "1"\nname: _smoke_placeholder\nschema: pam-environment.v1\n')
+        atomic_write_text(
+            empty,
+            'version: "1"\nname: _smoke_placeholder\nschema: pam-environment.v1\n',
+            mode=0o600,
+        )
 
     ksm_app_name = (
         "keeper-manifest-live-" + hashlib.sha256(str(workdir).encode("utf-8")).hexdigest()[:20]
@@ -100,15 +131,25 @@ def live_smoke(
         schema_version=schema_version,
         commander_pin=commander_pin,
     )
+    ctx_obj = ctx.obj if isinstance(ctx.obj, dict) else {}
+    provider = str(ctx_obj.get("provider") or "mock")
+    raw_folder_uid = ctx_obj.get("folder_uid")
+    folder_uid = str(raw_folder_uid) if raw_folder_uid is not None else None
+    raw_ksm_creds_uid = ctx_obj.get("ksm_creds_record_uid")
+    ksm_creds_record_uid = str(raw_ksm_creds_uid) if raw_ksm_creds_uid is not None else None
+
     for phase in iter_default_phases(
         ksm_record_uid=ksm_record_uid,
         ksm_config_path=ksm_config,
         manifest_path=manifest_path,
         workdir=workdir,
         cleanup_callable=cleanup_fn,
+        provider=provider,
+        folder_uid=folder_uid,
+        ksm_creds_record_uid=ksm_creds_record_uid,
     ):
         transcript.add_phase(phase)
-        click.echo(f"[live-smoke] {phase.name}: {phase.status} ({phase.elapsed_ms}ms)")
+        km_output.emit_terminal(f"[live-smoke] {phase.name}: {phase.status} ({phase.elapsed_ms}ms)")
 
     transcript.finalize()
     # Run the leak check against the in-memory serialized transcript BEFORE
@@ -120,13 +161,12 @@ def live_smoke(
         env_keys=("KEEPER_CONFIG", "KEEPER_LIVE_KSM_CONFIG", "KEEPER_LOGIN_TOKEN"),
     )
     if leaks:
-        click.echo(
-            f"live-smoke: SECRET LEAK DETECTED - refusing to write evidence file. warnings={leaks}",
-            err=True,
+        km_output.emit_err(
+            f"live-smoke: SECRET LEAK DETECTED - refusing to write evidence file. warnings={leaks}"
         )
         sys.exit(EXIT_GENERIC)
     written_path = transcript.write(evidence_out)
-    click.echo(f"[live-smoke] transcript: {written_path}")
+    km_output.emit_terminal(f"[live-smoke] transcript: {written_path}")
     summary = transcript.summary()
     if summary["failed"] > 0:
         sys.exit(EXIT_GENERIC)

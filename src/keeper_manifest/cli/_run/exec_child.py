@@ -12,12 +12,23 @@ The wrapper is a thin function so tests can monkeypatch it without touching
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 from collections.abc import Iterable
 
+from keeper_manifest.core.boundaries.exec import execvpe_replace, resolve_safe_keeper_executable
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.redact import redact_command_output
+
+
+def _sanitize_exec_path(raw_path: str | None) -> str:
+    """Keep only absolute, non-empty PATH entries so relative/cwd shims cannot resolve."""
+    if not raw_path:
+        return ""
+    return os.pathsep.join(
+        entry
+        for entry in raw_path.split(os.pathsep)
+        if entry and entry != "." and os.path.isabs(entry)
+    )
 
 
 def exec_child(
@@ -54,18 +65,45 @@ def exec_child(
     executable = argv[0]
     safe_executable = redact_command_output(argv, executable, extra_secrets=secrets_tuple)
 
-    # Resolve the executable through PATH so the error message is helpful
-    # before we hand off to the kernel.
-    resolved = shutil.which(executable, path=env.get("PATH", os.environ.get("PATH")))
-    if resolved is None:
+    # Resolve the executable through sanitized absolute PATH entries and reject
+    # relative paths or candidates located inside the current working tree/checkout.
+    has_sep = os.sep in executable or bool(os.altsep and os.altsep in executable)
+    if has_sep and not os.path.isabs(executable):
         raise CapabilityError(
-            reason=f"keeper-manifest run: executable not found: {safe_executable!r}",
-            next_action="ensure the command is installed and on PATH",
+            reason=f"keeper-manifest run: refusing relative executable path: {safe_executable!r}",
+            next_action="invoke an executable by name on an absolute PATH or by absolute path outside the checkout",
         )
-
-    execvpe_fn = _execvpe if _execvpe is not None else os.execvpe
+    raw_path = env.get("PATH") if "PATH" in env else os.environ.get("PATH")
+    safe_path = _sanitize_exec_path(raw_path)
     try:
-        execvpe_fn(resolved, argv, env)  # type: ignore[operator]
+        resolved = resolve_safe_keeper_executable(executable, search_path=safe_path)
+    except ValueError as exc:
+        safe_err = redact_command_output(argv, str(exc), extra_secrets=secrets_tuple)
+        raise CapabilityError(
+            reason=f"keeper-manifest run: refusing relative executable path: {safe_executable!r} ({safe_err})",
+            next_action="invoke an executable by name on an absolute PATH or by absolute path outside the checkout",
+        ) from None
+    except FileNotFoundError as exc:
+        msg = str(exc)
+        if "not found in safe PATH" in msg or "not found or not executable" in msg:
+            raise CapabilityError(
+                reason=f"keeper-manifest run: executable not found: {safe_executable!r}",
+                next_action="ensure the command is installed and on PATH",
+            ) from None
+        safe_err = redact_command_output(argv, msg, extra_secrets=secrets_tuple)
+        raise CapabilityError(
+            reason=(
+                "keeper-manifest run: refusing executable inside working tree or checkout: "
+                f"{safe_executable!r} ({safe_err})"
+            ),
+            next_action="install the command outside repositories/temp/writable directories",
+        ) from None
+
+    try:
+        if _execvpe is not None:
+            _execvpe(resolved, argv, env)  # type: ignore[operator]
+        else:
+            execvpe_replace(resolved, argv, env)
     except OSError as exc:
         safe_err = redact_command_output(argv, str(exc), extra_secrets=secrets_tuple)
         raise CapabilityError(

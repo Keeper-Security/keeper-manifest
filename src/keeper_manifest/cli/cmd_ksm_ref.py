@@ -28,6 +28,7 @@ NEVER printed to stdout or stderr.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -35,8 +36,8 @@ from typing import Any
 import click
 import yaml
 from rich.console import Console
-from rich.table import Table
 
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.credential_refs import (
     CredentialResolver,
     ManifestCredentialField,
@@ -44,7 +45,23 @@ from keeper_manifest.core.credential_refs import (
     scan_manifest_credential_fields,
     score_title_match,
 )
-from keeper_manifest.core.redact import redact
+from keeper_manifest.core.path_guard import (
+    FORBIDDEN_REPO_WRITE_FILENAMES,
+    FORBIDDEN_REPO_WRITE_SEGMENTS,
+    atomic_write_text,
+    is_symlink_or_junction,
+    normalize_path_name,
+    reject_symlink_ancestors,
+    validate_repo_write_target,
+)
+from keeper_manifest.core.resource_limits import (
+    positive_int_env,
+    read_yaml_file_limited,
+)
+from keeper_manifest.core.safe_text import safe_rich_text, safe_shell_command_hint
+
+_DEFAULT_MAX_MANIFEST_BYTES = 20 * 1024 * 1024
+_DEFAULT_MAX_MANIFEST_DEPTH = 64
 
 _console = Console()
 _err_console = Console(stderr=True)
@@ -107,7 +124,10 @@ def ksm_ref_list(ksm_config_path: str | None, emit_json: bool) -> None:
     try:
         records = resolver.list_records()
     except Exception as exc:  # noqa: BLE001
-        _err_console.print(f"[red]KSM list failed:[/red] {redact(str(exc))}")
+        km_output.emit_rich_segments(
+            [("KSM list failed: ", "red"), (str(exc), None)],
+            console=_err_console,
+        )
         sys.exit(EXIT_GENERIC)
 
     if emit_json:
@@ -120,20 +140,22 @@ def ksm_ref_list(ksm_config_path: str | None, emit_json: bool) -> None:
         _console.print("[yellow]No records visible to this KSM application.[/yellow]")
         sys.exit(EXIT_OK)
 
-    table = Table(title="KSM Records", show_header=True, header_style="bold cyan")
-    table.add_column("UID (prefix)", style="dim", no_wrap=True)
-    table.add_column("Title")
-    table.add_column("Fields")
-    table.add_column("Notation (password)", style="green")
-
+    table_rows = []
     for rec in records:
         field_names = ", ".join(
             f["type"] + (f"/{f['label']}" if f["label"] else "") for f in rec["fields"]
         )
         default_notation = rec["uid"]  # shorthand: just UID → resolves to password field
-        table.add_row(rec["uid_prefix"], rec["title"], field_names, default_notation)
+        table_rows.append((rec["uid_prefix"], rec["title"], field_names, default_notation))
 
-    _console.print(table)
+    km_output.emit_rich_table(
+        "KSM Records",
+        ("UID (prefix)", "Title", "Fields", "Notation (password)"),
+        table_rows,
+        console=_console,
+        show_header=True,
+        header_style="bold cyan",
+    )
     _console.print(
         "\nTip: copy the [green]Notation[/green] column value into "
         "[cyan]password_ksm_ref:[/cyan] in your manifest."
@@ -171,7 +193,10 @@ def ksm_ref_show(uid: str, ksm_config_path: str | None, emit_json: bool) -> None
         store = resolver._ksm_store()
         meta = store.describe(uid)
     except Exception as exc:  # noqa: BLE001
-        _err_console.print(f"[red]KSM lookup failed:[/red] {redact(str(exc))}")
+        km_output.emit_rich_segments(
+            [("KSM lookup failed: ", "red"), (str(exc), None)],
+            console=_err_console,
+        )
         sys.exit(EXIT_GENERIC)
 
     fields_all = meta.get("fields", []) + meta.get("custom", [])
@@ -207,21 +232,25 @@ def ksm_ref_show(uid: str, ksm_config_path: str | None, emit_json: bool) -> None
     uid_prefix = uid[:8] + "..." if len(uid) > 8 else uid
     title = (meta.get("title_prefix") or uid_prefix).rstrip(".")
 
-    _console.rule(f"[bold]Record: {title} ({uid_prefix})[/bold]")
+    _console.rule(f"[bold]Record: {safe_rich_text(title)} ({safe_rich_text(uid_prefix)})[/bold]")
     _console.print("\nCopy-paste into your manifest YAML:\n")
 
     # First row: shorthand (password only)
     _console.print(
-        f'  [cyan]password_ksm_ref:[/cyan] [green]"{uid}"[/green]'
+        f'  [cyan]password_ksm_ref:[/cyan] [green]"{safe_rich_text(uid)}"[/green]'
         "    [dim]# shorthand → resolves password field[/dim]"
     )
 
     for row in rows:
-        has_indicator = "" if row["has_value"] else "  [dim](field is empty)[/dim]"
-        _console.print(
-            f'  [cyan]{row["manifest_key"]}:[/cyan] [green]"{row["notation"]}"[/green]'
-            f"{has_indicator}"
-        )
+        segs: list[tuple[str, str | None]] = [
+            ("  ", None),
+            (f"{row['manifest_key']}:", "cyan"),
+            (" ", None),
+            (f'"{row["notation"]}"', "green"),
+        ]
+        if not row["has_value"]:
+            segs.append(("  (field is empty)", "dim"))
+        km_output.emit_rich_segments(segs, console=_console)
 
     _console.print()
     sys.exit(EXIT_OK)
@@ -281,7 +310,12 @@ def ksm_ref_scan(manifest: str, emit_json: bool, show_linked: bool) -> None:
         _console.print("[green]✓ All credential fields are already linked or commit-safe.[/green]")
         sys.exit(EXIT_OK)
 
-    _console.print(f"\n[bold]Credential field scan:[/bold] {Path(manifest).name}\n")
+    _console.print()
+    km_output.emit_rich_segments(
+        [("Credential field scan: ", "bold"), (Path(manifest).name, None)],
+        console=_console,
+    )
+    _console.print()
 
     plain_count = 0
     empty_count = 0
@@ -292,29 +326,67 @@ def ksm_ref_scan(manifest: str, emit_json: bool, show_linked: bool) -> None:
         elif f.current_pattern == "empty":
             empty_count += 1
 
-        _console.print(f"  {icon} [{style}]{f.current_pattern}[/{style}]  {f.path}")
-        _console.print(f"       uid_ref: [cyan]{f.uid_ref}[/cyan]  title: {f.title!r}")
-        _console.print(f'       → add [green]{f.ref_key}[/green]: "<KSM_RECORD_UID>"')
+        km_output.emit_rich_segments(
+            [(f"  {icon} ", None), (f.current_pattern, style), ("  ", None), (f.path, None)],
+            console=_console,
+        )
+        km_output.emit_rich_segments(
+            [
+                ("       uid_ref: ", None),
+                (f.uid_ref, "cyan"),
+                (f"  title: {f.title!r}", None),
+            ],
+            console=_console,
+        )
+        km_output.emit_rich_segments(
+            [("       → add ", None), (f.ref_key, "green"), (': "<KSM_RECORD_UID>"', None)],
+            console=_console,
+        )
         if f.current_ref:
-            _console.print(f"         current: {f.current_ref}")
+            km_output.emit_rich_segments(
+                [("         current: ", None), (f.current_ref, None)],
+                console=_console,
+            )
         _console.print()
 
     if plain_count:
-        _console.print(
-            f"[bold red]⚠  {plain_count} plain-text credential(s) found.[/bold red] "
-            "Use --ack-sealed when applying, then switch to KSM refs."
+        km_output.emit_rich_segments(
+            [
+                (f"⚠  {plain_count} plain-text credential(s) found.", "bold red"),
+                (" Use --ack-sealed when applying, then switch to KSM refs.", None),
+            ],
+            console=_console,
         )
 
     if empty_count:
-        _console.print(
-            f"[yellow]{empty_count} empty credential field(s).[/yellow] "
-            "Run [cyan]keeper-manifest ksm-ref inject[/cyan] to link them."
+        km_output.emit_rich_segments(
+            [
+                (f"{empty_count} empty credential field(s).", "yellow"),
+                (" Run ", None),
+                ("keeper-manifest ksm-ref inject", "cyan"),
+                (" to link them.", None),
+            ],
+            console=_console,
         )
 
-    _console.print(
-        "\nNext step: [cyan]keeper-manifest ksm-ref inject[/cyan] "
-        f"[dim]{Path(manifest).name}[/dim] --interactive"
+    next_cmd = safe_shell_command_hint(
+        ["keeper-manifest", "ksm-ref", "inject", Path(manifest).name, "--interactive"],
+        surface="plain",
+        path_indices=frozenset({3}),
     )
+    if next_cmd is not None:
+        _console.print()
+        km_output.emit_rich_segments(
+            [("Next step: ", None), (next_cmd, "cyan")],
+            console=_console,
+            redact_secrets=False,
+        )
+    else:
+        _console.print(
+            "\nNext step: run [cyan]keeper-manifest ksm-ref inject[/cyan] manually "
+            "with --interactive (filename omitted because it contains characters that "
+            "cannot be quoted safely for a single-line shell command)."
+        )
 
     sys.exit(2 if plain_count else EXIT_OK)
 
@@ -444,7 +516,10 @@ def ksm_ref_inject(
         try:
             ksm_records = resolver.list_records()
         except Exception as exc:  # noqa: BLE001
-            _err_console.print(f"[red]KSM list failed:[/red] {redact(str(exc))}")
+            km_output.emit_rich_segments(
+                [("KSM list failed: ", "red"), (str(exc), None)],
+                console=_err_console,
+            )
             sys.exit(EXIT_GENERIC)
 
         unlinked = [
@@ -468,7 +543,7 @@ def ksm_ref_inject(
 
     # Apply each mapping
     updated = doc
-    applied: list[str] = []
+    applied: list[tuple[str, str]] = []
     for uid_ref_val, ksm_uid_val, field_type_val in explicit_mappings:
         notation = f"{ksm_uid_val}:{field_type_val}"
         # Determine ref key from field_type
@@ -486,23 +561,100 @@ def ksm_ref_inject(
             notation=notation,
             field_type=field_type_val,
         )
-        applied.append(f"  {uid_ref_val} → [green]{notation}[/green]")
+        applied.append((uid_ref_val, notation))
 
     dest = Path(output_path) if output_path else manifest_path
 
     if dry_run:
-        _console.print(f"\n[bold]Dry-run - would update[/bold] [cyan]{dest}[/cyan]:\n")
-        for line in applied:
-            _console.print(line)
+        _console.print()
+        km_output.emit_rich_segments(
+            [("Dry-run - would update", "bold"), (" ", None), (str(dest), "cyan"), (":", None)],
+            console=_console,
+        )
+        _console.print()
+        for u_ref, note in applied:
+            km_output.emit_rich_segments(
+                [(f"  {u_ref} → ", None), (note, "green")],
+                console=_console,
+            )
         _console.print("[dim]Manifest body omitted to avoid exposing unrelated secrets.[/dim]")
         sys.exit(EXIT_OK)
 
     out_yaml = yaml.dump(updated, default_flow_style=False, sort_keys=False, allow_unicode=True)
-    dest.write_text(out_yaml, encoding="utf-8")
-    _console.print(f"\n[bold green]✓ Updated[/bold green] [cyan]{dest}[/cyan]:")
-    for line in applied:
-        _console.print(line)
-    _console.print(f"\nVerify with: [cyan]keeper-manifest ksm-ref scan[/cyan] [dim]{dest}[/dim]")
+    try:
+        raw_dest = os.fspath(dest)
+        if not raw_dest or raw_dest.startswith("-"):
+            raise ValueError(f"unsafe output path refused: {dest!r}")
+        cwd = Path.cwd()
+        cwd_abs = cwd.absolute()
+        cwd_res = cwd.resolve()
+        root_for_write: Path | None = None
+        if not dest.is_absolute():
+            validate_repo_write_target(dest, label="ksm-ref output")
+            reject_symlink_ancestors(dest, cwd, label="ksm-ref output")
+            root_for_write = cwd
+        else:
+            dest_abs = dest.absolute()
+            resolved_dest = dest.resolve(strict=False)
+            if dest_abs.is_relative_to(cwd_abs) or resolved_dest.is_relative_to(cwd_res):
+                rel = (
+                    dest_abs.relative_to(cwd_abs)
+                    if dest_abs.is_relative_to(cwd_abs)
+                    else resolved_dest.relative_to(cwd_res)
+                )
+                validate_repo_write_target(rel, label="ksm-ref output")
+                reject_symlink_ancestors(dest, cwd, label="ksm-ref output")
+                root_for_write = cwd
+            else:
+                for part in (*dest.parts, *resolved_dest.parts):
+                    if normalize_path_name(part) in {
+                        normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_SEGMENTS
+                    }:
+                        raise ValueError(
+                            f"ksm-ref output targets forbidden directory {part!r}: {dest}"
+                        )
+                if normalize_path_name(dest.name) in {
+                    normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_FILENAMES
+                }:
+                    raise ValueError(
+                        f"ksm-ref output targets forbidden filename {dest.name!r}: {dest}"
+                    )
+        if is_symlink_or_junction(dest) or is_symlink_or_junction(dest.parent):
+            raise ValueError(f"refusing to write symlink path: {dest}")
+        atomic_write_text(dest, out_yaml, mode=0o600, root=root_for_write)
+    except (OSError, ValueError) as exc:
+        km_output.emit_rich_segments(
+            [(f"Failed to write {dest}: ", "red"), (str(exc), None)],
+            console=_err_console,
+        )
+        sys.exit(EXIT_GENERIC)
+    _console.print()
+    km_output.emit_rich_segments(
+        [("✓ Updated", "bold green"), (" ", None), (str(dest), "cyan"), (":", None)],
+        console=_console,
+    )
+    for u_ref, note in applied:
+        km_output.emit_rich_segments(
+            [(f"  {u_ref} → ", None), (note, "green")],
+            console=_console,
+        )
+    verify_cmd = safe_shell_command_hint(
+        ["keeper-manifest", "ksm-ref", "scan", dest],
+        surface="plain",
+        path_indices=frozenset({3}),
+    )
+    if verify_cmd is not None:
+        _console.print()
+        km_output.emit_rich_segments(
+            [("Verify with: ", None), (verify_cmd, "cyan")],
+            console=_console,
+            redact_secrets=False,
+        )
+    else:
+        _console.print(
+            "\nVerify with: run [cyan]keeper-manifest ksm-ref scan[/cyan] manually "
+            "on the updated manifest path."
+        )
     sys.exit(EXIT_OK)
 
 
@@ -511,14 +663,32 @@ def ksm_ref_inject(
 
 def _load_yaml(path: str) -> dict[str, Any]:
     try:
-        raw = Path(path).read_text(encoding="utf-8")
-        doc = yaml.safe_load(raw) or {}
+        max_bytes = positive_int_env(
+            "KEEPER_MANIFEST_MAX_MANIFEST_BYTES", _DEFAULT_MAX_MANIFEST_BYTES
+        )
+        max_depth = positive_int_env("KEEPER_MANIFEST_MAX_PARSE_DEPTH", _DEFAULT_MAX_MANIFEST_DEPTH)
+        doc = (
+            read_yaml_file_limited(
+                Path(path),
+                max_bytes=max_bytes,
+                max_depth=max_depth,
+                label=path,
+                byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+            )
+            or {}
+        )
         if not isinstance(doc, dict):
-            _err_console.print(f"[red]{path}[/red]: manifest must be a YAML mapping")
+            _err_console.print(
+                f"[red]{safe_rich_text(path)}[/red]: manifest must be a YAML mapping"
+            )
             sys.exit(EXIT_GENERIC)
         return doc
     except Exception as exc:  # noqa: BLE001
-        _err_console.print(f"[red]Failed to load {path}:[/red] {redact(str(exc))}")
+        km_output.emit_rich_segments(
+            [(f"Failed to load {path}: ", "red"), (str(exc), None)],
+            console=_err_console,
+        )
         sys.exit(EXIT_GENERIC)
 
 
@@ -548,15 +718,21 @@ def _auto_match(
         if len(exact_by_uid) == 1:
             best_rec = next(iter(exact_by_uid.values()))
             _console.print(
-                f"[dim]Auto-match[/dim] [cyan]{field.uid_ref}[/cyan] "
-                f"→ [green]{best_rec['uid'][:8]}... {best_rec['title']!r}[/green] "
+                f"[dim]Auto-match[/dim] [cyan]{safe_rich_text(field.uid_ref)}[/cyan] "
+                f"→ [green]{safe_rich_text(best_rec['uid'][:8])}... "
+                f"{safe_rich_text(repr(best_rec['title']))}[/green] "
                 "(unique exact title; review only)"
             )
             mappings.append((field.uid_ref, best_rec["uid"], "password"))
         else:
-            _console.print(
-                f"[yellow]No unique exact-title match[/yellow] for [cyan]{field.uid_ref}[/cyan] "
-                f"(title: {field.title!r}, matches: {len(exact_by_uid)}) - skipped"
+            km_output.emit_rich_segments(
+                [
+                    ("No unique exact-title match", "yellow"),
+                    (" for ", None),
+                    (field.uid_ref, "cyan"),
+                    (f" (title: {field.title!r}, matches: {len(exact_by_uid)}) - skipped", None),
+                ],
+                console=_console,
             )
     return mappings
 
@@ -573,18 +749,22 @@ def _interactive_match(
     _console.print("\n[bold]Available KSM records:[/bold]\n")
     for i, rec in enumerate(ksm_records, start=1):
         fnames = ", ".join(f["type"] for f in rec["fields"])
-        _console.print(f"  [{i:>3}]  {rec['uid_prefix']}  {rec['title']!r}  [{fnames}]")
+        km_output.emit_rich_segments(
+            [(f"  [{i:>3}]  {rec['uid_prefix']}  {rec['title']!r}  [{fnames}]", None)],
+            console=_console,
+        )
 
     _console.print()
     mappings: list[tuple[str, str, str]] = []
 
     for f in unlinked:
         _console.print(
-            f"[bold]Field:[/bold] [cyan]{f.uid_ref}[/cyan]  ({f.title})  "
-            f"[dim]pattern: {f.current_pattern}[/dim]"
+            f"[bold]Field:[/bold] [cyan]{safe_rich_text(f.uid_ref)}[/cyan]  "
+            f"({safe_rich_text(repr(f.title))})  "
+            f"[dim]pattern: {safe_rich_text(f.current_pattern)}[/dim]"
         )
         _console.print(
-            f"  Manifest key: [green]{f.ref_key}[/green]  Press [bold]Enter[/bold] to skip."
+            f"  Manifest key: [green]{safe_rich_text(f.ref_key)}[/green]  Press [bold]Enter[/bold] to skip."
         )
 
         # Suggest best auto-match
@@ -596,8 +776,12 @@ def _interactive_match(
         if suggestions and score_title_match(f.title, suggestions[0]["title"]) > 0.3:
             for j, s in enumerate(suggestions, start=1):
                 score = score_title_match(f.title, s["title"])
-                _console.print(
-                    f"  [dim]Suggestion {j}:[/dim] [{score:.0%}]  {s['uid_prefix']}  {s['title']!r}"
+                km_output.emit_rich_segments(
+                    [
+                        (f"  Suggestion {j}:", "dim"),
+                        (f" [{score:.0%}]  {s['uid_prefix']}  {s['title']!r}", None),
+                    ],
+                    console=_console,
                 )
 
         raw = click.prompt(
@@ -621,9 +805,11 @@ def _interactive_match(
             selected_uid = raw
 
         field_type = click.prompt("  Field type", default="password", show_default=True)
-        mappings.append((f.uid_ref, selected_uid, field_type.strip() or "password"))
+        field_type_clean = field_type.strip() or "password"
+        mappings.append((f.uid_ref, selected_uid, field_type_clean))
         _console.print(
-            f'  [green]✓ Mapped[/green] → {f.ref_key}: "{selected_uid}:{field_type.strip()}"\n'
+            f"  [green]✓ Mapped[/green] → {safe_rich_text(f.ref_key)}: "
+            f'"{safe_rich_text(selected_uid)}:{safe_rich_text(field_type_clean)}"\n'
         )
 
     return mappings

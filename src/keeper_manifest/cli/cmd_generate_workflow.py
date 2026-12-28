@@ -2,11 +2,27 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from pathlib import Path
 
 import click
+
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.path_guard import (
+    FORBIDDEN_REPO_WRITE_FILENAMES,
+    FORBIDDEN_REPO_WRITE_SEGMENTS,
+    atomic_write_text,
+    expand_macos_root_alias,
+    is_symlink_or_junction,
+    normalize_path_name,
+    reject_symlink_ancestors,
+    validate_repo_write_target,
+)
+from keeper_manifest.core.resource_limits import ResourceLimitError, read_text_limited
+
+_MAX_WORKFLOW_BYTES = 1 * 1024 * 1024
 
 _GITHUB_WORKFLOW = """name: Keeper Manifest Drift Check
 on:
@@ -74,7 +90,8 @@ _GITLAB_WORKFLOW = """keeper-drift-check:
       test -n "$KEEPER_DECLARATIVE_FOLDER" || { echo "Pinned folder UID required"; exit 1; }
       test -n "$KSM_CONFIG" && test -n "$KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" || { echo "Scoped KSM credentials required"; exit 1; }
       umask 077
-      export KEEPER_MANIFEST_KSM_CONFIG="$(mktemp)"
+      KEEPER_MANIFEST_KSM_CONFIG="$(mktemp)"
+      export KEEPER_MANIFEST_KSM_CONFIG
       printf '%s' "$KSM_CONFIG" > "$KEEPER_MANIFEST_KSM_CONFIG"
       trap 'rm -f "$KEEPER_MANIFEST_KSM_CONFIG"' EXIT
       keeper-manifest ci-check __MANIFEST__ --provider commander
@@ -108,10 +125,12 @@ jobs:
             test -n "$KEEPER_DECLARATIVE_FOLDER" || { echo "Pinned folder UID required"; exit 1; }
             test -n "$KSM_CONFIG" && test -n "$KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" || { echo "Scoped KSM credentials required"; exit 1; }
             umask 077
-            export KEEPER_MANIFEST_KSM_CONFIG="$HOME/.km-ksm-config.json"
+            KEEPER_MANIFEST_KSM_CONFIG="$HOME/.km-ksm-config.json"
+            export KEEPER_MANIFEST_KSM_CONFIG
             printf '%s' "$KSM_CONFIG" > "$KEEPER_MANIFEST_KSM_CONFIG"
             trap 'rm -f "$KEEPER_MANIFEST_KSM_CONFIG"' EXIT
-            export KEEPER_MANIFEST_LOGIN_HELPER=ksm
+            KEEPER_MANIFEST_LOGIN_HELPER=ksm
+            export KEEPER_MANIFEST_LOGIN_HELPER
             keeper-manifest ci-check __MANIFEST__ --provider commander
 workflows:
   keeper-manifest:
@@ -162,16 +181,94 @@ def generate_workflow(
     target = output_path or _default_output_path(platform)
 
     if dry_run:
-        click.echo(content, nl=False)
+        km_output.emit_terminal_raw(content, nl=False)
         return
 
-    if platform == "gitlab" and output_path is None and target.exists():
-        _append_gitlab_job(target, content)
-    else:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+    try:
+        root_for_write = _validate_workflow_output_target(
+            target,
+            platform=platform,
+            is_default_output=output_path is None,
+        )
+        if platform == "gitlab" and output_path is None and target.exists():
+            _append_gitlab_job(target, content, root=root_for_write)
+        else:
+            atomic_write_text(target, content, mode=0o600, root=root_for_write)
+    except (OSError, ResourceLimitError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
-    click.echo(f"wrote {target}")
+    km_output.emit_terminal(f"wrote {target}")
+
+
+def _validate_workflow_output_target(
+    target: Path,
+    *,
+    platform: str,
+    is_default_output: bool,
+) -> Path | None:
+    raw = os.fspath(target)
+    if not raw or raw.startswith("-"):
+        raise ValueError(f"unsafe workflow output path refused: {target!r}")
+    cwd = Path.cwd()
+    cwd_abs = cwd.absolute()
+    cwd_res = cwd.resolve()
+    allow_circleci_default = (
+        is_default_output and platform == "circleci" and target == Path(".circleci/config.yml")
+    )
+    allow_dots = (
+        frozenset({".gitlab-ci.yml"}) if is_default_output and platform == "gitlab" else frozenset()
+    )
+    if not target.is_absolute():
+        if not allow_circleci_default:
+            validate_repo_write_target(
+                target,
+                label="workflow output",
+                allow_dot_filenames=allow_dots,
+                allow_github_workflows=True,
+            )
+        reject_symlink_ancestors(target, cwd, label="workflow output")
+        if is_symlink_or_junction(target) or is_symlink_or_junction(target.parent):
+            raise ValueError(f"refusing to write symlink path: {target}")
+        return cwd
+    target_abs = target.absolute()
+    target_alias = expand_macos_root_alias(target_abs)
+    resolved = target.resolve(strict=False)
+    if (
+        target_abs.is_relative_to(cwd_abs)
+        or target_alias.is_relative_to(cwd_res)
+        or resolved.is_relative_to(cwd_res)
+    ):
+        rel = (
+            target_abs.relative_to(cwd_abs)
+            if target_abs.is_relative_to(cwd_abs)
+            else (
+                target_alias.relative_to(cwd_res)
+                if target_alias.is_relative_to(cwd_res)
+                else resolved.relative_to(cwd_res)
+            )
+        )
+        validate_repo_write_target(
+            rel,
+            label="workflow output",
+            allow_dot_filenames=allow_dots,
+            allow_github_workflows=True,
+        )
+        reject_symlink_ancestors(target, cwd, label="workflow output")
+        if is_symlink_or_junction(target) or is_symlink_or_junction(target.parent):
+            raise ValueError(f"refusing to write symlink path: {target}")
+        return cwd
+    for part in (*target.parts, *resolved.parts):
+        if normalize_path_name(part) in {
+            normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_SEGMENTS
+        }:
+            raise ValueError(f"workflow output targets forbidden directory {part!r}: {target}")
+    if normalize_path_name(target.name) in {
+        normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_FILENAMES
+    }:
+        raise ValueError(f"workflow output targets forbidden filename {target.name!r}: {target}")
+    if is_symlink_or_junction(target) or is_symlink_or_junction(target.parent):
+        raise ValueError(f"refusing to write symlink path: {target}")
+    return None
 
 
 def _workflow_content(platform: str) -> str:
@@ -194,9 +291,14 @@ def _default_output_path(platform: str) -> Path:
     raise click.ClickException(f"unsupported platform: {platform}")
 
 
-def _append_gitlab_job(path: Path, content: str) -> None:
-    existing = path.read_text(encoding="utf-8")
+def _append_gitlab_job(path: Path, content: str, *, root: Path | None = None) -> None:
+    existing = read_text_limited(
+        path,
+        max_bytes=_MAX_WORKFLOW_BYTES,
+        label=str(path),
+        limit_name="WORKFLOW_MAX_BYTES",
+    )
     if "keeper-drift-check:" in existing:
         return
     separator = "" if existing.endswith("\n") else "\n"
-    path.write_text(f"{existing}{separator}\n{content}", encoding="utf-8")
+    atomic_write_text(path, f"{existing}{separator}\n{content}", mode=0o600, root=root)

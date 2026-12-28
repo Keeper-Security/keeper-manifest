@@ -6,15 +6,20 @@ import errno
 import hashlib
 import json
 import os
-import stat
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from keeper_manifest._obs import get_logger, log_event
+from keeper_manifest.core.resource_limits import (
+    ResourceLimitError,
+    json_loads_limited,
+    positive_int_env,
+)
 
 DEFAULT_MAX_ARTIFACT_BYTES = 100 * 1024 * 1024
+_DEFAULT_MAX_AUDIT_JSON_DEPTH = 64
 _GENESIS_ZERO_HASH = "0" * 64
 _AUDIT_LOG_RUN_DIR_CANDIDATES = (
     Path("audit.log"),
@@ -99,38 +104,40 @@ def resolve_audit_log_path(path: Path) -> Path:
 
 
 def _read_audit_text(path: Path) -> str:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+    max_bytes = _max_artifact_bytes()
+    if path.is_symlink():
+        raise AuditChainCorrupt("audit.log is a symlink; refusing to read input artifact")
     try:
-        fd = os.open(path, flags)
+        with km_fs.WorkspaceRoot(path.parent, label="audit.log") as root:
+            return km_fs.read_text(
+                root,
+                path.name,
+                max_bytes=max_bytes,
+                label="audit.log",
+                limit_name="KEEPER_MANIFEST_MAX_ARTIFACT_BYTES",
+                encoding="utf-8",
+            )
+    except km_fs.ResourceLimitError as exc:
+        raise AuditChainCorrupt(str(exc)) from exc
+    except UnicodeDecodeError as exc:
+        raise AuditChainCorrupt("audit.log is not valid UTF-8") from exc
+    except ValueError as exc:
+        msg = str(exc)
+        if "symlink" in msg.lower():
+            raise AuditChainCorrupt(
+                "audit.log is a symlink; refusing to read input artifact"
+            ) from exc
+        if "regular file" in msg.lower():
+            raise AuditChainCorrupt("audit.log is not a regular file") from exc
+        raise AuditChainCorrupt(f"audit.log unreadable: {msg}") from exc
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise AuditChainCorrupt(
                 "audit.log is a symlink; refusing to read input artifact"
             ) from exc
         raise AuditChainCorrupt(f"audit.log unreadable: {type(exc).__name__}") from exc
-
-    max_bytes = _max_artifact_bytes()
-    try:
-        with os.fdopen(fd, "rb") as fh:
-            st = os.fstat(fh.fileno())
-            if stat.S_ISLNK(st.st_mode):
-                raise AuditChainCorrupt("audit.log is a symlink; refusing to read input artifact")
-            if not stat.S_ISREG(st.st_mode):
-                raise AuditChainCorrupt("audit.log is not a regular file")
-            if st.st_size > max_bytes:
-                raise AuditChainCorrupt(
-                    f"audit.log exceeding KEEPER_MANIFEST_MAX_ARTIFACT_BYTES={max_bytes}; "
-                    f"size={st.st_size} bytes"
-                )
-            data = fh.read(max_bytes + 1)
-    except OSError as exc:
-        raise AuditChainCorrupt(f"audit.log unreadable: {type(exc).__name__}") from exc
-    if len(data) > max_bytes:
-        raise AuditChainCorrupt(f"audit.log exceeds KEEPER_MANIFEST_MAX_ARTIFACT_BYTES={max_bytes}")
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise AuditChainCorrupt("audit.log is not valid UTF-8") from exc
 
 
 def _operation_name(event: dict[str, Any]) -> str:
@@ -178,12 +185,8 @@ def _short_context(line: str, *, width: int = 120) -> str:
     return compact[: width - 3] + "..."
 
 
-def explain_audit_log(log_path: Path) -> AuditExplainResult:
-    """Return line-by-line chain verification context for an audit log."""
-
-    log_path = resolve_audit_log_path(log_path)
-    log_event(_LOG, "audit.explain.start", audit_log=str(log_path))
-    text = _read_audit_text(log_path)
+def explain_audit_log_text(text: str, *, log_path: Path) -> AuditExplainResult:
+    """Return line-by-line chain verification context for pre-read audit log *text*."""
     entries: list[AuditLine] = []
     failures: list[AuditLine] = []
     counts: Counter[str] = Counter()
@@ -207,9 +210,19 @@ def explain_audit_log(log_path: Path) -> AuditExplainResult:
         timestamp: str | None = None
         error: str | None = None
 
+        max_depth = positive_int_env(
+            "KEEPER_MANIFEST_AUDIT_MAX_JSON_DEPTH", _DEFAULT_MAX_AUDIT_JSON_DEPTH
+        )
         try:
-            event = json.loads(line)
-        except json.JSONDecodeError as exc:
+            event = json_loads_limited(
+                line,
+                max_bytes=DEFAULT_MAX_ARTIFACT_BYTES,
+                max_depth=max_depth,
+                label="audit.log line",
+                byte_limit_name="KEEPER_MANIFEST_MAX_ARTIFACT_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_AUDIT_MAX_JSON_DEPTH",
+            )
+        except (json.JSONDecodeError, ResourceLimitError) as exc:
             error = f"audit.log line {index}: malformed JSON - {type(exc).__name__}"
         else:
             if not isinstance(event, dict):
@@ -272,6 +285,34 @@ def explain_audit_log(log_path: Path) -> AuditExplainResult:
         failures=len(result.failures),
     )
     return result
+
+
+def explain_audit_log(log_path: Path) -> AuditExplainResult:
+    """Return line-by-line chain verification context for an audit log."""
+
+    log_path = resolve_audit_log_path(log_path)
+    log_event(_LOG, "audit.explain.start", audit_log=str(log_path))
+    text = _read_audit_text(log_path)
+    return explain_audit_log_text(text, log_path=log_path)
+
+
+def verify_audit_log_text(text: str, *, log_path: Path) -> None:
+    """Raise AuditChainCorrupt on the first chain verification failure in pre-read *text*."""
+    result = explain_audit_log_text(text, log_path=log_path)
+    if not result.entries:
+        log_event(_LOG, "audit.verify.failure", audit_log=str(log_path), error="empty audit.log")
+        raise AuditChainCorrupt("audit.log contains no verifiable entries")
+    if result.failures:
+        failure = result.failures[0]
+        log_event(
+            _LOG,
+            "audit.verify.failure",
+            audit_log=str(log_path),
+            line_no=failure.line_no,
+            error=failure.error or "",
+        )
+        raise AuditChainCorrupt(failure.error or f"audit.log line {failure.line_no}: invalid")
+    log_event(_LOG, "audit.verify.complete", audit_log=str(log_path), entries=len(result.entries))
 
 
 def verify_audit_log(log_path: Path) -> None:

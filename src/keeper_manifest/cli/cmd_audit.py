@@ -9,10 +9,10 @@ from typing import Any
 
 import click
 from rich.console import Console
-from rich.table import Table
 
 from keeper_manifest._obs import get_logger, log_event
 from keeper_manifest.cli.audit_chain import AuditChainCorrupt, AuditExplainResult, explain_audit_log
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.redact import redact
 
 EXIT_OK = 0
@@ -35,70 +35,76 @@ def _short(value: str, *, length: int = 12) -> str:
 
 
 def _print_chain(console: Console, result: AuditExplainResult) -> None:
+
     # Print the resolved path on its own un-wrapped line: a Rich table title is
     # cropped to table width, which can swallow the run-dir resolution detail
     # (e.g. records_export/) on long temp paths.
-    console.print(f"audit.log: {result.path}", soft_wrap=True)
-    table = Table(title="audit.log SHA256 chain")
-    table.add_column("Line", justify="right")
-    table.add_column("Status")
-    table.add_column("Operation")
-    table.add_column("Prev")
-    table.add_column("Signature")
-    table.add_column("Line hash")
-    table.add_column("Context")
-
+    km_output.emit_rich_line(f"audit.log: {result.path}", console=console, soft_wrap=True)
+    rows: list[list[Any]] = []
     for entry in result.entries:
-        status = "[green]ok[/]" if entry.ok else "[red]FAIL[/]"
+        status = "ok" if entry.ok else "FAIL"
         context = str(redact(entry.error or entry.raw_context))
-        table.add_row(
-            str(entry.line_no),
-            status,
-            entry.operation,
-            _short(entry.prev_hash),
-            _short(entry.signature),
-            _short(entry.line_hash),
-            context,
+        rows.append(
+            [
+                entry.line_no,
+                status,
+                entry.operation,
+                _short(entry.prev_hash),
+                _short(entry.signature),
+                _short(entry.line_hash),
+                context,
+            ]
         )
 
-    console.print(table)
+    km_output.emit_rich_table(
+        "audit.log SHA256 chain",
+        ["Line", "Status", "Operation", "Prev", "Signature", "Line hash", "Context"],
+        rows,
+        console=console,
+    )
     if result.failures:
         console.print("failures:")
         for failure in result.failures:
-            console.print(f"  line {failure.line_no}: {redact(failure.error or '')}")
+            km_output.emit_rich_line(
+                f"  line {failure.line_no}: {redact(failure.error or '')}",
+                console=console,
+            )
 
 
 def _print_summary(console: Console, result: AuditExplainResult) -> None:
-    summary = Table(title="audit.log summary")
-    summary.add_column("Metric")
-    summary.add_column("Value")
 
     started, finished = result.time_span
-    summary.add_row("entries", str(len(result.entries)))
-    summary.add_row("failures", str(len(result.failures)))
-    summary.add_row("time_start", started or "-")
-    summary.add_row("time_end", finished or "-")
-    summary.add_row(
-        "operations",
-        ", ".join(f"{name}={count}" for name, count in sorted(result.operation_counts.items()))
-        or "-",
-    )
-    summary.add_row(
-        "suspicious_patterns",
-        "; ".join(result.suspicious_patterns) if result.suspicious_patterns else "-",
-    )
-    console.print(summary)
+    rows: list[list[object]] = [
+        ["entries", len(result.entries)],
+        ["failures", len(result.failures)],
+        ["time_start", started or "-"],
+        ["time_end", finished or "-"],
+        [
+            "operations",
+            ", ".join(f"{name}={count}" for name, count in sorted(result.operation_counts.items()))
+            or "-",
+        ],
+        [
+            "suspicious_patterns",
+            "; ".join(result.suspicious_patterns) if result.suspicious_patterns else "-",
+        ],
+    ]
+    km_output.emit_rich_table("audit.log summary", ["Metric", "Value"], rows, console=console)
 
 
 def _render_audit_explain_result(
     console: Console, result: AuditExplainResult, *, summary: bool
 ) -> int:
+
     _print_chain(console, result)
     if summary:
         _print_summary(console, result)
 
     if result.failures:
-        console.print(f"[red]audit chain corrupt:[/] {len(result.failures)} failure(s)")
+        km_output.emit_rich_segments(
+            [("audit chain corrupt: ", "red"), (f"{len(result.failures)} failure(s)", None)],
+            console=console,
+        )
         return EXIT_CAPABILITY
 
     console.print("[green]audit.log: hash chain consistent[/] (not cryptographically signed)")
@@ -121,7 +127,7 @@ def audit_explain_cmd(audit_log: Path, summary: bool) -> None:
     try:
         result = explain_audit_log(audit_log)
     except AuditChainCorrupt as exc:
-        console.print(f"[red]error:[/] {exc}")
+        km_output.emit_rich_segments([("error: ", "red"), (str(exc), None)], console=console)
         sys.exit(EXIT_GENERIC)
 
     exit_code = _render_audit_explain_result(console, result, summary=summary)
@@ -136,24 +142,14 @@ def audit_explain_cmd(audit_log: Path, summary: bool) -> None:
 
 
 def _render_discover_gap_table(console: Console, rows: list[dict[str, Any]]) -> None:
-    table = Table(title="discover_* method gap report")
-    table.add_column("Family")
-    table.add_column("Method")
-    table.add_column("Status")
-    table.add_column("Source")
 
-    for row in rows:
-        status = row["status"]
-        style = _STATUS_STYLE.get(status, "")
-        status_cell = f"[{style}]{status}[/]" if style else status
-        table.add_row(
-            row["family"],
-            row["method"],
-            status_cell,
-            row["source_file"],
-        )
-
-    console.print(table)
+    table_rows = [[row["family"], row["method"], row["status"], row["source_file"]] for row in rows]
+    km_output.emit_rich_table(
+        "discover_* method gap report",
+        ["Family", "Method", "Status", "Source"],
+        table_rows,
+        console=console,
+    )
 
 
 @audit_cmd.command("capability-gap")
@@ -202,9 +198,11 @@ def audit_capability_gap_cmd(fmt: str, only_gaps: bool) -> None:
         _render_discover_gap_table(console, display_rows)
 
     if gap_rows:
-        err_console.print(
-            f"\n[yellow]{len(gap_rows)} method(s) are stubs or not-implemented "
-            f"(upstream-gap families with no live Commander readback).[/]"
+        km_output.emit_rich_line(
+            f"{len(gap_rows)} method(s) are stubs or not-implemented "
+            "(upstream-gap families with no live Commander readback).",
+            style="yellow",
+            console=err_console,
         )
         log_event(
             _LOG,
@@ -214,7 +212,11 @@ def audit_capability_gap_cmd(fmt: str, only_gaps: bool) -> None:
         )
         sys.exit(EXIT_CAPABILITY)
 
-    err_console.print(f"[green]{len(all_rows)} discover method(s) - all live.[/]")
+    km_output.emit_rich_line(
+        f"{len(all_rows)} discover method(s) - all live.",
+        style="green",
+        console=err_console,
+    )
     log_event(
         _LOG,
         "cli.audit_capability_gap.complete",
@@ -321,15 +323,18 @@ def audit_nhi_cmd(
             password=os.environ.get("KEEPER_PASSWORD"),
         )
     except CapabilityError as exc:
-        click.echo(str(exc), err=True)
+        km_output.emit_err(str(exc))
         sys.exit(EXIT_CAPABILITY)
 
     try:
         if as_json or fmt == "json":
-            click.echo(serialize_report_payload(payload))
+            # serialize_report_payload already ran secret_leak_check and preserves schema.
+            km_output.emit_json_text(serialize_report_payload(payload), redact_secrets=False)
         else:
-            click.echo(enforce_report_output_safety(render_nhi_audit_table(payload)))
+            km_output.emit_terminal_raw(
+                enforce_report_output_safety(render_nhi_audit_table(payload))
+            )
     except ReportOutputLeakError as exc:
-        click.echo(f"report refused: output failed leak check: {exc.warnings!r}", err=True)
+        km_output.emit_err(f"report refused: output failed leak check: {exc.warnings!r}")
         sys.exit(EXIT_GENERIC)
     sys.exit(EXIT_OK)

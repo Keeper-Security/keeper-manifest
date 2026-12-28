@@ -9,10 +9,18 @@ from pathlib import Path
 from typing import Any
 
 import click
-import yaml
 
 from keeper_manifest.cli._report import runner as keeper_runner
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.redact import redact
+from keeper_manifest.core.resource_limits import (
+    positive_int_env,
+    read_json_file_limited,
+    read_yaml_file_limited,
+)
+
+_DEFAULT_MAX_MANIFEST_BYTES = 20 * 1024 * 1024
+_DEFAULT_MAX_MANIFEST_DEPTH = 64
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -56,13 +64,13 @@ def orphan_detect_cmd(output_format: str, manifest_dir: Path, resource_type: str
         live = discover_live_resources(resource_type)
         orphans = find_orphans(live, referenced, resource_type=resource_type)
     except Exception as exc:  # noqa: BLE001
-        click.echo(f"error: {redact(str(exc))}", err=True)
+        km_output.emit_err(f"error: {redact(str(exc))}")
         sys.exit(EXIT_GENERIC)
 
     grouped = _group_orphans(orphans)
     payload = {"count": len(orphans), "orphans": grouped}
     if output_format == "json":
-        click.echo(json.dumps(payload, indent=2))
+        km_output.emit_json(payload, indent=2)
     else:
         _render_text(grouped)
     sys.exit(EXIT_OK)
@@ -137,13 +145,16 @@ def _render_text(grouped: dict[str, list[dict[str, Any]]]) -> None:
     if not any(grouped.values()):
         click.echo("No orphans found")
         return
+
     for rtype in sorted(grouped):
         rows = grouped[rtype]
         if not rows:
             continue
-        click.echo(f"{rtype}:")
+        km_output.emit_terminal(f"{rtype}:")
         for row in rows:
-            click.echo(f"  {row['uid']} | {row['name']} | safe_to_delete={row['safe_to_delete']}")
+            km_output.emit_terminal(
+                f"  {row['uid']} | {row['name']} | safe_to_delete={row['safe_to_delete']}"
+            )
 
 
 def _group_orphans(orphans: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -199,13 +210,28 @@ def _add_ref_value(value: Any, refs: set[str]) -> None:
 
 
 def _read_manifest(path: Path) -> Any:
+    max_bytes = positive_int_env("KEEPER_MANIFEST_MAX_MANIFEST_BYTES", _DEFAULT_MAX_MANIFEST_BYTES)
+    max_depth = positive_int_env("KEEPER_MANIFEST_MAX_PARSE_DEPTH", _DEFAULT_MAX_MANIFEST_DEPTH)
     try:
-        text = path.read_text(encoding="utf-8")
+        if path.suffix == ".json":
+            return read_json_file_limited(
+                path,
+                max_bytes=max_bytes,
+                max_depth=max_depth,
+                label=str(path),
+                byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+            )
+        return read_yaml_file_limited(
+            path,
+            max_bytes=max_bytes,
+            max_depth=max_depth,
+            label=str(path),
+            byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+        )
     except UnicodeDecodeError:
         return None
-    if path.suffix == ".json":
-        return json.loads(text)
-    return yaml.safe_load(text)
 
 
 def _run_commander_json(argv: list[str]) -> Any:

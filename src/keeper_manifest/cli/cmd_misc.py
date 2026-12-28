@@ -3,19 +3,50 @@
 # ruff: noqa: F403,F405
 from __future__ import annotations
 
+import contextlib
 import importlib
+import io
 import json
 import os
 import re
+import shlex
 import sys
+from dataclasses import asdict
 from importlib import metadata
 from pathlib import Path
+from typing import Any
 
 import click
 from rich.console import Console
-from rich.table import Table
 
+from keeper_manifest.auth import KsmLoginHelper, LoginHelper, load_helper_from_path
 from keeper_manifest.cli.main import *  # noqa: F403
+from keeper_manifest.cli.main import (
+    EXIT_CAPABILITY,
+    EXIT_CHANGES,
+    EXIT_GENERIC,
+    EXIT_OK,
+    EXIT_SCHEMA,
+)
+from keeper_manifest.core import (
+    SpiffeRuntime,
+    SpiffeRuntimeError,
+    dump_manifest,
+    from_pam_import_json,
+    redact,
+)
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.errors import CapabilityError, ManifestError, SchemaError
+from keeper_manifest.core.manifest import read_manifest_document
+from keeper_manifest.core.resource_limits import (
+    ResourceLimitError,
+    read_json_file_limited,
+    read_text_limited,
+)
+from keeper_manifest.secrets import bootstrap_ksm_application
+
+_DEFAULT_CLI_MAX_BYTES = 20 * 1024 * 1024
+_DEFAULT_CLI_MAX_DEPTH = 64
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
 
@@ -23,20 +54,18 @@ cli_main = importlib.import_module("keeper_manifest.cli.main")
 @click.command("doctor")
 def doctor() -> None:
     """Check Python, keepercommander, package versions, and common env vars."""
+
     console = Console()
-    table = Table(show_header=True, header_style="bold")
-    table.add_column("Check")
-    table.add_column("Status")
-    table.add_column("Notes")
+    rows: list[list[str]] = []
 
     critical_ok = True
 
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     if sys.version_info < (3, 11):  # noqa: UP036
         critical_ok = False
-        table.add_row("Python version", "✗ fail", f"need >=3.11; got {py_ver}")
+        rows.append(["Python version", "✗ fail", f"need >=3.11; got {py_ver}"])
     else:
-        table.add_row("Python version", "✓ ok", py_ver)
+        rows.append(["Python version", "✓ ok", py_ver])
 
     from keeper_manifest.core.capabilities import family_lane_counts  # noqa: PLC0415
     from keeper_manifest.providers import commander_version  # noqa: PLC0415
@@ -51,86 +80,124 @@ def doctor() -> None:
 
     if pkg_missing:
         critical_ok = False
-        table.add_row(
-            "keepercommander",
-            "✗ missing",
-            "uv pip install 'keepercommander>=18.0.0,<19'",
+        rows.append(
+            [
+                "keepercommander",
+                "✗ missing",
+                "uv pip install 'keepercommander>=18.0.0,<19'",
+            ]
         )
     elif not ((18, 0, 0) <= cap_profile.version_tuple < (19, 0, 0)):
         critical_ok = False
-        table.add_row(
-            "keepercommander",
-            "✗ unsupported",
-            f"{cap_profile.package_version} outside supported >=18.0.0,<19 window",
+        rows.append(
+            [
+                "keepercommander",
+                "✗ unsupported",
+                f"{cap_profile.package_version} outside supported >=18.0.0,<19 window",
+            ]
         )
     elif not cap_profile.supports_capability("sdk_installed"):
         critical_ok = False
-        table.add_row(
-            "keepercommander",
-            "✗ fail",
-            (
+        rows.append(
+            [
+                "keepercommander",
+                "✗ fail",
                 f"{cap_profile.package_version} metadata installed, "
-                "but keepercommander import failed (in-process SDK unavailable)"
-            ),
+                "but keepercommander import failed (in-process SDK unavailable)",
+            ]
         )
     else:
-        table.add_row(
-            "keepercommander",
-            "✓ ok",
-            f"{cap_profile.package_version} (in-process SDK)",
+        rows.append(
+            [
+                "keepercommander",
+                "✓ ok",
+                f"{cap_profile.package_version} (in-process SDK)",
+            ]
         )
 
-    if cap_profile.binary_version:
-        table.add_row(
-            "keeper CLI binary",
-            "○ diagnostic",
-            f"{cap_profile.binary_version} (diagnostic only; does not grant in-process SDK capability)",
+    keeper_bin_env = (os.environ.get("KEEPER_BIN") or "").strip()
+    if keeper_bin_env:
+        try:
+            from keeper_manifest.core.boundaries.exec import resolve_keeper_cli  # noqa: PLC0415
+
+            resolved_cli = resolve_keeper_cli()
+            ver_suffix = (
+                f" (PATH binary {cap_profile.binary_version})" if cap_profile.binary_version else ""
+            )
+            rows.append(
+                [
+                    "keeper CLI binary",
+                    "○ diagnostic",
+                    f"KEEPER_BIN={resolved_cli} accepted{ver_suffix} "
+                    "(diagnostic only; in-process SDK uses keepercommander)",
+                ]
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            rows.append(
+                ["keeper CLI binary", "○ refused", f"KEEPER_BIN refused: {exc} (diagnostic only)"]
+            )
+    elif cap_profile.binary_version:
+        rows.append(
+            [
+                "keeper CLI binary",
+                "○ diagnostic",
+                f"{cap_profile.binary_version} (diagnostic only; does not grant in-process SDK capability)",
+            ]
         )
     else:
-        table.add_row(
-            "keeper CLI binary",
-            "○ optional",
-            "not on PATH (diagnostic only; in-process SDK uses keepercommander)",
-        )
+        keeper_diag_note = "not on PATH (diagnostic only; in-process SDK uses keepercommander)"
+        keeper_diag_status = "○ optional"
+        try:
+            from keeper_manifest.core.boundaries.exec import resolve_keeper_cli  # noqa: PLC0415
+
+            resolve_keeper_cli()
+        except (FileNotFoundError, ValueError) as exc:
+            err_text = str(exc)
+            if "not found in safe PATH" not in err_text:
+                keeper_diag_status = "○ refused"
+                keeper_diag_note = f"{err_text} (diagnostic only)"
+        rows.append(["keeper CLI binary", keeper_diag_status, keeper_diag_note])
 
     try:
         keeper_manifest_ver = metadata.version("keeper-manifest")
-        table.add_row("keeper-manifest version", "✓ ok", keeper_manifest_ver)
+        rows.append(["keeper-manifest version", "✓ ok", keeper_manifest_ver])
     except metadata.PackageNotFoundError:
-        table.add_row(
-            "keeper-manifest version", "○ unknown", "uv sync --extra dev or use a release wheel"
+        rows.append(
+            ["keeper-manifest version", "○ unknown", "uv sync --extra dev or use a release wheel"]
         )
 
     if os.environ.get("KEEPER_EMAIL"):
-        table.add_row("KEEPER_EMAIL", "✓ set", "commander provider usable")
+        rows.append(["KEEPER_EMAIL", "✓ set", "commander provider usable"])
     else:
-        table.add_row("KEEPER_EMAIL", "○ unset", "optional; use docs/LOGIN.md patterns")
+        rows.append(["KEEPER_EMAIL", "○ unset", "optional; use docs/LOGIN.md patterns"])
 
     if os.environ.get("KEEPER_TOTP_SECRET"):
-        table.add_row("KEEPER_TOTP_SECRET", "✓ set", "TOTP auth available")
+        rows.append(["KEEPER_TOTP_SECRET", "✓ set", "TOTP auth available"])
     else:
-        table.add_row("KEEPER_TOTP_SECRET", "○ unset", "optional when not using TOTP")
+        rows.append(["KEEPER_TOTP_SECRET", "○ unset", "optional when not using TOTP"])
 
     preview_raw = (os.environ.get("KEEPER_MANIFEST_PREVIEW") or "").strip()
     if preview_raw == "1":
-        table.add_row("KEEPER_MANIFEST_PREVIEW", "✓ on", "preview families enabled")
+        rows.append(["KEEPER_MANIFEST_PREVIEW", "✓ on", "preview families enabled"])
     else:
-        table.add_row(
-            "KEEPER_MANIFEST_PREVIEW",
-            "○ off",
-            "set KEEPER_MANIFEST_PREVIEW=1 for preview families",
+        rows.append(
+            [
+                "KEEPER_MANIFEST_PREVIEW",
+                "○ off",
+                "set KEEPER_MANIFEST_PREVIEW=1 for preview families",
+            ]
         )
 
     lane_counts = family_lane_counts()
-    table.add_row(
-        "Manifest families",
-        "✓ ok",
-        (
+    rows.append(
+        [
+            "Manifest families",
+            "✓ ok",
             f"{lane_counts['total']} registered "
             f"({lane_counts['commander']} Commander / {lane_counts['partial']} partial / "
             f"{lane_counts['rest_env']} REST-env / {lane_counts['shim']} CLI-shim / "
-            f"{lane_counts['upstream_gap']} upstream-gap)"
-        ),
+            f"{lane_counts['upstream_gap']} upstream-gap)",
+        ]
     )
 
     for label, cap_key, note in (
@@ -156,23 +223,50 @@ def doctor() -> None:
         ),
     ):
         if cap_profile.supports_capability(cap_key):
-            table.add_row(label, "✓ ok", note)
+            rows.append([label, "✓ ok", note])
         elif not cap_profile.supports_capability("sdk_installed"):
-            table.add_row(label, "○ unavailable", f"keepercommander SDK unavailable ({note})")
+            rows.append(
+                [
+                    label,
+                    "○ unavailable",
+                    f"keepercommander SDK unavailable ({note})",
+                ]
+            )
         else:
-            table.add_row(label, "○ missing", f"upgrade keepercommander>=18.1.9 ({note})")
+            rows.append(
+                [
+                    label,
+                    "○ missing",
+                    f"upgrade keepercommander>=18.1.9 ({note})",
+                ]
+            )
 
     ss_bin = _find_keeper_ss_binary()
     if ss_bin:
-        table.add_row("Keeper Secrets Scanner (ss)", "✓ ok", f"{ss_bin} (migrate --from-keeper-ss)")
+        rows.append(
+            [
+                "Keeper Secrets Scanner (ss)",
+                "✓ ok",
+                f"{ss_bin} (migrate --from-keeper-ss)",
+            ]
+        )
     else:
-        table.add_row(
-            "Keeper Secrets Scanner (ss)",
-            "○ optional",
-            "install keeper-ss for `ss scan --output sarif` -> `migrate --from-keeper-ss`",
+        rows.append(
+            [
+                "Keeper Secrets Scanner (ss)",
+                "○ optional",
+                "install keeper-ss for `ss scan --output sarif` -> `migrate --from-keeper-ss`",
+            ]
         )
 
-    console.print(table)
+    km_output.emit_rich_table(
+        None,
+        ["Check", "Status", "Notes"],
+        rows,
+        console=console,
+        show_header=True,
+        header_style="bold",
+    )
     sys.exit(EXIT_OK if critical_ok else EXIT_GENERIC)
 
 
@@ -185,16 +279,19 @@ def _find_keeper_ss_binary() -> str | None:
     """Locate Keeper Secrets Scanner without misidentifying Linux iproute2 ``ss``."""
     import subprocess as _subprocess  # noqa: PLC0415
 
-    from keeper_manifest.core.child_cwd import (  # noqa: PLC0415
-        child_env_for_private_cwd,
-        private_child_cwd,
+    from keeper_manifest.core.boundaries.exec import (  # noqa: PLC0415
+        resolve_safe_keeper_executable,
+        run_isolated,
     )
+    from keeper_manifest.core.safe_subprocess import resolve_executable  # noqa: PLC0415
 
-    keeper_ss = shutil.which("keeper-ss")
-    if keeper_ss:
-        return keeper_ss
-    cand = shutil.which("ss")
-    if not cand:
+    try:
+        return resolve_safe_keeper_executable("keeper-ss")
+    except (FileNotFoundError, ValueError):
+        pass
+    try:
+        cand = resolve_executable("ss")
+    except (FileNotFoundError, ValueError):
         return None
     if cand in _IPROUTE2_SS_PATHS:
         return None
@@ -204,17 +301,8 @@ def _find_keeper_ss_binary() -> str | None:
             return None
         if Path(resolved).is_relative_to(Path.cwd().resolve()):
             return None
-        with private_child_cwd() as child_cwd:
-            proc = _subprocess.run(
-                [cand, "--help"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-                cwd=child_cwd,
-                env=child_env_for_private_cwd(),
-            )
-    except (OSError, _subprocess.SubprocessError):
+        proc = run_isolated([cand, "--help"], timeout=2, check=False)
+    except (OSError, ValueError, _subprocess.SubprocessError):
         return None
     combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".lower()
     if "iproute" in combined or "socket" in combined:
@@ -234,21 +322,33 @@ def orient() -> None:
     console.print("[dim]Flow:[/] manifest → validate → plan → apply  (+ diff, import, export)")
     console.print()
 
-    cmd_table = Table(show_header=True, header_style="bold", show_edge=False, pad_edge=False)
-    cmd_table.add_column("Command")
-    cmd_table.add_column("Purpose")
-    cmd_table.add_column("Example")
-    cmd_table.add_row(
-        "validate", "Schema / graph / optional online", "keeper-manifest validate env.yaml"
+    km_output.emit_rich_table(
+        None,
+        ["Command", "Purpose", "Example"],
+        [
+            [
+                "validate",
+                "Schema / graph / optional online",
+                "keeper-manifest validate env.yaml",
+            ],
+            ["plan", "Delta vs provider", "keeper-manifest --provider mock plan env.yaml"],
+            [
+                "apply",
+                "Run approved plan",
+                "keeper-manifest apply env.yaml --plan plan.json --expected-plan-sha256 <sha256> --auto-approve",
+            ],
+            ["diff", "Field-level view", "keeper-manifest diff env.yaml"],
+            [
+                "import",
+                "Adopt unmanaged (markers)",
+                "keeper-manifest import env.yaml --dry-run",
+            ],
+            ["doctor", "Deps + env snapshot", "keeper-manifest doctor"],
+        ],
+        console=console,
+        show_header=True,
+        header_style="bold",
     )
-    cmd_table.add_row("plan", "Delta vs provider", "keeper-manifest --provider mock plan env.yaml")
-    cmd_table.add_row("apply", "Run plan", "keeper-manifest apply env.yaml --auto-approve")
-    cmd_table.add_row("diff", "Field-level view", "keeper-manifest diff env.yaml")
-    cmd_table.add_row(
-        "import", "Adopt unmanaged (markers)", "keeper-manifest import env.yaml --dry-run"
-    )
-    cmd_table.add_row("doctor", "Deps + env snapshot", "keeper-manifest doctor")
-    console.print(cmd_table)
     console.print()
     console.print("[bold]Quick start[/]")
     console.print("  1. uv sync --extra dev")
@@ -256,13 +356,18 @@ def orient() -> None:
     console.print("  3. keeper-manifest validate examples/…  (see repo)")
     console.print("  4. keeper-manifest --provider mock plan …")
     console.print()
-    prov = Table(show_header=True, header_style="bold", show_edge=False, pad_edge=False)
-    prov.add_column("Provider")
-    prov.add_column("Use")
-    prov.add_row("mock", "Offline / CI (in-memory)")
-    prov.add_row("commander", "Live tenant (keepercommander session)")
-    prov.add_row("service", "HTTP client to Commander Service Mode daemon (single api-key)")
-    console.print(prov)
+    km_output.emit_rich_table(
+        None,
+        ["Provider", "Use"],
+        [
+            ["mock", "Offline / CI (in-memory)"],
+            ["commander", "Live tenant (keepercommander session)"],
+            ["service", "HTTP client to Commander Service Mode daemon (single api-key)"],
+        ],
+        console=console,
+        show_header=True,
+        header_style="bold",
+    )
     console.print()
     console.print("Full agent runbook: docs/AGENT_RUNBOOK.md")
 
@@ -314,7 +419,16 @@ def spiffe_verify(
         token = jwt_token
     else:
         assert jwt_file is not None  # guaranteed by the bool-equality check above
-        token = jwt_file.read_text(encoding="utf-8").strip()
+        try:
+            token = read_text_limited(
+                jwt_file,
+                max_bytes=128 * 1024,
+                label=str(jwt_file),
+                limit_name="SPIFFE_JWT_MAX_BYTES",
+            ).strip()
+        except ResourceLimitError as exc:
+            km_output.emit_err(f"spiffe verify failed: {exc}")
+            sys.exit(EXIT_GENERIC)
     try:
         manifest_doc = read_manifest_document(resolved_manifest)
         trust_domain = str(manifest_doc.get("trust_domain") or "acme.com")
@@ -324,15 +438,15 @@ def spiffe_verify(
         else:
             result = runtime.verify_jwt(token, manifest_doc)
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     except ManifestError as exc:
-        click.echo(f"manifest error: {exc}", err=True)
+        km_output.emit_err(f"manifest error: {exc}")
         sys.exit(EXIT_GENERIC)
     except SpiffeRuntimeError as exc:
-        click.echo(f"spiffe verify failed: {exc.message}", err=True)
+        km_output.emit_err(f"spiffe verify failed: {exc.message}")
         if exc.next_action:
-            click.echo(f"next_action: {exc.next_action}", err=True)
+            km_output.emit_err(f"next_action: {exc.next_action}")
         sys.exit(EXIT_CAPABILITY)
 
     if offline:
@@ -344,19 +458,23 @@ def spiffe_verify(
 
     payload = asdict(result)
     if emit_json:
-        click.echo(json.dumps(payload, indent=2))
+        km_output.emit_json(payload, indent=2)
     else:
-        table = Table(title="SPIFFE Verify", show_header=True, header_style="bold")
-        table.add_column("Field")
-        table.add_column("Value")
-        table.add_row("spiffe_id", result.spiffe_id)
-        table.add_row("trust_domain", result.trust_domain)
-        table.add_row("matched_rules", ", ".join(result.matched_rules) or "-")
-        table.add_row("granted_resources", ", ".join(result.granted_resources) or "-")
-        table.add_row("jit_required", ", ".join(result.jit_required) or "-")
-        table.add_row("expires_at", result.expires_at or "-")
-        table.add_row("offline_only", str(result.offline_only).lower())
-        Console().print(table)
+        km_output.emit_rich_table(
+            "SPIFFE Verify",
+            ["Field", "Value"],
+            [
+                ["spiffe_id", result.spiffe_id],
+                ["trust_domain", result.trust_domain],
+                ["matched_rules", ", ".join(result.matched_rules) or "-"],
+                ["granted_resources", ", ".join(result.granted_resources) or "-"],
+                ["jit_required", ", ".join(result.jit_required) or "-"],
+                ["expires_at", result.expires_at or "-"],
+                ["offline_only", str(result.offline_only).lower()],
+            ],
+            show_header=True,
+            header_style="bold",
+        )
     # Offline results exit EXIT_CHANGES (4) even when rules matched - the
     # advisory-only nature must not be confused with an authoritative pass.
     if offline:
@@ -369,14 +487,30 @@ def spiffe_verify(
 
 
 @click.command(name="export")
-@click.argument("commander_json", type=click.Path(exists=True, path_type=Path))
+@click.argument("commander_json", required=False, type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--tenant",
+    is_flag=True,
+    help="Read the live tenant instead of a file. Needs --provider commander and -o FOLDER.",
+)
+@click.option(
+    "--family",
+    "families",
+    multiple=True,
+    help="With --tenant: export only this schema. May be used more than once.",
+)
+@click.option(
+    "--include-notes",
+    is_flag=True,
+    help="With --tenant: also write record notes. Notes can hold secrets, so check them.",
+)
 @click.option("--name", default=None, help="Manifest name (defaults to file stem)")
 @click.option(
     "--output",
     "-o",
     type=click.Path(path_type=Path),
     default=None,
-    help="Write YAML to file (else stdout)",
+    help="Write YAML to this file (else stdout). With --tenant: the folder to create.",
 )
 @click.option(
     "--split-sealed",
@@ -390,24 +524,55 @@ def spiffe_verify(
         "in the single output file."
     ),
 )
+@click.pass_context
 def export_cmd(
-    commander_json: Path,
+    ctx: click.Context,
+    commander_json: Path | None,
+    tenant: bool,
+    families: tuple[str, ...],
+    include_notes: bool,
     name: str | None,
     output: Path | None,
     split_sealed: bool,
 ) -> None:
-    """Lift a Commander-shaped PAM project JSON document into a manifest.
+    """Write existing Keeper objects as manifests.
+
+    With ``--tenant``, read everything the signed-in account can see and write one
+    folder of manifests: records, PAM, folders and shares, KSM applications,
+    enterprise and managed companies. Secret values are never written.
+
+    With COMMANDER_JSON, convert one exported PAM project file.
 
     By default, credential values (passwords, keys, etc.) are replaced with
     ``generate: true`` so the exported YAML is commit-safe.  Use
     ``--split-sealed`` to produce a companion ``*-seed.yaml`` with the actual
     values for one-time seeding (that file must never be committed to git).
     """
+    if tenant:
+        if commander_json is not None or split_sealed or name:
+            raise click.UsageError("--tenant reads the live tenant; drop the file and its options")
+        _export_tenant(ctx, families, output, include_notes=include_notes)
+        return
+    if commander_json is None:
+        raise click.UsageError("give a PAM project JSON file, or use --tenant")
+    if families or include_notes:
+        raise click.UsageError("--family and --include-notes need --tenant")
+
     import copy as _copy
 
     from keeper_manifest.core.sealed import SEALED_WARNING_HEADER, find_credential_values
 
-    data = json.loads(commander_json.read_text(encoding="utf-8"))
+    try:
+        data = read_json_file_limited(
+            commander_json,
+            max_bytes=_DEFAULT_CLI_MAX_BYTES,
+            max_depth=_DEFAULT_CLI_MAX_DEPTH,
+            label=str(commander_json),
+            byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+        )
+    except ResourceLimitError as exc:
+        raise click.ClickException(f"export failed: {exc}") from exc
     manifest_dict = from_pam_import_json(data, name=name or commander_json.stem)
 
     # Build a sanitised (commit-safe) copy that replaces credentials with generate: true
@@ -437,27 +602,204 @@ def export_cmd(
         seed_path = base.with_name(base.stem + "-seed" + base.suffix)
         _write_export_file(seed_path, sealed_comment + "\n" + _raw_yaml_dump(sealed_dict))
         click.echo(
-            f"\n\u26a0\ufe0f  Sealed seed written to: {seed_path}\n"
-            "   This file contains plain-text credentials. NEVER commit it to git.\n"
-            "   Apply once with:  keeper-manifest apply --ack-sealed " + str(seed_path) + "\n"
-            "   Then delete it.\n",
+            km_output.safe_text(
+                f"\n\u26a0\ufe0f  Sealed seed written to: {seed_path}\n"
+                "   This file contains plain-text credentials. NEVER commit it to git.\n"
+                "   Apply once with:  keeper-manifest apply --ack-sealed " + str(seed_path) + "\n"
+                "   Then delete it.\n",
+                mode="terminal",
+                allow_newlines=True,
+            ),
             err=True,
         )
 
     if output:
         _write_export_file(output, safe_rendered)
-        click.echo(f"wrote {output}")
+        km_output.emit_terminal(f"wrote {output}")
     else:
-        click.echo(safe_rendered)
+        km_output.emit_terminal_raw(safe_rendered)
+
+
+def _validate_export_target_path(path: Path) -> None:
+    """Reject symlink paths and repo-control filenames/segments for export destinations."""
+    from keeper_manifest.core.path_guard import (  # noqa: PLC0415
+        FORBIDDEN_REPO_WRITE_FILENAMES,
+        FORBIDDEN_REPO_WRITE_SEGMENTS,
+        is_symlink_or_junction,
+        normalize_path_name,
+        reject_symlink_ancestors,
+        validate_repo_write_target,
+    )
+
+    raw = os.fspath(path)
+    if not raw or raw.startswith("-"):
+        raise click.ClickException(f"refusing to write export to unsafe path: {path}")
+    cwd = Path.cwd()
+    cwd_abs = cwd.absolute()
+    cwd_res = cwd.resolve()
+    if not path.is_absolute():
+        try:
+            validate_repo_write_target(path, label="export output")
+            reject_symlink_ancestors(path, cwd, label="export output")
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    else:
+        path_abs = path.absolute()
+        resolved_candidate = path.resolve(strict=False)
+        if path_abs.is_relative_to(cwd_abs) or resolved_candidate.is_relative_to(cwd_res):
+            rel = (
+                path_abs.relative_to(cwd_abs)
+                if path_abs.is_relative_to(cwd_abs)
+                else resolved_candidate.relative_to(cwd_res)
+            )
+            try:
+                validate_repo_write_target(rel, label="export output")
+                reject_symlink_ancestors(path, cwd, label="export output")
+            except ValueError as exc:
+                raise click.ClickException(str(exc)) from exc
+        else:
+            forbidden_segs = {normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_SEGMENTS}
+            for part in (*path.parts, *resolved_candidate.parts):
+                if normalize_path_name(part) in forbidden_segs:
+                    raise click.ClickException(
+                        f"refusing to write export into forbidden directory {part!r}: {path}"
+                    )
+            if normalize_path_name(path.name) in {
+                normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_FILENAMES
+            }:
+                raise click.ClickException(
+                    f"refusing to write export to forbidden filename {path.name!r}: {path}"
+                )
+    if is_symlink_or_junction(path) or is_symlink_or_junction(path.parent):
+        raise click.ClickException(f"refusing to write export to symlink path: {path}")
+
+
+def _export_tenant(
+    ctx: click.Context, families: tuple[str, ...], output: Path | None, *, include_notes: bool
+) -> None:
+    from keeper_manifest.cli.family_import import INDEX_NAME  # noqa: PLC0415
+    from keeper_manifest.cli.tenant_export import FAMILIES, build_tenant_export  # noqa: PLC0415
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+    from keeper_manifest.core.redact import redact  # noqa: PLC0415
+
+    unknown = sorted(set(families) - set(FAMILIES))
+    if unknown:
+        raise click.UsageError(
+            f"--family {unknown[0]} cannot be exported; choose from: {', '.join(FAMILIES)}"
+        )
+    if output is None:
+        raise click.UsageError("--tenant needs -o FOLDER")
+    _validate_export_target_path(output)
+    if output.exists():
+        if not output.is_dir():
+            raise click.ClickException(f"{output} already exists and is not an empty folder")
+        with os.scandir(output) as entries:
+            if any(entries):
+                raise click.ClickException(f"{output} already exists and is not an empty folder")
+    provider = cli_main._make_provider(ctx, Path("tenant-export.yaml"))
+    read = getattr(provider, "tenant_inventory", None)
+    if not callable(read):
+        km_output.emit_err("capability error: export --tenant needs --provider commander")
+        sys.exit(EXIT_CAPABILITY)
+    wanted = families or FAMILIES
+    try:
+        export = build_tenant_export(read(set(wanted)), wanted, notes=include_notes)
+    except CapabilityError as exc:
+        km_output.emit_err(f"discovery failed: {redact(str(exc))}")
+        sys.exit(EXIT_CAPABILITY)
+    try:
+        with km_fs.OperatorOutputRoot(output, label="tenant export") as out_root:
+            for made in export.files:
+                _validate_export_target_path(output / made.path)
+                km_fs.write_text_atomic(
+                    out_root,
+                    made.path,
+                    _raw_yaml_dump(made.document),
+                    mode=0o600,
+                    label="tenant export",
+                )
+                km_output.emit_terminal(f"wrote {made.path}: {made.objects} objects")
+            _validate_export_target_path(output / INDEX_NAME)
+            km_fs.write_text_atomic(
+                out_root,
+                INDEX_NAME,
+                _raw_yaml_dump(export.index()),
+                mode=0o600,
+                label="tenant export",
+            )
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    km_output.emit_terminal(
+        f"wrote {INDEX_NAME}: {len(export.skipped)} entries need your attention"
+    )
+    if include_notes:
+        km_output.emit_err("warning: notes are written as they are; check them before you commit")
+    km_output.emit_terminal(f"Next: keeper-manifest --provider commander import {output} --dry-run")
 
 
 def _write_export_file(path: Path, content: str) -> None:
-    """Write an export with owner-only permissions, never following a link."""
-    from keeper_manifest.core.path_guard import atomic_write_text, is_symlink_or_junction
+    """Write an export with owner-only permissions, never following a link or targeting repo control files."""
+    from keeper_manifest.core.path_guard import (
+        FORBIDDEN_REPO_WRITE_FILENAMES,
+        FORBIDDEN_REPO_WRITE_SEGMENTS,
+        atomic_write_text,
+        is_symlink_or_junction,
+        normalize_path_name,
+        reject_symlink_ancestors,
+        validate_repo_write_target,
+    )
 
-    if is_symlink_or_junction(path) or (path.exists() and not path.is_file()):
+    raw = os.fspath(path)
+    if not raw or raw.startswith("-"):
+        raise click.ClickException(f"refusing to write export to unsafe path: {path}")
+    cwd = Path.cwd()
+    cwd_abs = cwd.absolute()
+    cwd_res = cwd.resolve()
+    root_for_write: Path | None = None
+    if not path.is_absolute():
+        try:
+            validate_repo_write_target(path, label="export output")
+            reject_symlink_ancestors(path, cwd, label="export output")
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        root_for_write = cwd
+    else:
+        path_abs = path.absolute()
+        resolved_candidate = path.resolve(strict=False)
+        if path_abs.is_relative_to(cwd_abs) or resolved_candidate.is_relative_to(cwd_res):
+            rel = (
+                path_abs.relative_to(cwd_abs)
+                if path_abs.is_relative_to(cwd_abs)
+                else resolved_candidate.relative_to(cwd_res)
+            )
+            try:
+                validate_repo_write_target(rel, label="export output")
+                reject_symlink_ancestors(path, cwd, label="export output")
+            except ValueError as exc:
+                raise click.ClickException(str(exc)) from exc
+            root_for_write = cwd
+        else:
+            for part in (*path.parts, *resolved_candidate.parts):
+                if normalize_path_name(part) in {
+                    normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_SEGMENTS
+                }:
+                    raise click.ClickException(
+                        f"refusing to write export into forbidden directory {part!r}: {path}"
+                    )
+            if normalize_path_name(path.name) in {
+                normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_FILENAMES
+            }:
+                raise click.ClickException(
+                    f"refusing to write export to forbidden filename {path.name!r}: {path}"
+                )
+    if is_symlink_or_junction(path) or is_symlink_or_junction(path.parent):
+        raise click.ClickException(f"refusing to write export to symlink path: {path}")
+    if path.exists() and not path.is_file():
         raise click.ClickException(f"refusing to write export to non-regular path: {path}")
-    atomic_write_text(path, content, mode=0o600)
+    try:
+        atomic_write_text(path, content, mode=0o600, root=root_for_write)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def _raw_yaml_dump(data: dict) -> str:
@@ -491,7 +833,9 @@ def _sanitise_node(node: object) -> None:
 
 
 _INLINE_CREDENTIAL_ARG_RE = re.compile(
-    r"(?i)(--?(?:password|passphrase|token|secret|api[-_]?key)[= ]+)(?:'[^']*'|\"[^\"]*\"|\S+)"
+    r"(?i)(?:(?<=^)|(?<=[\s;,]))((?:--?)?(?:password|passphrase|token|secret|api[-_]?key|"
+    r"client[-_]?secret|private[-_]?key|totp[-_]?seed|traffic[-_]?encryption[-_]?seed)[= ]+)"
+    r"(?:'[^']*'|\"[^\"]*\"|\S+)"
 )
 
 
@@ -593,15 +937,14 @@ def bootstrap_ksm_cmd(
                 overwrite=overwrite,
             )
     except CapabilityError as exc:
-        click.echo(
-            json.dumps(
-                {
-                    "status": "fail",
-                    "reason": str(redact(exc.reason)),
-                    "next_action": str(redact(exc.next_action or "")),
-                },
-                separators=(",", ":"),
-            )
+        km_output.emit_json(
+            {
+                "status": "fail",
+                "reason": str(redact(exc.reason)),
+                "next_action": str(redact(exc.next_action or "")),
+            },
+            indent=None,
+            separators=(",", ":"),
         )
         sys.exit(EXIT_CAPABILITY)
 
@@ -620,7 +963,7 @@ def bootstrap_ksm_cmd(
             "admin record created with placeholder fields; populate login/password/oneTimeCode "
             "in Keeper Vault"
         )
-    click.echo(json.dumps(payload, separators=(",", ":")))
+    km_output.emit_json(payload, indent=None, separators=(",", ":"))
     sys.exit(EXIT_OK)
 
 
@@ -644,8 +987,15 @@ def _params_for_bootstrap(login_helper: str) -> Any:
 
 def _load_commander_config_params() -> Any:
     try:
-        from keepercommander.config_storage.loader import load_config_properties
-        from keepercommander.params import KeeperParams
+        from keeper_manifest.providers._commander_facade import (
+            import_commander_attr,
+            keeper_params_class,
+        )
+
+        load_config_properties = import_commander_attr(
+            "keepercommander.config_storage.loader", "load_config_properties"
+        )
+        KeeperParams = keeper_params_class()
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keepercommander is required for bootstrap-ksm commander login mode: {exc}",
@@ -661,7 +1011,14 @@ def _load_commander_config_params() -> Any:
     config: dict[str, object] = {}
     if config_path.is_file():
         try:
-            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config = read_json_file_limited(
+                config_path,
+                max_bytes=1 * 1024 * 1024,
+                max_depth=32,
+                label=str(config_path),
+                byte_limit_name="KEEPER_CONFIG_MAX_BYTES",
+                depth_limit_name="KEEPER_CONFIG_MAX_DEPTH",
+            )
         except Exception as exc:
             raise CapabilityError(
                 reason=f"cannot parse Commander config at {config_path}: {exc}",
@@ -744,7 +1101,7 @@ def _dispatch_run_commander(
                 password=os.environ.get("KEEPER_PASSWORD"),
             )
     except CapabilityError as exc:
-        click.echo(f"capability error: {redact(str(exc))}", err=True)
+        km_output.emit_err(f"capability error: {redact(str(exc))}")
         sys.exit(EXIT_CAPABILITY)
 
     _echo_preserving_newline(_redact_run_output(result.stdout or "", sanitize_uids=sanitize_uids))
@@ -795,7 +1152,10 @@ def _redact_run_output(text: str, *, sanitize_uids: bool) -> str:
 
 def _echo_preserving_newline(text: str, *, err: bool = False) -> None:
     if text:
-        click.echo(text, nl=not text.endswith("\n"), err=err)
+        if err:
+            km_output.emit_err_raw(text, nl=not text.endswith("\n"))
+        else:
+            km_output.emit_terminal_raw(text, nl=not text.endswith("\n"))
 
 
 @click.command(

@@ -2,13 +2,32 @@
 
 from __future__ import annotations
 
-import json
+import os
 import re
 from pathlib import Path
 from typing import Any
 
 import click
 import yaml
+
+from keeper_manifest.core.path_guard import (
+    FORBIDDEN_REPO_WRITE_FILENAMES,
+    FORBIDDEN_REPO_WRITE_SEGMENTS,
+    atomic_write_text,
+    is_symlink_or_junction,
+    normalize_path_name,
+    reject_symlink_ancestors,
+    validate_repo_write_target,
+)
+from keeper_manifest.core.resource_limits import (
+    ResourceLimitError,
+    positive_int_env,
+    read_json_file_limited,
+    read_yaml_file_limited,
+)
+
+_DEFAULT_MAX_MANIFEST_BYTES = 20 * 1024 * 1024
+_DEFAULT_MAX_MANIFEST_DEPTH = 64
 
 
 @click.command("generate-k8s-externalsecret")
@@ -52,9 +71,57 @@ def generate_k8s_externalsecret(
             "data": data,
         },
     }
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(yaml.safe_dump(external_secret, sort_keys=False), encoding="utf-8")
-    click.echo(f"wrote {output_path}")
+    try:
+        raw_out = os.fspath(output_path)
+        if not raw_out or raw_out.startswith("-"):
+            raise ValueError(f"unsafe output path refused: {output_path!r}")
+        cwd = Path.cwd()
+        cwd_abs = cwd.absolute()
+        cwd_res = cwd.resolve()
+        root_for_write: Path | None = None
+        if not output_path.is_absolute():
+            validate_repo_write_target(output_path, label="generate-k8s output")
+            reject_symlink_ancestors(output_path, cwd, label="generate-k8s output")
+            root_for_write = cwd
+        else:
+            out_abs = output_path.absolute()
+            resolved_out = output_path.resolve(strict=False)
+            if out_abs.is_relative_to(cwd_abs) or resolved_out.is_relative_to(cwd_res):
+                rel = (
+                    out_abs.relative_to(cwd_abs)
+                    if out_abs.is_relative_to(cwd_abs)
+                    else resolved_out.relative_to(cwd_res)
+                )
+                validate_repo_write_target(rel, label="generate-k8s output")
+                reject_symlink_ancestors(output_path, cwd, label="generate-k8s output")
+                root_for_write = cwd
+            else:
+                for part in (*output_path.parts, *resolved_out.parts):
+                    if normalize_path_name(part) in {
+                        normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_SEGMENTS
+                    }:
+                        raise ValueError(
+                            f"generate-k8s output targets forbidden directory {part!r}: {output_path}"
+                        )
+                if normalize_path_name(output_path.name) in {
+                    normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_FILENAMES
+                }:
+                    raise ValueError(
+                        f"generate-k8s output targets forbidden filename {output_path.name!r}: {output_path}"
+                    )
+        if is_symlink_or_junction(output_path) or is_symlink_or_junction(output_path.parent):
+            raise ValueError(f"refusing to write symlink path: {output_path}")
+        atomic_write_text(
+            output_path,
+            yaml.safe_dump(external_secret, sort_keys=False),
+            mode=0o600,
+            root=root_for_write,
+        )
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+    km_output.emit_terminal(f"wrote {output_path}")
 
 
 def _external_secret_data(manifest: dict[str, Any]) -> list[dict[str, Any]]:
@@ -112,11 +179,31 @@ def _normalise_env_name(value: str) -> str:
 
 
 def _load_manifest(path: Path) -> dict[str, Any]:
-    text = path.read_text(encoding="utf-8")
-    if path.suffix == ".json":
-        data = json.loads(text)
-    else:
-        data = yaml.safe_load(text)
+    try:
+        max_bytes = positive_int_env(
+            "KEEPER_MANIFEST_MAX_MANIFEST_BYTES", _DEFAULT_MAX_MANIFEST_BYTES
+        )
+        max_depth = positive_int_env("KEEPER_MANIFEST_MAX_PARSE_DEPTH", _DEFAULT_MAX_MANIFEST_DEPTH)
+        if path.suffix == ".json":
+            data = read_json_file_limited(
+                path,
+                max_bytes=max_bytes,
+                max_depth=max_depth,
+                label=str(path),
+                byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+            )
+        else:
+            data = read_yaml_file_limited(
+                path,
+                max_bytes=max_bytes,
+                max_depth=max_depth,
+                label=str(path),
+                byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+            )
+    except (OSError, ResourceLimitError, UnicodeDecodeError) as exc:
+        raise click.ClickException(f"failed to load manifest: {exc}") from exc
     if not isinstance(data, dict):
         raise click.ClickException("manifest must be a YAML/JSON mapping")
     return data

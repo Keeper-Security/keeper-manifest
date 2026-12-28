@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import json
-import os
 import re
-import shutil
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -17,9 +14,12 @@ from typing import Any
 
 import click
 
+from keeper_manifest.core.boundaries import exec as km_exec
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.boundaries.exec import resolve_safe_keeper_executable
 from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.redact import redact
-from keeper_manifest.core.safe_text import safe_csv_cell, safe_text
+from keeper_manifest.core.safe_text import safe_text
 
 _KEEPER_MANIFEST_RE = re.compile(r"keeper[-_]manifest", re.IGNORECASE)
 _MANIFEST_PATH_RE = re.compile(r"([\w./-]+\.(?:ya?ml|json))", re.IGNORECASE)
@@ -29,31 +29,54 @@ _SUMMARY_ORDER = ("create", "update", "delete", "conflict", "noop")
 
 def _run_audit_log_report() -> list[dict[str, Any]]:
     """Run Commander audit-log report and return its JSON events."""
-    keeper_exe = shutil.which("keeper")
-    if not keeper_exe:
-        raise click.ClickException("keeper Commander CLI not found")
-    keeper_exe = os.path.abspath(keeper_exe)
+    try:
+        keeper_exe = resolve_safe_keeper_executable("keeper")
+    except (FileNotFoundError, ValueError) as exc:
+        raise click.ClickException(f"keeper Commander CLI not found or refused: {exc}") from exc
     try:
         with private_child_cwd() as cwd:
-            result = subprocess.run(
+            resolved = km_exec.UserCommandExec.resolve_and_audit(
                 [keeper_exe, "audit-log", "report", "--format", "json"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=120,
                 cwd=cwd,
-                env=child_env_for_private_cwd(),
             )
+            with (
+                tempfile.TemporaryFile(mode="w+b") as out_f,
+                tempfile.TemporaryFile(mode="w+b") as err_f,
+            ):
+                proc = km_exec.UserCommandExec.run(
+                    resolved,
+                    env=child_env_for_private_cwd(),
+                    stdin=subprocess.DEVNULL,
+                    stdout=out_f.fileno(),
+                    stderr=err_f.fileno(),
+                    timeout=120,
+                )
+                if proc.stdout is not None or proc.stderr is not None:
+                    stdout_text = (
+                        proc.stdout.decode("utf-8", errors="replace")
+                        if isinstance(proc.stdout, bytes)
+                        else str(proc.stdout or "")
+                    )
+                    stderr_text = (
+                        proc.stderr.decode("utf-8", errors="replace")
+                        if isinstance(proc.stderr, bytes)
+                        else str(proc.stderr or "")
+                    )
+                else:
+                    out_f.seek(0)
+                    err_f.seek(0)
+                    stdout_text = out_f.read().decode("utf-8", errors="replace")
+                    stderr_text = err_f.read().decode("utf-8", errors="replace")
     except FileNotFoundError as exc:
         raise click.ClickException("keeper Commander CLI not found") from exc
     except subprocess.TimeoutExpired as exc:
         raise click.ClickException("keeper audit-log report timed out") from exc
 
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "audit-log report failed").strip()
+    if proc.returncode != 0:
+        detail = (stderr_text or stdout_text or "audit-log report failed").strip()
         raise click.ClickException(safe_text(redact(detail), mode="plain"))
     try:
-        parsed = json.loads(result.stdout or "[]")
+        parsed = json.loads(stdout_text or "[]")
     except json.JSONDecodeError as exc:
         raise click.ClickException("keeper audit-log report returned invalid JSON") from exc
     return _coerce_event_list(parsed)
@@ -147,22 +170,16 @@ def render_json(
 
 
 def render_csv(rows: list[dict[str, Any]]) -> str:
-    buf = io.StringIO()
-    writer = csv.DictWriter(
-        buf,
-        fieldnames=[
-            "timestamp",
-            "operation",
-            "manifest",
-            "user",
-            "changes_summary",
-            "source",
-        ],
-    )
-    writer.writeheader()
-    for row in rows:
-        writer.writerow({key: safe_csv_cell(row.get(key, "")) for key in writer.fieldnames})
-    return buf.getvalue().rstrip("\r\n")
+    fieldnames = [
+        "timestamp",
+        "operation",
+        "manifest",
+        "user",
+        "changes_summary",
+        "source",
+    ]
+    data_rows = [[row.get(key, "") for key in fieldnames] for row in rows]
+    return km_output.render_csv_rows(fieldnames, data_rows).rstrip("\r\n")
 
 
 def _is_keeper_manifest_event(event: Mapping[str, Any]) -> bool:
@@ -335,9 +352,9 @@ def history_cmd(
     rows = build_history_timeline(events, days=days, manifest=manifest)
     fmt = "json" if as_json else output_format.lower()
     if fmt == "json":
-        click.echo(render_json(rows, days=days, manifest=manifest))
+        km_output.emit_json_text(render_json(rows, days=days, manifest=manifest))
     elif fmt == "csv":
-        click.echo(render_csv(rows))
+        km_output.emit_terminal_raw(render_csv(rows))
     else:
-        click.echo(render_text(rows))
+        km_output.emit_terminal_raw(render_text(rows))
     sys.exit(0)
