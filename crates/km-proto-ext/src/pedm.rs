@@ -1095,7 +1095,7 @@ pub fn derive_pedm_agent_key_with_iterations(
         salt[i] = tree_key[i] ^ tree_key[16 + i];
     }
 
-    let mut password = encode_base64url(ec_private_key);
+    let password = crate::ZeroizingString::new(encode_base64url(ec_private_key));
     let mut agent_key = [0u8; 32];
     ring::pbkdf2::derive(
         ring::pbkdf2::PBKDF2_HMAC_SHA256,
@@ -1104,9 +1104,7 @@ pub fn derive_pedm_agent_key_with_iterations(
         password.as_bytes(),
         &mut agent_key,
     );
-    let zeros = "\0".repeat(password.len());
-    password.replace_range(.., &zeros);
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    drop(password);
     Ok(agent_key)
 }
 
@@ -1140,8 +1138,50 @@ pub fn compute_collection_uid(
     Ok(encode_base64url(&uid_bytes))
 }
 
+const MAX_PEDM_POLICY_JSON_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PEDM_JSON_DEPTH: usize = 64;
+
+fn check_pedm_json_bounded(raw: &[u8]) -> Result<(), ProtoExtError> {
+    if raw.len() > MAX_PEDM_POLICY_JSON_BYTES {
+        return Err(ProtoExtError::InvalidArgument(format!(
+            "PEDM JSON payload exceeds byte limit ({} > {MAX_PEDM_POLICY_JSON_BYTES})",
+            raw.len()
+        )));
+    }
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for &b in raw {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > MAX_PEDM_JSON_DEPTH {
+                    return Err(ProtoExtError::InvalidArgument(format!(
+                        "PEDM JSON nesting depth exceeds limit ({MAX_PEDM_JSON_DEPTH})"
+                    )));
+                }
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Decode a plaintext JSON byte slice into [`PolicyData`].
 pub fn decode_policy_data_bytes(raw_json: &[u8]) -> Result<PolicyData, ProtoExtError> {
+    check_pedm_json_bounded(raw_json)?;
     Ok(serde_json::from_slice(raw_json)?)
 }
 
@@ -1171,6 +1211,7 @@ pub fn decode_policy_node(
     let admin_data = if node.plain_data.is_empty() {
         serde_json::json!({})
     } else {
+        check_pedm_json_bounded(&node.plain_data)?;
         serde_json::from_slice(&node.plain_data)?
     };
 

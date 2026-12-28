@@ -4,11 +4,10 @@
 //! refused, every output is scrubbed with [`km_core::redact_value`], and every
 //! tool invocation carries a tamper-evident [`km_core::governance::build_receipt`].
 
-use chrono::{SecondsFormat, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sha1::{Digest as _, Sha1};
+use std::io::Write;
 use std::sync::OnceLock;
 
 use km_core::governance::build_receipt;
@@ -34,6 +33,44 @@ pub const JSONRPC_INVALID_REQUEST: i64 = -32600;
 pub const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 pub const JSONRPC_INVALID_PARAMS: i64 = -32602;
 pub const JSONRPC_INTERNAL_ERROR: i64 = -32603;
+
+/// Maximum serialized byte size of `tools/call` `arguments` (256 KiB, matching Python MCP).
+pub const MAX_TOOL_ARGS_BYTES: usize = 256 * 1024;
+/// Maximum JSON nesting depth of `tools/call` `arguments` (matching Python MCP).
+pub const MAX_TOOL_ARGS_DEPTH: usize = 32;
+
+struct BoundedByteCounter {
+    count: usize,
+    limit: usize,
+}
+
+impl Write for BoundedByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let next = self.count.saturating_add(buf.len());
+        if next > self.limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "byte limit exceeded",
+            ));
+        }
+        self.count = next;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Returns `true` iff `value`'s compact JSON serialization fits within `max_bytes`.
+/// Short-circuits without allocating a serialized buffer.
+pub(crate) fn check_value_byte_limit(value: &Value, max_bytes: usize) -> bool {
+    let mut counter = BoundedByteCounter {
+        count: 0,
+        limit: max_bytes,
+    };
+    serde_json::to_writer(&mut counter, value).is_ok()
+}
 
 /// Typed MCP server protocol and execution errors.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -106,7 +143,13 @@ impl JsonRpcResponse {
         .unwrap_or_else(|_| json!({"jsonrpc": "2.0", "id": null, "result": {}}))
     }
 
-    pub fn error(id: Value, code: i64, message: impl AsRef<str>, tool_tag: &str, args: &Value) -> Value {
+    pub fn error(
+        id: Value,
+        code: i64,
+        message: impl AsRef<str>,
+        tool_tag: &str,
+        _args: &Value,
+    ) -> Value {
         let safe_msg = redact_str(message.as_ref());
         let err_summary = json!({
             "code": code,
@@ -114,7 +157,8 @@ impl JsonRpcResponse {
             "mutation": false,
             "redacted": true,
         });
-        let receipt = build_receipt(tool_tag, args, &err_summary);
+        // Never embed caller-supplied params/args in error receipts.
+        let receipt = build_receipt(tool_tag, &Value::Null, &err_summary);
         let data = redact_value(&json!({
             "mutation": false,
             "redacted": true,
@@ -149,23 +193,29 @@ fn is_forbidden_mutation_name(raw_name: &str) -> bool {
     re.is_match(trimmed)
 }
 
-fn compute_session_fingerprint(client_info: &Value) -> String {
-    let now_rfc = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    let mut hasher = Sha1::new();
-    hasher.update(MCP_SERVER_NAME.as_bytes());
-    hasher.update(b":");
-    hasher.update(client_info.to_string().as_bytes());
-    hasher.update(b":");
-    hasher.update(now_rfc.as_bytes());
-    let digest = hex::encode(hasher.finalize());
-    digest[..16].to_string()
-}
-
 /// Handle a parsed JSON-RPC 2.0 request (single object or batch array) in-process.
 ///
 /// Returns `None` for notifications (such as `notifications/initialized`) where the
 /// JSON-RPC 2.0 specification forbids sending a response frame.
 pub async fn handle_rpc_request(req: Value, cfg: &McpServerConfig) -> Option<Value> {
+    if km_schema::check_value_nesting_depth(&req, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_err() {
+        return Some(JsonRpcResponse::error(
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "invalid JSON nesting depth",
+            "mcp.deep_request",
+            &Value::Null,
+        ));
+    }
+    if !check_value_byte_limit(&req, cfg.max_request_bytes) {
+        return Some(JsonRpcResponse::error(
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "JSON-RPC request exceeds maximum allowed bytes",
+            "mcp.oversize_request",
+            &Value::Null,
+        ));
+    }
     match req {
         Value::Array(batch) => {
             const MAX_BATCH_SIZE: usize = 64;
@@ -182,7 +232,7 @@ pub async fn handle_rpc_request(req: Value, cfg: &McpServerConfig) -> Option<Val
                 return Some(JsonRpcResponse::error(
                     Value::Null,
                     JSONRPC_INVALID_REQUEST,
-                    format!("JSON-RPC batch size {} exceeds maximum allowed ({MAX_BATCH_SIZE})", batch.len()),
+                    "JSON-RPC batch size exceeds maximum allowed",
                     "mcp.batch",
                     &Value::Null,
                 ));
@@ -266,8 +316,6 @@ async fn handle_single_rpc_object(req: Value, cfg: &McpServerConfig) -> Option<V
             } else {
                 MCP_PROTOCOL_VERSION
             };
-            let client_info = params.get("clientInfo").cloned().unwrap_or(Value::Null);
-            let _session_fp = compute_session_fingerprint(&client_info);
             let init_summary = json!({
                 "protocolVersion": negotiated,
                 "server": MCP_SERVER_NAME,
@@ -319,12 +367,12 @@ async fn handle_single_rpc_object(req: Value, cfg: &McpServerConfig) -> Option<V
         "resources/list" => Some(JsonRpcResponse::success(id, json!({ "resources": [] }))),
         "prompts/list" => Some(JsonRpcResponse::success(id, json!({ "prompts": [] }))),
         "tools/call" => handle_tools_call(id, &params, cfg).await,
-        other => Some(JsonRpcResponse::error(
+        _ => Some(JsonRpcResponse::error(
             id,
             JSONRPC_METHOD_NOT_FOUND,
-            format!("MCP method not found: '{other}'"),
+            "MCP method not found",
             "mcp.method_not_found",
-            &params,
+            &Value::Null,
         )),
     }
 }
@@ -336,7 +384,7 @@ async fn handle_tools_call(id: Value, params: &Value, cfg: &McpServerConfig) -> 
             JSONRPC_INVALID_PARAMS,
             "tools/call 'params' must be a JSON object",
             "mcp.tools_call",
-            params,
+            &Value::Null,
         ));
     };
 
@@ -351,7 +399,7 @@ async fn handle_tools_call(id: Value, params: &Value, cfg: &McpServerConfig) -> 
             JSONRPC_INVALID_PARAMS,
             "tools/call requires a non-empty string 'name'",
             "mcp.tools_call",
-            params,
+            &Value::Null,
         ));
     };
 
@@ -363,21 +411,39 @@ async fn handle_tools_call(id: Value, params: &Value, cfg: &McpServerConfig) -> 
                 id,
                 JSONRPC_INVALID_PARAMS,
                 "tools/call 'arguments' must be a JSON object",
-                raw_name,
-                params,
+                "mcp.tools_call",
+                &Value::Null,
             ));
         }
     };
+
+    if km_schema::check_value_nesting_depth(&args, MAX_TOOL_ARGS_DEPTH).is_err() {
+        return Some(JsonRpcResponse::error(
+            id,
+            JSONRPC_INVALID_PARAMS,
+            "tools/call 'arguments' nesting depth exceeds limit",
+            "mcp.tools_call",
+            &Value::Null,
+        ));
+    }
+
+    if !check_value_byte_limit(&args, MAX_TOOL_ARGS_BYTES) {
+        return Some(JsonRpcResponse::error(
+            id,
+            JSONRPC_INVALID_PARAMS,
+            "tools/call 'arguments' exceeds maximum allowed size",
+            "mcp.tools_call",
+            &Value::Null,
+        ));
+    }
 
     if is_forbidden_mutation_name(raw_name) {
         return Some(JsonRpcResponse::error(
             id,
             JSONRPC_INVALID_PARAMS,
-            format!(
-                "read/propose safety refusal: mutating tool '{raw_name}' is forbidden in MCP mode (zero live writes; use 'keeper-manifest.apply_manifest_dry' for dry-run preview)"
-            ),
-            raw_name,
-            &args,
+            "read/propose safety refusal: mutating tool is forbidden in MCP mode (zero live writes; use 'keeper-manifest.apply_manifest_dry' for dry-run preview)",
+            "mcp.forbidden_tool",
+            &Value::Null,
         ));
     }
 
@@ -385,13 +451,14 @@ async fn handle_tools_call(id: Value, params: &Value, cfg: &McpServerConfig) -> 
         return Some(JsonRpcResponse::error(
             id,
             JSONRPC_INVALID_PARAMS,
-            format!("unknown tool '{raw_name}'"),
-            raw_name,
-            &args,
+            "unknown tool",
+            "mcp.unknown_tool",
+            &Value::Null,
         ));
     };
 
-    let (payload, is_error) = call_tool(canonical_name, &args, cfg).await;
+    let (raw_payload, is_error) = call_tool(canonical_name, &args, cfg).await;
+    let payload = km_core::strip_ansi_and_bidi_value(&raw_payload);
     let serialized = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
 
     Some(JsonRpcResponse::success(
@@ -416,13 +483,33 @@ pub async fn dispatch_jsonrpc_line(line: &str, cfg: &McpServerConfig) -> Option<
     if trimmed.is_empty() {
         return None;
     }
+    if trimmed.len() > cfg.max_request_bytes {
+        let err_resp = JsonRpcResponse::error(
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "JSON-RPC line exceeds maximum allowed bytes",
+            "mcp.oversize_request",
+            &Value::Null,
+        );
+        return serde_json::to_string(&err_resp).ok();
+    }
+    if km_schema::check_json_nesting_depth(trimmed, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_err() {
+        let err_resp = JsonRpcResponse::error(
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "invalid JSON nesting depth",
+            "mcp.deep_request",
+            &Value::Null,
+        );
+        return serde_json::to_string(&err_resp).ok();
+    }
     let parsed: Value = match serde_json::from_str(trimmed) {
         Ok(v) => v,
-        Err(err) => {
+        Err(_) => {
             let err_resp = JsonRpcResponse::error(
                 Value::Null,
                 JSONRPC_PARSE_ERROR,
-                format!("invalid JSON: {err}"),
+                "invalid JSON",
                 "mcp.parse_error",
                 &Value::Null,
             );
@@ -431,4 +518,56 @@ pub async fn dispatch_jsonrpc_line(line: &str, cfg: &McpServerConfig) -> Option<
     };
     let resp = handle_rpc_request(parsed, cfg).await?;
     serde_json::to_string(&resp).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mcp_strips_ansi_and_bidi_in_structured_content_and_rejects_unknown_provider() {
+        // Unknown / typo provider must fail closed at startup config parsing.
+        assert!(McpServerConfig::from_env_and_args(vec![
+            "--provider".to_string(),
+            "bogus".to_string(),
+        ])
+        .is_err());
+        assert!(McpServerConfig::from_env_and_args(vec![
+            "--provider".to_string(),
+            "kpr".to_string(),
+        ])
+        .is_err());
+        assert!(McpServerConfig::from_env_and_args(vec![
+            "--provider".to_string(),
+            "mock".to_string(),
+        ])
+        .is_ok());
+
+        let cfg = McpServerConfig::from_env().with_provider("mock");
+        let inline = "schema: keeper-vault.v1\nrecords:\n  - uid_ref: r1\n    title: \"bad\\u202E\\u001b[31mtitle\"\n    type: login\n";
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "validate_manifest",
+                "arguments": {
+                    "inline_manifest": inline
+                }
+            }
+        });
+        let raw_resp = dispatch_jsonrpc_line(&req.to_string(), &cfg)
+            .await
+            .expect("mcp response");
+        let resp: Value = serde_json::from_str(&raw_resp).expect("parse resp json");
+        let structured_str = serde_json::to_string(&resp["result"]["structuredContent"]).unwrap();
+        assert!(
+            !structured_str.contains('\u{202E}') && !structured_str.contains("\\u202e"),
+            "BiDi char leaked into structuredContent: {structured_str}"
+        );
+        assert!(
+            !structured_str.contains('\u{001b}') && !structured_str.contains("\\u001b"),
+            "ANSI escape leaked into structuredContent: {structured_str}"
+        );
+    }
 }

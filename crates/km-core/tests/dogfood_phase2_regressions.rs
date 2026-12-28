@@ -1,4 +1,5 @@
 //! Regression tests for Phase 1 live dogfood findings (`+lab` and `+msplab`) across `km-schema` and `km-core`.
+#![allow(clippy::disallowed_methods)]
 
 use base64::{engine::general_purpose::STANDARD as B64_STD, Engine as _};
 use km_core::domains_enterprise_msp::{normalise_msp_file_plan, ordered_envelope_contexts};

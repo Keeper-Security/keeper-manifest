@@ -11,7 +11,7 @@ path = "src/main.rs"
 [dependencies]
 km-schema = { workspace = true }
 km-core = { workspace = true }
-km-provider = { workspace = true }
+km-mock = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

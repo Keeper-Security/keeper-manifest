@@ -3344,8 +3344,8 @@
     "plan": {
       "manifest_name": "acme-scim",
       "summary": {
-        "create": 5,
-        "update": 1,
+        "create": 6,
+        "update": 0,
         "delete": 0,
         "conflict": 0,
         "noop": 0
@@ -3446,7 +3446,7 @@
           "reason": null
         },
         {
-          "kind": "update",
+          "kind": "create",
           "uid_ref": "scim.acme.google",
           "resource_type": "scim_push",
           "title": "scim push acme-google-workspace",

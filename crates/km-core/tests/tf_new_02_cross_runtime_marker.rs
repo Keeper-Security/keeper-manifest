@@ -39,8 +39,10 @@ fn vault_diff_accepts_python_and_legacy_markers_and_rejects_foreign() {
                 "uid_ref": "login.app",
                 "type": "login",
                 "title": "App Login",
-                "login": "svc-app",
-                "url": "https://app.example.com"
+                "fields": [
+                    { "type": "login", "value": ["svc-app"] },
+                    { "type": "url", "value": ["https://app.example.com"] }
+                ]
             }
         ]
     }))
@@ -49,8 +51,13 @@ fn vault_diff_accepts_python_and_legacy_markers_and_rejects_foreign() {
     for mgr in ["keeper-manifest", "keeper-pam-declarative"] {
         let mut payload = Map::new();
         payload.insert("title".to_string(), json!("App Login"));
-        payload.insert("login".to_string(), json!("svc-app"));
-        payload.insert("url".to_string(), json!("https://app.example.com"));
+        payload.insert(
+            "fields".to_string(),
+            json!([
+                { "type": "login", "value": ["svc-app"] },
+                { "type": "url", "value": ["https://app.example.com"] }
+            ]),
+        );
         let live = vec![LiveRecord {
             keeper_uid: "REC_PY_001".to_string(),
             resource_type: "login".to_string(),
@@ -266,7 +273,6 @@ fn pam_environment_accepts_python_and_legacy_markers_and_rejects_foreign() {
 fn enterprise_diff_accepts_python_and_legacy_markers_and_rejects_foreign() {
     let doc = json!({
         "schema": "keeper-enterprise.v1",
-        "name": "ent-interop",
         "nodes": [
             {
                 "uid_ref": "node.eng",

@@ -1102,22 +1102,16 @@ pub fn build_automator_step2_setup_request(
 
     let reencrypted_ecc_key = match encrypted_ec_private_key {
         Some(enc_ecc) if !enc_ecc.is_empty() => {
-            let mut plain_ecc = keeper_aes256_gcm_decrypt(enc_ecc, tree_key)?;
-            let enc = keeper_ecies_p256_encrypt(&plain_ecc, automator_public_key_der_or_raw);
-            plain_ecc.fill(0);
-            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-            enc?
+            let plain_ecc = crate::ZeroizingBytes::new(keeper_aes256_gcm_decrypt(enc_ecc, tree_key)?);
+            keeper_ecies_p256_encrypt(&plain_ecc, automator_public_key_der_or_raw)?
         }
         _ => Vec::new(),
     };
 
     let reencrypted_rsa_key = match encrypted_rsa_private_key {
         Some(enc_rsa) if !enc_rsa.is_empty() => {
-            let mut plain_rsa = keeper_aes256_gcm_decrypt(enc_rsa, tree_key)?;
-            let enc = keeper_ecies_p256_encrypt(&plain_rsa, automator_public_key_der_or_raw);
-            plain_rsa.fill(0);
-            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-            enc?
+            let plain_rsa = crate::ZeroizingBytes::new(keeper_aes256_gcm_decrypt(enc_rsa, tree_key)?);
+            keeper_ecies_p256_encrypt(&plain_rsa, automator_public_key_der_or_raw)?
         }
         _ => Vec::new(),
     };
@@ -1135,19 +1129,54 @@ pub fn build_automator_step2_setup_request(
     })
 }
 
-/// Normalize an Automator endpoint URL matching Commander's `automator edit --url` rules
-/// (prepends `https://` when scheme is omitted and strips trailing `/`).
-pub fn normalize_automator_url(raw_url: &str) -> String {
+/// Strictly normalize an Automator endpoint URL, enforcing HTTPS-only (case-insensitive)
+/// and rejecting non-HTTPS schemes (e.g. `http://`, `file://`, `ftp://`, `javascript:`),
+/// embedded userinfo (`@`), and control/whitespace characters.
+pub fn try_normalize_automator_url(raw_url: &str) -> Result<String, ProtoExtError> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
-    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_string()
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '#' || c == '@')
+    {
+        return Err(ProtoExtError::InvalidArgument(
+            "automator URL contains forbidden whitespace, control, fragment, or userinfo characters"
+                .to_string(),
+        ));
+    }
+    let normalized = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        let rest = &trimmed[8..];
+        if rest.trim_end_matches('/').is_empty() {
+            return Err(ProtoExtError::InvalidArgument(
+                "automator URL is missing host".to_string(),
+            ));
+        }
+        format!("https://{rest}")
+    } else if trimmed.contains("://")
+        || trimmed
+            .split_once(':')
+            .is_some_and(|(scheme, _)| {
+                let s = scheme.to_ascii_lowercase();
+                matches!(s.as_str(), "javascript" | "data" | "file" | "ftp" | "http" | "https")
+            })
+    {
+        return Err(ProtoExtError::InvalidArgument(
+            "automator URL must use https:// (plaintext http:// and non-HTTPS schemes are forbidden)"
+                .to_string(),
+        ));
     } else {
         format!("https://{trimmed}")
     };
-    with_scheme.trim_end_matches('/').to_string()
+    Ok(normalized.trim_end_matches('/').to_string())
+}
+
+/// Normalize an Automator endpoint URL matching Commander's `automator edit --url` rules
+/// (case-insensitively enforces `https://` and strips trailing `/`; returns empty string on
+/// rejected non-HTTPS or malformed input).
+pub fn normalize_automator_url(raw_url: &str) -> String {
+    try_normalize_automator_url(raw_url).unwrap_or_default()
 }
 
 /// Parse CLI/manifest skill identifiers (`device`, `team`, `team_for_user`, `reporting`, or proto names)
@@ -1518,6 +1547,31 @@ mod tests {
             normalize_automator_url("https://sso.company.com/automator/"),
             "https://sso.company.com/automator"
         );
+        assert_eq!(
+            normalize_automator_url("HTTPS://sso.company.com/automator/"),
+            "https://sso.company.com/automator"
+        );
+        // Non-HTTPS, mixed-case http, userinfo, fragment, and control chars rejected.
+        for bad in [
+            "http://automator.company.com",
+            "HTTP://automator.company.com",
+            "HtTp://automator.company.com",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://user:pass@automator.company.com",
+            "https://automator.company.com/#frag",
+            "https://",
+        ] {
+            assert!(
+                try_normalize_automator_url(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+            assert_eq!(
+                normalize_automator_url(bad),
+                "",
+                "expected empty string for {bad:?}"
+            );
+        }
         assert_eq!(
             parse_skill_type("device").expect("device"),
             SkillType::DeviceApproval

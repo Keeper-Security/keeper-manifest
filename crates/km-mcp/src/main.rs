@@ -1,7 +1,7 @@
 //! `keeper-manifest-mcp` binary entrypoint (NDJSON JSON-RPC 2.0 over stdio).
 
 use {
-    base64 as _, chrono as _, hex as _, km_core as _, km_provider as _, km_schema as _,
+    base64 as _, chrono as _, hex as _, km_core as _, km_mock as _, km_schema as _,
     regex as _, serde as _, serde_json as _, serde_yaml as _, sha1 as _, sha2 as _,
     thiserror as _,
 };
@@ -22,12 +22,12 @@ USAGE:
 OPTIONS:
     -m, --manifest <PATH>            Default manifest YAML/JSON path
         --workspace-root <DIR>       Restrict file reads to canonical workspace root
-        --provider <NAME>            Read-only discovery provider: mock | kpr | commander [default: mock]
-        --folder-uid <UID>           Scoped Keeper Vault folder UID for read-only discovery
-        --config <PATH>              Explicit KPR session config file
-        --commander-config <PATH>    Explicit Keeper Commander config.json file
-        --ksm-creds-record-uid <UID> KSM record UID containing Keeper login/password/TOTP
-        --ksm-config <PATH>          Explicit KSM JSON config path for --ksm-creds-record-uid
+        --provider <NAME>            Provider mode: mock only (offline/mock-only; all others rejected with exit 2) [default: mock]
+        --folder-uid <UID>           (Unused in offline/mock-only mode; retained for launcher compatibility)
+        --config <PATH>              (Unused in offline/mock-only mode; retained for launcher compatibility)
+        --commander-config <PATH>    (Unused in offline/mock-only mode; retained for launcher compatibility)
+        --ksm-creds-record-uid <UID> (Unused in offline/mock-only mode; retained for launcher compatibility)
+        --ksm-config <PATH>          (Unused in offline/mock-only mode; retained for launcher compatibility)
     -h, --help                       Print help information
     -V, --version                    Print version information
 ";

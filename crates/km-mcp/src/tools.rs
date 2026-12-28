@@ -6,7 +6,7 @@
 //! 3. **Tamper-evident receipt**: Every tool response includes [`km_core::governance::build_receipt`].
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
 use base64::{
     engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD},
@@ -30,12 +30,13 @@ use km_core::{
     compute_vault_diff, enforce_apply_credential_policy, find_plaintext_credentials,
     ksm_apply_order, redact_str, redact_value, vault_record_apply_order,
 };
-use km_provider::{KprConnectConfig, KprProvider, MockProvider};
+use km_mock::MockProvider;
 use km_schema::{
-    FAMILY_DESCRIPTORS, KSM_FAMILY, KmError, KsmManifestV1, LockIntentMap, VAULT_FAMILY,
-    VaultManifestV1, canonicalize_document, dict_merge, extract_lock_intents,
+    ConfinedReadOutcome, FAMILY_DESCRIPTORS, KSM_FAMILY, KmError, KsmManifestV1, LockIntentMap,
+    VAULT_FAMILY, VaultManifestV1, canonicalize_document, dict_merge, extract_lock_intents,
     find_family_descriptor, is_sealed_manifest, packaged_schema_families, parse_raw_manifest_text,
-    read_manifest_text_safe, resolve_manifest_family, validate_manifest_document,
+    read_manifest_or_dir_confined, read_manifest_text_confined,
+    resolve_manifest_family, validate_manifest_document,
 };
 
 use crate::McpServerConfig;
@@ -412,73 +413,48 @@ fn arg_bool(args: &Value, keys: &[&str], default: bool) -> bool {
         .unwrap_or(default)
 }
 
+const MAX_MCP_INLINE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_MCP_BASE64_BYTES: usize = 3 * 1024 * 1024;
+
 fn decode_b64_utf8(encoded: &str) -> Result<String, KmError> {
     let clean = encoded.trim();
+    if clean.len() > MAX_MCP_BASE64_BYTES {
+        return Err(KmError::manifest("base64 payload exceeds 3 MiB size limit"));
+    }
     let bytes = BASE64
         .decode(clean)
         .or_else(|_| URL_SAFE_NO_PAD.decode(clean.trim_end_matches('=')))
         .map_err(|e| KmError::manifest(format!("invalid base64 payload: {e}")))?;
+    if bytes.len() > MAX_MCP_INLINE_BYTES {
+        return Err(KmError::manifest(
+            "decoded base64 payload exceeds 2 MiB size limit",
+        ));
+    }
     String::from_utf8(bytes)
         .map_err(|e| KmError::manifest(format!("base64 payload is not valid UTF-8: {e}")))
 }
 
-fn resolve_safe_path(raw_path: &str, cfg: &McpServerConfig) -> Result<PathBuf, KmError> {
-    if raw_path.contains('\0') {
-        return Err(KmError::manifest("path contains forbidden NUL byte"));
-    }
-    let candidate = Path::new(raw_path);
-    let joined = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else if let Some(ref root) = cfg.workspace_root {
-        root.join(candidate)
-    } else {
-        candidate.to_path_buf()
-    };
-
-    for comp in candidate.components() {
-        if matches!(comp, Component::ParentDir) {
-            return Err(KmError::manifest(format!(
-                "path traversal ('..') is forbidden: {}",
-                redact_str(raw_path)
-            )));
-        }
-    }
-
+fn read_safe_text_for_mcp(raw_path: &str, cfg: &McpServerConfig) -> Result<(PathBuf, String), KmError> {
     if let Some(ref root) = cfg.workspace_root {
-        let canon_root = std::fs::canonicalize(root).map_err(|e| {
-            KmError::manifest(format!("workspace_root is inaccessible: {e}"))
-        })?;
-        let meta = std::fs::symlink_metadata(&joined).map_err(|_| {
-            KmError::manifest(format!("path does not exist: {}", redact_str(raw_path)))
-        })?;
-        if meta.file_type().is_symlink() {
-            return Err(KmError::manifest(format!(
-                "refusing symlinked path: {}",
-                redact_str(raw_path)
-            )));
-        }
-        let canon_target = std::fs::canonicalize(&joined).map_err(|e| {
-            KmError::manifest(format!("failed resolving path: {e}"))
-        })?;
-        if !canon_target.starts_with(&canon_root) {
-            return Err(KmError::manifest(format!(
-                "path escapes configured workspace_root: {}",
-                redact_str(raw_path)
-            )));
-        }
-        return Ok(canon_target);
+        read_manifest_text_confined(root, raw_path)
+    } else {
+        Err(KmError::manifest(
+            "filesystem access is forbidden without a configured workspace_root (--workspace-root or KEEPER_MANIFEST_WORKSPACE_ROOT)",
+        ))
     }
+}
 
-    if let Ok(meta) = std::fs::symlink_metadata(&joined) {
-        if meta.file_type().is_symlink() {
-            return Err(KmError::manifest(format!(
-                "refusing symlinked path: {}",
-                redact_str(raw_path)
-            )));
-        }
+fn read_safe_file_or_dir_for_mcp(
+    raw_path: &str,
+    cfg: &McpServerConfig,
+) -> Result<ConfinedReadOutcome, KmError> {
+    if let Some(ref root) = cfg.workspace_root {
+        read_manifest_or_dir_confined(root, raw_path)
+    } else {
+        Err(KmError::manifest(
+            "filesystem access is forbidden without a configured workspace_root (--workspace-root or KEEPER_MANIFEST_WORKSPACE_ROOT)",
+        ))
     }
-
-    Ok(joined)
 }
 
 #[derive(Debug, Clone)]
@@ -507,6 +483,16 @@ fn load_optional_manifest(
     cfg: &McpServerConfig,
 ) -> Result<Option<LoadedMcpManifest>, KmError> {
     if let Some(doc_obj) = args.get("document").filter(|v| v.is_object()) {
+        if !crate::protocol::check_value_byte_limit(doc_obj, MAX_MCP_INLINE_BYTES) {
+            return Err(KmError::manifest("inline document exceeds 2 MiB size limit"));
+        }
+        if km_schema::check_value_nesting_depth(doc_obj, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+            .is_err()
+        {
+            return Err(KmError::manifest(
+                "inline document exceeds nesting depth limit",
+            ));
+        }
         return build_loaded_manifest(doc_obj.clone(), "<inline-document>", None).map(Some);
     }
     if let Some(inline_text) = arg_str(args, &["manifest_yaml", "manifest_json", "yaml", "content"]) {
@@ -542,8 +528,7 @@ fn load_optional_manifest(
         return Ok(None);
     };
 
-    let base_path = resolve_safe_path(&raw_path, cfg)?;
-    let text = read_manifest_text_safe(&base_path)?;
+    let (base_path, text) = read_safe_text_for_mcp(&raw_path, cfg)?;
     let is_json = base_path
         .extension()
         .and_then(|e| e.to_str())
@@ -557,8 +542,7 @@ fn load_optional_manifest(
     {
         for inc_val in inc_arr {
             if let Some(inc_raw) = inc_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                let inc_path = resolve_safe_path(inc_raw, cfg)?;
-                let inc_text = read_manifest_text_safe(&inc_path)?;
+                let (inc_path, inc_text) = read_safe_text_for_mcp(inc_raw, cfg)?;
                 let inc_json = inc_path
                     .extension()
                     .and_then(|e| e.to_str())
@@ -640,98 +624,17 @@ fn build_loaded_manifest(
 }
 
 fn is_live_provider_cfg(cfg: &McpServerConfig) -> bool {
-    matches!(
-        cfg.provider.trim().to_ascii_lowercase().as_str(),
-        "kpr" | "commander"
-    )
-}
-
-async fn connect_mcp_kpr(cfg: &McpServerConfig) -> Result<KprProvider, KmError> {
-    let kpr_cfg = KprConnectConfig {
-        kpr_config_path: cfg.kpr_config_path.clone(),
-        commander_config_path: cfg.commander_config_path.clone(),
-        folder_uid: cfg.folder_uid.clone(),
-        ksm_creds_record_uid: cfg.ksm_creds_record_uid.clone(),
-        ksm_config_path: cfg.ksm_config_path.clone(),
-    };
-    KprProvider::connect(&kpr_cfg).await
+    !cfg.provider.trim().eq_ignore_ascii_case("mock")
 }
 
 async fn discover_readonly_records(cfg: &McpServerConfig) -> Result<Vec<LiveRecord>, KmError> {
-    let mut records: Vec<LiveRecord> = cfg
+    let records: Vec<LiveRecord> = cfg
         .preloaded_records
         .iter()
         .filter(|r| !is_internal_km_sidecar(r))
         .cloned()
         .collect();
-    if is_live_provider_cfg(cfg) {
-        let kpr = connect_mcp_kpr(cfg).await?;
-        let live = kpr.discover_vault_records().await?;
-        records.extend(live.into_iter().filter(|r| !is_internal_km_sidecar(r)));
-    }
     Ok(records)
-}
-
-async fn discover_live_principal_doc(kpr: &KprProvider) -> Value {
-    let snap = kpr.discover_governance_snapshot(false).await;
-    let ksm_val = if let Ok(empty_ksm) = KsmManifestV1::from_document(&json!({ "schema": KSM_FAMILY })) {
-        kpr.discover_ksm_state(&empty_ksm, "mcp-principals")
-            .await
-            .ok()
-            .and_then(|m| serde_json::to_value(m).ok())
-            .unwrap_or_else(|| json!({}))
-    } else {
-        json!({})
-    };
-
-    let users: Vec<Value> = snap["users"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .map(|u| {
-                    json!({
-                        "uid": u["email"],
-                        "email": u["email"],
-                        "name": u.get("full_name").filter(|v| !v.is_null()).unwrap_or(&u["email"]),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let roles: Vec<Value> = snap["roles"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .map(|r| {
-                    json!({
-                        "uid": r["role_id"].to_string(),
-                        "name": r["name"],
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let teams: Vec<Value> = snap["teams"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .map(|t| {
-                    json!({
-                        "uid": t["team_uid"],
-                        "name": t["name"],
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    json!({
-        "users": users,
-        "roles": roles,
-        "teams": teams,
-        "apps": ksm_val.get("apps").cloned().unwrap_or_else(|| json!([])),
-        "record_shares": ksm_val.get("record_shares").cloned().unwrap_or_else(|| json!([])),
-    })
 }
 
 fn finalize_tool_payload(
@@ -761,16 +664,25 @@ fn finalize_tool_payload(
     (redact_value(&final_val), is_error)
 }
 
-fn error_tool_payload(canonical_name: &str, args: &Value, err: &KmError) -> (Value, bool) {
+fn error_tool_payload_static(
+    canonical_name: &str,
+    err: &KmError,
+    safe_message: &str,
+) -> (Value, bool) {
     let body = json!({
         "ok": false,
         "exit_code": err.exit_code(),
-        "error": redact_str(&err.format_with_hint()),
+        "error": safe_message,
         "mutation": false,
         "applied": false,
         "redacted": true,
     });
-    finalize_tool_payload(canonical_name, args, body, true)
+    // Never embed caller-supplied args in error receipts.
+    finalize_tool_payload(canonical_name, &Value::Null, body, true)
+}
+
+fn error_tool_payload(canonical_name: &str, _args: &Value, err: &KmError) -> (Value, bool) {
+    error_tool_payload_static(canonical_name, err, "tool execution failed")
 }
 
 /// Dispatch one of the 17 canonical read/propose MCP tools and return `(redacted_payload, is_error)`.
@@ -779,6 +691,18 @@ pub async fn call_tool(
     args: &Value,
     cfg: &McpServerConfig,
 ) -> (Value, bool) {
+    if is_live_provider_cfg(cfg) {
+        let err = KmError::capability(
+            "km-mcp is offline/mock-only: live providers are not supported",
+            Some("use --provider mock for offline MCP tools, or run live tenant operations via the keeper-manifest CLI".to_string()),
+        );
+        return error_tool_payload_static(
+            canonical_name,
+            &err,
+            "km-mcp is offline/mock-only: live providers are not supported; use --provider mock for offline MCP tools, or run live tenant operations via the keeper-manifest CLI",
+        );
+    }
+
     if args.get("mutate") == Some(&Value::Bool(true))
         || args.get("apply") == Some(&Value::Bool(true))
         || args.get("live_write") == Some(&Value::Bool(true))
@@ -787,7 +711,11 @@ pub async fn call_tool(
             "MCP server enforces strict read/propose safety: live writes and mutations are forbidden",
             Some("omit apply/mutate flags and execute changes outside MCP via keeper-manifest CLI".to_string()),
         );
-        return error_tool_payload(canonical_name, args, &err);
+        return error_tool_payload_static(
+            canonical_name,
+            &err,
+            "MCP server enforces strict read/propose safety: live writes and mutations are forbidden",
+        );
     }
 
     let result: Result<(Value, bool), KmError> = match canonical_name {
@@ -812,8 +740,20 @@ pub async fn call_tool(
             tool_propose_cyberark_import(args, cfg).map(|v| (v, false))
         }
         "keeper-manifest.nhi_audit" => tool_nhi_audit(args, cfg).await.map(|v| (v, false)),
-        unknown => Err(KmError::manifest(format!("unsupported MCP tool '{unknown}'"))),
+        _ => Err(KmError::manifest("unsupported MCP tool")),
     };
+
+    if canonical_name == "keeper-manifest.apply_manifest_dry"
+        && args.get("dry_run") == Some(&Value::Bool(false))
+    {
+        if let Err(err) = result {
+            return error_tool_payload_static(
+                canonical_name,
+                &err,
+                "apply_manifest_dry refuses dry_run=false: MCP server never mutates live or persistent state",
+            );
+        }
+    }
 
     match result {
         Ok((payload, is_err)) => finalize_tool_payload(canonical_name, args, payload, is_err),
@@ -1074,21 +1014,7 @@ async fn tool_inspect_record(
 
 async fn tool_list_principals(args: &Value, cfg: &McpServerConfig) -> Result<Value, KmError> {
     let mut docs = Vec::new();
-    let live_records = if is_live_provider_cfg(cfg) {
-        let kpr = connect_mcp_kpr(cfg).await?;
-        let mut recs: Vec<LiveRecord> = cfg
-            .preloaded_records
-            .iter()
-            .filter(|r| !is_internal_km_sidecar(r))
-            .cloned()
-            .collect();
-        let live = kpr.discover_vault_records().await?;
-        recs.extend(live.into_iter().filter(|r| !is_internal_km_sidecar(r)));
-        docs.push(discover_live_principal_doc(&kpr).await);
-        recs
-    } else {
-        discover_readonly_records(cfg).await?
-    };
+    let live_records = discover_readonly_records(cfg).await?;
     if let Some(m) = load_optional_manifest(args, cfg)? {
         docs.push(m.canonical_doc.unwrap_or(m.raw_stripped));
     }
@@ -1107,21 +1033,7 @@ async fn tool_blast_radius(
         ));
     };
     let mut docs = Vec::new();
-    let live_records = if is_live_provider_cfg(cfg) {
-        let kpr = connect_mcp_kpr(cfg).await?;
-        let mut recs: Vec<LiveRecord> = cfg
-            .preloaded_records
-            .iter()
-            .filter(|r| !is_internal_km_sidecar(r))
-            .cloned()
-            .collect();
-        let live = kpr.discover_vault_records().await?;
-        recs.extend(live.into_iter().filter(|r| !is_internal_km_sidecar(r)));
-        docs.push(discover_live_principal_doc(&kpr).await);
-        recs
-    } else {
-        discover_readonly_records(cfg).await?
-    };
+    let live_records = discover_readonly_records(cfg).await?;
     if let Some(m) = load_optional_manifest(args, cfg)? {
         docs.push(m.canonical_doc.unwrap_or(m.raw_stripped));
     }
@@ -1224,7 +1136,7 @@ fn tool_validate_manifest(args: &Value, cfg: &McpServerConfig) -> Result<Value, 
             "manifest_path": redact_str(&m.source_label),
             "is_sealed": m.is_sealed,
             "plaintext_credential_warnings": plaintext_warnings,
-            "error": redact_str(&err.format_with_hint()),
+            "error": "manifest validation failed",
         }));
     }
 
@@ -1247,7 +1159,7 @@ fn tool_validate_manifest(args: &Value, cfg: &McpServerConfig) -> Result<Value, 
                         "exit_code": err.exit_code(),
                         "family": family,
                         "manifest_path": redact_str(&m.source_label),
-                        "error": redact_str(&err.format_with_hint()),
+                        "error": "uid_ref graph validation failed",
                     }));
                 }
             },
@@ -1258,7 +1170,7 @@ fn tool_validate_manifest(args: &Value, cfg: &McpServerConfig) -> Result<Value, 
                     "exit_code": err.exit_code(),
                     "family": family,
                     "manifest_path": redact_str(&m.source_label),
-                    "error": redact_str(&err.format_with_hint()),
+                    "error": "typed manifest validation failed",
                 }));
             }
         }
@@ -1276,7 +1188,7 @@ fn tool_validate_manifest(args: &Value, cfg: &McpServerConfig) -> Result<Value, 
                         "exit_code": err.exit_code(),
                         "family": family,
                         "manifest_path": redact_str(&m.source_label),
-                        "error": redact_str(&err.format_with_hint()),
+                        "error": "uid_ref graph validation failed",
                     }));
                 }
             },
@@ -1287,7 +1199,7 @@ fn tool_validate_manifest(args: &Value, cfg: &McpServerConfig) -> Result<Value, 
                     "exit_code": err.exit_code(),
                     "family": family,
                     "manifest_path": redact_str(&m.source_label),
-                    "error": redact_str(&err.format_with_hint()),
+                    "error": "typed manifest validation failed",
                 }));
             }
         }
@@ -1328,8 +1240,7 @@ fn build_readonly_mock_live_state(
     mock.fail_after_mutations = None;
 
     if let Some(seed_raw) = state_from_raw {
-        let seed_path = resolve_safe_path(seed_raw, cfg)?;
-        let seed_text = read_manifest_text_safe(&seed_path)?;
+        let (seed_path, seed_text) = read_safe_text_for_mcp(seed_raw, cfg)?;
         let seed_is_json = seed_path
             .extension()
             .and_then(|e| e.to_str())
@@ -1395,18 +1306,8 @@ async fn tool_plan_manifest(args: &Value, cfg: &McpServerConfig) -> Result<Value
     let allow_delete = arg_bool(args, &["allow_delete"], false);
     let explain = arg_bool(args, &["explain"], true);
     let state_from = arg_str(args, &["state_from"]);
-    let use_live = state_from.is_none() && is_live_provider_cfg(cfg);
-    let workdir = m.base_path.parent().unwrap_or_else(|| Path::new("."));
-
-    let live_state = if use_live {
-        let kpr = connect_mcp_kpr(cfg).await?;
-        kpr.discover_any_family(&family, doc, &m.manifest_name, workdir)
-            .await?
-    } else {
-        let (st, _mock) =
-            build_readonly_mock_live_state(&family, state_from, &m.manifest_name, cfg)?;
-        st
-    };
+    let (live_state, _mock) =
+        build_readonly_mock_live_state(&family, state_from, &m.manifest_name, cfg)?;
 
     let plan = compute_any_family_plan(
         &family,
@@ -1414,7 +1315,7 @@ async fn tool_plan_manifest(args: &Value, cfg: &McpServerConfig) -> Result<Value
         &live_state,
         &m.manifest_name,
         allow_delete,
-        use_live,
+        false,
     )?;
 
     let lock_warnings = if m.lock_intents.is_empty() {
@@ -1430,14 +1331,7 @@ async fn tool_plan_manifest(args: &Value, cfg: &McpServerConfig) -> Result<Value
     if let Some(obj) = out.as_object_mut() {
         obj.insert("ok".to_string(), Value::Bool(true));
         obj.insert("family".to_string(), Value::String(family.clone()));
-        obj.insert(
-            "provider".to_string(),
-            Value::String(if use_live {
-                cfg.provider.trim().to_ascii_lowercase()
-            } else {
-                "mock".to_string()
-            }),
-        );
+        obj.insert("provider".to_string(), Value::String("mock".to_string()));
         obj.insert(
             "manifest_path".to_string(),
             Value::String(redact_str(&m.source_label)),
@@ -1452,7 +1346,7 @@ async fn tool_plan_manifest(args: &Value, cfg: &McpServerConfig) -> Result<Value
                 &live_state,
                 &m.manifest_name,
                 allow_delete,
-                use_live,
+                false,
                 explain,
             ) {
                 obj.insert("envelope_plan".to_string(), redact_value(&env_json));
@@ -1482,8 +1376,6 @@ async fn tool_apply_manifest_dry(
     let ack_sealed = arg_bool(args, &["ack_sealed"], false);
     let explain = arg_bool(args, &["explain"], true);
     let state_from = arg_str(args, &["state_from"]);
-    let use_live = state_from.is_none() && is_live_provider_cfg(cfg);
-    let workdir = m.base_path.parent().unwrap_or_else(|| Path::new("."));
 
     let _ = enforce_apply_credential_policy(
         &m.raw_stripped,
@@ -1495,15 +1387,8 @@ async fn tool_apply_manifest_dry(
 
     let family = m.family.clone().unwrap_or_default();
     let doc = m.canonical_doc.as_ref().unwrap_or(&m.raw_stripped);
-    let (live_state, mut mock) = if use_live {
-        let kpr = connect_mcp_kpr(cfg).await?;
-        let st = kpr
-            .discover_any_family(&family, doc, &m.manifest_name, workdir)
-            .await?;
-        (st, MockProvider::new(Some(&m.manifest_name)))
-    } else {
-        build_readonly_mock_live_state(&family, state_from, &m.manifest_name, cfg)?
-    };
+    let (live_state, mut mock) =
+        build_readonly_mock_live_state(&family, state_from, &m.manifest_name, cfg)?;
 
     let plan = compute_any_family_plan(
         &family,
@@ -1511,7 +1396,7 @@ async fn tool_apply_manifest_dry(
         &live_state,
         &m.manifest_name,
         allow_delete,
-        use_live,
+        false,
     )?;
 
     if !m.lock_intents.is_empty() {
@@ -1519,11 +1404,11 @@ async fn tool_apply_manifest_dry(
     }
 
     let proposed_outcomes: Value = match family.as_str() {
-        VAULT_FAMILY if !use_live => {
+        VAULT_FAMILY => {
             let outs = mock.apply_vault_plan(&plan, true, None)?;
             serde_json::to_value(outs).unwrap_or_else(|_| json!([]))
         }
-        KSM_FAMILY if !use_live => {
+        KSM_FAMILY => {
             let outs = mock.apply_ksm_plan(&plan, true, None)?;
             serde_json::to_value(outs).unwrap_or_else(|_| json!([]))
         }
@@ -1551,11 +1436,7 @@ async fn tool_apply_manifest_dry(
             "dry_run": true,
             "applied": false,
             "mutation": false,
-            "provider": if use_live {
-                cfg.provider.trim().to_ascii_lowercase()
-            } else {
-                "mock".to_string()
-            },
+            "provider": "mock",
             "family": family,
             "manifest_path": redact_str(&m.source_label),
             "exit_code": plan.exit_code(),
@@ -1564,7 +1445,7 @@ async fn tool_apply_manifest_dry(
                 "update": plan.updates().len(),
                 "delete": plan.deletes().len(),
                 "conflict": plan.conflicts().len(),
-                "noop": plan.noops().len() + if use_live { 0 } else { plan.skips().len() },
+                "noop": plan.noops().len() + plan.skips().len(),
                 "skip": plan.skips().len(),
             },
             "plan": plan.to_json_value(explain),
@@ -1735,6 +1616,7 @@ fn is_ss_entry_liveness_verified(props: &Map<String, Value>) -> bool {
 }
 
 fn filter_ss_raw_text_for_liveness(raw_text: &str) -> Result<String, KmError> {
+    km_schema::check_json_nesting_depth(raw_text, km_schema::DEFAULT_MAX_PARSE_DEPTH)?;
     let mut root: Value = serde_json::from_str(raw_text)
         .map_err(|e| KmError::manifest(format!("invalid Keeper Secrets Scanner SARIF/JSON: {e}")))?;
 
@@ -1769,16 +1651,30 @@ fn tool_propose_keeper_ss_migration(
 ) -> Result<Value, KmError> {
     let raw_text = if let Some(inline) = arg_str(args, &["sarif_json", "sarif", "json", "content"])
     {
+        if inline.len() > MAX_MCP_INLINE_BYTES {
+            return Err(KmError::manifest("inline SARIF payload exceeds 2 MiB size limit"));
+        }
         inline.to_string()
     } else if let Some(b64) = arg_str(args, &["sarif_base64", "content_base64"]) {
         decode_b64_utf8(b64)?
     } else if let Some(raw_path) = arg_str(args, &["sarif_path", "input_path", "path", "file"]) {
-        let safe_path = resolve_safe_path(raw_path, cfg)?;
-        read_manifest_text_safe(&safe_path)?
+        let (_safe_path, text) = read_safe_text_for_mcp(raw_path, cfg)?;
+        text
     } else if let Some(obj_val) = args.get("findings").or_else(|| args.get("runs")) {
-        let _ = obj_val;
+        if !crate::protocol::check_value_byte_limit(args, MAX_MCP_INLINE_BYTES) {
+            return Err(KmError::manifest(
+                "inline SARIF payload exceeds 2 MiB size limit",
+            ));
+        }
+        if km_schema::check_value_nesting_depth(obj_val, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+            .is_err()
+        {
+            return Err(KmError::manifest(
+                "inline SARIF payload exceeds nesting depth limit",
+            ));
+        }
         serde_json::to_string(args)
-            .map_err(|e| KmError::manifest(format!("failed serializing SARIF args: {e}")))?
+            .map_err(|_| KmError::manifest("failed serializing SARIF args"))?
     } else {
         return Err(KmError::manifest(
             "propose_keeper_ss_migration requires 'sarif_path', 'sarif_json', or 'sarif_base64'",
@@ -1835,14 +1731,17 @@ fn tool_propose_cyberark_import(args: &Value, cfg: &McpServerConfig) -> Result<V
 
     let export_text = if let Some(inline) = arg_str(args, &["export_content", "json_or_csv", "content"])
     {
+        if inline.len() > MAX_MCP_INLINE_BYTES {
+            return Err(KmError::manifest("inline export payload exceeds 2 MiB size limit"));
+        }
         inline.to_string()
     } else if let Some(b64) = arg_str(args, &["export_base64", "content_base64"]) {
         decode_b64_utf8(b64)?
     } else if let Some(raw_path) =
         arg_str(args, &["export_path", "input_path", "csv_path", "path", "file"])
     {
-        let safe_path = resolve_safe_path(raw_path, cfg)?;
-        read_manifest_text_safe(&safe_path)?
+        let (_safe_path, text) = read_safe_text_for_mcp(raw_path, cfg)?;
+        text
     } else {
         return Err(KmError::manifest(
             "propose_cyberark_import requires 'pvwa_host' (for Commander preview) or 'export_path' / 'export_content'",
@@ -1850,10 +1749,19 @@ fn tool_propose_cyberark_import(args: &Value, cfg: &McpServerConfig) -> Result<V
     };
 
     let (raw_manifest_yaml, mut summary) = migrate_from_cyberark(&export_text)?;
-    let safe_manifest_yaml = match serde_yaml::from_str::<Value>(&raw_manifest_yaml) {
-        Ok(val) => serde_yaml::to_string(&redact_value(&val))
-            .unwrap_or_else(|_| redact_str(&raw_manifest_yaml)),
-        Err(_) => redact_str(&raw_manifest_yaml),
+    let safe_manifest_yaml = if km_schema::check_yaml_alias_budget(&raw_manifest_yaml).is_ok() {
+        match serde_yaml::from_str::<Value>(&raw_manifest_yaml) {
+            Ok(val)
+                if km_schema::check_value_nesting_depth(&val, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+                    .is_ok() =>
+            {
+                serde_yaml::to_string(&redact_value(&val))
+                    .unwrap_or_else(|_| redact_str(&raw_manifest_yaml))
+            }
+            _ => redact_str(&raw_manifest_yaml),
+        }
+    } else {
+        redact_str(&raw_manifest_yaml)
     };
     if let Some(obj) = summary.as_object_mut() {
         obj.insert("manifest_yaml".to_string(), Value::String(safe_manifest_yaml));
@@ -1863,53 +1771,23 @@ fn tool_propose_cyberark_import(args: &Value, cfg: &McpServerConfig) -> Result<V
     Ok(summary)
 }
 
-fn collect_nhi_manifests_from_dir(dir: &Path, out: &mut Vec<Value>) -> Result<(), KmError> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)
-        .map_err(|e| KmError::manifest(format!("failed reading manifest directory: {e}")))?
-        .filter_map(Result::ok)
-        .collect();
-    entries.sort_by_key(|e| e.file_name());
-
-    for entry in entries {
-        let p = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            let name = entry.file_name();
-            if matches!(
-                name.to_str(),
-                Some(".git" | "target" | "node_modules" | "__pycache__")
-            ) {
-                continue;
-            }
-            collect_nhi_manifests_from_dir(&p, out)?;
-        } else if meta.is_file() {
-            let ext = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !matches!(ext.as_str(), "yaml" | "yml" | "json") {
-                continue;
-            }
-            if let Ok(text) = read_manifest_text_safe(&p) {
-                if let Ok(parsed) = parse_raw_manifest_text(&text, ext == "json") {
-                    if parsed.get("schema").is_some() {
-                        let stripped = extract_lock_intents(&parsed)
-                            .map(|(d, _)| strip_sealed_top_key(d))
-                            .unwrap_or(parsed);
-                        let doc = canonicalize_document(&stripped).unwrap_or(stripped);
-                        out.push(doc);
-                    }
-                }
+fn push_nhi_manifest_texts(files: Vec<(PathBuf, String)>, docs: &mut Vec<Value>) {
+    for (p, text) in files {
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if let Ok(parsed) = parse_raw_manifest_text(&text, ext == "json") {
+            if parsed.get("schema").is_some() {
+                let stripped = extract_lock_intents(&parsed)
+                    .map(|(d, _)| strip_sealed_top_key(d))
+                    .unwrap_or(parsed);
+                let doc = canonicalize_document(&stripped).unwrap_or(stripped);
+                docs.push(doc);
             }
         }
     }
-    Ok(())
 }
 
 async fn tool_nhi_audit(args: &Value, cfg: &McpServerConfig) -> Result<Value, KmError> {
@@ -1922,96 +1800,59 @@ async fn tool_nhi_audit(args: &Value, cfg: &McpServerConfig) -> Result<Value, Km
             if trimmed.is_empty() {
                 continue;
             }
-            let p = resolve_safe_path(trimmed, cfg)?;
-            if audited_label.is_none() {
-                audited_label = Some(p.to_string_lossy().into_owned());
-            }
-            let meta = std::fs::symlink_metadata(&p)
-                .map_err(|_| KmError::manifest(format!("manifest path not found: {}", redact_str(trimmed))))?;
-            if meta.file_type().is_symlink() {
-                return Err(KmError::manifest("refusing symlinked manifest path"));
-            }
-            if meta.is_dir() {
-                collect_nhi_manifests_from_dir(&p, &mut docs)?;
-            } else {
-                let text = read_manifest_text_safe(&p)?;
-                let is_json = p
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-                let parsed = parse_raw_manifest_text(&text, is_json)?;
-                let p_label = p.to_string_lossy().into_owned();
-                let loaded = build_loaded_manifest(parsed, &p_label, Some(p))?;
-                docs.push(loaded.canonical_doc.unwrap_or(loaded.raw_stripped));
+            match read_safe_file_or_dir_for_mcp(trimmed, cfg)? {
+                ConfinedReadOutcome::Dir { path, files } => {
+                    if audited_label.is_none() {
+                        audited_label = Some(path.to_string_lossy().into_owned());
+                    }
+                    push_nhi_manifest_texts(files, &mut docs);
+                }
+                ConfinedReadOutcome::File { path, content } => {
+                    if audited_label.is_none() {
+                        audited_label = Some(path.to_string_lossy().into_owned());
+                    }
+                    let is_json = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+                    let parsed = parse_raw_manifest_text(&content, is_json)?;
+                    let p_label = path.to_string_lossy().into_owned();
+                    let loaded = build_loaded_manifest(parsed, &p_label, Some(path))?;
+                    docs.push(loaded.canonical_doc.unwrap_or(loaded.raw_stripped));
+                }
             }
         }
     } else if let Some(raw_path) = arg_str(args, &["manifest_path", "path", "file"]) {
-        let p = resolve_safe_path(raw_path, cfg)?;
-        audited_label = Some(p.to_string_lossy().into_owned());
-        let meta = std::fs::symlink_metadata(&p)
-            .map_err(|_| KmError::manifest(format!("manifest_path not found: {}", redact_str(raw_path))))?;
-        if meta.file_type().is_symlink() {
-            return Err(KmError::manifest("refusing symlinked manifest_path"));
-        }
-        if meta.is_dir() {
-            collect_nhi_manifests_from_dir(&p, &mut docs)?;
-        } else {
-            let text = read_manifest_text_safe(&p)?;
-            let is_json = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-            let parsed = parse_raw_manifest_text(&text, is_json)?;
-            let p_label = p.to_string_lossy().into_owned();
-            let loaded = build_loaded_manifest(parsed, &p_label, Some(p))?;
-            docs.push(loaded.canonical_doc.unwrap_or(loaded.raw_stripped));
+        match read_safe_file_or_dir_for_mcp(raw_path, cfg)? {
+            ConfinedReadOutcome::Dir { path, files } => {
+                audited_label = Some(path.to_string_lossy().into_owned());
+                push_nhi_manifest_texts(files, &mut docs);
+            }
+            ConfinedReadOutcome::File { path, content } => {
+                audited_label = Some(path.to_string_lossy().into_owned());
+                let is_json = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+                let parsed = parse_raw_manifest_text(&content, is_json)?;
+                let p_label = path.to_string_lossy().into_owned();
+                let loaded = build_loaded_manifest(parsed, &p_label, Some(path))?;
+                docs.push(loaded.canonical_doc.unwrap_or(loaded.raw_stripped));
+            }
         }
     } else if let Some(m) = load_optional_manifest(args, cfg)? {
         audited_label = Some(m.source_label.clone());
         docs.push(m.canonical_doc.unwrap_or(m.raw_stripped));
     }
 
-    let is_live = is_live_provider_cfg(cfg);
+    if docs.is_empty() && cfg.preloaded_records.is_empty() && cfg.preloaded_ksm_state.is_null() {
+        return Err(KmError::Manifest {
+            reason: "nhi_audit requires an explicit workspace 'manifest_path' (or inline 'manifest_yaml')".to_string(),
+            next_action: Some("pass 'manifest_path' pointing to a manifest file or directory".to_string()),
+        });
+    }
 
-    let (records, ksm_state, ent_nhi) = if is_live {
-        let mut recs: Vec<LiveRecord> = cfg
-            .preloaded_records
-            .iter()
-            .filter(|r| !is_internal_km_sidecar(r))
-            .cloned()
-            .collect();
-        let kpr = connect_mcp_kpr(cfg).await?;
-        recs.extend(
-            kpr.discover_vault_records()
-                .await?
-                .into_iter()
-                .filter(|r| !is_internal_km_sidecar(r)),
-        );
-        let ksm_val = if cfg.preloaded_ksm_state.is_null() {
-            let empty_ksm = KsmManifestV1::from_document(&json!({ "schema": KSM_FAMILY }))?;
-            let ksm_map = kpr.discover_ksm_state(&empty_ksm, "mcp-nhi-audit").await?;
-            serde_json::to_value(ksm_map).unwrap_or(Value::Null)
-        } else {
-            cfg.preloaded_ksm_state.clone()
-        };
-        let ent = kpr.enterprise_nhi_inventory().await?;
-        (recs, ksm_val, Some(ent))
-    } else {
-        if docs.is_empty() && cfg.preloaded_records.is_empty() && cfg.preloaded_ksm_state.is_null()
-        {
-            return Err(KmError::Manifest {
-                reason: "nhi_audit requires an explicit workspace 'manifest_path' (or inline 'manifest_yaml')".to_string(),
-                next_action: Some("pass 'manifest_path' pointing to a manifest file or directory".to_string()),
-            });
-        }
-        (
-            cfg.preloaded_records.clone(),
-            cfg.preloaded_ksm_state.clone(),
-            None,
-        )
-    };
-
-    let mut report = nhi_audit(&records, &ksm_state, &docs);
+    let mut report = nhi_audit(&cfg.preloaded_records, &cfg.preloaded_ksm_state, &docs);
     if let Some(obj) = report.as_object_mut() {
         obj.insert(
             "manifest_path".to_string(),
@@ -2021,10 +1862,7 @@ async fn tool_nhi_audit(args: &Value, cfg: &McpServerConfig) -> Result<Value, Km
                 .unwrap_or(Value::Null),
         );
         obj.insert("manifests_evaluated".to_string(), json!(docs.len()));
-        obj.insert("offline".to_string(), Value::Bool(!is_live));
-        if let Some(ent) = ent_nhi {
-            obj.insert("enterprise_nhi".to_string(), ent);
-        }
+        obj.insert("offline".to_string(), Value::Bool(true));
         if let Some(limit) = args.get("tier_limit").and_then(Value::as_u64) {
             let total = obj
                 .get("summary")
@@ -2056,4 +1894,90 @@ async fn tool_nhi_audit(args: &Value, cfg: &McpServerConfig) -> Result<Value, Km
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)]
+mod c119_confined_read_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn c119_1_confined_openat_blocks_parent_symlink_and_allows_nested_and_symlinked_root() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let real_ws = tmp.path().join("real_ws");
+        let nested = real_ws.join("sub").join("deep");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&nested).expect("mkdir nested");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        std::fs::write(nested.join("vault.yaml"), "INSIDE_OK").expect("write inside");
+        std::fs::write(outside.join("vault.yaml"), "OUTSIDE_ESCAPE").expect("write outside");
+
+        // Symlinked OS-style workspace_root (mirrors macOS /var -> /private/var) works cleanly
+        let ws_alias = tmp.path().join("ws_alias");
+        std::os::unix::fs::symlink(&real_ws, &ws_alias).expect("symlink root alias");
+        let cfg_alias = McpServerConfig {
+            workspace_root: Some(ws_alias),
+            ..McpServerConfig::default()
+        };
+        let (p, body) = read_safe_text_for_mcp("sub/deep/vault.yaml", &cfg_alias)
+            .expect("nested read under symlinked workspace_root must succeed");
+        assert_eq!(body, "INSIDE_OK");
+        assert!(p.ends_with("sub/deep/vault.yaml"));
+
+        // Absolute paths passed via either workspace_root alias or canonical root both work
+        let alias_abs_inside = cfg_alias
+            .workspace_root
+            .as_ref()
+            .unwrap()
+            .join("sub/deep/vault.yaml");
+        let (_, alias_abs_body) =
+            read_safe_text_for_mcp(&alias_abs_inside.to_string_lossy(), &cfg_alias)
+                .expect("absolute read inside workspace_root alias must succeed");
+        assert_eq!(alias_abs_body, "INSIDE_OK");
+
+        let abs_inside = std::fs::canonicalize(&nested)
+            .expect("canonicalize nested")
+            .join("vault.yaml");
+        let (_, abs_body) = read_safe_text_for_mcp(&abs_inside.to_string_lossy(), &cfg_alias)
+            .expect("absolute read inside canonical root must succeed");
+        assert_eq!(abs_body, "INSIDE_OK");
+
+        // Swap sub -> symlink(outside) and confirm confined read refuses atomically
+        let sub_dir = real_ws.join("sub");
+        std::fs::remove_dir_all(&sub_dir).expect("rm sub");
+        std::os::unix::fs::symlink(&outside, &sub_dir).expect("symlink sub -> outside");
+        let err = read_safe_text_for_mcp("sub/vault.yaml", &cfg_alias)
+            .expect_err("symlinked parent dir must be refused");
+        assert!(
+            err.to_string().contains("symlink") || err.to_string().contains("non-directory"),
+            "unexpected error for symlinked parent dir: {err}"
+        );
+
+        // Traversal and outside absolute path are refused
+        assert!(read_safe_text_for_mcp("../outside/vault.yaml", &cfg_alias).is_err());
+        assert!(
+            read_safe_text_for_mcp(&outside.join("vault.yaml").to_string_lossy(), &cfg_alias)
+                .is_err()
+        );
+
+        // Directory enumeration skips symlinked subdirs/files inside workspace_root
+        let dir_ws = tmp.path().join("dir_ws");
+        std::fs::create_dir_all(dir_ws.join("ok")).expect("mkdir ok");
+        std::fs::write(dir_ws.join("ok/good.yaml"), "schema: keeper-vault.v1\n").expect("write good");
+        std::os::unix::fs::symlink(&outside, dir_ws.join("sym_dir")).expect("symlink sym_dir");
+        std::os::unix::fs::symlink(outside.join("vault.yaml"), dir_ws.join("sym_file.yaml"))
+            .expect("symlink sym_file");
+        let cfg_dir = McpServerConfig {
+            workspace_root: Some(dir_ws),
+            ..McpServerConfig::default()
+        };
+        match read_safe_file_or_dir_for_mcp(".", &cfg_dir).expect("confined dir walk") {
+            ConfinedReadOutcome::Dir { files, .. } => {
+                assert_eq!(files.len(), 1);
+                assert!(files[0].0.ends_with("ok/good.yaml"));
+            }
+            ConfinedReadOutcome::File { .. } => panic!("expected dir"),
+        }
+    }
 }

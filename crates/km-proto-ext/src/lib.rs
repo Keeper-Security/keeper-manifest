@@ -96,7 +96,72 @@ pub fn generate_keeper_aes_key() -> [u8; 32] {
     keeper_crypto::generate_aes_key()
 }
 
+/// Panic-safe RAII wrapper that wipes a byte buffer on drop via volatile writes.
+pub struct ZeroizingBytes(Vec<u8>);
+
+impl ZeroizingBytes {
+    pub fn new(inner: Vec<u8>) -> Self {
+        Self(inner)
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for ZeroizingBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for ZeroizingBytes {
+    fn drop(&mut self) {
+        for b in self.0.iter_mut() {
+            // SAFETY: pointer is valid and uniquely owned by `self` during drop.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Panic-safe RAII wrapper that wipes a UTF-8 secret string on drop via volatile writes.
+pub struct ZeroizingString(String);
+
+impl ZeroizingString {
+    pub fn new(inner: String) -> Self {
+        Self(inner)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for ZeroizingString {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for ZeroizingString {
+    fn drop(&mut self) {
+        // SAFETY: zero bytes are valid UTF-8, and `vec` is uniquely owned during drop.
+        let bytes = unsafe { self.0.as_bytes_mut() };
+        for b in bytes.iter_mut() {
+            // SAFETY: pointer is valid and uniquely owned by `self` during drop.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use prost::Message;
@@ -139,5 +204,16 @@ mod tests {
         let decoded =
             automator::AdminSetupAutomatorRequest::decode(disk_bytes.as_slice()).expect("decode");
         assert_eq!(decoded, req);
+    }
+
+    #[test]
+    fn zeroizing_wrappers_expose_inner_and_drop_cleanly() {
+        let zb = ZeroizingBytes::new(vec![1u8, 2, 3, 4]);
+        assert_eq!(zb.as_slice(), &[1, 2, 3, 4]);
+        drop(zb);
+
+        let zs = ZeroizingString::new("ephemeral-key-material".to_string());
+        assert_eq!(zs.as_str(), "ephemeral-key-material");
+        drop(zs);
     }
 }

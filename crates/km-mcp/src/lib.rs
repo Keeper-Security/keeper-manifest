@@ -11,7 +11,7 @@ pub mod tools;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use km_core::LiveRecord;
@@ -27,8 +27,8 @@ pub use tools::{
     canonicalize_tool_name,
 };
 
-/// Default maximum byte length of a single NDJSON request line (4 MiB).
-pub const DEFAULT_MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+/// Default maximum byte length of a single NDJSON request line (1 MiB).
+pub const DEFAULT_MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 fn default_provider_name() -> String {
     "mock".to_string()
@@ -47,19 +47,19 @@ pub struct McpServerConfig {
     /// Optional workspace root boundary enforcing symlink-free path containment.
     #[serde(default)]
     pub workspace_root: Option<PathBuf>,
-    /// Read-only discovery provider (`"mock"`, `"kpr"`, or `"commander"`). Never writes.
+    /// Provider mode (offline/mock-only; `"kpr"` and `"commander"` fail closed).
     #[serde(default = "default_provider_name")]
     pub provider: String,
-    /// Optional explicit KPR session config path for read-only discovery.
+    /// Optional explicit KPR session config path.
     #[serde(default)]
     pub kpr_config_path: Option<PathBuf>,
-    /// Optional explicit Keeper Commander `config.json` path for read-only discovery.
+    /// Optional explicit Keeper Commander `config.json` path.
     #[serde(default)]
     pub commander_config_path: Option<PathBuf>,
-    /// Optional Keeper Vault folder UID scope for read-only discovery.
+    /// Optional Keeper Vault folder UID scope.
     #[serde(default)]
     pub folder_uid: Option<String>,
-    /// Optional KSM credential record UID for pure-Rust headless bootstrap (`--ksm-creds-record-uid`).
+    /// Optional KSM credential record UID for headless bootstrap (`--ksm-creds-record-uid`).
     #[serde(default)]
     pub ksm_creds_record_uid: Option<String>,
     /// Optional explicit KSM JSON config path (`--ksm-config`).
@@ -146,13 +146,11 @@ impl McpServerConfig {
 
         while let Some(raw) = iter.next() {
             let flag = raw.as_ref();
-            let mut next_val = |flag_name: &str| -> Result<String, McpError> {
+            let mut next_val = |_flag_name: &str| -> Result<String, McpError> {
                 iter.next()
                     .map(|v| v.as_ref().to_string())
                     .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| {
-                        McpError::InvalidParams(format!("missing value for CLI flag '{flag_name}'"))
-                    })
+                    .ok_or_else(|| McpError::InvalidParams("missing value for CLI flag".to_string()))
             };
 
             if let Some(v) = flag
@@ -193,10 +191,13 @@ impl McpServerConfig {
             } else if matches!(flag, "--stdio" | "serve" | "mcp") {
                 // Compatibility no-op flags accepted by common MCP launchers.
             } else {
-                return Err(McpError::InvalidParams(format!(
-                    "unrecognized argument '{flag}'"
-                )));
+                return Err(McpError::InvalidParams("unrecognized argument".to_string()));
             }
+        }
+        if !cfg.provider.trim().eq_ignore_ascii_case("mock") {
+            return Err(McpError::InvalidParams(
+                "km-mcp is offline/mock-only: only --provider mock is supported; run the keeper-manifest CLI for live operations".to_string(),
+            ));
         }
         Ok(cfg)
     }
@@ -237,39 +238,43 @@ impl McpServerConfig {
     }
 }
 
+enum FrameError {
+    TooLarge,
+    InvalidUtf8,
+}
+
 async fn read_bounded_ndjson_line<B: AsyncBufRead + Unpin>(
     reader: &mut B,
     max_bytes: usize,
-) -> std::io::Result<Option<Result<String, usize>>> {
+) -> std::io::Result<Option<Result<String, FrameError>>> {
     let mut buf: Vec<u8> = Vec::new();
     let mut overflow_len: Option<usize> = None;
 
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
-            if let Some(total) = overflow_len {
-                return Ok(Some(Err(total)));
+            if overflow_len.is_some() {
+                return Ok(Some(Err(FrameError::TooLarge)));
             }
             if buf.is_empty() {
                 return Ok(None);
             }
-            let text = String::from_utf8_lossy(&buf).into_owned();
-            return Ok(Some(Ok(text)));
+            return Ok(Some(
+                String::from_utf8(buf).map_err(|_| FrameError::InvalidUtf8),
+            ));
         }
 
         if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
             let chunk = &available[..nl_pos];
             let consumed = nl_pos + 1;
-            let res = if let Some(prev) = overflow_len {
-                Err(prev + chunk.len())
-            } else if buf.len() + chunk.len() > max_bytes {
-                Err(buf.len() + chunk.len())
+            let res = if overflow_len.is_some() || buf.len() + chunk.len() > max_bytes {
+                Err(FrameError::TooLarge)
             } else {
                 buf.extend_from_slice(chunk);
                 if buf.last() == Some(&b'\r') {
                     buf.pop();
                 }
-                Ok(String::from_utf8_lossy(&buf).into_owned())
+                String::from_utf8(buf).map_err(|_| FrameError::InvalidUtf8)
             };
             reader.consume(consumed);
             return Ok(Some(res));
@@ -277,7 +282,7 @@ async fn read_bounded_ndjson_line<B: AsyncBufRead + Unpin>(
 
         let chunk_len = available.len();
         if let Some(ref mut total) = overflow_len {
-            *total += chunk_len;
+            *total = total.saturating_add(chunk_len);
         } else if buf.len() + chunk_len > max_bytes {
             overflow_len = Some(buf.len() + chunk_len);
             buf.clear();
@@ -304,15 +309,23 @@ where
     while let Some(line_res) = read_bounded_ndjson_line(&mut buf_reader, max_bytes).await? {
         let out_opt = match line_res {
             Ok(line) => dispatch_jsonrpc_line(&line, &cfg).await,
-            Err(actual_bytes) => {
+            Err(FrameError::TooLarge) => {
                 let err_val = JsonRpcResponse::error(
                     Value::Null,
                     JSONRPC_INVALID_REQUEST,
-                    format!(
-                        "NDJSON request line exceeds maximum allowed size ({actual_bytes} > {max_bytes} bytes)"
-                    ),
+                    "NDJSON request line exceeds maximum allowed size",
                     "mcp.frame_limit",
-                    &json!({ "max_request_bytes": max_bytes }),
+                    &Value::Null,
+                );
+                serde_json::to_string(&err_val).ok()
+            }
+            Err(FrameError::InvalidUtf8) => {
+                let err_val = JsonRpcResponse::error(
+                    Value::Null,
+                    JSONRPC_PARSE_ERROR,
+                    "NDJSON request line is not valid UTF-8",
+                    "mcp.invalid_utf8",
+                    &Value::Null,
                 );
                 serde_json::to_string(&err_val).ok()
             }
@@ -333,9 +346,11 @@ pub async fn run_stdio_server(cfg: McpServerConfig) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use km_core::REDACTED_SENTINEL;
+    use serde_json::json;
     use tempfile::tempdir;
 
     const SECRET_SENTINEL: &str = "RawSecretPass_NEVER_LEAK_42!";
@@ -660,5 +675,48 @@ mod tests {
         let batch_frame: Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(batch_frame.as_array().unwrap().len(), 1);
         assert_eq!(batch_frame[0]["id"], 10);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_providers_fail_closed_and_broker_flags_are_rejected() {
+        for flag_args in [
+            vec!["--discovery-broker", "/bin/true"],
+            vec!["--discovery-broker=/bin/true"],
+            vec!["--discovery-broker-timeout-secs", "10"],
+            vec!["--discovery-broker-timeout-secs=10"],
+            vec!["--allow-target-mc", "Acme Corp"],
+            vec!["--allow-target-mc=1001"],
+        ] {
+            let err = McpServerConfig::from_env_and_args(flag_args.clone())
+                .expect_err(&format!("removed broker flag should fail: {flag_args:?}"));
+            assert!(
+                err.to_string().contains("unrecognized argument"),
+                "expected unrecognized argument for {flag_args:?}, got: {err}"
+            );
+        }
+
+        for provider in ["kpr", "commander", "KPR", "Commander"] {
+            let cfg = McpServerConfig::new().with_provider(provider);
+            for tool in CANONICAL_TOOL_NAMES {
+                let resp = call_tool_rpc(&cfg, tool, json!({})).await;
+                assert_eq!(
+                    resp["result"]["isError"], true,
+                    "expected fail-closed error for provider={provider}, tool={tool}"
+                );
+                let sc = extract_structured(&resp);
+                assert_eq!(sc["ok"], false);
+                assert_eq!(sc["exit_code"], 5);
+                let msg = sc["error"].as_str().unwrap_or("");
+                assert!(
+                    msg.contains("offline/mock-only"),
+                    "expected offline/mock-only message for provider={provider}, tool={tool}, got: {msg}"
+                );
+                assert!(
+                    msg.contains("keeper-manifest CLI"),
+                    "expected CLI guidance for provider={provider}, tool={tool}, got: {msg}"
+                );
+                assert_redacted_and_receipted(&resp, tool);
+            }
+        }
     }
 }

@@ -1732,6 +1732,7 @@ impl MockFamilyStore {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use km_core::compute_any_family_plan;
@@ -1840,15 +1841,13 @@ mod tests {
             "sharing-spec",
             &json!({
                 "schema": "keeper-vault-sharing.v1",
-                "name": "sharing-spec",
                 "folders": [{"uid_ref": "fld.a", "path": "/eng", "color": "blue"}]
             }),
             &json!({
                 "schema": "keeper-vault-sharing.v1",
-                "name": "sharing-spec",
                 "folders": [{"uid_ref": "fld.a", "path": "/eng", "color": "green"}]
             }),
-            &json!({"schema": "keeper-vault-sharing.v1", "name": "sharing-spec", "folders": []}),
+            &json!({"schema": "keeper-vault-sharing.v1", "folders": []}),
         );
 
         // 2. SharedRecords: pam-environment.v1
@@ -1921,11 +1920,11 @@ mod tests {
             "ha-spec",
             &json!({
                 "schema": "gateway-ha.v1",
-                "clusters": [{"uid_ref": "ha.1", "name": "Primary HA", "gateway": "gw-1", "max_instances": 2}]
+                "clusters": [{"name": "Primary HA", "max_instances": 2}]
             }),
             &json!({
                 "schema": "gateway-ha.v1",
-                "clusters": [{"uid_ref": "ha.1", "name": "Primary HA", "gateway": "gw-1", "max_instances": 4}]
+                "clusters": [{"name": "Primary HA", "max_instances": 4}]
             }),
             &json!({"schema": "gateway-ha.v1", "clusters": []}),
         );
@@ -1956,13 +1955,13 @@ mod tests {
             "epm-spec",
             &json!({
                 "schema": "keeper-epm.v1",
-                "watchlists": [{"uid_ref": "wl.1", "name": "Core Watch", "kind": "command"}],
-                "audit_config": {"retention_days": 30}
+                "watchlists": [{"uid_ref": "wl.1", "name": "Core Watch", "policy_type": "allowlist"}],
+                "audit_config": {"retention_days": 30, "alert_on_denied": true, "export_format": "json"}
             }),
             &json!({
                 "schema": "keeper-epm.v1",
-                "watchlists": [{"uid_ref": "wl.1", "name": "Core Watch", "kind": "file"}],
-                "audit_config": {"retention_days": 90}
+                "watchlists": [{"uid_ref": "wl.1", "name": "Core Watch", "policy_type": "blocklist"}],
+                "audit_config": {"retention_days": 90, "alert_on_denied": false, "export_format": "siem"}
             }),
             &json!({"schema": "keeper-epm.v1", "watchlists": []}),
         );
@@ -1975,12 +1974,12 @@ mod tests {
             &json!({
                 "schema": "keeper-email.v1",
                 "name": "acme-email",
-                "configs": [{"uid_ref": "em.1", "name": "Primary SMTP", "provider": "smtp", "sender": "ops@acme.test"}]
+                "configs": [{"uid_ref": "em.1", "name": "Primary SMTP", "provider": "smtp", "from_address": "ops@acme.test"}]
             }),
             &json!({
                 "schema": "keeper-email.v1",
                 "name": "acme-email",
-                "configs": [{"uid_ref": "em.1", "name": "Primary SMTP", "provider": "smtp", "sender": "sec@acme.test"}]
+                "configs": [{"uid_ref": "em.1", "name": "Primary SMTP", "provider": "smtp", "from_address": "sec@acme.test"}]
             }),
             &json!({"schema": "keeper-email.v1", "name": "acme-email", "configs": []}),
         );
@@ -1993,12 +1992,12 @@ mod tests {
             &json!({
                 "schema": "keeper-k8s-eso.v1",
                 "eso_stores": [{"name": "keeper-store", "ks_uid": "sec-1", "namespace": "eso", "allowed_namespaces": ["eso"]}],
-                "external_secrets": [{"name": "app-sec", "store_ref": "keeper-store", "data": [{"remote_key": "DB_PASS", "keeper_uid_ref": "UID1"}]}]
+                "external_secrets": [{"name": "app-sec", "store_ref": "keeper-store", "data": [{"remote_key": "DB_PASS", "keeper_uid_ref": "AAAAAAAAAAAAAAAAAAAAAQ"}]}]
             }),
             &json!({
                 "schema": "keeper-k8s-eso.v1",
                 "eso_stores": [{"name": "keeper-store", "ks_uid": "sec-2", "namespace": "eso", "allowed_namespaces": ["eso"]}],
-                "external_secrets": [{"name": "app-sec", "store_ref": "keeper-store", "data": [{"remote_key": "DB_PASS", "keeper_uid_ref": "UID1"}]}]
+                "external_secrets": [{"name": "app-sec", "store_ref": "keeper-store", "data": [{"remote_key": "DB_PASS", "keeper_uid_ref": "AAAAAAAAAAAAAAAAAAAAAQ"}]}]
             }),
             &json!({"schema": "keeper-k8s-eso.v1", "eso_stores": [], "external_secrets": []}),
         );

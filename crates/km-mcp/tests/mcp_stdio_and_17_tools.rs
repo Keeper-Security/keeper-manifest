@@ -8,6 +8,7 @@
 //!    receipts, strict secret redaction, and byte-for-byte workspace immutability.
 //! 4. Deterministic refusals with receipts for forbidden mutating tool names and workspace
 //!    boundary / path-traversal escapes.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -968,10 +969,15 @@ fn mcp_stdio_forbids_mutating_tools_and_enforces_workspace_boundary() {
         assert_eq!(err_obj["data"]["mutation"], Value::Bool(false));
         assert_eq!(err_obj["data"]["redacted"], Value::Bool(true));
 
-        let sha = assert_valid_receipt(&err_obj["data"]["receipt"], forbidden);
+        let sha = assert_valid_receipt(&err_obj["data"]["receipt"], "mcp.forbidden_tool");
         assert_eq!(
-            err_obj["data"]["receipt"]["inputs"]["password"],
-            REDACTED_SENTINEL
+            err_obj["data"]["receipt"]["inputs"],
+            Value::Null,
+            "error receipt must never embed caller-supplied args"
+        );
+        assert!(
+            !msg.contains(forbidden),
+            "error message must not echo raw forbidden tool name: {msg}"
         );
         if *forbidden == "keeper-manifest.apply_live" {
             first_apply_live_sha = Some(sha);
@@ -990,7 +996,7 @@ fn mcp_stdio_forbids_mutating_tools_and_enforces_workspace_boundary() {
     assert!(!rep_raw.contains(SECRET_PW));
     let rep_sha = assert_valid_receipt(
         &rep_resp["error"]["data"]["receipt"],
-        "keeper-manifest.apply_live",
+        "mcp.forbidden_tool",
     );
     assert_eq!(first_apply_live_sha.as_deref(), Some(rep_sha.as_str()));
 
@@ -1032,33 +1038,33 @@ fn mcp_stdio_forbids_mutating_tools_and_enforces_workspace_boundary() {
         sha_struct
     };
 
-    // Absolute path outside --workspace-root (/etc/passwd)
+    // Absolute path outside --workspace-root (/etc/passwd) -> non-echoing generic tool error
     let passwd_sha_1 = assert_tool_refusal(
         &mut client,
         201,
         "keeper-manifest.validate_manifest",
         json!({ "manifest_path": "/etc/passwd" }),
-        "workspace_root",
+        "tool execution failed",
     );
     let passwd_sha_2 = assert_tool_refusal(
         &mut client,
         202,
         "keeper-manifest.validate_manifest",
         json!({ "manifest_path": "/etc/passwd" }),
-        "workspace_root",
+        "tool execution failed",
     );
     assert_eq!(
         passwd_sha_1, passwd_sha_2,
         "workspace boundary refusal receipt must be deterministic"
     );
 
-    // Relative '..' traversal outside --workspace-root
+    // Relative '..' traversal outside --workspace-root -> non-echoing generic tool error
     let _ = assert_tool_refusal(
         &mut client,
         203,
         "keeper-manifest.plan_manifest",
         json!({ "manifest_path": "../outside.yaml" }),
-        "path traversal",
+        "tool execution failed",
     );
 
     // Explicit non-dry-run & mutate=true safety gates
