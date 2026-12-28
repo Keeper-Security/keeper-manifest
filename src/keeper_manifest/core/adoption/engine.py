@@ -22,7 +22,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,9 +41,14 @@ from keeper_manifest.core.adoption.integrity import (
     artifact_path,
 )
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.field_names import field_name_matches
-from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker, serialize_marker
+from keeper_manifest.core.metadata import (
+    MARKER_FIELD_LABEL,
+    encode_marker,
+    is_ownership_marker_label,
+    serialize_marker,
+)
 from keeper_manifest.core.record_type_aliases import RECORD_TYPE_ALIASES as _aliases
+from keeper_manifest.core.safe_text import safe_rich_text
 from keeper_manifest.core.vault_models import (
     _VAULT_PAM_CANONICAL_BY_LOWER,
     VAULT_SUPPORTED_RECORD_TYPES,
@@ -113,7 +118,7 @@ _COMMANDER_SESSION: Any = None
 
 def _has_ownership_marker(record_export: dict[str, Any]) -> bool:
     for field in record_export.get("custom") or []:
-        if field_name_matches(field.get("label"), MARKER_FIELD_LABEL):
+        if is_ownership_marker_label(field.get("label")):
             return True
     return False
 
@@ -286,20 +291,27 @@ def _collect_rows(
             else:
                 skipped_count += 1
             if verbose:
-                console.print(f"  skip [{status}]: {source_uid or '(no source_uid)'}")
+                console.print(
+                    f"  skip [{safe_rich_text(status)}]: "
+                    f"{safe_rich_text(source_uid or '(no source_uid)')}"
+                )
             continue
         export_path = _safe_export_path(records_export_dir, source_uid)
         if not source_uid or not artifact_exists(export_path):
             unpaired_count += 1
             if verbose:
                 console.print(
-                    f"  [yellow]unpaired:[/] {source_uid or '(missing source_uid)'} has no per-record export"
+                    "  [yellow]unpaired:[/] "
+                    f"{safe_rich_text(source_uid or '(missing source_uid)')} "
+                    "has no per-record export"
                 )
             continue
         suspect = False
         suspect = _read_suspect_marker(export_path, suspect_threshold)
         if suspect and verbose:
-            console.print(f"  [yellow]suspect:[/] {source_uid} flagged by records-export")
+            console.print(
+                f"  [yellow]suspect:[/] {safe_rich_text(source_uid)} flagged by records-export"
+            )
         paired.append(
             _AdoptionRow(
                 source_uid=source_uid,
@@ -333,8 +345,17 @@ def _normalise_record_type(raw: str) -> tuple[str, bool]:
     if is_custom:
         from rich.console import Console
 
-        Console(stderr=True).print(
-            f"[blue]info:[/] custom record type {raw!r} - manifest entry will be generated with empty fields; review and add field definitions"
+        from keeper_manifest.core.boundaries import output as km_output
+
+        km_output.emit_rich_segments(
+            [
+                ("info:", "blue"),
+                (
+                    f" custom record type {raw!r} - manifest entry will be generated with empty fields; review and add field definitions",
+                    None,
+                ),
+            ],
+            console=Console(stderr=True),
         )
     return (result, is_custom)
 
@@ -348,8 +369,13 @@ def _open_commander_session(config_path: str) -> Any:
     global _COMMANDER_SESSION
     if _COMMANDER_SESSION is not None:
         return _COMMANDER_SESSION
-    from keepercommander import api as _api
-    from keepercommander.params import KeeperParams
+    from keeper_manifest.providers._commander_facade import (
+        keeper_api_module,
+        keeper_params_class,
+    )
+
+    _api = keeper_api_module()
+    KeeperParams = keeper_params_class()
 
     params = KeeperParams(config_filename=config_path)
     token = getattr(params, "session_token", "") or ""
@@ -369,8 +395,17 @@ def _resolve_from_record_type_cache(
     cache = getattr(params, "record_type_cache", {}) or {}
     type_info = cache.get(type_name)
     if type_info is None:
-        stderr_console.print(
-            f"[yellow]warn:[/] custom type {type_name!r} not found in record_type_cache - leaving fields empty"
+        from keeper_manifest.core.boundaries import output as km_output
+
+        km_output.emit_rich_segments(
+            [
+                ("warn:", "yellow"),
+                (
+                    f" custom type {type_name!r} not found in record_type_cache - leaving fields empty",
+                    None,
+                ),
+            ],
+            console=stderr_console,
         )
         return []
     raw_fields = getattr(type_info, "fields", None) or []
@@ -401,12 +436,23 @@ def _fetch_custom_type_fields(config_path: Path, type_name: str) -> list[dict[st
     try:
         params = open_session(str(config_path))
         fields = _resolve_from_record_type_cache(params, type_name, stderr_console)
-    except ImportError as exc:
-        stderr_console.print(
-            f"[yellow]warn:[/] keepercommander not installed - cannot resolve custom type fields: {type(exc).__name__}"
-        )
-        return []
     except Exception as exc:
+        if isinstance(exc, ImportError) or (
+            isinstance(exc, CapabilityError) and isinstance(exc.__cause__, ImportError)
+        ):
+            from keeper_manifest.core.boundaries import output as km_output
+
+            km_output.emit_rich_segments(
+                [
+                    ("warn:", "yellow"),
+                    (
+                        f" keepercommander not installed - cannot resolve custom type fields: {type(exc).__name__}",
+                        None,
+                    ),
+                ],
+                console=stderr_console,
+            )
+            return []
         raise RuntimeError(
             f"failed to fetch custom type fields from Commander: {type(exc).__name__}"
         ) from exc
@@ -422,10 +468,28 @@ def _commander_server_allowlist() -> set[str]:
 
 
 def _validate_commander_config(config_path: Path) -> dict[str, Any]:
+    from keeper_manifest.core.resource_limits import (  # noqa: PLC0415
+        ResourceLimitError,
+        json_loads_limited,
+    )
+
     try:
-        data = json.loads(_read_text_artifact(config_path))
+        data = json_loads_limited(
+            _read_text_artifact(config_path),
+            max_bytes=1 * 1024 * 1024,
+            max_depth=64,
+            label="commander config",
+            byte_limit_name="KEEPER_MANIFEST_MAX_CONFIG_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+        )
     except json.JSONDecodeError as e:
         raise ImportError(f"--commander-config has invalid JSON: {type(e).__name__}") from e
+    except ResourceLimitError as e:
+        if isinstance(e.__cause__, json.JSONDecodeError):
+            raise ImportError(
+                f"--commander-config has invalid JSON: {type(e.__cause__).__name__}"
+            ) from e
+        raise ImportError(f"--commander-config unreadable: {type(e).__name__}") from e
     except (OSError, ImportError) as e:
         raise ImportError(f"--commander-config unreadable: {type(e).__name__}") from e
     if not isinstance(data, dict):
@@ -471,16 +535,50 @@ def _build_manifest_yaml(
     return header + "".join(record_blocks)
 
 
+def _find_write_anchor(path: Path) -> Path | None:
+    """Return the enclosing cwd or git-repo root for *path*, if any."""
+    candidate = path.expanduser().absolute()
+    cwd = Path.cwd().absolute()
+    try:
+        candidate.relative_to(cwd)
+        return cwd
+    except ValueError:
+        pass
+    for parent in candidate.parents:
+        if (parent / ".git").exists():
+            return parent
+    return None
+
+
 def _write_output_manifest(output: Path, content: str, console: Console) -> bool:
-    from keeper_manifest.core.path_guard import atomic_write_text
+    from keeper_manifest.core.path_guard import (
+        atomic_write_text,
+        is_symlink_or_junction,
+        reject_symlink_ancestors,
+        validate_repo_write_target,
+        write_text_atomic_dirfd,
+    )
 
     try:
-        if output.is_symlink():
-            console.print("[red]error:[/] refusing to write manifest YAML to a symlink")
+        raw_out = output.expanduser()
+        if is_symlink_or_junction(raw_out) or is_symlink_or_junction(raw_out.absolute().parent):
+            console.print("[red]error:[/] refusing to write manifest YAML through a symlink")
             return False
-        atomic_write_text(output, content, mode=0o600)
-    except OSError as exc:
-        console.print(f"[red]error:[/] cannot write manifest YAML: {type(exc).__name__}")
+        anchor = _find_write_anchor(raw_out)
+        if anchor is not None:
+            reject_symlink_ancestors(raw_out, anchor, label="adopt output manifest")
+            rel = raw_out.absolute().relative_to(anchor) if raw_out.is_absolute() else raw_out
+            validate_repo_write_target(rel, label="adopt output manifest")
+            atomic_write_text(raw_out, content, mode=0o600, root=anchor)
+        else:
+            write_text_atomic_dirfd(raw_out, content, label="adopt output manifest", mode=0o600)
+    except (OSError, ValueError) as exc:
+        from keeper_manifest.core.boundaries import output as km_output
+
+        km_output.emit_rich_segments(
+            [("error:", "red"), (f" cannot write manifest YAML: {type(exc).__name__}", None)],
+            console=console,
+        )
         return False
     return True
 
@@ -495,7 +593,12 @@ def _write_markers(
     try:
         from keeper_manifest.providers.commander_cli import CommanderCliProvider
     except ImportError as exc:
-        console.print(f"[red]error:[/] commander provider unavailable: {type(exc).__name__}")
+        from keeper_manifest.core.boundaries import output as km_output
+
+        km_output.emit_rich_segments(
+            [("error:", "red"), (f" commander provider unavailable: {type(exc).__name__}", None)],
+            console=console,
+        )
         sys.exit(EXIT_CAPABILITY)
     provider = CommanderCliProvider()
     outcomes: list[dict[str, Any]] = []
@@ -509,15 +612,23 @@ def _write_markers(
         try:
 
             def write_owned_marker() -> None:
-                from keepercommander import api, record_management, vault
+                from keeper_manifest.providers._commander_facade import (
+                    keeper_api_module,
+                    keeper_record_management_module,
+                    keeper_vault_module,
+                )
+                from keeper_manifest.providers._write_leases import require_verified_owner_flag
+
+                api = keeper_api_module()
+                record_management = keeper_record_management_module()
+                vault = keeper_vault_module()
 
                 params = provider._get_keeper_params()
                 api.sync_down(params)
                 owners = getattr(params, "record_owner_cache", None)
-                owner = owners.get(row.target_uid) if isinstance(owners, Mapping) else None
                 # A signed migration artifact, edit access, or matching account UID
                 # is not owner proof. Sync-down's native flag is scoped to this login.
-                if getattr(owner, "owner", None) is not True:
+                if not require_verified_owner_flag(owners, row.target_uid):
                     raise CapabilityError(
                         reason="adoption target native ownership cannot be proven",
                         next_action="use a record owned by the authenticated Keeper account",
@@ -529,16 +640,21 @@ def _write_markers(
                         next_action="verify the target UID and record type before adopting",
                     )
                 payload = serialize_marker(marker)
-                existing = next(
-                    (
-                        field
-                        for field in record.custom
-                        if field_name_matches(field.label, MARKER_FIELD_LABEL)
-                    ),
-                    None,
-                )
+                marker_matches = [
+                    field for field in record.custom if is_ownership_marker_label(field.label)
+                ]
+                if len(marker_matches) > 1:
+                    raise CapabilityError(
+                        reason=(
+                            f"adoption target {row.target_uid} has {len(marker_matches)} "
+                            "matching ownership marker fields"
+                        ),
+                        next_action="remove duplicate ownership marker fields before adopting",
+                    )
+                existing = marker_matches[0] if marker_matches else None
                 if existing is not None:
                     existing.type = "text"
+                    existing.label = MARKER_FIELD_LABEL
                     existing.value = [payload]
                 else:
                     record.custom.append(
@@ -559,7 +675,10 @@ def _write_markers(
                 }
             )
             if verbose:
-                console.print(f"  [green]adopted:[/] {row.title} → {row.target_uid}")
+                console.print(
+                    f"  [green]adopted:[/] {safe_rich_text(row.title)} → "
+                    f"{safe_rich_text(row.target_uid)}"
+                )
         except Exception as exc:
             outcomes.append(
                 {
@@ -570,5 +689,14 @@ def _write_markers(
                     "reason": type(exc).__name__,
                 }
             )
-            console.print(f"  [red]error:[/] {row.title} ({row.target_uid}): {type(exc).__name__}")
+            from keeper_manifest.core.boundaries import output as km_output
+
+            km_output.emit_rich_segments(
+                [
+                    ("  ", None),
+                    ("error:", "red"),
+                    (f" {row.title} ({row.target_uid}): {type(exc).__name__}", None),
+                ],
+                console=console,
+            )
     return outcomes

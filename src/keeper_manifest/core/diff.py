@@ -86,7 +86,7 @@ class Change:
     after: dict[str, Any] = field(default_factory=dict)
     reason: str | None = None
     manifest_name: str | None = None
-    revision: int | None = None
+    revision: int | str | None = None
 
 
 _MANAGED_TYPES = (
@@ -160,37 +160,6 @@ def compute_diff(
         adopt=adopt,
         pre_marker_uid_refs=pre_marker_uid_refs,
     )
-
-    # Emit a NOOP warning row for every desired pamUser that carries rotation_scripts
-    # so the plan surface notes that script attachment cannot be verified (no readback).
-    data_for_warn = manifest_data
-    for resource in data_for_warn.get("resources") or []:
-        if not isinstance(resource, dict):
-            continue
-        for user in resource.get("users") or []:
-            if not isinstance(user, dict):
-                continue
-            if user.get("type") != "pamUser":
-                continue
-            scripts = user.get("rotation_scripts") or []
-            if not scripts:
-                continue
-            if _rotation_scripts_readback_available():
-                continue
-            changes.append(
-                Change(
-                    kind=ChangeKind.NOOP,
-                    uid_ref=user.get("uid_ref") or None,
-                    resource_type="pamUser",
-                    title=str(user.get("title") or ""),
-                    reason=(
-                        "rotation_scripts readback warning: attachment will run on apply but "
-                        "cannot be verified (no pam rotation info --format=json in "
-                        "Commander 17.x)"
-                    ),
-                    manifest_name=manifest_name,
-                )
-            )
 
     reference_only_uid_refs: set[str] = set()
     for cfg in manifest_data.get("pam_configurations") or []:

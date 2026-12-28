@@ -160,8 +160,27 @@ _SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
 )
 
 
-def _env_var_allowed(var_name: str) -> bool:
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+
+# Purpose-specific allowlist for CNAPP client secret environment variables.
+CNAPP_SECRET_ENV_ALLOWLIST: frozenset[str] = frozenset({"KEEPER_CNAPP_CLIENT_SECRET"})
+CNAPP_SECRET_ENV_PATTERN: re.Pattern[str] = re.compile(r"^KEEPER_CNAPP_[A-Z0-9_]+$")
+
+
+def _env_var_allowed(
+    var_name: str,
+    *,
+    allowed_exact: frozenset[str] = frozenset(),
+    allowed_pattern: re.Pattern[str] | None = None,
+    require_allowlist: bool = False,
+) -> bool:
+    if require_allowlist or allowed_pattern is not None:
+        if var_name in allowed_exact:
+            return True
+        return allowed_pattern is not None and bool(allowed_pattern.fullmatch(var_name))
     upper = var_name.upper()
+    if upper in {item.upper() for item in allowed_exact}:
+        return True
     if not any(upper.startswith(prefix) for prefix in _SENSITIVE_ENV_PREFIXES):
         return True
     raw_allowed = os.environ.get("KEEPER_MANIFEST_ALLOWED_ENV_PREFIXES", "")
@@ -169,6 +188,61 @@ def _env_var_allowed(var_name: str) -> bool:
         item.strip().upper() for item in raw_allowed.split(",") if item.strip()
     )
     return any(upper.startswith(prefix) for prefix in allowed_prefixes)
+
+
+def validate_allowed_env_var(
+    var_name: str,
+    *,
+    allowed_exact: frozenset[str] = frozenset(),
+    allowed_pattern: re.Pattern[str] | None = None,
+    require_allowlist: bool = False,
+    label: str = "environment variable",
+) -> str:
+    """Validate an untrusted/manifest-supplied env var name against syntax and allowlist rules."""
+    if not isinstance(var_name, str):
+        raise CapabilityError(reason=f"Invalid {label} name: expected string")
+    cleaned = var_name.strip()
+    if not cleaned or not _ENV_VAR_NAME_RE.fullmatch(cleaned):
+        raise CapabilityError(reason=f"Invalid {label} name: {var_name!r}")
+    if not _env_var_allowed(
+        cleaned,
+        allowed_exact=allowed_exact,
+        allowed_pattern=allowed_pattern,
+        require_allowlist=require_allowlist,
+    ):
+        if require_allowlist or allowed_pattern is not None:
+            raise CapabilityError(
+                reason=f"{label} {cleaned!r} is not in the purpose-specific allowlist",
+                next_action="use a variable name permitted by the allowlist for this field",
+            )
+        raise CapabilityError(
+            reason=f"{label} {cleaned!r} uses a restricted sensitive prefix",
+            next_action=(
+                "use a non-reserved env var name, switch to a KSM ref, "
+                "or opt in explicitly via KEEPER_MANIFEST_ALLOWED_ENV_PREFIXES"
+            ),
+        )
+    return cleaned
+
+
+def read_allowed_env_var(
+    var_name: str,
+    *,
+    allowed_exact: frozenset[str] = frozenset(),
+    allowed_pattern: re.Pattern[str] | None = None,
+    require_allowlist: bool = False,
+    default: str | None = None,
+    label: str = "environment variable",
+) -> str | None:
+    """Validate *var_name* via :func:`validate_allowed_env_var` and return its ambient value."""
+    validated = validate_allowed_env_var(
+        var_name,
+        allowed_exact=allowed_exact,
+        allowed_pattern=allowed_pattern,
+        require_allowlist=require_allowlist,
+        label=label,
+    )
+    return os.environ.get(validated, default)
 
 
 @dataclass(frozen=True)
@@ -354,23 +428,17 @@ class CredentialResolver:
     _resolve_implementation = resolve
 
     def _resolve_env(self, ref: EnvRef) -> str:
-        if not _env_var_allowed(ref.var_name):
-            raise CapabilityError(
-                reason=(
-                    f"environment variable {ref.var_name!r} uses a restricted sensitive prefix"
-                ),
-                next_action=(
-                    "use a non-reserved env var name, switch to a KSM ref, "
-                    "or opt in explicitly via KEEPER_MANIFEST_ALLOWED_ENV_PREFIXES"
-                ),
-            )
-        value = os.environ.get(ref.var_name)
+        from keeper_manifest.core.boundaries import env_export as km_env_export  # noqa: PLC0415
+
+        value = read_allowed_env_var(ref.var_name, label="environment variable")
         if not value:
+            export_hint = km_env_export.render_posix_export_line(
+                ref.var_name, "<value>", context="credential env hint"
+            )
             raise CapabilityError(
                 reason=f"environment variable {ref.var_name!r} is not set or empty",
                 next_action=(
-                    f"export {ref.var_name}=<value> before running apply, "
-                    "or switch to a KSM ref (password_ksm_ref)"
+                    f"{export_hint} before running apply, or switch to a KSM ref (password_ksm_ref)"
                 ),
             )
         return value

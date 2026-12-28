@@ -38,6 +38,9 @@ from typing import IO, Any, cast
 from rich.console import Console
 
 from keeper_manifest._obs import get_logger
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.path_guard import ensure_private_dir
 from keeper_manifest.core.resource_limits import (
     CheckedInput,
     ResourceLimitError,
@@ -239,6 +242,22 @@ def verified_artifact_operation(func: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
+def _protected_relpath(artifacts: VerifiedArtifactSet, path: Path) -> Path:
+    canonical = artifacts.logical_paths.get(Path(os.path.abspath(path)))
+    if canonical is not None and canonical.is_relative_to(artifacts.root):
+        rel = canonical.relative_to(artifacts.root)
+    else:
+        rel = Path(path.name)
+    if not rel.parts or rel.is_absolute() or any(part in {"", ".", ".."} for part in rel.parts):
+        raise ImportError(f"unsafe protected artifact path: {rel!s}")
+    return rel
+
+
+def _write_protected_artifact(protected: Path, rel: Path, raw: bytes) -> None:
+    with km_fs.OperatorOutputRoot(protected, label="protected artifacts") as root:
+        km_fs.write_bytes_atomic(root, rel, raw, mode=0o600, label="protected artifacts")
+
+
 @contextmanager
 def _protected_artifacts(paths: tuple[Path, ...]) -> Iterator[Path | None]:
     artifacts = _ARTIFACTS.get()
@@ -246,13 +265,15 @@ def _protected_artifacts(paths: tuple[Path, ...]) -> Iterator[Path | None]:
         yield None
         return
     with tempfile.TemporaryDirectory(prefix=".km-verified-") as directory:
-        protected = Path(directory)
-        os.chmod(protected, 0o700)
+        protected = ensure_private_dir(Path(directory))
+        seen: set[Path] = set()
         for path in paths:
+            rel = _protected_relpath(artifacts, path)
+            if rel in seen:
+                raise ImportError(f"duplicate protected artifact path: {rel!s}")
+            seen.add(rel)
             raw = artifacts.read(path)
-            fd = os.open(protected / path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(raw)
+            _write_protected_artifact(protected, rel, raw)
         yield protected
 
 
@@ -310,32 +331,42 @@ def _safe_open(
         if "b" in mode:
             return io.BytesIO(raw)
         return io.StringIO(raw.decode(encoding or "utf-8"), newline=newline)
+    abs_path = path.expanduser()
+    if not abs_path.is_absolute():
+        abs_path = Path.cwd() / abs_path
+    max_bytes = _max_artifact_bytes()
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags)
+        with km_fs.WorkspaceRoot(abs_path.parent, label=path.name) as root:
+            raw, st = km_fs.read_bytes_with_stat(
+                root,
+                abs_path.name,
+                max_bytes=max_bytes,
+                nonblock=True,
+                label=path.name,
+                limit_name="KEEPER_MANIFEST_MAX_ARTIFACT_BYTES",
+            )
+    except km_fs.ResourceLimitError as exc:
+        raise ImportError(
+            f"{path.name} is oversized, exceeding KEEPER_MANIFEST_MAX_ARTIFACT_BYTES={max_bytes}"
+        ) from exc
+    except ValueError as exc:
+        msg = str(exc).lower()
+        if "symlink" in msg:
+            raise ImportError(f"{path.name} is a symlink; refusing to read input artifact") from exc
+        if "regular file" in msg:
+            raise ImportError(
+                f"{path.name} is not a regular file; refusing to read input artifact"
+            ) from exc
+        raise ImportError(f"{path.name} unreadable: {type(exc).__name__}") from exc
     except OSError as exc:
         if exc.errno in {errno.ELOOP, errno.EMLINK}:
             raise ImportError(f"{path.name} is a symlink; refusing to read input artifact") from exc
         raise ImportError(f"{path.name} unreadable: {type(exc).__name__}") from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ImportError(f"{path.name} is not a regular file; refusing to read input artifact")
-        if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            logging.warning(
-                "input artifact %s is group/world-writable; continuing with warning", path
-            )
-        max_bytes = _max_artifact_bytes()
-        if st.st_size > max_bytes:
-            raise ImportError(
-                f"{path.name} is {st.st_size} bytes, exceeding KEEPER_MANIFEST_MAX_ARTIFACT_BYTES={max_bytes}"
-            )
-    except Exception:
-        os.close(fd)
-        raise
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        logging.warning("input artifact %s is group/world-writable; continuing with warning", path)
     if "b" in mode:
-        return open(fd, mode, closefd=True)
-    return open(fd, mode, encoding=encoding, newline=newline, closefd=True)
+        return io.BytesIO(raw)
+    return io.StringIO(raw.decode(encoding or "utf-8"), newline=newline)
 
 
 def _read_json_artifact(path: Path) -> Any:
@@ -425,12 +456,24 @@ def _check_contract_version(run_dir: Path, console: Console) -> None:
     _check_inventory_schema_version(data, console)
     version = data.get("_contract_version", _DEFAULT_CONTRACT_VERSION)
     if version not in _SUPPORTED_CONTRACT_VERSIONS:
-        console.print(
-            f"[red]abort:[/] OUTPUT_CONTRACT version [bold]{version}[/] is not supported by this version of Keeper Manifest (supports: {sorted(_SUPPORTED_CONTRACT_VERSIONS)}). Upgrade keeper-manifest to consume this run-dir."
+        km_output.emit_rich_segments(
+            [
+                ("abort: ", "red"),
+                ("OUTPUT_CONTRACT version ", None),
+                (str(version), "bold"),
+                (
+                    f" is not supported by this version of Keeper Manifest (supports: {sorted(_SUPPORTED_CONTRACT_VERSIONS)}). Upgrade keeper-manifest to consume this run-dir.",
+                    None,
+                ),
+            ],
+            console=console,
         )
         sys.exit(EXIT_FORMAT)
     if version != _DEFAULT_CONTRACT_VERSION:
-        console.print(f"[dim]info:[/] OUTPUT_CONTRACT {version} detected (supported)")
+        km_output.emit_rich_segments(
+            [("info: ", "dim"), (f"OUTPUT_CONTRACT {version} detected (supported)", None)],
+            console=console,
+        )
 
 
 def _verify_audit_log(log_path: Path) -> None:
@@ -442,8 +485,14 @@ def verify_audit_log(log_path: Path) -> None:
     """Keep the patchable boundary without importing the CLI during module boot."""
     from keeper_manifest.cli.audit_chain import verify_audit_log as verify
 
+    artifacts = _ARTIFACTS.get()
     with _protected_artifacts((log_path,)) as protected:
-        verify(protected / log_path.name if protected is not None else log_path)
+        target = (
+            protected / _protected_relpath(artifacts, log_path)
+            if protected is not None and artifacts is not None
+            else log_path
+        )
+        verify(target)
 
 
 def _sanitize_artifact_path(file_path: str) -> str | None:
@@ -525,7 +574,7 @@ def _sha256_python_fallback(
             entries if entries is not None else _iter_sha256sum_entries(run_dir, sha_file)
         )
     except ImportError as exc:
-        console.print(f"[red]error:[/] {exc}")
+        km_output.emit_rich_segments([("error: ", "red"), (str(exc), None)], console=console)
         return False
     failures: list[str] = []
     for expected_hash, file_path, abs_path in resolved_entries:
@@ -541,7 +590,10 @@ def _sha256_python_fallback(
             failures.append(f"{file_path}: hash mismatch (expected {expected_hash[:12]}…)")
     if failures:
         for msg in failures:
-            console.print(f"[red]sha256 fail:[/] {msg}")
+            km_output.emit_rich_segments(
+                [("sha256 fail: ", "red"), (msg, None)],
+                console=console,
+            )
         return False
     return True
 
@@ -560,20 +612,36 @@ def _verify_manifest_csv_sidecar(run_dir: Path, console: Console, verbose: bool)
         stored_line = _read_text_artifact(sidecar).strip()
         stored_digest = stored_line.split()[0]
     except (ImportError, OSError, IndexError) as exc:
-        console.print(f"[red]error:[/] cannot read manifest.csv.sha256: {type(exc).__name__}")
+        km_output.emit_rich_segments(
+            [("error: ", "red"), (f"cannot read manifest.csv.sha256: {type(exc).__name__}", None)],
+            console=console,
+        )
         return False
     try:
         live_digest = hashlib.sha256(_read_bytes_artifact(csv_path)).hexdigest()
     except ImportError as exc:
-        console.print(f"[red]error:[/] cannot read manifest.csv: {exc}")
+        km_output.emit_rich_segments(
+            [("error: ", "red"), (f"cannot read manifest.csv: {exc}", None)],
+            console=console,
+        )
         return False
     if live_digest != stored_digest:
-        console.print(
-            f"[red]error:[/] manifest.csv.sha256 mismatch - stored={stored_digest[:12]}… live={live_digest[:12]}… manifest.csv may have been tampered with after the migration tool wrote it"
+        km_output.emit_rich_segments(
+            [
+                ("error: ", "red"),
+                (
+                    f"manifest.csv.sha256 mismatch - stored={stored_digest[:12]}… live={live_digest[:12]}… manifest.csv may have been tampered with after the migration tool wrote it",
+                    None,
+                ),
+            ],
+            console=console,
         )
         return False
     if verbose:
-        console.print(f"[green]manifest.csv.sha256:[/] {stored_digest[:16]}… ✓")
+        km_output.emit_rich_segments(
+            [("manifest.csv.sha256: ", "green"), (f"{stored_digest[:16]}… ✓", None)],
+            console=console,
+        )
     return True
 
 
@@ -599,13 +667,17 @@ def _verify_sha256sums(
     try:
         entries = _iter_sha256sum_entries(run_dir, sha_file)
     except ImportError as exc:
-        console.print(f"[red]error:[/] {exc}")
+        km_output.emit_rich_segments([("error: ", "red"), (str(exc), None)], console=console)
         return False
     entry_paths = {file_path for _expected_hash, file_path, _abs_path in entries}
     missing = sorted(_REQUIRED_SHA256SUM_FILES - entry_paths)
     if missing:
-        console.print(
-            "[red]sha256 fail:[/] SHA256SUMS.txt missing required row(s): " + ", ".join(missing)
+        km_output.emit_rich_segments(
+            [
+                ("sha256 fail: ", "red"),
+                ("SHA256SUMS.txt missing required row(s): " + ", ".join(missing), None),
+            ],
+            console=console,
         )
         return False
     covered = {path.resolve() for _hash, _name, path in entries}
@@ -635,9 +707,16 @@ def _verify_sha256sums(
                     if not resolved.is_relative_to(run_dir.resolve()) or resolved not in covered:
                         uncovered_exports.append(str(path.relative_to(run_dir)))
     if uncovered_exports:
-        console.print(
-            "[red]sha256 fail:[/] per-record exports missing checksum coverage: "
-            + ", ".join(sorted(uncovered_exports))
+        km_output.emit_rich_segments(
+            [
+                ("sha256 fail: ", "red"),
+                (
+                    "per-record exports missing checksum coverage: "
+                    + ", ".join(sorted(uncovered_exports)),
+                    None,
+                ),
+            ],
+            console=console,
         )
         return False
     ok = _sha256_python_fallback(run_dir, sha_file, console, entries)
@@ -655,9 +734,16 @@ def _verify_sha256sums(
             )
             uncovered = consumed - verified
             if uncovered:
-                console.print(
-                    "[red]sha256 fail:[/] consumed artifacts missing checksum coverage: "
-                    + ", ".join(sorted(path.name for path in uncovered))
+                km_output.emit_rich_segments(
+                    [
+                        ("sha256 fail: ", "red"),
+                        (
+                            "consumed artifacts missing checksum coverage: "
+                            + ", ".join(sorted(path.name for path in uncovered)),
+                            None,
+                        ),
+                    ],
+                    console=console,
                 )
                 return False
         _ARTIFACTS.set(replace(artifacts, verified_paths=verified))
@@ -709,13 +795,22 @@ def _verify_output_signature(
         if artifacts is not None:
             _ARTIFACTS.set(replace(artifacts, signed=True))
     except MinisignVerificationError as exc:
-        console.print(f"[red]signature error:[/] {exc.code}: {exc}")
+        km_output.emit_rich_segments(
+            [("signature error: ", "red"), (f"{exc.code}: {exc}", None)],
+            console=console,
+        )
         sys.exit(EXIT_CAPABILITY)
     except ImportError as exc:
-        console.print(f"[red]signature error:[/] {exc}")
+        km_output.emit_rich_segments(
+            [("signature error: ", "red"), (str(exc), None)],
+            console=console,
+        )
         sys.exit(EXIT_CAPABILITY)
     if verbose:
-        console.print(f"[green]output signature:[/] verified by {result.key_identifier}")
+        km_output.emit_rich_segments(
+            [("output signature: ", "green"), (f"verified by {result.key_identifier}", None)],
+            console=console,
+        )
 
 
 def _sha256sum_path_matches(file_path: str, expected: str) -> bool:
@@ -730,7 +825,10 @@ def _verify_signed_inventory_hash(run_dir: Path, console: Console) -> bool:
     try:
         entries = _iter_sha256sum_entries(run_dir, sha_file)
     except ImportError as exc:
-        console.print(f"[red]signature error:[/] {exc}")
+        km_output.emit_rich_segments(
+            [("signature error: ", "red"), (str(exc), None)],
+            console=console,
+        )
         return False
     for expected_hash, file_path, abs_path in entries:
         if not _sha256sum_path_matches(file_path, "inventory.json"):
@@ -743,11 +841,21 @@ def _verify_signed_inventory_hash(run_dir: Path, console: Console) -> bool:
         try:
             actual = hashlib.sha256(_read_bytes_artifact(abs_path)).hexdigest()
         except ImportError as exc:
-            console.print(f"[red]signature error:[/] cannot read signed inventory.json: {exc}")
+            km_output.emit_rich_segments(
+                [("signature error: ", "red"), (f"cannot read signed inventory.json: {exc}", None)],
+                console=console,
+            )
             return False
         if actual != expected_hash:
-            console.print(
-                f"[red]signature error:[/] inventory.json hash mismatch under signed SHA256SUMS.txt (expected {expected_hash[:12]}…, got {actual[:12]}…)"
+            km_output.emit_rich_segments(
+                [
+                    ("signature error: ", "red"),
+                    (
+                        f"inventory.json hash mismatch under signed SHA256SUMS.txt (expected {expected_hash[:12]}…, got {actual[:12]}…)",
+                        None,
+                    ),
+                ],
+                console=console,
             )
             return False
         return True

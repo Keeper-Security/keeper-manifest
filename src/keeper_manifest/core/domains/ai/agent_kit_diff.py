@@ -2,49 +2,34 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
-
-from keeper_manifest.core.diff import (
-    Change,
-    classify_live_item_change,
-    extract_live_collection,
+from keeper_manifest.core._diff_kernel import (
+    CollectionDiffSpec,
+    FamilyDiffSpec,
+    make_family_diff,
 )
 from keeper_manifest.core.domains.ai.models_agent_kit import AgentKitManifestV1
 
-
-def compute_agent_kit_diff(
-    manifest: AgentKitManifestV1,
-    live: Mapping[str, Any] | None = None,
-    *,
-    manifest_name: str | None = None,
-    allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
-) -> list[Change]:
-    """Emit diff rows for every declared Keeper Agent Kit resource."""
-    live_index = extract_live_collection(
-        live,
-        ("policies",),
+_SPEC = FamilyDiffSpec(
+    live_keys=("policies",),
+    live_unsupported_error=(
         "keeper-agent-kit.v1 live readback requires a product-owned Agent Kit "
-        "governance API or supported CLI - pass live=None",
-    )
+        "governance API or supported CLI - pass live=None"
+    ),
+    collections=(
+        CollectionDiffSpec(
+            attr="policies",
+            resource_type="agent_kit_policy",
+            title_fn=lambda _item, _name, _idx, uid_ref: uid_ref,
+        ),
+    ),
+)
 
-    name = manifest_name or manifest.name
-    changes: list[Change] = []
-
-    for policy in manifest.policies:
-        payload = policy.model_dump(mode="python", exclude_none=True)
-        changes.append(
-            classify_live_item_change(
-                uid_ref=policy.uid_ref,
-                resource_type="agent_kit_policy",
-                title=str(policy.uid_ref),
-                payload=payload,
-                manifest_name=name,
-                live_index=live_index,
-            ),
-        )
-
-    return changes
-
+compute_agent_kit_diff = make_family_diff(
+    _SPEC,
+    AgentKitManifestV1,
+    name="compute_agent_kit_diff",
+    doc="Emit diff rows for every declared Keeper Agent Kit resource.",
+    module=__name__,
+)
 
 __all__ = ["compute_agent_kit_diff"]
