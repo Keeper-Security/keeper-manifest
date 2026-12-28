@@ -763,10 +763,12 @@ def _collect_commander_nhi_report_in_process_with_status(
     created: str,
 ) -> tuple[dict[str, Any], bool]:
     """Execute ``NhiReportCommand`` in-process and report whether execution succeeded."""
-    import importlib as _importlib  # noqa: PLC0415
+    from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+        import_commander_module,
+    )
 
     try:
-        nhi_mod: Any = _importlib.import_module("keepercommander.commands.nhi_report")
+        nhi_mod: Any = import_commander_module("keepercommander.commands.nhi_report")
         cmd_cls = getattr(nhi_mod, "NhiReportCommand", None)
         if cmd_cls is None:
             return {}, False

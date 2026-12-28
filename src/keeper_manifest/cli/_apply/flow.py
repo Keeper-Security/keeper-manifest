@@ -3,25 +3,234 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
-import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
 import click
 
+from keeper_manifest.core.apply_state import DurableContextIdentity
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.boundaries import untrusted_input as km_untrusted
 from keeper_manifest.core.interfaces import ContextIdentity
 from keeper_manifest.core.outcome_helpers import assert_outcomes_postconditions
-from keeper_manifest.core.planner import Plan, PreparedPlan
+from keeper_manifest.core.planner import Plan, PreparedPlan, plan_intent_matches
 
 
 def _check_prebuilt_conflicts(runtime: Any, ctx: click.Context, prebuilt: Any) -> None:
     if isinstance(prebuilt, (Plan, PreparedPlan)) and prebuilt.conflicts:
         for conflict in prebuilt.conflicts:
-            click.echo(f"conflict: {getattr(conflict, 'reason', None) or conflict}", err=True)
-        click.echo(f"{len(prebuilt.conflicts)} conflict(s) must be resolved first.", err=True)
+            km_output.emit_err(f"conflict: {getattr(conflict, 'reason', None) or conflict}")
+        km_output.emit_err(f"{len(prebuilt.conflicts)} conflict(s) must be resolved first.")
         sys.exit(runtime.EXIT_CONFLICT)
+
+
+def _verified_scope_binding(
+    ctx: Any,
+    provider_name: str,
+    family: str,
+    manifest_name: str,
+) -> tuple[str | None, dict[str, str] | None]:
+    """Derive scope_key and scope_context strictly from a verified context identity."""
+    if provider_name == "mock" or not manifest_name:
+        return None, None
+    ident = ctx.obj.get("_apply_plan_context_identity")
+    if ident is None or getattr(ident, "account_binding_verified", False) is not True:
+        return None, None
+    ident_provider = str(getattr(ident, "provider", "") or "").strip()
+    tenant_id = str(getattr(ident, "tenant_id", "") or "").strip()
+    principal = str(getattr(ident, "principal", "") or "").strip()
+    mc_context_id = str(getattr(ident, "target_mc", "") or "").strip()
+    if not (ident_provider and tenant_id and principal) or ident_provider != provider_name:
+        return None, None
+    scope_context = {
+        "provider": provider_name,
+        "tenant_id": tenant_id,
+        "mc_context_id": mc_context_id,
+        "principal": principal,
+    }
+    scope_key = f"{provider_name}|{tenant_id}|{mc_context_id}|{principal}|{family}|{manifest_name}"
+    return scope_key, scope_context
+
+
+def _enforce_plan_approval_and_delete_cap(
+    runtime: Any,
+    ctx: click.Context,
+    options: Any,
+    plan_obj: Plan,
+) -> None:
+    """Enforce delete caps, external --plan digest verification, and live --auto-approve binding."""
+    max_deletes = getattr(options, "max_deletes", None)
+    allow_empty_delete = bool(getattr(options, "allow_empty_delete", False))
+    if (
+        plan_obj.deletes
+        and not plan_obj.creates
+        and not plan_obj.updates
+        and not plan_obj.noops
+        and not allow_empty_delete
+        and max_deletes is None
+    ):
+        raise runtime.CapabilityError(
+            reason=(
+                f"refusing to delete 100% of owned resources "
+                f"({len(plan_obj.deletes)} delete(s), 0 retained)"
+            ),
+            next_action="pass --allow-empty-delete or an explicit --max-deletes <N> to confirm",
+        )
+    if max_deletes is not None and len(plan_obj.deletes) > max_deletes:
+        raise runtime.CapabilityError(
+            reason=(
+                f"plan delete count ({len(plan_obj.deletes)}) exceeds --max-deletes={max_deletes}"
+            ),
+            next_action="reduce deletions or raise --max-deletes explicitly",
+        )
+    plan_file = getattr(options, "plan_file", None)
+    expected_sha = getattr(options, "expected_plan_sha256", None)
+    if plan_file is not None:
+        if not expected_sha:
+            raise runtime.CapabilityError(
+                reason="--plan requires external --expected-plan-sha256 <64-hex>",
+                next_action="pass the approved 64-hex SHA-256 digest via --expected-plan-sha256",
+            )
+        plan_path = Path(plan_file).expanduser()
+        provider_name = str(ctx.obj.get("provider", "mock"))
+        ctx_identity = ctx.obj.get("_apply_plan_context_identity")
+        if provider_name != "mock":
+            ident_provider = str(getattr(ctx_identity, "provider", "") or "").strip()
+            ident_tenant = str(getattr(ctx_identity, "tenant_id", "") or "").strip()
+            ident_principal = str(getattr(ctx_identity, "principal", "") or "").strip()
+            if (
+                not isinstance(ctx_identity, (ContextIdentity, DurableContextIdentity))
+                or getattr(ctx_identity, "account_binding_verified", False) is not True
+                or not ident_tenant
+                or not ident_principal
+                or ident_provider != provider_name
+            ):
+                raise runtime.CapabilityError(
+                    reason=(
+                        "live plan approval requires a provider-verified tenant "
+                        "and principal context"
+                    )
+                )
+            expected_tenant_id = ident_tenant
+            expected_mc_context_id = str(getattr(ctx_identity, "target_mc", "") or "").strip() or (
+                None
+            )
+        else:
+            expected_tenant_id = str(
+                getattr(ctx_identity, "tenant_id", "") or ctx.obj.get("tenant_id") or "mock"
+            )
+            expected_mc_context_id = (
+                str(getattr(ctx_identity, "target_mc", "") or ctx.obj.get("mc_context_id") or "")
+                or None
+            )
+        current_prepared = (
+            plan_obj
+            if isinstance(plan_obj, PreparedPlan)
+            else PreparedPlan.from_plan(
+                plan_obj,
+                context=(
+                    ctx_identity
+                    if isinstance(ctx_identity, (ContextIdentity, DurableContextIdentity))
+                    else None
+                ),
+            )
+        )
+        current_ops = km_untrusted.prepared_plan_operations(current_prepared)
+        source_digest = ctx.obj.get("_apply_source_digest")
+        expected_manifest_sha = (
+            source_digest.strip().lower()
+            if isinstance(source_digest, str) and source_digest.strip()
+            else None
+        )
+        try:
+            with km_fs.WorkspaceRoot(plan_path.parent) as plan_root:
+                payload = km_untrusted.verify_prepared_plan_file(
+                    plan_root,
+                    plan_path.name,
+                    expected_sha256=expected_sha,
+                    expected_tenant_id=expected_tenant_id,
+                    expected_intent_digest=current_prepared.intent_digest,
+                    expected_origin_digest=current_prepared.origin_digest,
+                    expected_manifest_sha256=expected_manifest_sha,
+                    expected_operations=current_ops,
+                    expected_mc_context_id=expected_mc_context_id,
+                    max_deletes=max_deletes,
+                )
+        except (OSError, ValueError) as exc:
+            raise runtime.CapabilityError(
+                reason=f"prepared plan verification failed: {exc}",
+                next_action="regenerate the plan and pass its external SHA-256 digest",
+            ) from exc
+        payload_ctx = payload.get("context")
+        if provider_name != "mock":
+            if not isinstance(payload_ctx, dict) or not payload_ctx:
+                raise runtime.CapabilityError(
+                    reason="verified --plan context is missing or empty for live apply"
+                )
+            if payload_ctx.get("account_binding_verified") is not True:
+                raise runtime.CapabilityError(
+                    reason=(
+                        "verified --plan context.account_binding_verified must be true "
+                        "for live apply"
+                    )
+                )
+            for key in ("provider", "tenant_id", "target_mc", "principal"):
+                p_val = str(payload_ctx.get(key) or "").strip()
+                c_val = str(getattr(ctx_identity, key, "") or "").strip()
+                if key == "target_mc":
+                    if (p_val or c_val) and p_val != c_val:
+                        raise runtime.CapabilityError(
+                            reason=(
+                                f"verified --plan context.{key} does not match "
+                                "active execution context"
+                            )
+                        )
+                elif not p_val or p_val != c_val:
+                    raise runtime.CapabilityError(
+                        reason=(
+                            f"verified --plan context.{key} does not match active execution context"
+                        )
+                    )
+        elif isinstance(payload_ctx, dict) and ctx_identity is not None:
+            for key in ("provider", "tenant_id", "target_mc", "principal"):
+                p_val = str(payload_ctx.get(key) or "").strip()
+                c_val = str(getattr(ctx_identity, key, "") or "").strip()
+                if (p_val or c_val) and p_val != c_val:
+                    raise runtime.CapabilityError(
+                        reason=(
+                            f"verified --plan context.{key} does not match active execution context"
+                        )
+                    )
+        if payload.get("manifest_name") != plan_obj.manifest_name:
+            raise runtime.CapabilityError(
+                reason="verified --plan manifest_name does not match the current manifest"
+            )
+        if int(payload.get("delete_count", -1)) != len(plan_obj.deletes):
+            raise runtime.CapabilityError(
+                reason="verified --plan delete_count drifted from the current plan"
+            )
+    if (
+        getattr(options, "auto_approve", False)
+        and not getattr(options, "dry_run", False)
+        and str(ctx.obj.get("provider", "mock")) != "mock"
+    ):
+        has_prepared = isinstance(getattr(options, "prebuilt_plan", None), PreparedPlan)
+        has_verified_file = plan_file is not None and bool(expected_sha)
+        if not (has_prepared or has_verified_file):
+            raise runtime.CapabilityError(
+                reason=(
+                    "live --auto-approve requires --plan with --expected-plan-sha256 "
+                    "or a verified PreparedPlan"
+                ),
+                next_action=(
+                    "review the plan first, then re-run with --plan <file> "
+                    "--expected-plan-sha256 <64-hex> or interactive confirmation"
+                ),
+            )
 
 
 def _select_prebuilt_plan(
@@ -50,15 +259,13 @@ def _select_prebuilt_plan(
                 dry_run=options.dry_run,
                 expected_manifest_name=expected_plan.manifest_name,
                 expected_context=active,
+                expected_plan=expected_plan,
             )
             result = prebuilt
         else:
-            if (
-                not isinstance(prebuilt, Plan)
-                or prebuilt.manifest_name != expected_plan.manifest_name
-            ):
+            if not isinstance(prebuilt, Plan) or not plan_intent_matches(prebuilt, expected_plan):
                 raise runtime.CapabilityError(
-                    reason="supplied plan manifest identity does not match"
+                    reason="supplied plan intent does not match the target manifest"
                 )
             result = prebuilt
         prebuilt_plan_obj = result.to_plan() if isinstance(result, PreparedPlan) else result
@@ -121,7 +328,6 @@ def run_apply_command_body(
 ) -> Any:
     """Own one original-source lock before any fresh write planning or recovery."""
     import json
-    import tempfile
 
     import yaml
 
@@ -146,23 +352,98 @@ def run_apply_command_body(
     paths = tuple(
         Path(p).expanduser() for p in (ctx.obj.get("_manifest_include_paths") or (manifest_path,))
     )
-    canonical = paths[0].resolve()
+    canonical_paths = tuple(p.resolve() for p in paths)
+    canonical = canonical_paths[0]
     saved = dict(ctx.obj)
     try:
         with (
-            FileLock(str(canonical)),
+            contextlib.ExitStack() as include_stack,
+            km_fs.WorkspaceRoot(canonical.parent) as workspace_root,
+            FileLock.in_root(workspace_root, canonical.name),
             manifest_input_operation(),
-            tempfile.TemporaryDirectory(prefix=".km-apply-") as directory,
+            km_fs.private_temp_root(prefix=".km-apply-") as tmp_root,
         ):
+            pinned_entries: list[tuple[km_fs.WorkspaceRoot, Path, bytes, Any]] = []
+            roots_by_parent: dict[Path, km_fs.WorkspaceRoot] = {canonical.parent: workspace_root}
+            if os.name == "posix" and workspace_root.dir_fd is not None:
+                try:
+                    for inc_canon in canonical_paths:
+                        inc_root = roots_by_parent.get(inc_canon.parent)
+                        if inc_root is None:
+                            inc_root = include_stack.enter_context(
+                                km_fs.WorkspaceRoot(inc_canon.parent)
+                            )
+                            roots_by_parent[inc_canon.parent] = inc_root
+                        km_fs.assert_path_matches_root(
+                            inc_root, inc_canon.parent, label="apply workspace"
+                        )
+                        inc_bytes, inc_stat = km_fs.read_bytes_with_stat(
+                            inc_root,
+                            inc_canon.name,
+                            max_bytes=20 * 1024 * 1024,
+                            label="manifest",
+                        )
+                        pinned_entries.append((inc_root, inc_canon, inc_bytes, inc_stat))
+                except (OSError, ValueError) as exc:
+                    raise ApplyLockError(
+                        f"Apply workspace directory changed during lock acquisition: {exc}"
+                    ) from exc
             raw, document, locks, inputs, digest = _capture_apply_source(runtime, paths)
+            if os.name == "posix" and workspace_root.dir_fd is not None:
+                try:
+                    for idx, (inc_root, inc_canon, inc_bytes, inc_stat) in enumerate(
+                        pinned_entries
+                    ):
+                        km_fs.assert_path_matches_root(
+                            inc_root, inc_canon.parent, label="apply workspace"
+                        )
+                        km_fs.assert_path_matches_entry(
+                            inc_root,
+                            inc_canon.name,
+                            paths[idx],
+                            expected_stat=inc_stat,
+                            label="manifest",
+                        )
+                        if (
+                            inc_bytes is not None
+                            and hashlib.sha256(inc_bytes).hexdigest() != inputs[idx]["sha256"]
+                        ):
+                            raise ValueError(
+                                f"captured manifest bytes do not match pinned source for include {idx}"
+                            )
+                except (OSError, ValueError) as exc:
+                    raise ApplyLockError(
+                        f"Apply source identity changed during capture: {exc}"
+                    ) from exc
+            provider_name = str(ctx.obj.get("provider", "mock"))
+            family = _apply_namespace(str(document.get("schema") or "pam-environment.v1"))
+            # Implicit name-based cross-path scope lookup is disabled until
+            # explicit operator-initiated relocation exists; rely strictly on
+            # primary path-<sha256(canonical_str)>.json authority.
+            scope_key, scope_context = None, None
             if getattr(options, "reconcile_journal", False):
-                reconciled = RunJournal.reconcile_file(canonical, clear_stale=True)
+                reconciled = RunJournal.reconcile_in_root(
+                    workspace_root,
+                    canonical.name,
+                    clear_stale=True,
+                    scope_key=scope_key,
+                    scope_context=scope_context,
+                )
                 if reconciled.get("reconciled"):
-                    click.echo(
-                        f"reconciled {reconciled['reconciled']} unresolved journal operation(s).",
-                        err=True,
+                    km_output.emit_err(
+                        f"reconciled {reconciled['reconciled']} unresolved journal operation(s)."
                     )
-            journal = RunJournal.open(canonical, digest, source_inputs=inputs)
+            journal = km_untrusted.open_run_journal(
+                workspace_root,
+                canonical.name,
+                digest,
+                source_inputs=inputs,
+                scope_key=scope_key,
+                scope_context=scope_context,
+            )
+            registry = ApplyStateRegistry.load_in_root(
+                workspace_root, canonical.name + ".keeper-manifest-state"
+            )
             if journal.unresolved and not (
                 document.get("schema") == "gateway-ha.v1" and ctx.obj.get("provider") == "commander"
             ):
@@ -171,36 +452,25 @@ def run_apply_command_body(
                 )
             if not journal.unresolved:
                 journal._start_run()
-            registry = ApplyStateRegistry.load(str(canonical) + ".keeper-manifest-state")
-            context = DurableContextIdentity(provider=str(ctx.obj.get("provider", "mock")))
-            family = _apply_namespace(str(document.get("schema") or "pam-environment.v1"))
+            context = DurableContextIdentity(provider=provider_name)
             session = ApplyRunSession(journal, registry, canonical, digest, context, family)
-            captured = Path(directory) / canonical.name
             rendered_raw = (
                 json.dumps(raw)
-                if captured.suffix.lower() == ".json"
+                if canonical.suffix.lower() == ".json"
                 else yaml.safe_dump(raw, sort_keys=False)
             )
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=f".{canonical.name}.", suffix=".tmp", dir=directory
+            captured = km_fs.write_text_atomic(
+                tmp_root,
+                canonical.name,
+                rendered_raw,
+                mode=0o600,
+                label="captured manifest",
             )
-            tmp_captured = Path(tmp_name)
-            try:
-                if hasattr(os, "fchmod"):
-                    os.fchmod(fd, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(rendered_raw)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                if not hasattr(os, "fchmod"):
-                    os.chmod(tmp_captured, 0o600)
-                os.replace(tmp_captured, captured)
-            finally:
-                tmp_captured.unlink(missing_ok=True)
             ctx.obj.update(
                 {
                     "_apply_run_session": session,
                     "_apply_state_registry": registry.for_scope(context, family),
+                    "_apply_source_digest": digest,
                     "_merged_manifest_base_path": canonical,
                     "_merged_manifest_document": document,
                     "_merged_lock_intents": locks,
@@ -225,35 +495,31 @@ def run_apply_command_body(
                 return None
     except runtime.SchemaError as exc:
         if getattr(options, "as_json", False):
-            click.echo(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "error_kind": "schema_error",
-                        "error": str(exc),
-                        "exit_code": runtime.EXIT_SCHEMA,
-                    },
-                    indent=2,
-                )
+            km_output.emit_json(
+                {
+                    "ok": False,
+                    "error_kind": "schema_error",
+                    "error": str(exc),
+                    "exit_code": runtime.EXIT_SCHEMA,
+                },
+                indent=2,
             )
         else:
-            click.echo(f"validation failed: {exc}", err=True)
+            km_output.emit_err(f"validation failed: {exc}")
         sys.exit(runtime.EXIT_SCHEMA)
     except (ApplyLockError, ValueError, OSError, runtime.CapabilityError) as exc:
         if getattr(options, "as_json", False):
-            click.echo(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "error_kind": "apply_error",
-                        "error": str(exc),
-                        "exit_code": runtime.EXIT_CAPABILITY,
-                    },
-                    indent=2,
-                )
+            km_output.emit_json(
+                {
+                    "ok": False,
+                    "error_kind": "apply_error",
+                    "error": str(exc),
+                    "exit_code": runtime.EXIT_CAPABILITY,
+                },
+                indent=2,
             )
         else:
-            click.echo(f"apply failed: {exc}", err=True)
+            km_output.emit_err(f"apply failed: {exc}")
         sys.exit(runtime.EXIT_CAPABILITY)
     finally:
         ctx.obj.clear()
@@ -376,7 +642,6 @@ def _run_apply_body(
         clean: bool = False,
         error: str | None = None,
     ) -> None:
-        import json as _json
 
         from keeper_manifest.cli._envelope import plan_summary
         from keeper_manifest.core.redact import redact
@@ -402,17 +667,17 @@ def _run_apply_body(
         }
         if error is not None:
             payload["error"] = redact(error)
-        click.echo(_json.dumps(payload, indent=2))
+        km_output.emit_json(payload, indent=2)
 
     if options.dry_run:
         if as_json:
             _emit_apply_json(ok=not plan_obj.conflicts, outcomes_list=[], clean=plan_obj.is_clean)
         else:
-            click.echo(ctx.obj["renderer"].render_plan(plan_obj))
+            km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(plan_obj))
             _run_delivery_dry_run(runtime, ctx, bundle, plan_obj, manifest_path)
         sys.exit(runtime._exit_from_plan(plan_obj))
     if not as_json:
-        click.echo(ctx.obj["renderer"].render_plan(plan_obj))
+        km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(plan_obj))
     if plan_obj.is_clean:
         if as_json:
             _emit_apply_json(ok=True, outcomes_list=[], clean=True)
@@ -430,9 +695,17 @@ def _run_apply_body(
         else:
             for conflict in plan_obj.conflicts:
                 if conflict.reason:
-                    click.echo(f"conflict: {conflict.reason}", err=True)
-            click.echo(f"{len(plan_obj.conflicts)} conflict(s) must be resolved first.", err=True)
+                    km_output.emit_err(f"conflict: {conflict.reason}")
+            km_output.emit_err(f"{len(plan_obj.conflicts)} conflict(s) must be resolved first.")
         sys.exit(runtime.EXIT_CONFLICT)
+    try:
+        _enforce_plan_approval_and_delete_cap(runtime, ctx, options, plan_obj)
+    except runtime.CapabilityError as exc:
+        if as_json:
+            _emit_apply_json(ok=False, outcomes_list=[], clean=False, error=str(exc))
+        else:
+            runtime._echo_capability_error("provider error", exc)
+        sys.exit(runtime.EXIT_CAPABILITY)
     if not options.auto_approve and not options.dry_run:
         if options.confirm is not None:
             if not options.confirm("Proceed?"):
@@ -465,7 +738,7 @@ def _run_apply_body(
     if as_json:
         _emit_apply_json(ok=True, outcomes_list=outcomes, clean=False)
         return
-    click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
+    km_output.emit_terminal_raw(ctx.obj["renderer"].render_outcomes(outcomes))
     from keeper_manifest.core.uid_continuity import (
         apply_uid_continuity,
         format_uid_continuity_human,
@@ -473,7 +746,7 @@ def _run_apply_body(
 
     continuity_text = format_uid_continuity_human(apply_uid_continuity(plan_obj, outcomes))
     if continuity_text:
-        click.echo(continuity_text, err=True)
+        km_output.emit_err_raw(continuity_text)
     sys.exit(runtime.EXIT_OK)
 
 
@@ -642,7 +915,7 @@ def _apply_spec(
             runtime._enforce_lock_gate(
                 ctx, plan, parent.source_path if parent is not None else source_path
             )
-            click.echo(ctx.obj["renderer"].render_plan(plan))
+            km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(plan))
             if options.dry_run:
                 sys.exit(runtime._exit_from_plan(plan))
             if plan.conflicts:
@@ -650,6 +923,12 @@ def _apply_spec(
             if plan.is_clean:
                 click.echo("nothing to do.")
                 sys.exit(runtime.EXIT_OK)
+            spec_durable_fn = getattr(provider, "_durable_context_identity", None)
+            if callable(spec_durable_fn):
+                ctx.obj["_apply_plan_context_identity"] = spec_durable_fn()
+            elif callable(getattr(provider, "_runtime_context_identity", None)):
+                ctx.obj["_apply_plan_context_identity"] = provider._runtime_context_identity()
+            _enforce_plan_approval_and_delete_cap(runtime, ctx, options, plan)
             if not options.auto_approve:
                 if options.confirm is not None:
                     if not options.confirm("Proceed?"):
@@ -658,10 +937,10 @@ def _apply_spec(
                     click.confirm("Proceed?", abort=True)
             outcomes = provider.apply_plan(plan)
             assert_outcomes_postconditions(outcomes, dry_run=options.dry_run)
-            click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
+            km_output.emit_terminal_raw(ctx.obj["renderer"].render_outcomes(outcomes))
             sys.exit(runtime.EXIT_OK)
     except (runtime.CapabilityError, ApplyLockError) as exc:
-        click.echo(f"spec apply failed: {exc}", err=True)
+        km_output.emit_err(f"spec apply failed: {exc}")
         sys.exit(runtime.EXIT_CAPABILITY)
 
 
@@ -743,8 +1022,8 @@ def apply_envelope_manifest(
 
         overall_exit = runtime.EXIT_OK
         for entry in entries:
-            click.echo(f"\nContext: {entry.context.name}")
-            click.echo(ctx.obj["renderer"].render_plan(entry.plan))
+            km_output.emit_terminal_raw(f"\nContext: {entry.context.name}")
+            km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(entry.plan))
             overall_exit = max(overall_exit, runtime._exit_from_plan(entry.plan))
         if options.dry_run:
             sys.exit(overall_exit)
@@ -756,10 +1035,9 @@ def apply_envelope_manifest(
             if entry.plan.conflicts:
                 for conflict in entry.plan.conflicts:
                     if conflict.reason:
-                        click.echo(f"conflict: {conflict.reason}", err=True)
-                click.echo(
-                    f"{len(entry.plan.conflicts)} conflict(s) must be resolved first.",
-                    err=True,
+                        km_output.emit_err(f"conflict: {conflict.reason}")
+                km_output.emit_err(
+                    f"{len(entry.plan.conflicts)} conflict(s) must be resolved first."
                 )
                 sys.exit(runtime.EXIT_CONFLICT)
 
@@ -846,16 +1124,17 @@ def apply_envelope_manifest(
                 outcome.details.setdefault("context", entry.context.name)
             outcomes.extend(chunk)
 
-        click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
+        km_output.emit_terminal_raw(ctx.obj["renderer"].render_outcomes(outcomes))
         sys.exit(runtime.EXIT_OK)
     finally:
         for path in cleanup_files:
             try:
-                path.unlink()
+                with km_fs.WorkspaceRoot(path.parent, label="apply cleanup") as cleanup_root:
+                    km_fs.unlink_if_exists(cleanup_root, path.name, label="apply cleanup")
             except FileNotFoundError:
                 pass
         for path in cleanup_dirs:
-            shutil.rmtree(path, ignore_errors=True)
+            km_fs.rmtree_no_follow(path, ignore_errors=True)
 
 
 def _run_delivery_dry_run(

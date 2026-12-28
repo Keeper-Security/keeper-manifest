@@ -32,73 +32,80 @@ from keeper_manifest.core import (
     redact,
     vault_record_apply_order,
 )
-from keeper_manifest.core.enterprise_graph import build_enterprise_graph, enterprise_apply_order
-from keeper_manifest.core.ksm_graph import ksm_apply_order
-from keeper_manifest.core.manifest import load_declarative_manifest_document, read_manifest_document
-from keeper_manifest.core.models_agent_kit import AgentKitManifestV1
-from keeper_manifest.core.models_agent_memory_policy import AgentMemoryPolicyManifest
-from keeper_manifest.core.models_agentic_skill_policy import AgenticSkillPolicyManifest
-from keeper_manifest.core.models_ai_act import AiActProfileManifestV1
-from keeper_manifest.core.models_ai_agent import AiAgentManifest
-from keeper_manifest.core.models_ai_policy import AiPolicyManifestV1
-from keeper_manifest.core.models_ai_token import AiTokenManifestV1
-from keeper_manifest.core.models_automator import AutomatorManifestV1
-from keeper_manifest.core.models_cloud_jit import CloudJitManifestV1
-from keeper_manifest.core.models_cmmc import CmmcProfileManifestV1
-from keeper_manifest.core.models_compliance import ComplianceBundleManifestV1
-from keeper_manifest.core.models_connection_profile import PamConnectionProfileManifestV1
-from keeper_manifest.core.models_cspm import CspmRemediationManifestV1
-from keeper_manifest.core.models_db_access import DbAccessPolicyManifestV1
-from keeper_manifest.core.models_device_approval import DeviceApprovalManifestV1
-from keeper_manifest.core.models_dora import DoraProfileManifestV1
-from keeper_manifest.core.models_email import EMAIL_FAMILY, OutboundEmailManifestV1
-from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
-from keeper_manifest.core.models_enterprise_api_key import (
+from keeper_manifest.core.domains.ai.models_agent_kit import AgentKitManifestV1
+from keeper_manifest.core.domains.ai.models_agent_memory_policy import AgentMemoryPolicyManifest
+from keeper_manifest.core.domains.ai.models_agentic_skill_policy import AgenticSkillPolicyManifest
+from keeper_manifest.core.domains.ai.models_ai_act import AiActProfileManifestV1
+from keeper_manifest.core.domains.ai.models_ai_agent import AiAgentManifest
+from keeper_manifest.core.domains.ai.models_ai_policy import AiPolicyManifestV1
+from keeper_manifest.core.domains.ai.models_ai_token import AiTokenManifestV1
+from keeper_manifest.core.domains.ai.models_nhi import NhiAgentManifest
+from keeper_manifest.core.domains.automation.models_automator import AutomatorManifestV1
+from keeper_manifest.core.domains.compliance.models_cmmc import CmmcProfileManifestV1
+from keeper_manifest.core.domains.compliance.models_compliance import ComplianceBundleManifestV1
+from keeper_manifest.core.domains.compliance.models_cspm import CspmRemediationManifestV1
+from keeper_manifest.core.domains.compliance.models_dora import DoraProfileManifestV1
+from keeper_manifest.core.domains.compliance.models_evidence_stream import (
+    ContinuousEvidenceStreamManifestV1,
+)
+from keeper_manifest.core.domains.compliance.models_pqc import PqcPolicyManifestV1
+from keeper_manifest.core.domains.compliance.models_trust_chain import TrustChainManifestV1
+from keeper_manifest.core.domains.enterprise.models_device_approval import DeviceApprovalManifestV1
+from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
+from keeper_manifest.core.domains.enterprise.models_enterprise_api_key import (
     EnterpriseApiKeyManifestV1,
 )
-from keeper_manifest.core.models_epm import (
+from keeper_manifest.core.domains.enterprise.models_scim import ScimManifestV1
+from keeper_manifest.core.domains.enterprise.scim_diff import scim_apply_order
+from keeper_manifest.core.domains.integrations.models_email import (
+    EMAIL_FAMILY,
+    OutboundEmailManifestV1,
+)
+from keeper_manifest.core.domains.integrations.models_integrations_events import EventsManifestV1
+from keeper_manifest.core.domains.integrations.models_itsm_gate import ItsmApprovalGateManifestV1
+from keeper_manifest.core.domains.integrations.models_mcp import McpSecretsBindingManifestV1
+from keeper_manifest.core.domains.integrations.models_mcp_allowlist import McpAllowlistManifest
+from keeper_manifest.core.domains.integrations.models_siem import SiemManifestV1
+from keeper_manifest.core.domains.integrations.models_slack_gate import SlackApprovalGateManifestV1
+from keeper_manifest.core.domains.jit.models_cloud_jit import CloudJitManifestV1
+from keeper_manifest.core.domains.jit.models_jit import JitManifestV1
+from keeper_manifest.core.domains.ksm.models_ksm import KSM_FAMILY, KsmManifestV1
+from keeper_manifest.core.domains.msp.models_msp_target_admin_bootstrap import (
+    MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
+    MspTargetAdminBootstrapManifestV1,
+)
+from keeper_manifest.core.domains.pam.models_connection_profile import (
+    PamConnectionProfileManifestV1,
+)
+from keeper_manifest.core.domains.pam.models_db_access import DbAccessPolicyManifestV1
+from keeper_manifest.core.domains.pam.models_epm import (
     EPM_FAMILY,
     EPM_POLICY_FAMILY,
     EpmManifestV1,
     EpmPolicyManifestV1,
 )
-from keeper_manifest.core.models_evidence_stream import ContinuousEvidenceStreamManifestV1
-from keeper_manifest.core.models_gateway_ha import GatewayHaManifestV1
-from keeper_manifest.core.models_integrations_events import EventsManifestV1
-from keeper_manifest.core.models_itsm_gate import ItsmApprovalGateManifestV1
-from keeper_manifest.core.models_jit import JitManifestV1
-from keeper_manifest.core.models_keeper_drive import KeeperDriveManifestV1
-from keeper_manifest.core.models_keeper_manifest_spec import (
+from keeper_manifest.core.domains.pam.models_gateway_ha import GatewayHaManifestV1
+from keeper_manifest.core.domains.pam.models_pipeline_env import PipelineEphemeralManifestV1
+from keeper_manifest.core.domains.pam.models_privileged_access import PrivilegedAccessManifestV1
+from keeper_manifest.core.domains.pam.models_rotation import RotationPolicyManifestV1
+from keeper_manifest.core.domains.pam.models_saas_rotation import SaaSRotationManifestV1
+from keeper_manifest.core.domains.pam.models_secret_scanner import SecretScannerBridgeManifestV1
+from keeper_manifest.core.domains.pam.models_secrets_sync import SecretsSyncManifestV1
+from keeper_manifest.core.domains.pam.models_tunnel import TunnelManifestV1
+from keeper_manifest.core.domains.policy.models_policy import PolicyManifestV1, policy_apply_order
+from keeper_manifest.core.domains.spec.models_keeper_manifest_spec import (
     KEEPER_MANIFEST_SPEC_FAMILY,
     KeeperManifestSpecManifestV1,
 )
-from keeper_manifest.core.models_ksm import KSM_FAMILY, KsmManifestV1
-from keeper_manifest.core.models_mcp import McpSecretsBindingManifestV1
-from keeper_manifest.core.models_mcp_allowlist import McpAllowlistManifest
-from keeper_manifest.core.models_msp_target_admin_bootstrap import (
-    MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
-    MspTargetAdminBootstrapManifestV1,
-)
-from keeper_manifest.core.models_nhi import NhiAgentManifest
-from keeper_manifest.core.models_pipeline_env import PipelineEphemeralManifestV1
-from keeper_manifest.core.models_policy import PolicyManifestV1, policy_apply_order
-from keeper_manifest.core.models_pqc import PqcPolicyManifestV1
-from keeper_manifest.core.models_privileged_access import PrivilegedAccessManifestV1
-from keeper_manifest.core.models_rotation import RotationPolicyManifestV1
-from keeper_manifest.core.models_saas_rotation import SaaSRotationManifestV1
-from keeper_manifest.core.models_scim import ScimManifestV1
-from keeper_manifest.core.models_secret_scanner import SecretScannerBridgeManifestV1
-from keeper_manifest.core.models_secrets_sync import SecretsSyncManifestV1
-from keeper_manifest.core.models_siem import SiemManifestV1
-from keeper_manifest.core.models_slack_gate import SlackApprovalGateManifestV1
-from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1
+from keeper_manifest.core.domains.spiffe.models_spiffe import SpiffeBindingManifestV1
+from keeper_manifest.core.domains.vault.models_keeper_drive import KeeperDriveManifestV1
+from keeper_manifest.core.domains.workflow.models_workflow import WorkflowManifestV1
+from keeper_manifest.core.domains.workflow.models_workflow_gate import WorkflowGateManifestV1
+from keeper_manifest.core.enterprise_graph import build_enterprise_graph, enterprise_apply_order
+from keeper_manifest.core.ksm_graph import ksm_apply_order
+from keeper_manifest.core.manifest import load_declarative_manifest_document, read_manifest_document
 from keeper_manifest.core.models_terraform import TERRAFORM_FAMILY, TerraformIntegrationManifestV1
-from keeper_manifest.core.models_trust_chain import TrustChainManifestV1
-from keeper_manifest.core.models_tunnel import TunnelManifestV1
-from keeper_manifest.core.models_workflow import WorkflowManifestV1
-from keeper_manifest.core.models_workflow_gate import WorkflowGateManifestV1
 from keeper_manifest.core.schema import ROTATION_POLICY_FAMILY, validate_manifest
-from keeper_manifest.core.scim_diff import scim_apply_order
 from keeper_manifest.core.sharing_graph import sharing_apply_order
 from keeper_manifest.core.sharing_models import SharingManifestV1
 from keeper_manifest.core.vault_models import VaultManifestV1
@@ -109,7 +116,7 @@ EXIT_REF = 3
 EXIT_CAPABILITY = 5
 
 try:
-    from keeper_manifest.core.models_pam_extended import (
+    from keeper_manifest.core.domains.pam.models_pam_extended import (
         PAM_EXTENDED_FAMILY,
         PamExtendedManifestV1,
     )
@@ -265,20 +272,39 @@ def _read_plan_lock_intents(
     manifest_path: Path,
     *,
     use_merged_document: bool,
-) -> None:
+) -> dict[str, Any] | None:
     try:
         if use_merged_document:
             lock_intents = ctx.obj.get("_merged_lock_intents") or {}
-        else:
-            from keeper_manifest.core.manifest import read_manifest_document_with_locks
+            ctx.obj["_lock_intents"] = lock_intents
+            merged_doc = ctx.obj.get("_merged_manifest_document")
+            return merged_doc if isinstance(merged_doc, dict) else None
+        from keeper_manifest.core.manifest import read_manifest_document_with_locks
 
-            _doc, lock_intents = read_manifest_document_with_locks(manifest_path)
+        doc, lock_intents = read_manifest_document_with_locks(manifest_path)
         ctx.obj["_lock_intents"] = lock_intents
+        return doc
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        if ctx.obj.get("_plan_json_output"):
+            km_output.emit_json(
+                {
+                    "ok": False,
+                    "valid": False,
+                    "error_kind": "schema_error",
+                    "error": str(exc),
+                    "exit_code": EXIT_SCHEMA,
+                },
+                indent=2,
+            )
+        else:
+            km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     except ManifestError as exc:
-        click.echo(f"manifest error: {exc}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"manifest error: {exc}")
         sys.exit(EXIT_GENERIC)
 
 
@@ -304,10 +330,26 @@ def _load_plan_typed_manifest(
             return load_declarative_manifest_document(state_registry.resolve_manifest_refs(doc))
         return load_declarative_manifest(manifest_path)
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        if ctx.obj.get("_plan_json_output"):
+            km_output.emit_json(
+                {
+                    "ok": False,
+                    "valid": False,
+                    "error_kind": "schema_error",
+                    "error": str(exc),
+                    "exit_code": EXIT_SCHEMA,
+                },
+                indent=2,
+            )
+        else:
+            km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     except RefError as exc:
-        click.echo(f"reference error: {exc}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"reference error: {exc}")
         sys.exit(EXIT_REF)
     except CapabilityError as exc:
         _echo_capability_error("capability error", exc)
@@ -321,7 +363,9 @@ def _load_plan_typed_manifest(
             exc=exc,
         )
     except ManifestError as exc:
-        click.echo(f"manifest error: {exc}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"manifest error: {exc}")
         sys.exit(EXIT_GENERIC)
 
 
@@ -341,22 +385,25 @@ def _load_plan_typed_manifest_unsupported_fallback(
         if isinstance(fallback_exc, CapabilityError):
             _echo_capability_error("capability error", fallback_exc)
         else:
-            click.echo(f"capability error: {redact(str(fallback_exc))}", err=True)
+            from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+            km_output.emit_err(f"capability error: {redact(str(fallback_exc))}")
         sys.exit(EXIT_CAPABILITY)
     if family == ROTATION_POLICY_FAMILY:
         try:
             return RotationPolicyManifestV1.model_validate(document)
         except (ValueError, TypeError) as rotation_exc:
-            click.echo(f"validation failed: typed validation failed: {rotation_exc}", err=True)
+            from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+            km_output.emit_err(f"validation failed: typed validation failed: {rotation_exc}")
             sys.exit(EXIT_SCHEMA)
     if family == EPM_POLICY_FAMILY:
         try:
             return EpmPolicyManifestV1.model_validate(document)
         except (ValueError, TypeError) as epm_policy_exc:
-            click.echo(
-                f"validation failed: typed validation failed: {epm_policy_exc}",
-                err=True,
-            )
+            from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+            km_output.emit_err(f"validation failed: typed validation failed: {epm_policy_exc}")
             sys.exit(EXIT_SCHEMA)
     _echo_capability_error("capability error", exc)
     sys.exit(EXIT_CAPABILITY)
@@ -385,6 +432,8 @@ def _resolve_plan_manifest_name(
                 meta_name = meta.get("name")
                 if isinstance(meta_name, str) and meta_name.strip():
                     return meta_name.strip()
+        if manifest_path is not None and manifest_path.stem:
+            return manifest_path.stem
         return family
 
     slots_obj = cast(_PlanManifestSlots, first)

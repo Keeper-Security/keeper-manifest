@@ -18,6 +18,7 @@ from keeper_manifest.cli._report.common import (
 )
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ObservationStatus, ObservedSnapshot
+from keeper_manifest.core.metadata import is_primary_marker_label
 
 _COMMAND = "list"
 _SF_COMMAND = "list-sf"
@@ -550,13 +551,13 @@ def _is_internal_marker_or_sidecar_record(row: Mapping[str, Any]) -> bool:
         return True
     for container_key in ("custom", "custom_fields"):
         custom = row.get(container_key)
-        if isinstance(custom, Mapping) and "keeper_declarative_manager" in custom:
+        if isinstance(custom, Mapping) and any(is_primary_marker_label(k) for k in custom):
             return True
         if isinstance(custom, list):
             for entry in custom:
                 if isinstance(entry, Mapping) and (
-                    entry.get("label") == "keeper_declarative_manager"
-                    or entry.get("name") == "keeper_declarative_manager"
+                    is_primary_marker_label(entry.get("label"))
+                    or is_primary_marker_label(entry.get("name"))
                 ):
                     return True
     return False

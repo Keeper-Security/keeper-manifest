@@ -7,8 +7,6 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import click
-
 from keeper_manifest.core.manifest_loader import _max_manifest_bytes, _parse
 from keeper_manifest.core.resource_limits import expanded_node_count, read_text_limited
 
@@ -115,5 +113,7 @@ def resolve_credential_refs_in_memory(
             raw, resolver, policy=ResolutionPolicy(purpose="apply-in-memory-manifest")
         )
     except Exception as exc:  # noqa: BLE001
-        click.echo(f"credential-ref resolution failed: {runtime.redact(str(exc))}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"credential-ref resolution failed: {runtime.redact(str(exc))}")
         sys.exit(runtime.EXIT_GENERIC)

@@ -9,7 +9,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from rich.console import Console
-from rich.table import Table
 
 import keeper_manifest.cli._report.runner as keeper_runner
 from keeper_manifest.cli._report.common import (
@@ -22,7 +21,6 @@ from keeper_manifest.cli._report.common import (
 )
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ObservationStatus, ObservedSnapshot
-from keeper_manifest.core.safe_text import safe_rich_text
 
 _USAGE_COMMAND = ["secrets-manager", "usage", "--format", "json"]
 _APP_LIST_COMMAND = ["secrets-manager", "app", "list", "--format", "json"]
@@ -174,29 +172,36 @@ def _ksm_unavailable_envelope() -> dict[str, Any]:
 
 def render_ksm_usage_table(payload: Mapping[str, Any]) -> str:
     """Render a compact KSM app usage table."""
-    console = Console(file=io.StringIO(), force_terminal=False, record=True)
-    table = Table(title="KSM Usage")
-    table.add_column("Application")
-    table.add_column("App UID")
-    table.add_column("Keys", justify="right")
-    table.add_column("Last Access")
+    from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
 
+    console = Console(file=io.StringIO(), force_terminal=False, record=True)
     apps = [row for row in payload.get("apps") or [] if isinstance(row, Mapping)]
+    rows: list[list[str]] = []
     for app in apps:
+        name = app.get("name")
+        app_uid = app.get("app_uid")
+        last_access = app.get("last_access_at")
         raw_kc = app.get("key_count")
         kc_cell = "unknown" if raw_kc is None else str(raw_kc)
-        table.add_row(
-            _display(app.get("name")),
-            _display(app.get("app_uid")),
-            safe_rich_text(kc_cell),
-            _display(app.get("last_access_at")),
+        rows.append(
+            [
+                "-" if name in (None, "") else str(name),
+                "-" if app_uid in (None, "") else str(app_uid),
+                kc_cell,
+                "-" if last_access in (None, "") else str(last_access),
+            ]
         )
-    console.print(table)
+    km_output.emit_rich_table(
+        "KSM Usage",
+        ["Application", "App UID", "Keys", "Last Access"],
+        rows,
+        console=console,
+    )
     raw_total = payload.get("total_keys")
     if apps and ("total_keys" in payload and raw_total is None):
-        console.print(f"{len(apps)} apps, unknown keys")
+        km_output.emit_rich_line(f"{len(apps)} apps, unknown keys", console=console)
     else:
-        console.print(f"{len(apps)} apps, {raw_total or 0} keys")
+        km_output.emit_rich_line(f"{len(apps)} apps, {raw_total or 0} keys", console=console)
     return console.export_text()
 
 
@@ -251,11 +256,6 @@ def _apps_from_provider_with_status(
     )
 
 
-def _apps_from_provider(provider: Any) -> list[dict[str, Any]]:
-    rows, _deg, _reason, _failed = _apps_from_provider_with_status(provider)
-    return rows
-
-
 def _collect_ksm_apps_in_process(provider: Any) -> list[dict[str, Any]]:
     """Collect all KSM apps + shares in-process via single batched ``vault/get_app_info`` RPC."""
     rows, _degraded = _collect_ksm_apps_in_process_with_status(provider)
@@ -267,13 +267,16 @@ def _collect_ksm_apps_in_process_with_status(
 ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
     """Collect in-process KSM apps while recording partial detail RPC degradation."""
     import datetime as _dt  # noqa: PLC0415
-    import importlib as _importlib  # noqa: PLC0415
+
+    from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+        import_commander_module,
+    )
 
     try:
-        api_mod: Any = _importlib.import_module("keepercommander.api")
-        pb_mod: Any = _importlib.import_module("keepercommander.proto.APIRequest_pb2")
-        utils_mod: Any = _importlib.import_module("keepercommander.utils")
-        vault_mod: Any = _importlib.import_module("keepercommander.vault")
+        api_mod: Any = import_commander_module("keepercommander.api")
+        pb_mod: Any = import_commander_module("keepercommander.proto.APIRequest_pb2")
+        utils_mod: Any = import_commander_module("keepercommander.utils")
+        vault_mod: Any = import_commander_module("keepercommander.vault")
     except ImportError as exc:
         raise CapabilityError(
             reason="keepercommander package is unavailable for in-process KSM reporting",
@@ -584,29 +587,6 @@ def _apps_from_commander(raw: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _apps_from_native_usage(raw: str) -> list[dict[str, Any]]:
-    parsed = _parse_json(raw, command="secrets-manager usage --format json")
-    rows: list[Any]
-    if isinstance(parsed, list):
-        rows = parsed
-    elif isinstance(parsed, dict):
-        selected_rows = _first_list_value(parsed, _USAGE_ROW_KEYS)
-        if selected_rows is None:
-            raise CapabilityError(
-                reason="KSM usage JSON object did not contain items/rows/data/usage/results",
-                context={"keys": sorted(str(key) for key in parsed.keys())[:20]},
-                next_action="inspect `keeper secrets-manager usage --format json` output",
-            )
-        rows = selected_rows
-    else:
-        raise CapabilityError(
-            reason="KSM usage JSON was not an array or object",
-            context={"sample": str(parsed)[:200]},
-            next_action="upgrade Keeper Commander to a compatible version",
-        )
-    return [_normalise_usage_row(row) for row in rows if isinstance(row, Mapping)]
-
-
 def _parse_json(raw: str, *, command: str) -> Any:
     text = (raw or "").strip()
     try:
@@ -661,18 +641,6 @@ def _normalise_app_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "rotation_schedule_days": row.get("rotation_schedule_days"),
         "requires_human_approval": normalize_report_bool(row.get("requires_human_approval")),
         "unknown_fields": unknown_fields,
-    }
-
-
-def _normalise_usage_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    name = _first_value(row, _USAGE_NAME_KEYS) or "<unknown>"
-    app_uid = _first_value(row, _APP_UID_KEYS)
-    return {
-        "name": str(name),
-        "uid_ref": None,
-        "app_uid": str(app_uid) if app_uid not in (None, "") else None,
-        "key_count": _int_or_zero(_first_value(row, _USAGE_COUNT_KEYS)),
-        "last_access_at": None,
     }
 
 
@@ -735,9 +703,3 @@ def _string_or_none(value: Any) -> str | None:
     if value in (None, ""):
         return None
     return str(value)
-
-
-def _display(value: Any) -> str:
-    if value in (None, ""):
-        return "-"
-    return safe_rich_text(value)

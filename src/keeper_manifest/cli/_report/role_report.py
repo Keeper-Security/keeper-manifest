@@ -19,8 +19,9 @@ _ROLE_BATCH_CHUNK_SIZE = 200
 
 
 def _enforcement_catalog_keys() -> tuple[list[str], int]:
-    from keepercommander import constants as kc_constants
+    from keeper_manifest.providers._commander_facade import commander_module
 
+    kc_constants = commander_module("keepercommander.constants")
     keys = sorted({key for _, key, _ in kc_constants.enforcement_list()})
     return keys, len(keys)
 

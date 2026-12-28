@@ -13,11 +13,13 @@ from keeper_manifest.core.capabilities import (
     get_family_descriptor,
     require_static_family_support,
 )
-from keeper_manifest.core.interfaces import ApplyOutcome
-from keeper_manifest.core.models_enterprise_api_key import ENTERPRISE_API_KEY_FAMILY
-from keeper_manifest.core.models_msp_target_admin_bootstrap import (
+from keeper_manifest.core.domains.enterprise.models_enterprise_api_key import (
+    ENTERPRISE_API_KEY_FAMILY,
+)
+from keeper_manifest.core.domains.msp.models_msp_target_admin_bootstrap import (
     MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
 )
+from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import assert_outcomes_postconditions
 from keeper_manifest.core.planner import Plan, PreparedPlan
 from keeper_manifest.providers.k8s_eso_provider import K8sEsoProvider
@@ -258,7 +260,10 @@ def _dispatch_apply_plan_unchecked(
                 )
             tf_plan = plan_obj.to_plan() if isinstance(plan_obj, PreparedPlan) else plan_obj
             if getattr(tf_plan, "_terraform_manifest", None) is None:
-                tf_plan._terraform_manifest = manifest  # type: ignore[attr-defined]
+                raise CapabilityError(
+                    reason="Terraform plan is missing bound source manifest",
+                    next_action="rebuild the plan from the target manifest before applying",
+                )
             return TerraformProvider(
                 workdir=workdir,
                 allow_execution=allow_terraform_execution,

@@ -11,7 +11,6 @@ they should be promoted to a shared folder before the record owner departs.
 
 from __future__ import annotations
 
-import csv
 import io
 import json
 from datetime import UTC, datetime, timedelta
@@ -128,52 +127,53 @@ def run_personal_shared_candidates(
 def render_table(rows: list[dict[str, Any]], *, min_score: float) -> str:
     """Render a Rich table of promotion candidates.  Returns a plain string."""
     from rich.console import Console
-    from rich.table import Table
-    from rich.text import Text
+
+    from keeper_manifest.core.boundaries import output as km_output
 
     buf = io.StringIO()
-    console = Console(file=buf, highlight=False, markup=True)
+    console = Console(file=buf, highlight=False, markup=False)
 
     if not rows:
-        console.print(f"[green]No candidates found with score ≥ {min_score:.1f}[/green]")
+        km_output.emit_rich_line(
+            f"No candidates found with score ≥ {min_score:.1f}",
+            style="green",
+            console=console,
+        )
         return buf.getvalue()
 
-    table = Table(
-        title=f"Personal→Shared Promotion Candidates  (min-score ≥ {min_score:.1f})",
-        show_lines=False,
-    )
-    table.add_column("Score", justify="right", no_wrap=True)
-    table.add_column("Title")
-    table.add_column("Type")
-    table.add_column("Signals")
-    table.add_column("Accessors", justify="right")
-    table.add_column("Record UID")
-
-    from keeper_manifest.core.safe_text import safe_rich_text
-
+    table_rows: list[list[str]] = []
     for row in rows:
         score = float(row.get("score", 0))
-        style = "bold red" if score >= 3.0 else "yellow" if score >= 2.0 else "dim"
         signals = row.get("signals") or []
-        table.add_row(
-            Text(f"{score:.1f}", style=style),
-            safe_rich_text(row.get("title", "")),
-            safe_rich_text(row.get("record_type", "")),
-            safe_rich_text(", ".join(signals)) if signals else "-",
-            str(row.get("distinct_accessor_count", 0)),
-            safe_rich_text(row.get("record_uid", "")),
+        table_rows.append(
+            [
+                f"{score:.1f}",
+                str(row.get("title", "")),
+                str(row.get("record_type", "")),
+                ", ".join(str(s) for s in signals) if signals else "-",
+                str(row.get("distinct_accessor_count", 0)),
+                str(row.get("record_uid", "")),
+            ]
         )
 
-    console.print(table)
-    console.print(
-        f"[bold]{len(rows)}[/bold] candidate(s) - promote to shared folders before owner departs"
+    km_output.emit_rich_table(
+        f"Personal→Shared Promotion Candidates  (min-score ≥ {min_score:.1f})",
+        ["Score", "Title", "Type", "Signals", "Accessors", "Record UID"],
+        table_rows,
+        console=console,
+    )
+    km_output.emit_rich_segments(
+        [
+            (str(len(rows)), "bold"),
+            (" candidate(s) - promote to shared folders before owner departs", None),
+        ],
+        console=console,
     )
     return buf.getvalue()
 
 
 def render_csv(rows: list[dict[str, Any]]) -> str:
     """Render candidates as CSV suitable for spreadsheet handoff."""
-    buf = io.StringIO()
     fieldnames = [
         "record_uid",
         "title",
@@ -185,15 +185,18 @@ def render_csv(rows: list[dict[str, Any]]) -> str:
         "has_rotation_signal",
         "record_url",
     ]
-    from keeper_manifest.core.safe_text import safe_csv_cell
+    from keeper_manifest.core.boundaries import output as km_output
 
-    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
-    writer.writeheader()
+    data_rows: list[list[Any]] = []
     for row in rows:
-        flat = {k: safe_csv_cell(v) for k, v in row.items()}
-        flat["signals"] = safe_csv_cell("|".join(str(s) for s in (row.get("signals") or [])))
-        writer.writerow(flat)
-    return buf.getvalue()
+        values: list[Any] = []
+        for field in fieldnames:
+            if field == "signals":
+                values.append("|".join(str(s) for s in (row.get("signals") or [])))
+            else:
+                values.append(row.get(field, ""))
+        data_rows.append(values)
+    return km_output.render_csv_rows(fieldnames, data_rows)
 
 
 # ---------------------------------------------------------------------------

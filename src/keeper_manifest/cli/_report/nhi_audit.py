@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from rich.console import Console
-from rich.table import Table
 
 from keeper_manifest.cli._report.common import (
     PROTECTED_REPORT_SEMANTIC_KEYS,
@@ -29,7 +28,6 @@ from keeper_manifest.cli._report.common import (
 )
 from keeper_manifest.core.interfaces import ObservationStatus, ObservedSnapshot
 from keeper_manifest.core.manifest import read_manifest_document
-from keeper_manifest.core.safe_text import safe_rich_text
 
 from ._nhi_collect import (
     _NHI_REPORT_COMMAND,
@@ -659,6 +657,8 @@ def run_nhi_audit_report(
 
 def render_nhi_audit_table(payload: Mapping[str, Any]) -> str:
     """Render human-readable Rich tables for NHI inventory, tier compliance, and optimization."""
+    from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
     console = Console(file=io.StringIO(), force_terminal=False, record=True, width=110)
     summary = payload.get("summary") or {}
     compliance = payload.get("tier_compliance") or {}
@@ -666,135 +666,134 @@ def render_nhi_audit_table(payload: Mapping[str, Any]) -> str:
     by_cat = summary.get("by_category") or {}
     by_tier = summary.get("by_tier") or {}
 
-    inv_table = Table(title="NHI Inventory & Tier Breakdown (Includes PAM + KSM + AI/MCP + SCIM)")
-    inv_table.add_column("Metric / Category")
-    inv_table.add_column("Count", justify="right")
-    inv_table.add_column("Notes")
-    inv_table.add_row(
-        "Total Provisioned NHIs",
-        safe_rich_text(summary.get("total_nhis", 0)),
-        "All tracked non-human identities",
+    inv_rows = [
+        [
+            "Total Provisioned NHIs",
+            summary.get("total_nhis", 0),
+            "All tracked non-human identities",
+        ],
+        [
+            "Active NHIs",
+            summary.get("active_nhis", 0),
+            "Currently active / non-expired",
+        ],
+        [
+            "Dormant / Orphan NHIs",
+            summary.get("dormant_or_orphan_nhis", 0),
+            "Reclaimable quota candidates",
+        ],
+        [
+            "PAM Users",
+            by_cat.get("pam_users", 0),
+            "Rotated / active PAM user accounts",
+        ],
+        [
+            "PAM Resources",
+            by_cat.get("pam_resources", 0),
+            "PAM machines, databases, directories",
+        ],
+        [
+            "PAM Gateways",
+            by_cat.get("pam_gateways", 0),
+            "Keeper PAM Gateways",
+        ],
+        [
+            "KSM Applications",
+            by_cat.get("ksm_applications", 0),
+            "Secrets Manager apps (bridged beyond nhi-report)",
+        ],
+        [
+            "AI & MCP Agents",
+            by_cat.get("ai_and_mcp_agents", 0),
+            "NHI agents, AI agents, MCP servers, skills",
+        ],
+        [
+            "SCIM & Enterprise API Keys",
+            by_cat.get("scim_and_api_keys", 0),
+            "Provisioning & automation tokens",
+        ],
+        [
+            "Access Tiers (AI-388)",
+            f"RO={by_tier.get('read_only', 0)} / MOD={by_tier.get('modifies', 0)} / HIGH={by_tier.get('high_risk', 0)}",
+            "read_only / modifies / high_risk",
+        ],
+    ]
+    km_output.emit_rich_table(
+        "NHI Inventory & Tier Breakdown (Includes PAM + KSM + AI/MCP + SCIM)",
+        ["Metric / Category", "Count", "Notes"],
+        inv_rows,
+        console=console,
     )
-    inv_table.add_row(
-        "Active NHIs",
-        safe_rich_text(summary.get("active_nhis", 0)),
-        "Currently active / non-expired",
-    )
-    inv_table.add_row(
-        "Dormant / Orphan NHIs",
-        safe_rich_text(summary.get("dormant_or_orphan_nhis", 0)),
-        "Reclaimable quota candidates",
-    )
-    inv_table.add_row(
-        "PAM Users",
-        safe_rich_text(by_cat.get("pam_users", 0)),
-        "Rotated / active PAM user accounts",
-    )
-    inv_table.add_row(
-        "PAM Resources",
-        safe_rich_text(by_cat.get("pam_resources", 0)),
-        "PAM machines, databases, directories",
-    )
-    inv_table.add_row(
-        "PAM Gateways",
-        safe_rich_text(by_cat.get("pam_gateways", 0)),
-        "Keeper PAM Gateways",
-    )
-    inv_table.add_row(
-        "KSM Applications",
-        safe_rich_text(by_cat.get("ksm_applications", 0)),
-        "Secrets Manager apps (bridged beyond nhi-report)",
-    )
-    inv_table.add_row(
-        "AI & MCP Agents",
-        safe_rich_text(by_cat.get("ai_and_mcp_agents", 0)),
-        "NHI agents, AI agents, MCP servers, skills",
-    )
-    inv_table.add_row(
-        "SCIM & Enterprise API Keys",
-        safe_rich_text(by_cat.get("scim_and_api_keys", 0)),
-        "Provisioning & automation tokens",
-    )
-    inv_table.add_row(
-        "Access Tiers (AI-388)",
-        safe_rich_text(
-            f"RO={by_tier.get('read_only', 0)} / MOD={by_tier.get('modifies', 0)} / HIGH={by_tier.get('high_risk', 0)}"
-        ),
-        "read_only / modifies / high_risk",
-    )
-    console.print(inv_table)
 
-    opt_table = Table(title="Tier Compliance & License Optimization")
-    opt_table.add_column("Field")
-    opt_table.add_column("Value")
-    opt_table.add_row(
-        "Current Tier / Limit",
-        safe_rich_text(
-            f"{optimization.get('current_tier')} ({optimization.get('tier_limit')} NHIs)"
-        ),
+    opt_rows = [
+        [
+            "Current Tier / Limit",
+            f"{optimization.get('current_tier')} ({optimization.get('tier_limit')} NHIs)",
+        ],
+        [
+            "Current Utilization",
+            f"{optimization.get('current_utilization_pct')}% (headroom: {optimization.get('headroom_nhis')} NHIs)",
+        ],
+        ["Reclaimable NHIs", optimization.get("reclaimable_nhis_count", 0)],
+        [
+            "Optimized NHI Count / Tier",
+            f"{optimization.get('optimized_nhi_count', 0)} NHIs -> {optimization.get('recommended_tier')} ({optimization.get('optimized_utilization_pct')}%)",
+        ],
+        [
+            "Compliance Score",
+            f"{compliance.get('compliance_score_pct', 100.0)}% ({compliance.get('compliant_nhis', 0)}/{compliance.get('total_evaluated', 0)} compliant)",
+        ],
+        [
+            "Tier Compliant",
+            "UNKNOWN"
+            if optimization.get("tier_compliant") is None
+            else ("YES" if optimization.get("tier_compliant") else "NO"),
+        ],
+    ]
+    km_output.emit_rich_table(
+        "Tier Compliance & License Optimization",
+        ["Field", "Value"],
+        opt_rows,
+        console=console,
     )
-    opt_table.add_row(
-        "Current Utilization",
-        safe_rich_text(
-            f"{optimization.get('current_utilization_pct')}% (headroom: {optimization.get('headroom_nhis')} NHIs)"
-        ),
-    )
-    opt_table.add_row(
-        "Reclaimable NHIs", safe_rich_text(optimization.get("reclaimable_nhis_count", 0))
-    )
-    opt_table.add_row(
-        "Optimized NHI Count / Tier",
-        safe_rich_text(
-            f"{optimization.get('optimized_nhi_count', 0)} NHIs -> {optimization.get('recommended_tier')} ({optimization.get('optimized_utilization_pct')}%)"
-        ),
-    )
-    opt_table.add_row(
-        "Compliance Score",
-        safe_rich_text(
-            f"{compliance.get('compliance_score_pct', 100.0)}% ({compliance.get('compliant_nhis', 0)}/{compliance.get('total_evaluated', 0)} compliant)"
-        ),
-    )
-    opt_table.add_row(
-        "Tier Compliant",
-        "UNKNOWN"
-        if optimization.get("tier_compliant") is None
-        else ("YES" if optimization.get("tier_compliant") else "NO"),
-    )
-    console.print(opt_table)
 
     findings = compliance.get("findings") or []
     if findings:
-        f_table = Table(title="NHI Tier Compliance Findings")
-        f_table.add_column("Rule")
-        f_table.add_column("Severity")
-        f_table.add_column("NHI ID")
-        f_table.add_column("Tier")
-        f_table.add_column("Issue")
-        for f in findings[:25]:
-            if isinstance(f, Mapping):
-                f_table.add_row(
-                    safe_rich_text(f.get("rule_id") or ""),
-                    safe_rich_text(f.get("severity") or ""),
-                    safe_rich_text(f.get("nhi_id") or ""),
-                    safe_rich_text(f.get("access_tier") or ""),
-                    safe_rich_text(f.get("message") or ""),
-                )
-        console.print(f_table)
+        f_rows = [
+            [
+                f.get("rule_id") or "",
+                f.get("severity") or "",
+                f.get("nhi_id") or "",
+                f.get("access_tier") or "",
+                f.get("message") or "",
+            ]
+            for f in findings[:25]
+            if isinstance(f, Mapping)
+        ]
+        km_output.emit_rich_table(
+            "NHI Tier Compliance Findings",
+            ["Rule", "Severity", "NHI ID", "Tier", "Issue"],
+            f_rows,
+            console=console,
+        )
 
     recs = optimization.get("recommendations") or []
     if recs:
-        r_table = Table(title="Optimization Recommendations")
-        r_table.add_column("Action")
-        r_table.add_column("NHIs Saved", justify="right")
-        r_table.add_column("Recommendation")
-        for rec in recs:
-            if isinstance(rec, Mapping):
-                r_table.add_row(
-                    safe_rich_text(rec.get("action") or ""),
-                    safe_rich_text(rec.get("estimated_nhis_saved") or 0),
-                    safe_rich_text(rec.get("reason") or ""),
-                )
-        console.print(r_table)
+        r_rows = [
+            [
+                rec.get("action") or "",
+                rec.get("estimated_nhis_saved") or 0,
+                rec.get("reason") or "",
+            ]
+            for rec in recs
+            if isinstance(rec, Mapping)
+        ]
+        km_output.emit_rich_table(
+            "Optimization Recommendations",
+            ["Action", "NHIs Saved", "Recommendation"],
+            r_rows,
+            console=console,
+        )
 
     return console.export_text()
 
