@@ -8,13 +8,13 @@ use base64::{
     engine::general_purpose::{STANDARD as BASE64, STANDARD_NO_PAD},
     Engine as _,
 };
-use km_schema::{read_manifest_text_safe, validate_manifest_document, KmError, VAULT_FAMILY};
-use regex::Regex;
+use km_schema::{validate_manifest_document, KmError, VAULT_FAMILY};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 use crate::{parse_credential_ref, redact_value, utc_timestamp, MANAGER_NAME};
@@ -307,10 +307,12 @@ fn validate_bundle_rel_path(path: &str) -> Result<String, KmError> {
     if trimmed.is_empty()
         || trimmed.contains('\0')
         || trimmed.contains('\\')
+        || trimmed.contains(':')
         || trimmed.starts_with('/')
+        || km_schema::has_invisible_or_control_char(trimmed)
     {
         return Err(KmError::manifest(format!(
-            "invalid bundle file path {path:?}: must be a clean relative POSIX path"
+            "invalid bundle file path {path:?}: must be a clean relative POSIX path without ':', control, or invisible characters"
         )));
     }
     let parts: Vec<&str> = trimmed.split('/').collect();
@@ -319,7 +321,171 @@ fn validate_bundle_rel_path(path: &str) -> Result<String, KmError> {
             "unsafe bundle file path {path:?}: path traversal segments are forbidden"
         )));
     }
+    if let Some(bad_seg) = parts
+        .iter()
+        .find(|seg| km_schema::is_windows_reserved_device_name(seg))
+    {
+        return Err(KmError::manifest(format!(
+            "unsafe bundle file path {path:?}: reserved Windows device name {bad_seg:?}"
+        )));
+    }
     Ok(parts.join("/"))
+}
+
+/// Normalize a single path segment using full Unicode NFKC equivalence and full Unicode
+/// casefolding (CaseFolding.txt C+F semantics).
+///
+/// Matches Python's exact full-string order:
+/// `NFKC(NFKC(segment).casefold())`.
+///
+/// Running `NFKC` first (rather than `NFKD`) is required for multi-scalar combining-mark
+/// sequences such as Greek `U+03AC U+0345 U+0301` (`ᾴ́`) vs `U+03AC U+03AF` (`άί`),
+/// where precomposed compatibility scalars must be formed before full C+F expansion
+/// changes combining classes (for example `U+1FB4` -> `U+03AC U+03B9`).
+pub fn unicode_casefold_nfkc(segment: &str) -> String {
+    let mut folded = String::with_capacity(segment.len());
+    for ch in segment.nfkc() {
+        match ch {
+            // Full Unicode CaseFolding.txt (C+F) deltas for NFKC-fixed scalars where
+            // Rust's char::to_lowercase() differs from full casefold().
+            '\u{00DF}' | '\u{1E9E}' => folded.push_str("ss"),
+            '\u{01F0}' => folded.push_str("\u{006A}\u{030C}"),
+            '\u{0345}' => folded.push('\u{03B9}'),
+            '\u{0390}' => folded.push_str("\u{03B9}\u{0308}\u{0301}"),
+            '\u{03B0}' => folded.push_str("\u{03C5}\u{0308}\u{0301}"),
+            '\u{03C2}' => folded.push('\u{03C3}'),
+            // Cherokee CaseFolding.txt C mappings (lowercase folds to uppercase)
+            '\u{13F8}'..='\u{13FD}' => {
+                folded.push(char::from_u32(ch as u32 - 8).unwrap_or(ch));
+            }
+            '\u{AB70}'..='\u{ABBF}' => {
+                folded.push(char::from_u32(ch as u32 - (0xAB70 - 0x13A0)).unwrap_or(ch));
+            }
+            '\u{13A0}'..='\u{13F5}' => folded.push(ch),
+            // Historic Cyrillic small letters (CaseFolding.txt C mappings)
+            '\u{1C80}' => folded.push('\u{0432}'),
+            '\u{1C81}' => folded.push('\u{0434}'),
+            '\u{1C82}' => folded.push('\u{043E}'),
+            '\u{1C83}' => folded.push('\u{0441}'),
+            '\u{1C84}' | '\u{1C85}' => folded.push('\u{0442}'),
+            '\u{1C86}' => folded.push('\u{044A}'),
+            '\u{1C87}' => folded.push('\u{0463}'),
+            '\u{1C88}' => folded.push('\u{A64B}'),
+            // Latin & Greek Extended F mappings on NFKC-fixed scalars
+            '\u{1E96}' => folded.push_str("\u{0068}\u{0331}"),
+            '\u{1E97}' => folded.push_str("\u{0074}\u{0308}"),
+            '\u{1E98}' => folded.push_str("\u{0077}\u{030A}"),
+            '\u{1E99}' => folded.push_str("\u{0079}\u{030A}"),
+            '\u{1F50}' => folded.push_str("\u{03C5}\u{0313}"),
+            '\u{1F52}' => folded.push_str("\u{03C5}\u{0313}\u{0300}"),
+            '\u{1F54}' => folded.push_str("\u{03C5}\u{0313}\u{0301}"),
+            '\u{1F56}' => folded.push_str("\u{03C5}\u{0313}\u{0342}"),
+            '\u{1F80}'..='\u{1F87}' => {
+                let base = char::from_u32(0x1F00 + (ch as u32 - 0x1F80)).unwrap_or(ch);
+                folded.push(base);
+                folded.push('\u{03B9}');
+            }
+            '\u{1F88}'..='\u{1F8F}' => {
+                let base = char::from_u32(0x1F00 + (ch as u32 - 0x1F88)).unwrap_or(ch);
+                folded.push(base);
+                folded.push('\u{03B9}');
+            }
+            '\u{1F90}'..='\u{1F97}' => {
+                let base = char::from_u32(0x1F20 + (ch as u32 - 0x1F90)).unwrap_or(ch);
+                folded.push(base);
+                folded.push('\u{03B9}');
+            }
+            '\u{1F98}'..='\u{1F9F}' => {
+                let base = char::from_u32(0x1F20 + (ch as u32 - 0x1F98)).unwrap_or(ch);
+                folded.push(base);
+                folded.push('\u{03B9}');
+            }
+            '\u{1FA0}'..='\u{1FA7}' => {
+                let base = char::from_u32(0x1F60 + (ch as u32 - 0x1FA0)).unwrap_or(ch);
+                folded.push(base);
+                folded.push('\u{03B9}');
+            }
+            '\u{1FA8}'..='\u{1FAF}' => {
+                let base = char::from_u32(0x1F60 + (ch as u32 - 0x1FA8)).unwrap_or(ch);
+                folded.push(base);
+                folded.push('\u{03B9}');
+            }
+            '\u{1FB2}' => folded.push_str("\u{1F70}\u{03B9}"),
+            '\u{1FB3}' | '\u{1FBC}' => folded.push_str("\u{03B1}\u{03B9}"),
+            '\u{1FB4}' => folded.push_str("\u{03AC}\u{03B9}"),
+            '\u{1FB6}' => folded.push_str("\u{03B1}\u{0342}"),
+            '\u{1FB7}' => folded.push_str("\u{03B1}\u{0342}\u{03B9}"),
+            '\u{1FC2}' => folded.push_str("\u{1F74}\u{03B9}"),
+            '\u{1FC3}' | '\u{1FCC}' => folded.push_str("\u{03B7}\u{03B9}"),
+            '\u{1FC4}' => folded.push_str("\u{03AE}\u{03B9}"),
+            '\u{1FC6}' => folded.push_str("\u{03B7}\u{0342}"),
+            '\u{1FC7}' => folded.push_str("\u{03B7}\u{0342}\u{03B9}"),
+            '\u{1FD2}' => folded.push_str("\u{03B9}\u{0308}\u{0300}"),
+            '\u{1FD6}' => folded.push_str("\u{03B9}\u{0342}"),
+            '\u{1FD7}' => folded.push_str("\u{03B9}\u{0308}\u{0342}"),
+            '\u{1FE2}' => folded.push_str("\u{03C5}\u{0308}\u{0300}"),
+            '\u{1FE4}' => folded.push_str("\u{03C1}\u{0313}"),
+            '\u{1FE6}' => folded.push_str("\u{03C5}\u{0342}"),
+            '\u{1FE7}' => folded.push_str("\u{03C5}\u{0308}\u{0342}"),
+            '\u{1FF2}' => folded.push_str("\u{1F7C}\u{03B9}"),
+            '\u{1FF3}' | '\u{1FFC}' => folded.push_str("\u{03C9}\u{03B9}"),
+            '\u{1FF4}' => folded.push_str("\u{03CE}\u{03B9}"),
+            '\u{1FF6}' => folded.push_str("\u{03C9}\u{0342}"),
+            '\u{1FF7}' => folded.push_str("\u{03C9}\u{0342}\u{03B9}"),
+            _ => {
+                for lc in ch.to_lowercase() {
+                    folded.push(lc);
+                }
+            }
+        }
+    }
+    folded.nfkc().collect()
+}
+
+fn bundle_path_collision_key(path: &str) -> String {
+    path.split('/')
+        .map(unicode_casefold_nfkc)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn track_bundle_path_unique(
+    norm_path: &str,
+    fold_files: &mut BTreeSet<String>,
+    fold_dirs: &mut BTreeSet<String>,
+    label: &str,
+) -> Result<(), KmError> {
+    if is_reserved_bundle_metadata_path(norm_path) {
+        return Err(KmError::manifest(format!(
+            "reserved bundle metadata path in {label}: {norm_path}"
+        )));
+    }
+    let fold_key = bundle_path_collision_key(norm_path);
+    if fold_dirs.contains(&fold_key) {
+        return Err(KmError::manifest(format!(
+            "case-colliding file/directory path conflict in {label}: {norm_path}"
+        )));
+    }
+    if !fold_files.insert(fold_key.clone()) {
+        return Err(KmError::manifest(format!(
+            "case-colliding duplicate entry in {label}: {norm_path}"
+        )));
+    }
+    let mut prefix = String::new();
+    let segs: Vec<&str> = fold_key.split('/').collect();
+    for seg in &segs[..segs.len().saturating_sub(1)] {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(seg);
+        if fold_files.contains(&prefix) {
+            return Err(KmError::manifest(format!(
+                "case-colliding file/directory path conflict in {label}: {norm_path}"
+            )));
+        }
+        fold_dirs.insert(prefix.clone());
+    }
+    Ok(())
 }
 
 /// Create a deterministic `keeper-manifest-bundle.v1` JSON bundle over `files`,
@@ -338,13 +504,17 @@ pub fn create_manifest_bundle(
     }
 
     let mut ordered: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut fold_files: BTreeSet<String> = BTreeSet::new();
+    let mut fold_dirs: BTreeSet<String> = BTreeSet::new();
     for (raw_path, content) in files {
         let norm_path = validate_bundle_rel_path(raw_path)?;
-        if ordered.insert(norm_path.clone(), content.clone()).is_some() {
+        if ordered.contains_key(&norm_path) {
             return Err(KmError::manifest(format!(
                 "duplicate bundle file path: {norm_path}"
             )));
         }
+        track_bundle_path_unique(&norm_path, &mut fold_files, &mut fold_dirs, "bundle")?;
+        ordered.insert(norm_path, content.clone());
     }
 
     let mut sums_text = String::new();
@@ -498,6 +668,8 @@ pub fn verify_manifest_bundle(
     }
 
     let mut expected_sums: BTreeMap<String, String> = BTreeMap::new();
+    let mut sums_fold_files: BTreeSet<String> = BTreeSet::new();
+    let mut sums_fold_dirs: BTreeSet<String> = BTreeSet::new();
     for line in sha256sums.lines() {
         if line.trim().is_empty() {
             continue;
@@ -506,9 +678,16 @@ pub fn verify_manifest_bundle(
             .split_once("  ")
             .ok_or_else(|| KmError::manifest(format!("malformed SHA256SUMS entry: {line:?}")))?;
         let norm_path = validate_bundle_rel_path(rel_path)?;
-        if expected_sums.insert(norm_path, digest.trim().to_lowercase()).is_some() {
+        if expected_sums.contains_key(&norm_path) {
             return Err(KmError::manifest("duplicate entry in sha256sums"));
         }
+        track_bundle_path_unique(
+            &norm_path,
+            &mut sums_fold_files,
+            &mut sums_fold_dirs,
+            "sha256sums",
+        )?;
+        expected_sums.insert(norm_path, digest.trim().to_lowercase());
     }
 
     let files = obj
@@ -522,6 +701,8 @@ pub fn verify_manifest_bundle(
     }
 
     let mut seen_paths = BTreeSet::new();
+    let mut files_fold_files = BTreeSet::new();
+    let mut files_fold_dirs = BTreeSet::new();
     for item in files {
         let fobj = item
             .as_object()
@@ -534,6 +715,12 @@ pub fn verify_manifest_bundle(
         if !seen_paths.insert(path.clone()) {
             return Err(KmError::manifest(format!("duplicate file in bundle: {path}")));
         }
+        track_bundle_path_unique(
+            &path,
+            &mut files_fold_files,
+            &mut files_fold_dirs,
+            "bundle",
+        )?;
         let declared_sha = fobj
             .get("sha256")
             .and_then(Value::as_str)
@@ -643,16 +830,25 @@ fn trim_trailing_slashes_core(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn resolve_bundle_child_nofollow(
-    clean_bundle_dir: &Path,
+fn read_bundle_child_bytes_nofollow(
+    root: &crate::boundaries::fs::DirHandle,
     rel: &str,
-) -> Result<Option<PathBuf>, KmError> {
+    max_bytes: usize,
+    label: &str,
+) -> Result<Option<Vec<u8>>, KmError> {
+    use crate::boundaries::fs::{DirHandle, EntryFileType};
+
     let clean_rel = validate_bundle_rel_path(rel)?;
     let rel_path = Path::new(&clean_rel);
-    let mut comps = Vec::new();
+    let mut comps: Vec<&str> = Vec::new();
     for comp in rel_path.components() {
         match comp {
-            Component::Normal(seg) => comps.push(seg),
+            Component::Normal(seg) => {
+                let s = seg.to_str().ok_or_else(|| {
+                    KmError::manifest(format!("unsafe bundle file path {rel:?}: non-UTF-8 segment"))
+                })?;
+                comps.push(s);
+            }
             _ => {
                 return Err(KmError::manifest(format!(
                     "unsafe bundle file path {rel:?}: non-normal path component"
@@ -664,74 +860,154 @@ fn resolve_bundle_child_nofollow(
         return Err(KmError::manifest("empty bundle relative path"));
     }
 
-    let mut cur = clean_bundle_dir.to_path_buf();
-    for (idx, seg) in comps.iter().enumerate() {
-        cur.push(seg);
-        let is_last = idx + 1 == comps.len();
-        match std::fs::symlink_metadata(&cur) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(KmError::manifest(format!(
-                        "refusing symlink inside bundle directory: {}",
-                        cur.display()
-                    )));
-                }
-                if is_last {
-                    if !meta.is_file() {
-                        return Err(KmError::manifest(format!(
-                            "bundle entry is not a regular file: {}",
-                            cur.display()
-                        )));
-                    }
-                } else if !meta.is_dir() {
-                    return Ok(None);
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(None);
-            }
-            Err(e) => {
-                return Err(KmError::manifest(format!(
-                    "failed inspecting bundle path '{}': {e}",
-                    cur.display()
-                )));
-            }
+    let (leaf, parents) = comps.split_last().expect("non-empty checked");
+    let mut cur: Option<DirHandle> = None;
+    for seg in parents {
+        let dir_ref = cur.as_ref().unwrap_or(root);
+        let st = match dir_ref.stat_entry_nofollow(seg, label) {
+            Ok(st) => st,
+            Err(_) => return Ok(None),
+        };
+        if st.is_symlink_or_reparse() {
+            return Err(KmError::manifest(format!(
+                "refusing symlink inside bundle directory: {clean_rel}"
+            )));
         }
+        if st.file_type != EntryFileType::Dir {
+            return Ok(None);
+        }
+        let next = dir_ref.open_subdir_nofollow(seg, label)?;
+        cur = Some(next);
     }
-    Ok(Some(cur))
+
+    let parent_ref = cur.as_ref().unwrap_or(root);
+    let st = match parent_ref.stat_entry_nofollow(leaf, label) {
+        Ok(st) => st,
+        Err(_) => return Ok(None),
+    };
+    if st.is_symlink_or_reparse() {
+        return Err(KmError::manifest(format!(
+            "refusing symlink inside bundle directory: {clean_rel}"
+        )));
+    }
+    if !st.is_file() {
+        return Err(KmError::manifest(format!(
+            "bundle entry is not a regular file: {clean_rel}"
+        )));
+    }
+    let bytes = parent_ref.read_regular_nofollow_bounded(leaf, max_bytes, label)?;
+    Ok(Some(bytes))
 }
 
-/// Verify an extracted bundle directory on disk (`bundle.json` or `SHA256SUMS.txt` + optional sidecars).
+fn is_reserved_bundle_metadata_path(rel: &str) -> bool {
+    let folded = bundle_path_collision_key(rel);
+    matches!(
+        folded.as_str(),
+        "bundle.json" | "sha256sums.txt" | "sha256sums.txt.sig" | "sha256sums.txt.minisig"
+    )
+}
+
+fn enumerate_bundle_entries_nofollow(
+    root: &crate::boundaries::fs::DirHandle,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), KmError> {
+    use crate::boundaries::fs::{DirHandle, EntryFileType};
+
+    fn walk(
+        dir: &DirHandle,
+        prefix: &str,
+        files: &mut BTreeSet<String>,
+        dirs: &mut BTreeSet<String>,
+    ) -> Result<(), KmError> {
+        let mut entries = dir.read_dir_nofollow("bundle")?;
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, _) in entries {
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let st = dir.stat_entry_nofollow(&name, "bundle")?;
+            if st.is_symlink_or_reparse() {
+                return Err(KmError::manifest(format!(
+                    "refusing symlink inside bundle directory: {rel}"
+                )));
+            }
+            match st.file_type {
+                EntryFileType::Dir => {
+                    dirs.insert(rel.clone());
+                    let sub = dir.open_subdir_nofollow(&name, "bundle")?;
+                    walk(&sub, &rel, files, dirs)?;
+                }
+                EntryFileType::File => {
+                    files.insert(rel);
+                }
+                _ => {
+                    return Err(KmError::manifest(format!(
+                        "refusing non-regular entry inside bundle directory: {rel}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    let mut files = BTreeSet::new();
+    let mut dirs = BTreeSet::new();
+    walk(root, "", &mut files, &mut dirs)?;
+    Ok((files, dirs))
+}
+
+/// Verify an extracted bundle directory on disk (`bundle.json` or `SHA256SUMS.txt` + optional sidecars),
+/// rejecting any unlisted files, unexpected subdirectories, symlinks, non-regular entries, or
+/// duplicate/path-alias checksum entries.
 pub fn verify_bundle_directory(
     bundle_dir: &Path,
     pubkey: Option<&str>,
     strict: bool,
     require_signature: bool,
 ) -> Result<Value, KmError> {
-    let clean_bundle_dir = trim_trailing_slashes_core(bundle_dir);
-    let dir_meta = std::fs::symlink_metadata(&clean_bundle_dir).map_err(|_| {
-        KmError::manifest(format!(
-            "bundle directory does not exist: {}",
-            bundle_dir.display()
-        ))
-    })?;
-    if dir_meta.file_type().is_symlink() {
-        return Err(KmError::manifest(format!(
-            "refusing symlinked bundle directory: {}",
-            bundle_dir.display()
-        )));
-    }
-    if !dir_meta.is_dir() {
-        return Err(KmError::manifest(format!(
-            "bundle directory does not exist: {}",
-            bundle_dir.display()
-        ))
-        );
-    }
+    verify_bundle_directory_files(bundle_dir, pubkey, strict, require_signature).map(|(v, _)| v)
+}
 
-    if let Some(bundle_json_path) = resolve_bundle_child_nofollow(&clean_bundle_dir, "bundle.json")?
+/// Verify an extracted bundle directory on disk and return `(summary, verified_entries)`.
+///
+/// When `bundle.json` or `SHA256SUMS.txt` is present, `verified_entries` is `Some(entries)`
+/// Verified `(relative_path, bytes)` payload list returned by [`verify_bundle_directory_files`].
+pub type VerifiedBundleFiles = Vec<(String, Vec<u8>)>;
+
+/// containing the exact verified `(relative_path, bytes)` payload list so callers such as
+/// `adopt` never re-scan or re-read unverified files from disk.
+pub fn verify_bundle_directory_files(
+    bundle_dir: &Path,
+    pubkey: Option<&str>,
+    strict: bool,
+    require_signature: bool,
+) -> Result<(Value, Option<VerifiedBundleFiles>), KmError> {
+    let clean_bundle_dir = trim_trailing_slashes_core(bundle_dir);
+    let root_handle =
+        crate::boundaries::fs::DirHandle::open_dir_nofollow(&clean_bundle_dir, "bundle directory")
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.contains("symlink") || msg.contains("ELOOP") {
+                    KmError::manifest(format!(
+                        "refusing symlinked bundle directory: {}",
+                        bundle_dir.display()
+                    ))
+                } else {
+                    KmError::manifest(format!(
+                        "bundle directory does not exist: {}",
+                        bundle_dir.display()
+                    ))
+                }
+            })?;
+    let max_manifest = km_schema::max_manifest_bytes()?;
+
+    if let Some(bundle_json_bytes) =
+        read_bundle_child_bytes_nofollow(&root_handle, "bundle.json", max_manifest, "bundle.json")?
     {
-        let text = read_manifest_text_safe(&bundle_json_path)?;
+        let text = String::from_utf8(bundle_json_bytes)
+            .map_err(|e| KmError::manifest(format!("bundle.json is not valid UTF-8: {e}")))?;
+        km_schema::check_json_nesting_depth(&text, km_schema::DEFAULT_MAX_PARSE_DEPTH)?;
         let val: Value = serde_json::from_str(&text)
             .map_err(|e| KmError::manifest(format!("invalid bundle.json: {e}")))?;
         let need_sig = strict || require_signature;
@@ -753,53 +1029,153 @@ pub fn verify_bundle_directory(
                 ));
             }
         }
-        return verify_manifest_bundle(&val, pubkey, need_sig);
+        let summary = verify_manifest_bundle(&val, pubkey, need_sig)?;
+        let (actual_files, actual_dirs) = enumerate_bundle_entries_nofollow(&root_handle)?;
+        if let Some(extra_dir) = actual_dirs.iter().next() {
+            return Err(KmError::manifest(format!(
+                "unexpected extra directory in bundle directory: {extra_dir}"
+            )));
+        }
+        for rel in &actual_files {
+            if rel != "bundle.json" {
+                return Err(KmError::manifest(format!(
+                    "unexpected extra file in bundle directory: {rel}"
+                )));
+            }
+        }
+        let mut verified_files = Vec::new();
+        if let Some(files) = val.get("files").and_then(Value::as_array) {
+            for item in files {
+                let raw_path = item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| KmError::manifest("bundle file entry missing path"))?;
+                let clean_rel = validate_bundle_rel_path(raw_path)?;
+                let content_b64 = item
+                    .get("content_b64")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        KmError::manifest(format!("bundle file {clean_rel} missing content_b64"))
+                    })?;
+                let bytes = decode_b64_flexible(content_b64)?;
+                verified_files.push((clean_rel, bytes));
+            }
+        }
+        verified_files.sort_by(|a, b| a.0.cmp(&b.0));
+        return Ok((summary, Some(verified_files)));
     }
 
-    let Some(sums_path) = resolve_bundle_child_nofollow(&clean_bundle_dir, "SHA256SUMS.txt")?
+    let Some(sums_bytes) = read_bundle_child_bytes_nofollow(
+        &root_handle,
+        "SHA256SUMS.txt",
+        max_manifest,
+        "SHA256SUMS.txt",
+    )?
     else {
         if strict || require_signature {
             return Err(KmError::manifest(
                 "bundle directory missing SHA256SUMS.txt or bundle.json",
             ));
         }
-        return Ok(json!({
-            "valid": true,
-            "verified_files": 0,
-            "signature_verified": false,
-        }));
+        return Ok((
+            json!({
+                "valid": true,
+                "verified_files": 0,
+                "signature_verified": false,
+            }),
+            None,
+        ));
     };
 
-    let sums_text = read_manifest_text_safe(&sums_path)?;
-    let sums_bytes = sums_text.as_bytes().to_vec();
+    let sums_text = String::from_utf8(sums_bytes.clone())
+        .map_err(|e| KmError::manifest(format!("SHA256SUMS.txt is not valid UTF-8: {e}")))?;
 
-    let mut verified_count = 0usize;
+    let mut listed_files: BTreeSet<String> = BTreeSet::new();
+    let mut seen_fold_files: BTreeSet<String> = BTreeSet::new();
+    let mut seen_fold_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut verified_files: Vec<(String, Vec<u8>)> = Vec::new();
     for line in sums_text.lines().filter(|l| !l.trim().is_empty()) {
         let (expected_hex, rel) = line
             .split_once("  ")
             .ok_or_else(|| KmError::manifest(format!("malformed SHA256SUMS line: {line:?}")))?;
         let clean_rel = validate_bundle_rel_path(rel)?;
-        let target = resolve_bundle_child_nofollow(&clean_bundle_dir, &clean_rel)?
-            .ok_or_else(|| KmError::manifest(format!("missing bundle file: {clean_rel}")))?;
-        let data = std::fs::read(&target)
-            .map_err(|_| KmError::manifest(format!("missing bundle file: {clean_rel}")))?;
+        if rel != clean_rel {
+            return Err(KmError::manifest(format!(
+                "non-canonical bundle file path in SHA256SUMS.txt: {rel:?}"
+            )));
+        }
+        if !listed_files.insert(clean_rel.clone()) {
+            return Err(KmError::manifest(format!(
+                "duplicate entry in SHA256SUMS.txt: {clean_rel}"
+            )));
+        }
+        track_bundle_path_unique(
+            &clean_rel,
+            &mut seen_fold_files,
+            &mut seen_fold_dirs,
+            "SHA256SUMS.txt",
+        )?;
+        let data =
+            read_bundle_child_bytes_nofollow(&root_handle, &clean_rel, 64 * 1024 * 1024, "bundle file")
+                .map_err(|_| KmError::manifest(format!("missing or unsafe bundle file: {clean_rel}")))?
+                .ok_or_else(|| KmError::manifest(format!("missing bundle file: {clean_rel}")))?;
         let actual_hex = sha256_hex(&data);
         if actual_hex != expected_hex.trim().to_lowercase() {
             return Err(KmError::manifest(format!(
                 "SHA-256 mismatch for {clean_rel}: expected {expected_hex}, got {actual_hex}"
             )));
         }
-        verified_count += 1;
+        verified_files.push((clean_rel, data));
     }
+    let verified_count = verified_files.len();
 
-    let mut found_sig: Option<PathBuf> = None;
+    let mut found_sig: Option<(&'static str, Vec<u8>)> = None;
     for sig_rel in ["SHA256SUMS.txt.minisig", "SHA256SUMS.txt.sig"] {
-        if let Some(sig_p) = resolve_bundle_child_nofollow(&clean_bundle_dir, sig_rel)? {
-            if found_sig.is_none() {
-                found_sig = Some(sig_p);
+        if let Some(sig_bytes) =
+            read_bundle_child_bytes_nofollow(&root_handle, sig_rel, max_manifest, sig_rel)?
+        {
+            if found_sig.is_some() {
+                return Err(KmError::manifest(
+                    "bundle directory contains multiple signature sidecars (SHA256SUMS.txt.minisig and SHA256SUMS.txt.sig)",
+                ));
             }
+            found_sig = Some((sig_rel, sig_bytes));
         }
     }
+
+    let (actual_files, actual_dirs) = enumerate_bundle_entries_nofollow(&root_handle)?;
+    let mut allowed_files: BTreeSet<String> = listed_files.clone();
+    allowed_files.insert("SHA256SUMS.txt".to_string());
+    if let Some((sig_rel, _)) = &found_sig {
+        allowed_files.insert((*sig_rel).to_string());
+    }
+    let mut allowed_dirs: BTreeSet<String> = BTreeSet::new();
+    for rel in &listed_files {
+        let mut cur = Path::new(rel).parent();
+        while let Some(parent) = cur {
+            let s = parent.to_string_lossy();
+            if s.is_empty() {
+                break;
+            }
+            allowed_dirs.insert(s.into_owned());
+            cur = parent.parent();
+        }
+    }
+    for rel in &actual_dirs {
+        if !allowed_dirs.contains(rel) {
+            return Err(KmError::manifest(format!(
+                "unexpected extra directory in bundle directory: {rel}"
+            )));
+        }
+    }
+    for rel in &actual_files {
+        if !allowed_files.contains(rel) {
+            return Err(KmError::manifest(format!(
+                "unexpected extra file in bundle directory: {rel}"
+            )));
+        }
+    }
+
     let trusted_pk = pubkey.map(str::trim).filter(|s| !s.is_empty());
 
     if (strict || require_signature) && (found_sig.is_none() || trusted_pk.is_none()) {
@@ -816,25 +1192,30 @@ pub fn verify_bundle_directory(
     }
 
     let signature_verified = if let Some(pk) = trusted_pk {
-        let sig_path = found_sig.ok_or_else(|| {
+        let (_, sig_bytes) = found_sig.ok_or_else(|| {
             cap_err(
                 "public key provided but SHA256SUMS signature sidecar is missing",
                 "sign SHA256SUMS.txt before running verification",
             )
         })?;
-        let sig_text = read_manifest_text_safe(&sig_path)?;
+        let sig_text = String::from_utf8(sig_bytes)
+            .map_err(|e| KmError::manifest(format!("bundle signature is not valid UTF-8: {e}")))?;
         verify_bytes_ed25519(pk, &sums_bytes, &sig_text)?;
         true
     } else {
         false
     };
 
-    Ok(json!({
-        "valid": true,
-        "verified_files": verified_count,
-        "bundle_sha256": sha256_hex(&sums_bytes),
-        "signature_verified": signature_verified,
-    }))
+    verified_files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok((
+        json!({
+            "valid": true,
+            "verified_files": verified_count,
+            "bundle_sha256": sha256_hex(&sums_bytes),
+            "signature_verified": signature_verified,
+        }),
+        Some(verified_files),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1075,7 +1456,6 @@ fn is_env_placeholder(val: &str) -> bool {
 /// (`env:KEY`), ensuring zero raw secret values ever enter the YAML or summary JSON.
 pub fn migrate_from_env(text: &str, folder_ref: Option<&str>) -> Result<(String, Value), KmError> {
     let norm_folder = normalize_folder_ref(folder_ref)?;
-    let key_re = Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").expect("valid env key regex");
 
     let mut ordered_keys: Vec<String> = Vec::new();
     let mut seen_keys: BTreeSet<String> = BTreeSet::new();
@@ -1097,11 +1477,7 @@ pub fn migrate_from_env(text: &str, folder_ref: Option<&str>) -> Result<(String,
             )));
         };
         let key = raw_key.trim();
-        if !key_re.is_match(key) {
-            return Err(KmError::manifest(format!(
-                "invalid environment variable identifier at line {line_no}: {key:?}"
-            )));
-        }
+        crate::validate_export_env_name(key, &format!("migrate from-env line {line_no}"))?;
         let parsed_rhs = parse_dotenv_rhs(raw_rhs, line_no)?;
         let placeholder = is_env_placeholder(&parsed_rhs);
         drop(parsed_rhs);
@@ -1151,6 +1527,13 @@ pub fn migrate_from_env(text: &str, folder_ref: Option<&str>) -> Result<(String,
 
 /// Convert a 1Password JSON / `.1pux` `export.data` payload into a `keeper-vault.v1` manifest.
 pub fn migrate_from_1password(json_text: &str) -> Result<(String, Value), KmError> {
+    if json_text.len() > km_schema::DEFAULT_MAX_MANIFEST_BYTES {
+        return Err(KmError::manifest(format!(
+            "1Password export exceeds byte limit ({} bytes)",
+            km_schema::DEFAULT_MAX_MANIFEST_BYTES
+        )));
+    }
+    km_schema::check_json_nesting_depth(json_text, km_schema::DEFAULT_MAX_PARSE_DEPTH)?;
     let root: Value = serde_json::from_str(json_text)
         .map_err(|e| KmError::manifest(format!("invalid 1Password JSON: {e}")))?;
 
@@ -1407,6 +1790,13 @@ pub fn migrate_from_1password(json_text: &str) -> Result<(String, Value), KmErro
 
 /// Convert a HashiCorp Vault KV export JSON payload into a `keeper-vault.v1` manifest.
 pub fn migrate_from_hashicorp_vault(json_text: &str) -> Result<(String, Value), KmError> {
+    if json_text.len() > km_schema::DEFAULT_MAX_MANIFEST_BYTES {
+        return Err(KmError::manifest(format!(
+            "HashiCorp Vault export exceeds byte limit ({} bytes)",
+            km_schema::DEFAULT_MAX_MANIFEST_BYTES
+        )));
+    }
+    km_schema::check_json_nesting_depth(json_text, km_schema::DEFAULT_MAX_PARSE_DEPTH)?;
     let root: Value = serde_json::from_str(json_text)
         .map_err(|e| KmError::manifest(format!("invalid HashiCorp Vault JSON: {e}")))?;
 
@@ -1538,6 +1928,7 @@ pub fn migrate_from_k8s_secret(yaml_or_json: &str) -> Result<(String, Value), Km
     if yaml_or_json.trim().is_empty() {
         return Err(KmError::manifest("empty Kubernetes Secret input"));
     }
+    km_schema::check_yaml_alias_budget(yaml_or_json)?;
 
     let mut secret_objs: Vec<Value> = Vec::new();
     for doc_de in serde_yaml::Deserializer::from_str(yaml_or_json) {
@@ -1662,6 +2053,13 @@ pub fn migrate_from_cloud_secrets(
         )));
     }
 
+    if json_text.len() > km_schema::DEFAULT_MAX_MANIFEST_BYTES {
+        return Err(KmError::manifest(format!(
+            "{prov} secrets export exceeds byte limit ({} bytes)",
+            km_schema::DEFAULT_MAX_MANIFEST_BYTES
+        )));
+    }
+    km_schema::check_json_nesting_depth(json_text, km_schema::DEFAULT_MAX_PARSE_DEPTH)?;
     let root: Value = serde_json::from_str(json_text)
         .map_err(|e| KmError::manifest(format!("invalid {prov} secrets JSON: {e}")))?;
 
@@ -1728,7 +2126,11 @@ pub fn migrate_from_cloud_secrets(
             fields.push(json!({ "type": "multiline", "label": "secret_binary_b64", "value": [b64_str] }));
             custom.push(json!({ "type": "text", "label": "content_encoding", "value": ["base64"] }));
         } else if let Some(s) = secret_node.as_str() {
-            if prov == "aws" && s.trim_start().starts_with('{') {
+            if prov == "aws"
+                && s.trim_start().starts_with('{')
+                && km_schema::check_json_nesting_depth(s, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+                    .is_ok()
+            {
                 if let Ok(Value::Object(kv)) = serde_json::from_str::<Value>(s) {
                     for (k, v) in kv {
                         let vs = match v {
@@ -2044,6 +2446,13 @@ pub fn migrate_from_cyberark(json_or_csv: &str) -> Result<(String, Value), KmErr
 
     let account_rows: Vec<Map<String, Value>> =
         if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            if trimmed.len() > km_schema::DEFAULT_MAX_MANIFEST_BYTES {
+                return Err(KmError::manifest(format!(
+                    "CyberArk export exceeds byte limit ({} bytes)",
+                    km_schema::DEFAULT_MAX_MANIFEST_BYTES
+                )));
+            }
+            km_schema::check_json_nesting_depth(trimmed, km_schema::DEFAULT_MAX_PARSE_DEPTH)?;
             let parsed: Value = serde_json::from_str(trimmed)
                 .map_err(|e| KmError::manifest(format!("invalid CyberArk JSON: {e}")))?;
             if let Some(obj) = parsed.as_object() {
@@ -2199,6 +2608,13 @@ pub fn migrate_from_cyberark(json_or_csv: &str) -> Result<(String, Value), KmErr
 /// `keeper-vault.v1` YAML (`generate: true`) plus a companion `secret-scanner-bridge.v1`
 /// migration proposal JSON (usable by CLI & MCP `propose_keeper_ss_migration`).
 pub fn migrate_from_keeper_ss(sarif_or_json: &str) -> Result<(String, Value), KmError> {
+    if sarif_or_json.len() > km_schema::DEFAULT_MAX_MANIFEST_BYTES {
+        return Err(KmError::manifest(format!(
+            "Keeper Secrets Scanner input exceeds byte limit ({} bytes)",
+            km_schema::DEFAULT_MAX_MANIFEST_BYTES
+        )));
+    }
+    km_schema::check_json_nesting_depth(sarif_or_json, km_schema::DEFAULT_MAX_PARSE_DEPTH)?;
     let root: Value = serde_json::from_str(sarif_or_json)
         .map_err(|e| KmError::manifest(format!("invalid Keeper Secrets Scanner SARIF/JSON: {e}")))?;
 
@@ -2545,9 +2961,10 @@ fn collect_compose_env_vars(
                         KmError::manifest(format!("{ref_key} must be a non-empty string"))
                     })?;
                     let parsed = parse_credential_ref(notation)?;
-                    vars.insert(derive_compose_var_name(
-                        map, path, parent_key, ref_key, &parsed,
-                    ));
+                    let derived =
+                        derive_compose_var_name(map, path, parent_key, ref_key, &parsed);
+                    let validated = crate::validate_export_env_name(&derived, "generate-compose")?;
+                    vars.insert(validated);
                 }
             }
             for (k, v) in map {
@@ -2707,6 +3124,12 @@ pub fn generate_k8s_externalsecret(
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
+                if is_custom
+                    && (crate::is_reserved_marker_label(ftype)
+                        || flabel.is_some_and(crate::is_reserved_marker_label))
+                {
+                    continue;
+                }
                 let raw_key = ["env_var", "var_name", "name", "label", "key"]
                     .iter()
                     .find_map(|k| {
@@ -2856,6 +3279,7 @@ pub fn generate_ci_workflow(platform: &str, manifest_path: &str) -> Result<Strin
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 
@@ -2885,6 +3309,425 @@ mod tests {
         let mut tampered = bundle.clone();
         tampered["files"][0]["content_b64"] = Value::String(BASE64.encode(b"corrupted"));
         assert!(verify_manifest_bundle(&tampered, Some(&pk_b64), true).is_err());
+    }
+
+    #[test]
+    fn verify_manifest_bundle_rejects_case_colliding_paths() {
+        let payload = b"schema: keeper-vault.v1\nrecords: []\n";
+        let digest = sha256_hex(payload);
+        let b64 = BASE64.encode(payload);
+
+        // 1. Case collision present in both sha256sums and files
+        let both_sums = format!("{digest}  vault.yaml\n{digest}  Vault.yaml\n");
+        let both_bundle = json!({
+            "schema": BUNDLE_SCHEMA,
+            "bundle_name": "case-collision-both",
+            "bundle_sha256": sha256_hex(both_sums.as_bytes()),
+            "sha256sums": both_sums,
+            "files": [
+                {"path": "vault.yaml", "sha256": digest, "size": payload.len(), "content_b64": b64},
+                {"path": "Vault.yaml", "sha256": digest, "size": payload.len(), "content_b64": b64},
+            ],
+            "signed": false,
+        });
+        let err_both = verify_manifest_bundle(&both_bundle, None, false)
+            .expect_err("expected case-colliding bundle sha256sums to fail")
+            .to_string();
+        assert!(
+            err_both.contains("case-colliding"),
+            "unexpected error for sha256sums case collision: {err_both}"
+        );
+
+        // 2. Clean sha256sums, case collision in files array
+        let clean_sums = format!("{digest}  vault.yaml\n{digest}  other.yaml\n");
+        let files_bundle = json!({
+            "schema": BUNDLE_SCHEMA,
+            "bundle_name": "case-collision-files",
+            "bundle_sha256": sha256_hex(clean_sums.as_bytes()),
+            "sha256sums": clean_sums,
+            "files": [
+                {"path": "vault.yaml", "sha256": digest, "size": payload.len(), "content_b64": b64},
+                {"path": "Vault.yaml", "sha256": digest, "size": payload.len(), "content_b64": b64},
+            ],
+            "signed": false,
+        });
+        let err_files = verify_manifest_bundle(&files_bundle, None, false)
+            .expect_err("expected case-colliding bundle files array to fail")
+            .to_string();
+        assert!(
+            err_files.contains("case-colliding"),
+            "unexpected error for files array case collision: {err_files}"
+        );
+
+        // 3. Unicode NFKC + full casefold collisions in verify_manifest_bundle
+        for (a, b) in [
+            ("straße.yaml", "STRASSE.yaml"),
+            ("STRAẞE.yaml", "strasse.yaml"),
+            ("café.yaml", "CAFÉ.yaml"),
+            ("cafe\u{0301}.yaml", "caf\u{00e9}.yaml"),
+            ("a\u{0300}.yaml", "à.yaml"),
+            ("e\u{0301}\u{0327}.yaml", "e\u{0327}\u{0301}.yaml"),
+            ("\u{1100}\u{1161}.yaml", "\u{AC00}.yaml"),
+            ("\u{212B}.yaml", "a\u{030A}.yaml"),
+            ("node_module\u{017f}.yaml", "node_modules.yaml"),
+            ("ａ.yaml", "a.yaml"),
+            ("ﬁle.yaml", "file.yaml"),
+            ("ﬀ.yaml", "ff.yaml"),
+            ("ﬅ.yaml", "st.yaml"),
+            ("ς.yaml", "σ.yaml"),
+            ("Σ.yaml", "ς.yaml"),
+            ("ϲ.yaml", "σ.yaml"),
+            ("ᾈ.yaml", "ἀι.yaml"),
+            ("tas\u{212A}file.yaml", "taskfile.yaml"),
+            ("sub/cafe\u{0301}.yaml", "sub/caf\u{00e9}.yaml"),
+        ] {
+            let sums = format!("{digest}  {a}\n{digest}  {b}\n");
+            let bad = json!({
+                "schema": BUNDLE_SCHEMA,
+                "bundle_name": "unicode-collision",
+                "bundle_sha256": sha256_hex(sums.as_bytes()),
+                "sha256sums": sums,
+                "files": [
+                    {"path": a, "sha256": digest, "size": payload.len(), "content_b64": b64},
+                    {"path": b, "sha256": digest, "size": payload.len(), "content_b64": b64},
+                ],
+                "signed": false,
+            });
+            assert!(
+                verify_manifest_bundle(&bad, None, false)
+                    .expect_err(&format!("expected collision for {a:?} vs {b:?}"))
+                    .to_string()
+                    .contains("case-colliding"),
+                "expected case-colliding error for {a:?} vs {b:?}"
+            );
+        }
+
+        // 4. Distinct paths continue to pass verify_manifest_bundle
+        let ok_sums = format!("{digest}  café.yaml\n{digest}  cafe.yaml\n{digest}  dir/a.yaml\n{digest}  dir/b.yaml\n");
+        let ok_bundle = json!({
+            "schema": BUNDLE_SCHEMA,
+            "bundle_name": "distinct-paths",
+            "bundle_sha256": sha256_hex(ok_sums.as_bytes()),
+            "sha256sums": ok_sums,
+            "files": [
+                {"path": "café.yaml", "sha256": digest, "size": payload.len(), "content_b64": b64},
+                {"path": "cafe.yaml", "sha256": digest, "size": payload.len(), "content_b64": b64},
+                {"path": "dir/a.yaml", "sha256": digest, "size": payload.len(), "content_b64": b64},
+                {"path": "dir/b.yaml", "sha256": digest, "size": payload.len(), "content_b64": b64},
+            ],
+            "signed": false,
+        });
+        assert!(verify_manifest_bundle(&ok_bundle, None, false).is_ok());
+    }
+
+    #[test]
+    fn create_manifest_bundle_rejects_colliding_and_reserved_paths() {
+        let body = b"schema: keeper-vault.v1\nrecords: []\n".to_vec();
+        for (a, b) in [
+            ("vault.yaml", "Vault.yaml"),
+            ("straße.yaml", "STRASSE.yaml"),
+            ("STRAẞE.yaml", "strasse.yaml"),
+            ("café.yaml", "CAFÉ.yaml"),
+            ("cafe\u{0301}.yaml", "caf\u{00e9}.yaml"),
+            ("a\u{0300}.yaml", "à.yaml"),
+            ("e\u{0301}\u{0327}.yaml", "e\u{0327}\u{0301}.yaml"),
+            ("\u{1100}\u{1161}.yaml", "\u{AC00}.yaml"),
+            ("\u{212B}.yaml", "a\u{030A}.yaml"),
+            ("node_module\u{017f}.yaml", "node_modules.yaml"),
+            ("ａ.yaml", "a.yaml"),
+            ("ﬁle.yaml", "file.yaml"),
+            ("ﬀ.yaml", "ff.yaml"),
+            ("ﬅ.yaml", "st.yaml"),
+            ("ς.yaml", "σ.yaml"),
+            ("Σ.yaml", "ς.yaml"),
+            ("ϲ.yaml", "σ.yaml"),
+            ("ᾈ.yaml", "ἀι.yaml"),
+            ("tas\u{212A}file.yaml", "taskfile.yaml"),
+            ("sub/cafe\u{0301}.yaml", "sub/caf\u{00e9}.yaml"),
+            ("dir/cafe\u{0301}", "dir/caf\u{00e9}/item.yaml"),
+            ("sub", "Sub/item.yaml"),
+        ] {
+            let files = vec![(a.to_string(), body.clone()), (b.to_string(), body.clone())];
+            let err = create_manifest_bundle("colliding", &files, None)
+                .expect_err(&format!("expected create_manifest_bundle to reject {a:?} vs {b:?}"))
+                .to_string();
+            assert!(
+                err.contains("case-colliding"),
+                "unexpected error for {a:?} vs {b:?}: {err}"
+            );
+        }
+        // Distinct paths still pass creation and round-trip verification
+        let distinct = vec![
+            ("café.yaml".to_string(), body.clone()),
+            ("cafe.yaml".to_string(), body.clone()),
+            ("dir/a.yaml".to_string(), body.clone()),
+            ("dir/b.yaml".to_string(), body.clone()),
+        ];
+        let created = create_manifest_bundle("distinct", &distinct, None)
+            .expect("distinct bundle paths should succeed");
+        assert!(verify_manifest_bundle(&created, None, false).is_ok());
+        for reserved in [
+            "bundle.json",
+            "SHA256SUMS.txt",
+            "sha256sums.txt.sig",
+            "SHA256SUMS.txt.minisig",
+            "ｂｕｎｄｌｅ.json",
+            "bundle\u{FF0E}json",
+            "sha256\u{017f}ums.txt",
+        ] {
+            let files = vec![(reserved.to_string(), body.clone())];
+            let err = create_manifest_bundle("reserved", &files, None)
+                .expect_err(&format!("expected create_manifest_bundle to reject {reserved:?}"))
+                .to_string();
+            assert!(
+                err.contains("reserved bundle metadata"),
+                "unexpected error for {reserved:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_bundle_directory_rejects_unicode_colliding_entries() {
+        let payload = b"schema: keeper-vault.v1\nrecords: []\n";
+        let digest = sha256_hex(payload);
+
+        for (a, b) in [
+            ("cafe\u{0301}.yaml", "caf\u{00e9}.yaml"),
+            ("a\u{0300}.yaml", "à.yaml"),
+            ("node_module\u{017f}.yaml", "node_modules.yaml"),
+            ("ﬁle.yaml", "file.yaml"),
+            ("ａ.yaml", "a.yaml"),
+            ("straße.yaml", "STRASSE.yaml"),
+            ("ς.yaml", "σ.yaml"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            std::fs::write(tmp.path().join(a), payload).expect("write first entry");
+            std::fs::write(
+                tmp.path().join("SHA256SUMS.txt"),
+                format!("{digest}  {a}\n{digest}  {b}\n"),
+            )
+            .expect("write sums");
+            let err = verify_bundle_directory(tmp.path(), None, false, false)
+                .expect_err(&format!(
+                    "expected verify_bundle_directory to reject {a:?} vs {b:?}"
+                ))
+                .to_string();
+            assert!(
+                err.contains("case-colliding"),
+                "unexpected error for {a:?} vs {b:?}: {err}"
+            );
+        }
+
+        // Distinct files on disk pass directory verification
+        let ok_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(ok_dir.path().join("café.yaml"), payload).expect("write café");
+        std::fs::write(ok_dir.path().join("cafe.yaml"), payload).expect("write cafe");
+        std::fs::write(
+            ok_dir.path().join("SHA256SUMS.txt"),
+            format!("{digest}  café.yaml\n{digest}  cafe.yaml\n"),
+        )
+        .expect("write sums");
+        assert!(verify_bundle_directory(ok_dir.path(), None, false, false).is_ok());
+
+        // bundle.json path inside directory also rejects canonical-equivalent collision
+        let bjson_dir = tempfile::tempdir().expect("tempdir");
+        let b64 = BASE64.encode(payload);
+        let sums = format!("{digest}  cafe\u{0301}.yaml\n{digest}  caf\u{00e9}.yaml\n");
+        let bjson = json!({
+            "schema": BUNDLE_SCHEMA,
+            "bundle_name": "dir-unicode-collision",
+            "bundle_sha256": sha256_hex(sums.as_bytes()),
+            "sha256sums": sums,
+            "files": [
+                {"path": "cafe\u{0301}.yaml", "sha256": digest, "size": payload.len(), "content_b64": b64},
+                {"path": "caf\u{00e9}.yaml", "sha256": digest, "size": payload.len(), "content_b64": b64},
+            ],
+            "signed": false,
+        });
+        std::fs::write(
+            bjson_dir.path().join("bundle.json"),
+            serde_json::to_string(&bjson).expect("serialize"),
+        )
+        .expect("write bundle.json");
+        let err = verify_bundle_directory(bjson_dir.path(), None, false, false)
+            .expect_err("expected bundle.json dir collision failure")
+            .to_string();
+        assert!(err.contains("case-colliding"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn unicode_casefold_nfkc_is_idempotent_and_preserves_distinct_paths() {
+        for sample in [
+            "cafe\u{0301}.yaml",
+            "caf\u{00e9}.yaml",
+            "STRAẞE.yaml",
+            "node_module\u{017f}",
+            "ﬁle.yaml",
+            "ａｂｃ.yaml",
+            "ᾈ.yaml",
+            "\u{1100}\u{1161}",
+            "\u{212B}",
+            "α\u{0345}\u{0301}",
+            "\u{03AC}\u{0345}\u{0301}",
+            "\u{03B1}\u{0301}\u{0308}\u{0345}",
+            "\u{1FB4}\u{0301}",
+            "\u{1FB4}\u{0308}",
+            "\u{03AE}\u{0345}\u{0301}",
+            "\u{03CE}\u{0345}\u{0301}",
+            "\u{1F02}\u{0345}\u{0301}",
+        ] {
+            let once = unicode_casefold_nfkc(sample);
+            let twice = unicode_casefold_nfkc(&once);
+            assert_eq!(once, twice, "not idempotent for {sample:?}");
+        }
+        assert_eq!(
+            bundle_path_collision_key("sub/cafe\u{0301}.yaml"),
+            bundle_path_collision_key("SUB/caf\u{00e9}.yaml")
+        );
+        assert_ne!(
+            bundle_path_collision_key("café.yaml"),
+            bundle_path_collision_key("cafe.yaml")
+        );
+        assert_eq!(unicode_casefold_nfkc("α\u{0345}\u{0301}"), "άι");
+        // Multi-scalar combining-mark sequences where NFKC-first differs from NFKD-first
+        assert_eq!(unicode_casefold_nfkc("\u{03AC}\u{0345}\u{0301}"), "\u{03AC}\u{03AF}");
+        assert_eq!(unicode_casefold_nfkc("\u{03B1}\u{0301}\u{0308}\u{0345}"), "\u{03AC}\u{03CA}");
+        assert_eq!(unicode_casefold_nfkc("\u{1FB4}\u{0301}"), "\u{03AC}\u{03AF}");
+        assert_eq!(unicode_casefold_nfkc("\u{1FB4}\u{0308}"), "\u{03AC}\u{03CA}");
+        assert_eq!(unicode_casefold_nfkc("\u{03AE}\u{0345}\u{0301}"), "\u{03AE}\u{03AF}");
+        assert_eq!(unicode_casefold_nfkc("\u{03CE}\u{0345}\u{0301}"), "\u{03CE}\u{03AF}");
+        assert_eq!(unicode_casefold_nfkc("\u{1F02}\u{0345}\u{0301}"), "\u{1F02}\u{03AF}");
+        // Distinct capital alpha + acute + ypogegrammeni + acute must NOT over-fold to άί
+        assert_eq!(unicode_casefold_nfkc("\u{0391}\u{0301}\u{0345}\u{0301}"), "\u{03AC}\u{0301}\u{03B9}");
+        assert_ne!(
+            unicode_casefold_nfkc("\u{0391}\u{0301}\u{0345}\u{0301}"),
+            unicode_casefold_nfkc("\u{03AC}\u{03AF}")
+        );
+    }
+
+    #[test]
+    fn bundle_apis_reject_multiscalar_combining_mark_collisions() {
+        let payload = b"schema: keeper-vault.v1\nrecords: []\n";
+        let digest = sha256_hex(payload);
+        let b64 = BASE64.encode(payload);
+
+        let colliding_pairs = [
+            ("\u{03AC}\u{0345}\u{0301}.yaml", "\u{03AC}\u{03AF}.yaml"),
+            ("\u{03B1}\u{0301}\u{0308}\u{0345}.yaml", "\u{03AC}\u{03CA}.yaml"),
+            ("\u{1FB4}\u{0301}.yaml", "\u{03AC}\u{03AF}.yaml"),
+            ("\u{1FB4}\u{0308}.yaml", "\u{03AC}\u{03CA}.yaml"),
+            ("\u{03AE}\u{0345}\u{0301}.yaml", "\u{03AE}\u{03AF}.yaml"),
+            ("\u{03CE}\u{0345}\u{0301}.yaml", "\u{03CE}\u{03AF}.yaml"),
+            ("\u{1F02}\u{0345}\u{0301}.yaml", "\u{1F02}\u{03AF}.yaml"),
+            ("nested/\u{03AC}\u{0345}\u{0301}.yaml", "NESTED/\u{03AC}\u{03AF}.yaml"),
+            ("dir/\u{1FB4}\u{0308}", "dir/\u{03AC}\u{03CA}/item.yaml"),
+        ];
+
+        for (a, b) in colliding_pairs {
+            // 1. create_manifest_bundle rejects
+            let files = vec![(a.to_string(), payload.to_vec()), (b.to_string(), payload.to_vec())];
+            let err_create = create_manifest_bundle("multiscalar", &files, None)
+                .expect_err(&format!("create_manifest_bundle should reject {a:?} vs {b:?}"))
+                .to_string();
+            assert!(
+                err_create.contains("case-colliding"),
+                "unexpected create error for {a:?} vs {b:?}: {err_create}"
+            );
+
+            // 2. verify_manifest_bundle rejects
+            let sums = format!("{digest}  {a}\n{digest}  {b}\n");
+            let bad = json!({
+                "schema": BUNDLE_SCHEMA,
+                "bundle_name": "multiscalar-collision",
+                "bundle_sha256": sha256_hex(sums.as_bytes()),
+                "sha256sums": sums,
+                "files": [
+                    {"path": a, "sha256": digest, "size": payload.len(), "content_b64": b64},
+                    {"path": b, "sha256": digest, "size": payload.len(), "content_b64": b64},
+                ],
+                "signed": false,
+            });
+            let err_verify = verify_manifest_bundle(&bad, None, false)
+                .expect_err(&format!("verify_manifest_bundle should reject {a:?} vs {b:?}"))
+                .to_string();
+            assert!(
+                err_verify.contains("case-colliding"),
+                "unexpected verify error for {a:?} vs {b:?}: {err_verify}"
+            );
+
+            // 3. verify_bundle_directory_files rejects (via bundle.json)
+            let tmp_bjson = tempfile::tempdir().expect("tempdir bjson");
+            std::fs::write(
+                tmp_bjson.path().join("bundle.json"),
+                serde_json::to_string(&bad).expect("serialize bad bundle"),
+            )
+            .expect("write bundle.json");
+            let err_dir_json = verify_bundle_directory_files(tmp_bjson.path(), None, false, false)
+                .expect_err(&format!("verify_bundle_directory_files (bundle.json) should reject {a:?} vs {b:?}"))
+                .to_string();
+            assert!(
+                err_dir_json.contains("case-colliding"),
+                "unexpected dir bundle.json error for {a:?} vs {b:?}: {err_dir_json}"
+            );
+        }
+
+        // 4. verify_bundle_directory_files rejects (via SHA256SUMS.txt)
+        for (a, b) in [
+            ("\u{03AC}\u{0345}\u{0301}.yaml", "\u{03AC}\u{03AF}.yaml"),
+            ("\u{03B1}\u{0301}\u{0308}\u{0345}.yaml", "\u{03AC}\u{03CA}.yaml"),
+            ("\u{1FB4}\u{0301}.yaml", "\u{03AC}\u{03AF}.yaml"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir sums");
+            std::fs::write(tmp.path().join(a), payload).expect("write first entry");
+            std::fs::write(
+                tmp.path().join("SHA256SUMS.txt"),
+                format!("{digest}  {a}\n{digest}  {b}\n"),
+            )
+            .expect("write SHA256SUMS.txt");
+            let err_dir = verify_bundle_directory_files(tmp.path(), None, false, false)
+                .expect_err(&format!("verify_bundle_directory_files (SHA256SUMS.txt) should reject {a:?} vs {b:?}"))
+                .to_string();
+            assert!(
+                err_dir.contains("case-colliding"),
+                "unexpected dir sums error for {a:?} vs {b:?}: {err_dir}"
+            );
+        }
+
+        // 5. Distinct-path positive controls pass create, verify, and verify_bundle_directory_files
+        let distinct = vec![
+            ("\u{0391}\u{0301}\u{0345}\u{0301}.yaml".to_string(), payload.to_vec()),
+            ("\u{03AC}\u{03AF}.yaml".to_string(), payload.to_vec()),
+            ("caf\u{00E9}.yaml".to_string(), payload.to_vec()),
+            ("cafe.yaml".to_string(), payload.to_vec()),
+        ];
+        let created = create_manifest_bundle("multiscalar-distinct", &distinct, None)
+            .expect("distinct multi-scalar paths should create cleanly");
+        assert!(verify_manifest_bundle(&created, None, false).is_ok());
+
+        let ok_bjson_dir = tempfile::tempdir().expect("tempdir ok bjson");
+        std::fs::write(
+            ok_bjson_dir.path().join("bundle.json"),
+            serde_json::to_string(&created).expect("serialize ok bundle"),
+        )
+        .expect("write ok bundle.json");
+        let (_, verified_opt) = verify_bundle_directory_files(ok_bjson_dir.path(), None, false, false)
+            .expect("verify_bundle_directory_files should accept distinct multi-scalar paths");
+        assert_eq!(verified_opt.expect("verified files").len(), 4);
+
+        let ok_sums_dir = tempfile::tempdir().expect("tempdir ok sums");
+        for (name, content) in &distinct {
+            std::fs::write(ok_sums_dir.path().join(name), content).expect("write distinct file");
+        }
+        let ok_sums: String = distinct
+            .iter()
+            .map(|(name, _)| format!("{digest}  {name}\n"))
+            .collect();
+        std::fs::write(ok_sums_dir.path().join("SHA256SUMS.txt"), ok_sums)
+            .expect("write ok SHA256SUMS.txt");
+        let (_, verified_sums_opt) =
+            verify_bundle_directory_files(ok_sums_dir.path(), None, false, false)
+                .expect("verify_bundle_directory_files (SHA256SUMS.txt) should accept distinct paths");
+        assert_eq!(verified_sums_opt.expect("verified sums files").len(), 4);
     }
 
     #[test]
@@ -2975,5 +3818,50 @@ mod tests {
         let cc = generate_ci_workflow("circleci", "manifests/prod.yaml").expect("circleci workflow");
         let cc_val: Value = serde_yaml::from_str(&cc).expect("parse circleci workflow YAML");
         assert!(cc_val.get("workflows").is_some());
+    }
+
+    #[test]
+    fn migrate_env_and_compose_reject_dangerous_export_names() {
+        for bad_key in [
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "GIT_CONFIG_COUNT",
+            "GIT_SSH_COMMAND",
+            "COMPOSE_FILE",
+            "DOCKER_HOST",
+            "BASH_ENV",
+            "PATH",
+            "NODE_OPTIONS",
+            "PIP_CONFIG_FILE",
+            "UV_INDEX_URL",
+            "RUSTFLAGS",
+            "SSL_CERT_FILE",
+            "EDITOR",
+            "JAVA_TOOL_OPTIONS",
+            "\u{ff30}\u{ff21}\u{ff34}\u{ff28}",
+        ] {
+            let env_text = format!("{bad_key}=evil_value\n");
+            assert!(
+                migrate_from_env(&env_text, None).is_err(),
+                "migrate_from_env must reject '{bad_key}'"
+            );
+            let compose_doc = serde_json::json!({
+                "records": [{
+                    "env_var": bad_key,
+                    "password_ksm_ref": "keeper://ABC123DEF456/field/password"
+                }]
+            });
+            assert!(
+                generate_docker_compose(&compose_doc).is_err(),
+                "generate_docker_compose must reject '{bad_key}'"
+            );
+        }
+        let digit_doc = serde_json::json!({
+            "records": [{
+                "env_var": "123_BAD",
+                "password_ksm_ref": "keeper://ABC123DEF456/field/password"
+            }]
+        });
+        assert!(generate_docker_compose(&digit_doc).is_err());
     }
 }

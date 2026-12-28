@@ -1,4 +1,5 @@
 //! Differential 58-family mock plan verification against Python `keeper-manifest` ground truth.
+#![allow(clippy::disallowed_methods)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -334,7 +335,7 @@ fn compute_any_family_plan_live_gate_and_vault_ksm_state_roundtrip() {
         owned: true,
     };
     let live_vault_json = serde_json::to_value(vec![live_rec]).unwrap();
-    let live_plan = compute_any_family_plan(
+    let live_err = compute_any_family_plan(
         VAULT_FAMILY,
         &vault_doc,
         &live_vault_json,
@@ -342,7 +343,20 @@ fn compute_any_family_plan_live_gate_and_vault_ksm_state_roundtrip() {
         false,
         true,
     )
-    .expect("vault live plan skips mock-only shared_folders");
+    .expect_err("vault live plan must fail closed on unsupported shared_folders");
+    assert_eq!(live_err.exit_code(), 5);
+
+    let mut live_vault_doc = vault_doc.clone();
+    live_vault_doc.as_object_mut().unwrap().remove("shared_folders");
+    let live_plan = compute_any_family_plan(
+        VAULT_FAMILY,
+        &live_vault_doc,
+        &live_vault_json,
+        "vault-demo",
+        false,
+        true,
+    )
+    .expect("vault live plan without shared_folders succeeds");
     assert_eq!(live_plan.noops().len(), 1);
     assert_eq!(live_plan.exit_code(), 0);
 

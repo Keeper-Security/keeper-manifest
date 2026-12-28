@@ -3,12 +3,18 @@
 //! Kubernetes ESO, Terraform, and 9 Offline/Static-Refusal Governance & AI/PQC Families
 //! (25 canonical manifest families).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use km_schema::{check_live_family_supported, KmError};
 
+use crate::domains_common::{
+    canonical_json_str, effective_stem, field_delta, is_empty_live, kind_sort_rank,
+    manifest_name_or_stem, non_empty_str, normalise_value, scalar_sort_string, strip_nulls_map,
+    value_as_string_id,
+};
 use crate::{
     extract_row_marker_map, is_supported_marker_manager_name, row_owned_by_manifest, Change,
     ChangeKind, Plan, MARKER_VERSION,
@@ -108,170 +114,6 @@ pub fn compute_slice4_family_plan(
 // ============================================================================
 // Shared Low-Level Helpers
 // ============================================================================
-
-fn non_empty_str(val: Option<&Value>) -> Option<&str> {
-    val.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-}
-
-fn effective_stem<'a>(file_stem: &'a str, doc: &'a Value, fallback: &'a str) -> &'a str {
-    let trimmed = file_stem.trim();
-    if !trimmed.is_empty() {
-        return trimmed;
-    }
-    non_empty_str(doc.get("name")).unwrap_or(fallback)
-}
-
-fn manifest_name_or_stem(doc: &Value, file_stem: &str, fallback: &str) -> String {
-    non_empty_str(doc.get("name"))
-        .unwrap_or_else(|| {
-            let s = file_stem.trim();
-            if s.is_empty() {
-                fallback
-            } else {
-                s
-            }
-        })
-        .to_string()
-}
-
-fn is_empty_live(live_state: &Value) -> bool {
-    match live_state {
-        Value::Null => true,
-        Value::Array(a) => a.is_empty(),
-        Value::Object(m) => m.is_empty(),
-        _ => false,
-    }
-}
-
-fn strip_nulls_value(val: &Value) -> Value {
-    match val {
-        Value::Object(map) => Value::Object(strip_nulls_map(map)),
-        Value::Array(arr) => Value::Array(
-            arr.iter()
-                .filter(|v| !v.is_null())
-                .map(strip_nulls_value)
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-fn strip_nulls_map(map: &Map<String, Value>) -> Map<String, Value> {
-    let mut out = Map::new();
-    for (k, v) in map {
-        if !v.is_null() {
-            out.insert(k.clone(), strip_nulls_value(v));
-        }
-    }
-    out
-}
-
-fn canonical_json_str(val: &Value) -> String {
-    fn sort_val(v: &Value) -> Value {
-        match v {
-            Value::Object(m) => {
-                let mut b: BTreeMap<String, Value> = BTreeMap::new();
-                for (k, child) in m {
-                    b.insert(k.clone(), sort_val(child));
-                }
-                let mut out = Map::new();
-                for (k, child) in b {
-                    out.insert(k, child);
-                }
-                Value::Object(out)
-            }
-            Value::Array(a) => Value::Array(a.iter().map(sort_val).collect()),
-            other => other.clone(),
-        }
-    }
-    serde_json::to_string(&sort_val(val)).unwrap_or_default()
-}
-
-fn scalar_sort_string(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => {
-            if *b {
-                "True".to_string()
-            } else {
-                "False".to_string()
-            }
-        }
-        Value::Number(n) => n.to_string(),
-        Value::Null => "None".to_string(),
-        other => canonical_json_str(other),
-    }
-}
-
-fn normalise_value(val: &Value) -> Value {
-    match val {
-        Value::Array(items) => {
-            let mut norm: Vec<Value> = items.iter().map(normalise_value).collect();
-            let all_scalars = norm.iter().all(|v| !v.is_object() && !v.is_array());
-            if all_scalars {
-                norm.sort_by_key(scalar_sort_string);
-            } else {
-                norm.sort_by_key(canonical_json_str);
-            }
-            Value::Array(norm)
-        }
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let mut out = Map::new();
-            for k in keys {
-                if let Some(v) = map.get(k) {
-                    out.insert(k.clone(), normalise_value(v));
-                }
-            }
-            Value::Object(out)
-        }
-        other => other.clone(),
-    }
-}
-
-fn field_delta(
-    live_payload: &Map<String, Value>,
-    desired_payload: &Map<String, Value>,
-    key_field: &str,
-) -> (Map<String, Value>, Map<String, Value>) {
-    let mut keys: BTreeSet<&String> = BTreeSet::new();
-    keys.extend(live_payload.keys());
-    keys.extend(desired_payload.keys());
-    let mut before = Map::new();
-    let mut after = Map::new();
-    for key in keys {
-        if key == key_field || matches!(key.as_str(), "marker" | "_marker" | "_ownership") {
-            continue;
-        }
-        let lv = live_payload.get(key);
-        let dv = desired_payload.get(key);
-        if lv == dv {
-            continue;
-        }
-        before.insert(key.clone(), lv.cloned().unwrap_or(Value::Null));
-        after.insert(key.clone(), dv.cloned().unwrap_or(Value::Null));
-    }
-    (before, after)
-}
-
-fn value_as_string_id(v: &Value) -> Option<String> {
-    match v {
-        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-fn kind_sort_rank(kind: ChangeKind) -> usize {
-    match kind {
-        ChangeKind::Create => 0,
-        ChangeKind::Update => 1,
-        ChangeKind::Noop => 2,
-        ChangeKind::Delete | ChangeKind::Skip => 3,
-        ChangeKind::Conflict => 4,
-    }
-}
 
 fn extract_keeper_uid_from_row(live_row: &Map<String, Value>) -> Option<String> {
     for k in ["keeper_uid", "record_uid", "app_uid", "uid", "id"] {
@@ -1945,8 +1787,12 @@ fn plan_cloud_jit(
 // 18. `keeper-privileged-access.v1`
 // ============================================================================
 
-fn ref_leaf_str(s: &str) -> &str {
-    s.rsplit(':').next().unwrap_or(s)
+fn ref_leaf_str(s: &str) -> Result<&str, KmError> {
+    if s.trim().is_empty() {
+        return Ok("");
+    }
+    crate::canonical_ref::canonical_ref_key_if_known(s)
+        .map_err(|err| KmError::reference(err.to_string(), Some(s.to_string())))
 }
 
 fn plan_privileged_access(
@@ -1989,6 +1835,7 @@ fn plan_privileged_access(
     let mut live_users: HashMap<String, Map<String, Value>> = HashMap::new();
     let mut live_groups: HashMap<String, Map<String, Value>> = HashMap::new();
     let mut live_memberships: HashMap<String, Map<String, Value>> = HashMap::new();
+    let mut live_memberships_by_pair: HashMap<(String, String), Map<String, Value>> = HashMap::new();
     let mut raw_live_rows: Vec<(String, Map<String, Value>)> = Vec::new();
 
     if let Some(lobj) = live_state.as_object().filter(|m| !m.is_empty()) {
@@ -2046,7 +1893,12 @@ fn plan_privileged_access(
                         .and_then(value_as_string_id)
                         .unwrap_or_default();
                     if !u.is_empty() {
-                        live_memberships.insert(u.to_lowercase(), m.clone());
+                        crate::insert_unique(
+                            &mut live_memberships,
+                            u.to_lowercase(),
+                            m.clone(),
+                            "privileged_access live_memberships (uid_ref)",
+                        )?;
                     }
                     if let (Some(p), Some(g)) = (
                         m.get("_resolved_principal")
@@ -2056,10 +1908,12 @@ fn plan_privileged_access(
                             .or_else(|| m.get("group_name"))
                             .and_then(Value::as_str),
                     ) {
-                        live_memberships.insert(
-                            format!("{}::{}", p.to_lowercase(), g.to_lowercase()),
+                        crate::insert_unique(
+                            &mut live_memberships_by_pair,
+                            (p.to_lowercase(), g.to_lowercase()),
                             m.clone(),
-                        );
+                            "privileged_access live_memberships (principal, group_name)",
+                        )?;
                     }
                     raw_live_rows.push((u, m.clone()));
                 }
@@ -2109,7 +1963,7 @@ fn plan_privileged_access(
         }
 
         user_by_leaf.insert(
-            ref_leaf_str(&uid_ref).to_string(),
+            ref_leaf_str(&uid_ref)?.to_string(),
             (principal.clone(), effective_cfg),
         );
 
@@ -2164,7 +2018,12 @@ fn plan_privileged_access(
             .get("name")
             .and_then(value_as_string_id)
             .unwrap_or_else(|| uid_ref.clone());
-        group_by_leaf.insert(ref_leaf_str(&uid_ref).to_string(), name.clone());
+        crate::insert_unique(
+            &mut group_by_leaf,
+            ref_leaf_str(&uid_ref)?.to_string(),
+            name.clone(),
+            "privileged_access group_by_leaf",
+        )?;
 
         let lrow = live_groups
             .get(&uid_ref.to_lowercase())
@@ -2205,18 +2064,14 @@ fn plan_privileged_access(
             .get("uid_ref")
             .and_then(value_as_string_id)
             .unwrap_or_default();
-        let user_leaf = payload
-            .get("user_uid_ref")
-            .and_then(Value::as_str)
-            .map(ref_leaf_str)
-            .unwrap_or("")
-            .to_string();
-        let group_leaf = payload
-            .get("group_uid_ref")
-            .and_then(Value::as_str)
-            .map(ref_leaf_str)
-            .unwrap_or("")
-            .to_string();
+        let user_leaf = match payload.get("user_uid_ref").and_then(Value::as_str) {
+            Some(s) => ref_leaf_str(s)?.to_string(),
+            None => String::new(),
+        };
+        let group_leaf = match payload.get("group_uid_ref").and_then(Value::as_str) {
+            Some(s) => ref_leaf_str(s)?.to_string(),
+            None => String::new(),
+        };
 
         let mut resolved_principal = String::new();
         if let Some((princ, u_cfg)) = user_by_leaf.get(user_leaf.as_str()) {
@@ -2238,14 +2093,13 @@ fn plan_privileged_access(
             );
         }
 
-        let pair_key = format!(
-            "{}::{}",
+        let pair_key = (
             resolved_principal.to_lowercase(),
-            resolved_group.to_lowercase()
+            resolved_group.to_lowercase(),
         );
         let lrow = live_memberships
             .get(&uid_ref.to_lowercase())
-            .or_else(|| live_memberships.get(&pair_key));
+            .or_else(|| live_memberships_by_pair.get(&pair_key));
 
         if let Some(lr) = lrow {
             matched_rows.push(lr.clone());
@@ -2460,16 +2314,14 @@ fn plan_saas_rotation(doc: &Value, live_state: &Value, allow_delete: bool) -> Re
             continue;
         }
 
-        let rot_leaf = payload
-            .get("rotation_uid_ref")
-            .and_then(Value::as_str)
-            .map(ref_leaf_str)
-            .unwrap_or("");
-        let rec_leaf = payload
-            .get("record_uid_ref")
-            .and_then(Value::as_str)
-            .map(ref_leaf_str)
-            .unwrap_or("");
+        let rot_leaf = match payload.get("rotation_uid_ref").and_then(Value::as_str) {
+            Some(s) => ref_leaf_str(s)?,
+            None => "",
+        };
+        let rec_leaf = match payload.get("record_uid_ref").and_then(Value::as_str) {
+            Some(s) => ref_leaf_str(s)?,
+            None => "",
+        };
         let account = payload
             .get("account")
             .and_then(Value::as_str)
@@ -3583,6 +3435,26 @@ fn plan_dora_profile(
     file_stem: &str,
     allow_delete: bool,
 ) -> Result<Plan, KmError> {
+    if let Some(mro) = doc.get("mapping_report_only") {
+        match mro.as_bool() {
+            Some(true) => {}
+            Some(false) => {
+                return Err(KmError::Schema {
+                    reason: "dora-profile.v1 mapping_report_only=false is unsupported; this family is mapping-report-only".to_string(),
+                    next_action: Some(
+                        "set mapping_report_only: true or omit it from the dora-profile.v1 manifest".to_string(),
+                    ),
+                });
+            }
+            None if !mro.is_null() => {
+                return Err(KmError::Schema {
+                    reason: "dora-profile.v1 mapping_report_only must be a boolean".to_string(),
+                    next_action: Some("set mapping_report_only to true".to_string()),
+                });
+            }
+            None => {}
+        }
+    }
     let manifest_name = effective_stem(file_stem, doc, "dora-profile").to_string();
     let (live_index, raw_rows) = extract_live_collection(
         live_state,
@@ -3595,6 +3467,11 @@ fn plan_dora_profile(
         .and_then(|r| non_empty_str(r.get("output_dir")))
         .unwrap_or("dora-evidence/")
         .to_string();
+    let entity_name = doc.get("entity_name").filter(|v| !v.is_null()).cloned();
+    let lei_code = doc.get("lei_code").filter(|v| !v.is_null()).cloned();
+    let reviewed_by = doc.get("reviewed_by").filter(|v| !v.is_null()).cloned();
+    let review_date = doc.get("review_date").filter(|v| !v.is_null()).cloned();
+    let mapping_report_only = doc.get("mapping_report_only").and_then(Value::as_bool);
 
     let mut changes = Vec::new();
     let mut matched_rows = Vec::new();
@@ -3621,6 +3498,21 @@ fn plan_dora_profile(
             Value::String("mapping-report-only".to_string()),
         );
         payload.insert("output_dir".to_string(), Value::String(output_dir.clone()));
+        if let Some(ref v) = entity_name {
+            payload.insert("entity_name".to_string(), v.clone());
+        }
+        if let Some(ref v) = lei_code {
+            payload.insert("lei_code".to_string(), v.clone());
+        }
+        if let Some(ref v) = reviewed_by {
+            payload.insert("reviewed_by".to_string(), v.clone());
+        }
+        if let Some(ref v) = review_date {
+            payload.insert("review_date".to_string(), v.clone());
+        }
+        if let Some(v) = mapping_report_only {
+            payload.insert("mapping_report_only".to_string(), Value::Bool(v));
+        }
 
         let article = payload.get("article").and_then(value_as_string_id);
         let paragraph = payload.get("paragraph").and_then(value_as_string_id);
@@ -3664,6 +3556,60 @@ fn plan_dora_profile(
 // ============================================================================
 // 25. `continuous-evidence-stream.v1`
 // ============================================================================
+
+/// Extract a declared webhook URL (and optional token) from a
+/// `continuous-evidence-stream.v1` document. Shared by planning and apply so
+/// both agree on when an `audit_alert` resource is managed.
+pub fn extract_ces_webhook_config(doc: &Value) -> Option<(String, Option<String>)> {
+    let clean_str = |v: Option<&Value>| -> Option<String> {
+        v.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != crate::REDACTED_SENTINEL)
+            .map(str::to_string)
+    };
+
+    let storage_is_webhook = doc
+        .pointer("/storage/backend")
+        .and_then(Value::as_str)
+        .is_some_and(|b| b.trim().eq_ignore_ascii_case("webhook"));
+
+    let mut url_opt = clean_str(doc.pointer("/destination/webhook_url"))
+        .or_else(|| clean_str(doc.pointer("/destination/url")))
+        .or_else(|| clean_str(doc.pointer("/webhook/webhook_url")))
+        .or_else(|| clean_str(doc.pointer("/webhook/url")))
+        .or_else(|| clean_str(doc.get("webhook_url")))
+        .or_else(|| clean_str(doc.get("destination_url")))
+        .or_else(|| clean_str(doc.get("alert_webhook_url")))
+        .or_else(|| clean_str(doc.pointer("/storage/webhook_url")));
+
+    if url_opt.is_none() && storage_is_webhook {
+        url_opt = clean_str(doc.pointer("/storage/url"))
+            .or_else(|| clean_str(doc.pointer("/storage/endpoint")));
+    }
+
+    let mut token_opt = clean_str(doc.pointer("/destination/webhook_token"))
+        .or_else(|| clean_str(doc.pointer("/webhook/webhook_token")))
+        .or_else(|| clean_str(doc.pointer("/webhook/token")))
+        .or_else(|| clean_str(doc.get("webhook_token")))
+        .or_else(|| clean_str(doc.pointer("/storage/webhook_token")));
+
+    if let Some(entries) = doc.get("entries").and_then(Value::as_array) {
+        for entry in entries {
+            if url_opt.is_none() {
+                url_opt = clean_str(entry.get("webhook_url"))
+                    .or_else(|| clean_str(entry.get("destination_url")))
+                    .or_else(|| clean_str(entry.pointer("/destination/webhook_url")))
+                    .or_else(|| clean_str(entry.pointer("/destination/url")));
+            }
+            if token_opt.is_none() {
+                token_opt = clean_str(entry.get("webhook_token"))
+                    .or_else(|| clean_str(entry.pointer("/destination/webhook_token")));
+            }
+        }
+    }
+
+    url_opt.map(|u| (u, token_opt))
+}
 
 fn plan_evidence_stream(
     doc: &Value,
@@ -3785,6 +3731,79 @@ fn plan_evidence_stream(
         &manifest_name,
         allow_delete,
     );
+
+    let alert_name = format!("km-ces:{manifest_name}");
+    let alert_uid_ref = format!("{manifest_name}.audit_alert");
+    if let Some((raw_url, token_opt)) = extract_ces_webhook_config(doc) {
+        let mut payload = Map::new();
+        payload.insert("name".to_string(), Value::String(alert_name.clone()));
+        payload.insert(
+            "webhook_url".to_string(),
+            Value::String(crate::redact_str(&raw_url)),
+        );
+        payload.insert(
+            "webhook_token_configured".to_string(),
+            Value::Bool(token_opt.is_some()),
+        );
+        let mut ch = Change::new(
+            ChangeKind::Create,
+            Some(alert_uid_ref),
+            "audit_alert",
+            &alert_name,
+        );
+        ch.after = payload;
+        ch.reason = Some(
+            "continuous-evidence-stream webhook alert target synced to Keeper audit alerts on apply"
+                .to_string(),
+        );
+        ch.manifest_name = Some(manifest_name.clone());
+        changes.push(ch);
+    } else {
+        let has_desired_entries = doc
+            .get("entries")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        let has_upsert = changes
+            .iter()
+            .any(|c| matches!(c.kind, ChangeKind::Create | ChangeKind::Update));
+        let has_schedule_delete = changes
+            .iter()
+            .any(|c| c.kind == ChangeKind::Delete && c.resource_type == "evidence_export_schedule");
+        let has_managed_schedule_skip = changes.iter().any(|c| {
+            c.kind == ChangeKind::Skip
+                && c.resource_type == "evidence_export_schedule"
+                && c.reason
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("managed "))
+        });
+        if !has_desired_entries && !has_upsert {
+            if allow_delete && has_schedule_delete {
+                let mut ch = Change::new(
+                    ChangeKind::Delete,
+                    Some(alert_uid_ref),
+                    "audit_alert",
+                    &alert_name,
+                );
+                ch.reason = Some(format!(
+                    "all evidence_export_schedule entries removed with --allow-delete; deletes audit alert '{alert_name}' if present"
+                ));
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
+            } else if !allow_delete && has_managed_schedule_skip {
+                let mut ch = Change::new(
+                    ChangeKind::Skip,
+                    Some(alert_uid_ref),
+                    "audit_alert",
+                    &alert_name,
+                );
+                ch.reason = Some(format!(
+                    "managed evidence_export_schedule absent from manifest; pass --allow-delete to remove audit alert '{alert_name}'"
+                ));
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
+            }
+        }
+    }
 
     Ok(Plan::new(manifest_name, changes, Vec::new()))
 }
@@ -4117,6 +4136,185 @@ fn plan_ai_policy(
 // 28. `keeper-k8s-eso.v1`
 // ============================================================================
 
+pub const K8S_ESO_OWNERSHIP_LABEL_KEY: &str = "app.kubernetes.io/managed-by";
+pub const K8S_ESO_MANAGED_BY_VALUE: &str = "keeper-manifest";
+pub const K8S_ESO_MANAGED_BY_ANNOTATION: &str = "keeper-manifest.keepersecurity.com/managed-by";
+pub const K8S_ESO_MANIFEST_IDENTITY_ANNOTATION: &str =
+    "keeper-manifest.keepersecurity.com/manifest-identity";
+pub const K8S_ESO_UID_REF_ANNOTATION: &str = "keeper-manifest.keepersecurity.com/uid-ref";
+pub const K8S_ESO_TARGET_SECRET_ANNOTATION: &str =
+    "keeper-manifest.keepersecurity.com/target-secret";
+
+/// Return `true` iff `raw` is a canonical native Keeper record UID
+/// (exact 22-char base64url-encoded 16-byte UID matching `[A-Za-z0-9_-]{21}[AQgw]`) (C321).
+pub fn is_canonical_keeper_uid(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 22 {
+        return false;
+    }
+    let prefix_ok = bytes[..21]
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-');
+    let last_ok = matches!(bytes[21], b'A' | b'Q' | b'g' | b'w');
+    prefix_ok && last_ok
+}
+
+/// Generate a deterministic, DNS-safe (`<= 63` char), collision-resistant
+/// ExternalSecret bridge name with a 24-hex (96-bit) SHA-256 suffix (C331, C369).
+///
+/// Prevents truncation collisions, punctuation collisions such as `app.db` vs
+/// `app-db`, and 32-bit birthday collisions.
+pub fn k8s_eso_bridge_name(source_name: &str) -> String {
+    let digest = Sha256::digest(source_name.as_bytes());
+    let digest_hex = hex::encode(digest);
+    let short = &digest_hex[..24];
+    let mut sanitized = String::with_capacity(source_name.len());
+    let mut prev_dash = false;
+    for ch in source_name.to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            sanitized.push(ch);
+            prev_dash = false;
+        } else if !prev_dash {
+            sanitized.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = sanitized.trim_matches('-');
+    let prefix: String = trimmed.chars().take(34).collect();
+    let prefix = prefix.trim_end_matches('-');
+    if prefix.is_empty() {
+        format!("secret-{short}-ksm")
+    } else {
+        format!("{prefix}-{short}-ksm")
+    }
+}
+
+/// Forbid retargeting an already-managed `ExternalSecret` to a different
+/// `spec.target.name` even when `adopt_existing_secret: true` (C331).
+pub fn verify_k8s_eso_retarget_allowed(
+    live_es: &Map<String, Value>,
+    desired_target_secret: &str,
+) -> Result<(), KmError> {
+    let live_target = live_es
+        .get("spec")
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("target"))
+        .and_then(Value::as_object)
+        .and_then(|t| t.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !live_target.is_empty() && live_target != desired_target_secret {
+        return Err(KmError::capability(
+            format!(
+                "refusing to retarget managed ExternalSecret from target Secret '{live_target}' \
+                 to '{desired_target_secret}' (adopt_existing_secret does not authorize retargeting) (C331)"
+            ),
+            Some(
+                "create a new ExternalSecret with a distinct name or manually migrate the existing ExternalSecret"
+                    .to_string(),
+            ),
+        ));
+    }
+    let ann_target = live_es
+        .get("metadata")
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("annotations"))
+        .and_then(Value::as_object)
+        .and_then(|a| a.get(K8S_ESO_TARGET_SECRET_ANNOTATION))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !ann_target.is_empty() && ann_target != desired_target_secret {
+        return Err(KmError::capability(
+            format!(
+                "refusing to retarget managed ExternalSecret: ownership annotation \
+                 {K8S_ESO_TARGET_SECRET_ANNOTATION}='{ann_target}' does not match '{desired_target_secret}' (C331)"
+            ),
+            Some(
+                "create a new ExternalSecret with a distinct name or reconcile the ownership annotation manually"
+                    .to_string(),
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Precheck that an `ExternalSecret` will not clobber an unowned/orphan target
+/// Kubernetes `Secret` (C315 mitigation).
+///
+/// NOTE: This mitigates C315 at the provider precheck level, not fully closing
+/// it. An asynchronous Secret insert or controller reconciliation race after the
+/// precheck still requires cluster RBAC and admission-policy enforcement.
+///
+/// Rules:
+/// - On `CREATE`: reject any pre-existing target `Secret` unless
+///   `adopt_existing_secret: true` is explicitly set (labels/annotations are
+///   never trusted as ownership proof).
+/// - On `UPDATE`: require an exact `metadata.ownerReferences` match
+///   `(kind == "ExternalSecret", name == es_name, uid == live_es_uid)`. Labels
+///   and annotations alone are never accepted.
+pub fn verify_k8s_eso_target_secret_safe(
+    is_create: bool,
+    es_name: &str,
+    ns: &str,
+    target_secret_name: &str,
+    adopt_existing_secret: bool,
+    live_es_uid: Option<&str>,
+    existing_secret: Option<&Value>,
+) -> Result<(), KmError> {
+    let Some(existing) = existing_secret else {
+        return Ok(());
+    };
+    if is_create {
+        if adopt_existing_secret {
+            return Ok(());
+        }
+        return Err(KmError::capability(
+            format!(
+                "refusing to CREATE ExternalSecret {ns}/{es_name}: target Secret \
+                 {ns}/{target_secret_name} already exists (labels/annotations are not \
+                 accepted as ownership proof) (C315)"
+            ),
+            Some(
+                "rename target_k8s_secret, remove the existing orphan Secret, or set \
+                 adopt_existing_secret: true explicitly (pair with ESO RBAC/admission policy)"
+                    .to_string(),
+            ),
+        ));
+    }
+    let expected_uid = live_es_uid.map(str::trim).unwrap_or("");
+    let owner_refs = existing
+        .get("metadata")
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("ownerReferences"))
+        .and_then(Value::as_array);
+    let owned_by_this_es = !expected_uid.is_empty()
+        && owner_refs.is_some_and(|refs| {
+            refs.iter().any(|r| {
+                r.get("kind").and_then(Value::as_str) == Some("ExternalSecret")
+                    && r.get("name").and_then(Value::as_str) == Some(es_name)
+                    && r.get("uid").and_then(Value::as_str) == Some(expected_uid)
+            })
+        });
+    if !owned_by_this_es {
+        return Err(KmError::capability(
+            format!(
+                "refusing to UPDATE ExternalSecret {ns}/{es_name}: target Secret \
+                 {ns}/{target_secret_name} is not owned by live ExternalSecret UID \
+                 (exact ownerReferences kind/name/uid match required; labels/annotations \
+                 are not trusted) (C315)"
+            ),
+            Some(
+                "verify target Secret ownerReferences or reconcile ownership before updating; \
+                 pair with cluster RBAC/admission policy for full multi-writer race closure"
+                    .to_string(),
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn normalize_k8s_resource(raw: &Map<String, Value>) -> Map<String, Value> {
     let api_version = raw
         .get("apiVersion")
@@ -4196,7 +4394,12 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
             .get("namespace")
             .and_then(Value::as_str)
             .unwrap_or("external-secrets");
-        stores_by_name.insert(name.to_string(), ns.to_string());
+        crate::insert_unique(
+            &mut stores_by_name,
+            name.to_string(),
+            ns.to_string(),
+            "k8s_eso stores_by_name",
+        )?;
 
         let allow_cluster_wide = sm
             .get("allow_cluster_wide")
@@ -4298,6 +4501,13 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
                 .get("keeper_uid_ref")
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            if !is_canonical_keeper_uid(keeper_uid_ref) {
+                return Err(KmError::schema(format!(
+                    "keeper_uid_ref '{keeper_uid_ref}' must be a canonical native Keeper record UID \
+                     (22-char base64url UID matching [A-Za-z0-9_-]{{21}}[AQgw]); manifest aliases are \
+                     not supported by ESO remoteRef.key (C321)"
+                )));
+            }
             let mut remote_ref = Map::new();
             remote_ref.insert("key".to_string(), Value::String(keeper_uid_ref.to_string()));
             if let Some(prop) = non_empty_str(dm.get("property")) {
@@ -4351,7 +4561,8 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
             || (expected_manifest != manifest_name && row_owned_by_manifest(m, manifest_name))
     };
 
-    let mut live_by_uid: HashMap<String, (Map<String, Value>, bool)> = HashMap::new();
+    type LiveK8sEntry = (Map<String, Value>, Map<String, Value>, bool);
+    let mut live_by_uid: HashMap<String, LiveK8sEntry> = HashMap::new();
     let mut live_order: Vec<String> = Vec::new();
     if let Some(arr) = live_state.as_array() {
         for item in arr {
@@ -4362,7 +4573,7 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
                 if !live_by_uid.contains_key(&u) {
                     live_order.push(u.clone());
                 }
-                live_by_uid.insert(u, (norm, owned));
+                live_by_uid.insert(u, (norm, m.clone(), owned));
             }
         }
     } else if let Some(lobj) = live_state.as_object().filter(|m| !m.is_empty()) {
@@ -4375,7 +4586,7 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
                     if !live_by_uid.contains_key(&u) {
                         live_order.push(u.clone());
                     }
-                    live_by_uid.insert(u, (norm, owned));
+                    live_by_uid.insert(u, (norm, m.clone(), owned));
                 }
             }
         } else {
@@ -4391,7 +4602,7 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
                     if !live_by_uid.contains_key(&u) {
                         live_order.push(u.clone());
                     }
-                    live_by_uid.insert(u, (norm, owned));
+                    live_by_uid.insert(u, (norm, m.clone(), owned));
                 }
             }
         }
@@ -4401,13 +4612,27 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
     let mut matched_uids: HashSet<String> = HashSet::new();
 
     for (uid_ref, rtype, title, desired_map) in desired_resources {
-        let Some((live_norm, _)) = live_by_uid.get(&uid_ref) else {
+        let Some((live_norm, live_raw, _)) = live_by_uid.get(&uid_ref) else {
             let mut ch = Change::new(ChangeKind::Create, Some(uid_ref), rtype, title);
             ch.after = desired_map;
             ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
             continue;
         };
+
+        if rtype == "ExternalSecret" {
+            let desired_target = desired_map
+                .get("spec")
+                .and_then(Value::as_object)
+                .and_then(|s| s.get("target"))
+                .and_then(Value::as_object)
+                .and_then(|t| t.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !desired_target.is_empty() {
+                verify_k8s_eso_retarget_allowed(live_raw, desired_target)?;
+            }
+        }
 
         matched_uids.insert(uid_ref.clone());
         let desired_norm = normalize_k8s_resource(&desired_map);
@@ -4447,7 +4672,7 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
         if matched_uids.contains(u) {
             continue;
         }
-        if let Some((lnorm, owned)) = live_by_uid.get(u) {
+        if let Some((lnorm, _lraw, owned)) = live_by_uid.get(u) {
             let rtype = lnorm
                 .get("kind")
                 .and_then(Value::as_str)
@@ -5145,6 +5370,40 @@ fn plan_spiffe_binding(
     file_stem: &str,
     allow_delete: bool,
 ) -> Result<Plan, KmError> {
+    let top_trust_domain = non_empty_str(doc.get("trust_domain")).map(str::to_string);
+    if let Some(raw_td) = doc.get("trust_domain").filter(|v| !v.is_null()) {
+        if raw_td.as_str().map(str::trim).unwrap_or("").is_empty() {
+            return Err(KmError::Schema {
+                reason: "spiffe-binding.v1 trust_domain must be a non-empty string".to_string(),
+                next_action: Some("set trust_domain to a valid SPIFFE trust domain".to_string()),
+            });
+        }
+    }
+    let allowed_audiences: Option<Vec<Value>> = match doc.get("allowed_audiences") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) if !arr.is_empty() => {
+            if arr
+                .iter()
+                .any(|v| v.as_str().map(str::trim).unwrap_or("").is_empty())
+            {
+                return Err(KmError::Schema {
+                    reason: "spiffe-binding.v1 allowed_audiences entries must be non-empty strings"
+                        .to_string(),
+                    next_action: Some(
+                        "remove empty entries from allowed_audiences".to_string(),
+                    ),
+                });
+            }
+            Some(arr.clone())
+        }
+        _ => {
+            return Err(KmError::Schema {
+                reason: "spiffe-binding.v1 allowed_audiences must be a non-empty array of strings"
+                    .to_string(),
+                next_action: Some("set allowed_audiences to at least one audience string".to_string()),
+            });
+        }
+    };
     let manifest_name = effective_stem(file_stem, doc, "spiffe-binding").to_string();
     let (live_index, raw_rows) = extract_live_collection(
         live_state,
@@ -5192,6 +5451,27 @@ fn plan_spiffe_binding(
         payload
             .entry("audit_log".to_string())
             .or_insert(Value::Bool(true));
+        if let Some(ref td) = top_trust_domain {
+            match payload.get("trust_domain").and_then(Value::as_str).map(str::trim) {
+                Some(rule_td) if !rule_td.is_empty() && rule_td != td => {
+                    return Err(KmError::Schema {
+                        reason: format!(
+                            "spiffe-binding.v1 rule[{idx}] trust_domain '{rule_td}' conflicts with top-level trust_domain '{td}'"
+                        ),
+                        next_action: Some(
+                            "align rule trust_domain with the manifest top-level trust_domain"
+                                .to_string(),
+                        ),
+                    });
+                }
+                _ => {
+                    payload.insert("trust_domain".to_string(), Value::String(td.clone()));
+                }
+            }
+        }
+        if let Some(ref auds) = allowed_audiences {
+            payload.insert("allowed_audiences".to_string(), Value::Array(auds.clone()));
+        }
 
         let uid_ref = payload
             .get("uid_ref")
@@ -5920,7 +6200,7 @@ mod tests {
                     "data": [
                         {
                             "remote_key": "DB_USER",
-                            "keeper_uid_ref": "keeper-vault:records:rec.acme.payments-db",
+                            "keeper_uid_ref": "AAAAAAAAAAAAAAAAAAAAAQ",
                             "property": "login"
                         }
                     ]
@@ -6297,5 +6577,245 @@ mod tests {
                 skip.reason
             );
         }
+    }
+
+    #[test]
+    fn privileged_access_rejects_live_membership_uid_ref_and_pair_collisions() {
+        let doc = json!({
+            "schema": "keeper-privileged-access.v1",
+            "users": [{ "uid_ref": "u1", "principal": "alice" }],
+            "groups": [{ "uid_ref": "g1", "name": "db" }],
+            "group_memberships": [
+                { "uid_ref": "GM.1", "user_uid_ref": "u1", "group_uid_ref": "g1" }
+            ]
+        });
+        // Case-colliding uid_ref
+        let live_uid_dup = json!({
+            "group_memberships": [
+                { "uid_ref": "GM.1", "principal": "alice", "group_name": "db" },
+                { "uid_ref": "gm.1", "principal": "bob", "group_name": "prod" }
+            ]
+        });
+        assert!(
+            compute_slice4_family_plan("keeper-privileged-access.v1", &doc, &live_uid_dup, "pa", false, false)
+                .is_err(),
+            "duplicate live_memberships uid_ref must fail closed"
+        );
+        // Case-colliding principal::group pair
+        let live_pair_dup = json!({
+            "group_memberships": [
+                { "uid_ref": "m1", "principal": "Alice", "group_name": "db" },
+                { "uid_ref": "m2", "principal": "alice", "group_name": "DB" }
+            ]
+        });
+        assert!(
+            compute_slice4_family_plan("keeper-privileged-access.v1", &doc, &live_pair_dup, "pa", false, false)
+                .is_err(),
+            "duplicate live_memberships (principal, group_name) must fail closed"
+        );
+        // Delimiter collision: ("a::b", "c") vs ("a", "b::c") are distinct tuples, must NOT collide.
+        let live_delim = json!({
+            "group_memberships": [
+                { "uid_ref": "m1", "principal": "a::b", "group_name": "c" },
+                { "uid_ref": "m2", "principal": "a", "group_name": "b::c" }
+            ]
+        });
+        assert!(
+            compute_slice4_family_plan("keeper-privileged-access.v1", &doc, &live_delim, "pa", false, false)
+                .is_ok(),
+            "distinct (principal, group_name) tuples containing '::' must not collide"
+        );
+    }
+
+    #[test]
+    fn privileged_access_rejects_group_leaf_collision() {
+        let doc = json!({
+            "schema": "keeper-privileged-access.v1",
+            "groups": [
+                { "uid_ref": "ns1:grp", "name": "Admins" },
+                { "uid_ref": "ns2:grp", "name": "Viewers" }
+            ]
+        });
+        let live = json!({});
+        assert!(
+            compute_slice4_family_plan("keeper-privileged-access.v1", &doc, &live, "pa", false, false)
+                .is_err(),
+            "colliding group_by_leaf must fail closed"
+        );
+    }
+
+    #[test]
+    fn k8s_eso_rejects_duplicate_store_names() {
+        let doc = json!({
+            "schema": "keeper-k8s-eso.v1",
+            "eso_stores": [
+                { "name": "ksm-store", "ks_uid": "k1", "namespace": "ns-a", "allowed_namespaces": ["app-a"] },
+                { "name": "ksm-store", "ks_uid": "k2", "namespace": "ns-b", "allowed_namespaces": ["app-b"] }
+            ],
+            "external_secrets": []
+        });
+        let live = json!({});
+        assert!(
+            compute_slice4_family_plan("keeper-k8s-eso.v1", &doc, &live, "eso", false, false)
+                .is_err(),
+            "duplicate eso_stores name must fail closed"
+        );
+    }
+
+    #[test]
+    fn ces_plan_empty_manifest_without_allow_delete_emits_skip_not_delete() {
+        let marker = crate::encode_marker(
+            "ces-a.entries.0",
+            "ces-a",
+            "evidence_export_schedule",
+            Some("2026-01-01T00:00:00Z"),
+        );
+        let doc = json!({
+            "schema": "continuous-evidence-stream.v1",
+            "name": "ces-a",
+            "entries": [],
+            "frameworks": []
+        });
+        let live = json!({
+            "entries": [{
+                "uid_ref": "ces-a.entries.0",
+                "control_id": "AC-2",
+                "_artifact_resource_type": "evidence_export_schedule",
+                "marker": marker,
+            }],
+            "frameworks": []
+        });
+        let plan =
+            compute_slice4_family_plan("continuous-evidence-stream.v1", &doc, &live, "ces-a", false, false)
+                .expect("plan ces-a")
+                .expect("slice4 plan");
+        assert!(
+            plan.changes.iter().all(|c| c.kind != ChangeKind::Delete),
+            "empty manifest without allow_delete must not emit deletes: {:?}",
+            plan.changes
+        );
+        let alert = plan
+            .changes
+            .iter()
+            .find(|c| c.resource_type == "audit_alert")
+            .expect("audit_alert visibility row expected");
+        assert_eq!(alert.kind, ChangeKind::Skip);
+        assert_eq!(alert.title, "km-ces:ces-a");
+    }
+
+    #[test]
+    fn ces_plan_emits_audit_alert_for_webhook_and_schedule_delete() {
+        let doc_hook = json!({
+            "schema": "continuous-evidence-stream.v1",
+            "name": "ces-hook",
+            "webhook_url": "https://hooks.example.com/ces?token=topsecret",
+            "entries": [],
+            "frameworks": []
+        });
+        let plan_hook = compute_slice4_family_plan(
+            "continuous-evidence-stream.v1",
+            &doc_hook,
+            &json!({}),
+            "ces-hook",
+            true,
+            false,
+        )
+        .expect("plan webhook")
+        .expect("slice4 plan");
+        let alert_hook = plan_hook
+            .changes
+            .iter()
+            .find(|c| c.resource_type == "audit_alert")
+            .expect("webhook must emit audit_alert row");
+        assert_eq!(alert_hook.kind, ChangeKind::Create);
+        assert_eq!(alert_hook.title, "km-ces:ces-hook");
+        assert!(
+            !alert_hook
+                .after
+                .get("webhook_url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .contains("topsecret"),
+            "webhook query secret must be redacted in plan"
+        );
+
+        let fw_marker = crate::encode_marker(
+            "ces-fw.frameworks.0",
+            "ces-fw",
+            "evidence_framework",
+            Some("2026-01-01T00:00:00Z"),
+        );
+        let doc_fw = json!({
+            "schema": "continuous-evidence-stream.v1",
+            "name": "ces-fw",
+            "entries": [],
+            "frameworks": []
+        });
+        let live_fw = json!({
+            "entries": [],
+            "frameworks": [{
+                "uid_ref": "ces-fw.frameworks.0",
+                "framework": "soc2",
+                "_artifact_resource_type": "evidence_framework",
+                "marker": fw_marker,
+            }]
+        });
+        let plan_fw = compute_slice4_family_plan(
+            "continuous-evidence-stream.v1",
+            &doc_fw,
+            &live_fw,
+            "ces-fw",
+            true,
+            false,
+        )
+        .expect("plan fw delete")
+        .expect("slice4 plan");
+        assert!(
+            plan_fw
+                .changes
+                .iter()
+                .all(|c| c.resource_type != "audit_alert"),
+            "framework-only delete must not emit audit_alert delete: {:?}",
+            plan_fw.changes
+        );
+
+        let sched_marker = crate::encode_marker(
+            "ces-del.entries.0",
+            "ces-del",
+            "evidence_export_schedule",
+            Some("2026-01-01T00:00:00Z"),
+        );
+        let doc_del = json!({
+            "schema": "continuous-evidence-stream.v1",
+            "name": "ces-del",
+            "entries": [],
+            "frameworks": []
+        });
+        let live_del = json!({
+            "entries": [{
+                "uid_ref": "ces-del.entries.0",
+                "control_id": "AC-2",
+                "_artifact_resource_type": "evidence_export_schedule",
+                "marker": sched_marker,
+            }],
+            "frameworks": []
+        });
+        let plan_del = compute_slice4_family_plan(
+            "continuous-evidence-stream.v1",
+            &doc_del,
+            &live_del,
+            "ces-del",
+            true,
+            false,
+        )
+        .expect("plan sched delete")
+        .expect("slice4 plan");
+        let alert_del = plan_del
+            .changes
+            .iter()
+            .find(|c| c.resource_type == "audit_alert")
+            .expect("schedule delete with allow_delete must emit audit_alert delete");
+        assert_eq!(alert_del.kind, ChangeKind::Delete);
+        assert_eq!(alert_del.title, "km-ces:ces-del");
     }
 }

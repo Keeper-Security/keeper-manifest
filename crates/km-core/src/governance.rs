@@ -295,9 +295,9 @@ fn collect_refs_from_map(map: &Map<String, Value>) -> BTreeSet<String> {
         if is_ref_key && !k.ends_with("_env_ref") && !k.ends_with("_ksm_ref") {
             if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                 refs.insert(s.to_string());
-                if let Some(tail) = s.rsplit(':').next() {
-                    if tail != s && !tail.is_empty() {
-                        refs.insert(tail.to_string());
+                if let Ok(parsed) = crate::canonical_ref::parse_domain_canonical_ref(s) {
+                    if parsed.key != s && !parsed.key.is_empty() {
+                        refs.insert(parsed.key);
                     }
                 }
             }
@@ -421,11 +421,28 @@ pub fn blast_radius(records: &[LiveRecord], manifest_docs: &[Value], target: &st
     let needle = target.trim();
     let nodes = build_graph_nodes(records, manifest_docs);
 
-    let matched = nodes.iter().find(|n| {
-        n.uid == needle
-            || n.uid_ref.as_deref() == Some(needle)
-            || n.title.eq_ignore_ascii_case(needle)
-    });
+    let matched = match crate::identity::select_unique_matching(
+        &nodes,
+        |n| {
+            n.uid == needle
+                || n.uid_ref.as_deref() == Some(needle)
+                || n.title.eq_ignore_ascii_case(needle)
+        },
+        "blast_radius target",
+        needle,
+        "pin an explicit keeper_uid or uid_ref",
+    ) {
+        Ok(hit) => hit,
+        Err(err) => {
+            return json!({
+                "target": redact_str(needle),
+                "found": false,
+                "status": "ambiguous",
+                "error": redact_str(&err.to_string()),
+                "redacted": true,
+            });
+        }
+    };
 
     let mut downstream_principals = BTreeSet::new();
     let mut downstream_records = BTreeSet::new();
@@ -1915,7 +1932,8 @@ pub fn orphan_detect(records: &[LiveRecord], manifest_docs: &[(String, Value)]) 
             || marker_uid_ref.is_some_and(|ur| {
                 raw_tokens.contains(ur)
                     || declared_items.contains(ur)
-                    || ur.rsplit(':').next().is_some_and(|leaf| declared_items.contains(leaf))
+                    || crate::canonical_ref::parse_domain_canonical_ref(ur)
+                        .is_ok_and(|parsed| declared_items.contains(&parsed.key))
             })
         {
             continue;
@@ -2370,13 +2388,16 @@ pub fn audit_refs_report(doc: &Value) -> Value {
                             let status = if raw.is_empty() {
                                 "BROKEN"
                             } else if raw.contains(':') {
-                                let tail = raw.rsplit(':').next().unwrap_or("");
-                                if tail.is_empty() {
-                                    "BROKEN"
-                                } else if declared.contains(tail) {
-                                    "VALID"
-                                } else {
-                                    "EXTERNAL"
+                                match crate::canonical_ref::parse_domain_canonical_ref(raw) {
+                                    Ok(parsed) if declared.contains(&parsed.key) => "VALID",
+                                    Ok(_) => "EXTERNAL",
+                                    Err(err)
+                                        if err.kind
+                                            == crate::canonical_ref::CanonicalRefErrorKind::UnknownPrefix =>
+                                    {
+                                        "EXTERNAL"
+                                    }
+                                    Err(_) => "BROKEN",
                                 }
                             } else if declared.contains(raw) {
                                 "VALID"
@@ -2509,6 +2530,7 @@ fn is_benign_placeholder(val: &str) -> bool {
         || matches!(t.to_ascii_lowercase().as_str(), "true" | "false" | "null" | "none")
 }
 
+#[allow(clippy::disallowed_methods)] // ALLOWED_IO_CRATE: km-core symlink-safe scanner
 fn collect_scan_files(root: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), KmError> {
     const SKIP_DIRS: &[&str] = &[
         ".git", ".hg", ".svn", "target", "node_modules", "__pycache__", ".pytest_cache",
@@ -2543,6 +2565,7 @@ fn collect_scan_files(root: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<
 }
 
 /// Scan a file or directory tree for plaintext credentials without echoing secret values.
+#[allow(clippy::disallowed_methods)] // ALLOWED_IO_CRATE: km-core symlink-safe scanner
 pub fn scan_for_plaintext_secrets(path: &Path) -> Result<Value, KmError> {
     let top_meta = std::fs::symlink_metadata(path).map_err(|_| {
         KmError::manifest(format!("scan path does not exist: {}", path.display()))
@@ -2560,11 +2583,20 @@ pub fn scan_for_plaintext_secrets(path: &Path) -> Result<Value, KmError> {
     let mut findings = Vec::new();
     let mut scanned_files = 0usize;
 
+    static SECRET_REF_LINE_RE: OnceLock<Regex> = OnceLock::new();
+    let ref_line_re = SECRET_REF_LINE_RE.get_or_init(|| {
+        Regex::new(
+            r#"^(?:-\s+)?["']?[A-Za-z0-9_.-]+_(?:ksm|env)_ref["']?\s*:\s*(?:"[^"\\,\r\n]+"|'[^'\\,\r\n]+'|[A-Za-z0-9_.:/+=-]+)\s*,?\s*$"#,
+        )
+        .expect("valid secret ref line regex")
+    });
+
     for file_path in &files {
-        let Ok(bytes) = std::fs::read(file_path) else {
-            continue;
-        };
-        let Ok(text) = String::from_utf8(bytes) else {
+        let Ok(text) = km_schema::read_file_nofollow_bounded(
+            file_path,
+            DEFAULT_MAX_SCAN_FILE_BYTES as usize,
+            "scan file",
+        ) else {
             continue;
         };
         scanned_files += 1;
@@ -2572,11 +2604,7 @@ pub fn scan_for_plaintext_secrets(path: &Path) -> Result<Value, KmError> {
 
         for (idx, line) in text.lines().enumerate() {
             let trimmed = line.trim();
-            if trimmed.starts_with('#')
-                || trimmed.contains("_ksm_ref")
-                || trimmed.contains("_env_ref")
-                || trimmed.contains("pragma: allowlist secret")
-            {
+            if trimmed.starts_with('#') || ref_line_re.is_match(trimmed) {
                 continue;
             }
             for rule in rules {
@@ -2604,9 +2632,17 @@ pub fn scan_for_plaintext_secrets(path: &Path) -> Result<Value, KmError> {
             .to_ascii_lowercase();
         if matches!(ext.as_str(), "yaml" | "yml" | "json") {
             let parsed = if ext == "json" {
-                serde_json::from_str::<Value>(&text).ok()
+                km_schema::check_json_nesting_depth(&text, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+                    .ok()
+                    .and_then(|()| serde_json::from_str::<Value>(&text).ok())
             } else {
-                serde_yaml::from_str::<Value>(&text).ok()
+                km_schema::check_yaml_alias_budget(&text)
+                    .ok()
+                    .and_then(|()| serde_yaml::from_str::<Value>(&text).ok())
+                    .filter(|v| {
+                        km_schema::check_value_nesting_depth(v, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+                            .is_ok()
+                    })
             };
             if let Some(doc) = parsed {
                 if doc.is_object() && !is_sealed_manifest(&doc, Some(file_path)) {
@@ -2719,8 +2755,20 @@ pub fn validate_webhook_url(raw: &str) -> Result<Url, KmError> {
         return Err(KmError::manifest("webhook URL contains invalid control characters"));
     }
 
+    if trimmed.contains('#') {
+        return Err(KmError::manifest(
+            "webhook URL must not contain a fragment ('#')",
+        ));
+    }
+
     let parsed = Url::parse(trimmed)
         .map_err(|e| KmError::manifest(format!("invalid webhook URL: {e}")))?;
+
+    if parsed.fragment().is_some() {
+        return Err(KmError::manifest(
+            "webhook URL must not contain a fragment ('#')",
+        ));
+    }
 
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(KmError::manifest(format!(
@@ -2796,19 +2844,30 @@ pub fn validate_webhook_url(raw: &str) -> Result<Url, KmError> {
                 )));
             }
             let port = parsed.port_or_known_default().unwrap_or(443);
-            if let Ok(addrs) = (bare.as_str(), port).to_socket_addrs() {
-                for sock in addrs {
-                    let ip = sock.ip();
-                    if is_imds_ip(ip) {
-                        return Err(KmError::manifest(format!(
-                            "webhook URL host '{dom}' resolves to a blocked IMDS/link-local IP (SSRF guard)"
-                        )));
-                    }
-                    if !allow_local && is_non_global_ip(ip) {
-                        return Err(KmError::manifest(format!(
-                            "webhook URL host '{dom}' resolves to loopback/private/reserved IP {ip} (SSRF guard)"
-                        )));
-                    }
+            let addrs: Vec<_> = (bare.as_str(), port)
+                .to_socket_addrs()
+                .map_err(|e| {
+                    KmError::manifest(format!(
+                        "webhook URL host '{dom}' failed DNS resolution (failing closed): {e}"
+                    ))
+                })?
+                .collect();
+            if addrs.is_empty() {
+                return Err(KmError::manifest(format!(
+                    "webhook URL host '{dom}' resolved to no addresses (failing closed)"
+                )));
+            }
+            for sock in addrs {
+                let ip = sock.ip();
+                if is_imds_ip(ip) {
+                    return Err(KmError::manifest(format!(
+                        "webhook URL host '{dom}' resolves to a blocked IMDS/link-local IP (SSRF guard)"
+                    )));
+                }
+                if !allow_local && is_non_global_ip(ip) {
+                    return Err(KmError::manifest(format!(
+                        "webhook URL host '{dom}' resolves to loopback/private/reserved IP {ip} (SSRF guard)"
+                    )));
                 }
             }
         }
@@ -2822,37 +2881,191 @@ fn read_audit_log_checked(log_path: &Path) -> Result<String, KmError> {
 }
 
 /// Append a redacted JSONL audit entry chained by `prev_hash` and signed with `Hmac<Sha256>`.
+///
+/// Holds an exclusive cross-process lock on the opened non-symlink regular file descriptor across
+/// path/inode identity verification, tail read, predecessor validation, signing, append, flush, and
+/// sync so concurrent writers cannot fork the hash chain.
 pub fn append_audit_chain_entry(
     log_path: &Path,
     event: &Value,
     hmac_key: &[u8],
 ) -> Result<Value, KmError> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    const MAX_AUDIT_LOCK_ATTEMPTS: usize = 32;
+
     if hmac_key.is_empty() {
         return Err(KmError::manifest("audit chain HMAC key must not be empty"));
     }
-    if let Ok(meta) = std::fs::symlink_metadata(log_path) {
-        if meta.file_type().is_symlink() {
-            return Err(KmError::manifest(format!(
-                "refusing symlinked audit log: {}",
-                log_path.display()
-            )));
+    #[cfg(not(unix))]
+    {
+        if let Ok(meta) = std::fs::symlink_metadata(log_path) {
+            if meta.file_type().is_symlink() {
+                return Err(KmError::manifest(format!(
+                    "refusing symlinked audit log: {}",
+                    log_path.display()
+                )));
+            }
+            if !meta.is_file() {
+                return Err(KmError::manifest(format!(
+                    "audit log is not a regular file: {}",
+                    log_path.display()
+                )));
+            }
+        }
+        if let Some(parent) = log_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                KmError::manifest(format!("failed creating audit log parent dir: {e}"))
+            })?;
         }
     }
 
-    let prev_hash = if log_path.exists() {
-        let existing = read_audit_log_checked(log_path)?;
-        if let Some(last_line) = existing.lines().map(str::trim).rfind(|l| !l.is_empty()) {
-            let last_obj: Value = serde_json::from_str(last_line)
-                .map_err(|e| KmError::manifest(format!("corrupt tail in audit log: {e}")))?;
-            last_obj
-                .get("signature")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| KmError::manifest("corrupt tail in audit log: missing signature"))?
-        } else {
-            GENESIS_ZERO_HASH.to_string()
+    let (mut fh, fd_meta) = {
+        let mut locked = None;
+        for _ in 0..MAX_AUDIT_LOCK_ATTEMPTS {
+            #[cfg(unix)]
+            let (parent_dir, leaf_name, fh) =
+                km_schema::open_file_nofollow_rw_append_0600_pinned(log_path, "audit log", true)?;
+            #[cfg(not(unix))]
+            let fh = km_schema::open_file_nofollow_rw_append_0600(log_path, "audit log")?;
+            let open_meta = fh.metadata().map_err(|e| {
+                KmError::manifest(format!(
+                    "failed inspecting audit log '{}': {e}",
+                    log_path.display()
+                ))
+            })?;
+            if !open_meta.is_file() {
+                return Err(KmError::manifest(format!(
+                    "audit log is not a regular file: {}",
+                    log_path.display()
+                )));
+            }
+            fh.lock().map_err(|e| {
+                KmError::manifest(format!(
+                    "failed locking audit log '{}': {e}",
+                    log_path.display()
+                ))
+            })?;
+
+            let fd_meta = fh.metadata().map_err(|e| {
+                KmError::manifest(format!(
+                    "failed inspecting audit log '{}': {e}",
+                    log_path.display()
+                ))
+            })?;
+            if !fd_meta.is_file() {
+                return Err(KmError::manifest(format!(
+                    "audit log is not a regular file: {}",
+                    log_path.display()
+                )));
+            }
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let entry_stat = match km_schema::stat_entry_nofollow_in_dir(&parent_dir, &leaf_name)
+                {
+                    Ok(Some(s)) => s,
+                    Ok(None) => {
+                        // File was unlinked/rotated while waiting for the lock; reopen the current path.
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(KmError::manifest(format!(
+                            "failed inspecting audit log '{}': {e}",
+                            log_path.display()
+                        )));
+                    }
+                };
+                if entry_stat.is_symlink {
+                    return Err(KmError::manifest(format!(
+                        "refusing symlinked audit log: {}",
+                        log_path.display()
+                    )));
+                }
+                if !entry_stat.is_file {
+                    return Err(KmError::manifest(format!(
+                        "audit log is not a regular file: {}",
+                        log_path.display()
+                    )));
+                }
+                if entry_stat.dev != fd_meta.dev() || entry_stat.ino != fd_meta.ino() {
+                    // Log was rotated/replaced while waiting for the lock; reopen the current path.
+                    continue;
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let path_meta = match std::fs::symlink_metadata(log_path) {
+                    Ok(m) => m,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(KmError::manifest(format!(
+                            "failed inspecting audit log '{}': {e}",
+                            log_path.display()
+                        )));
+                    }
+                };
+                if path_meta.file_type().is_symlink() {
+                    return Err(KmError::manifest(format!(
+                        "refusing symlinked audit log: {}",
+                        log_path.display()
+                    )));
+                }
+                if !path_meta.is_file() {
+                    return Err(KmError::manifest(format!(
+                        "audit log is not a regular file: {}",
+                        log_path.display()
+                    )));
+                }
+            }
+            locked = Some((fh, fd_meta));
+            break;
         }
+        locked.ok_or_else(|| {
+            KmError::manifest(format!(
+                "audit log '{}' changed repeatedly while acquiring lock",
+                log_path.display()
+            ))
+        })?
+    };
+
+    let max_bytes = DEFAULT_MAX_AUDIT_LOG_BYTES as usize;
+    if fd_meta.len() > DEFAULT_MAX_AUDIT_LOG_BYTES {
+        return Err(KmError::manifest(format!(
+            "audit log exceeds byte limit ({} > {max_bytes} bytes)",
+            fd_meta.len()
+        )));
+    }
+    fh.seek(SeekFrom::Start(0))
+        .map_err(|e| KmError::manifest(format!("failed seeking audit log: {e}")))?;
+    let mut buf = Vec::new();
+    (&fh)
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| KmError::manifest(format!("failed reading audit log: {e}")))?;
+    if buf.len() > max_bytes {
+        return Err(KmError::manifest(format!(
+            "audit log exceeds byte limit (> {max_bytes} bytes)"
+        )));
+    }
+    let existing = String::from_utf8(buf)
+        .map_err(|e| KmError::manifest(format!("audit log is not valid UTF-8: {e}")))?;
+
+    let prev_hash = if let Some(last_line) = existing.lines().map(str::trim).rfind(|l| !l.is_empty())
+    {
+        km_schema::check_json_nesting_depth(last_line, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+            .map_err(|e| KmError::manifest(format!("corrupt tail in audit log: {e}")))?;
+        let last_obj: Value = serde_json::from_str(last_line)
+            .map_err(|e| KmError::manifest(format!("corrupt tail in audit log: {e}")))?;
+        last_obj
+            .get("signature")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| KmError::manifest("corrupt tail in audit log: missing signature"))?
     } else {
         GENESIS_ZERO_HASH.to_string()
     };
@@ -2882,34 +3095,32 @@ pub fn append_audit_chain_entry(
     let mut line = canonical_json_string(&signed_val);
     line.push('\n');
 
-    if let Some(parent) = log_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            KmError::manifest(format!("failed creating audit log parent dir: {e}"))
-        })?;
-    }
-
-    {
-        use std::io::Write;
-        let mut fh = km_schema::open_file_nofollow_append_0600(log_path, "audit log")?;
-        fh.write_all(line.as_bytes())
-            .map_err(|e| KmError::manifest(format!("failed writing audit log: {e}")))?;
-    }
+    fh.seek(SeekFrom::End(0))
+        .map_err(|e| KmError::manifest(format!("failed seeking audit log end: {e}")))?;
+    fh.write_all(line.as_bytes())
+        .map_err(|e| KmError::manifest(format!("failed writing audit log: {e}")))?;
+    fh.flush()
+        .map_err(|e| KmError::manifest(format!("failed flushing audit log: {e}")))?;
+    fh.sync_all()
+        .map_err(|e| KmError::manifest(format!("failed syncing audit log: {e}")))?;
+    let _ = fh.unlock();
 
     Ok(signed_val)
 }
 
-/// Verify an HMAC-SHA256 chained JSONL audit log end-to-end in constant time.
-pub fn verify_audit_chain(log_path: &Path, hmac_key: &[u8]) -> Result<Value, KmError> {
+/// Verify an HMAC-SHA256 chained JSONL audit log payload end-to-end in constant time,
+/// returning `(summary_report, parsed_entries)` from the same verified bytes.
+pub fn verify_audit_chain_text(text: &str, hmac_key: &[u8]) -> Result<(Value, Vec<Value>), KmError> {
     if hmac_key.is_empty() {
         return Err(KmError::manifest("audit chain HMAC key must not be empty"));
     }
-    let text = read_audit_log_checked(log_path)?;
 
     let mut entry_count = 0usize;
     let mut head_sig = String::new();
     let mut prev_sig = String::new();
     let mut prev_line_hash = String::new();
     let mut op_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut entries: Vec<Value> = Vec::new();
 
     for (idx, raw_line) in text.lines().enumerate() {
         let line_no = idx + 1;
@@ -2917,6 +3128,8 @@ pub fn verify_audit_chain(log_path: &Path, hmac_key: &[u8]) -> Result<Value, KmE
         if line.is_empty() {
             continue;
         }
+        km_schema::check_json_nesting_depth(line, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+            .map_err(|e| KmError::manifest(format!("audit log line {line_no}: {e}")))?;
         let parsed: Value = serde_json::from_str(line).map_err(|e| {
             KmError::manifest(format!("audit log line {line_no}: malformed JSON ({e})"))
         })?;
@@ -2965,6 +3178,7 @@ pub fn verify_audit_chain(log_path: &Path, hmac_key: &[u8]) -> Result<Value, KmE
         }
         prev_sig = sig.to_string();
         prev_line_hash = sha256_hex(line.as_bytes());
+        entries.push(parsed);
         entry_count += 1;
     }
 
@@ -2972,17 +3186,28 @@ pub fn verify_audit_chain(log_path: &Path, hmac_key: &[u8]) -> Result<Value, KmE
         return Err(KmError::manifest("audit log contains no verifiable entries"));
     }
 
-    Ok(json!({
+    let summary = json!({
         "ok": true,
         "verified": true,
         "entries": entry_count,
         "head_signature": head_sig,
         "tail_signature": prev_sig,
         "operation_counts": op_counts,
-    }))
+    });
+    Ok((summary, entries))
+}
+
+/// Verify an HMAC-SHA256 chained JSONL audit log end-to-end in constant time.
+pub fn verify_audit_chain(log_path: &Path, hmac_key: &[u8]) -> Result<Value, KmError> {
+    if hmac_key.is_empty() {
+        return Err(KmError::manifest("audit chain HMAC key must not be empty"));
+    }
+    let text = read_audit_log_checked(log_path)?;
+    verify_audit_chain_text(&text, hmac_key).map(|(summary, _)| summary)
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
@@ -3097,5 +3322,261 @@ mod tests {
         let raw = std::fs::read_to_string(&log_path).unwrap().replace("apply", "tampered");
         std::fs::write(&log_path, raw).unwrap();
         assert!(verify_audit_chain(&log_path, key).is_err());
+    }
+
+    #[test]
+    fn rt56_scan_skips_deep_json_and_symlinked_files() {
+        let dir = tempdir().unwrap();
+        let deep = format!(
+            "{}1{}",
+            "[".repeat(km_schema::DEFAULT_MAX_PARSE_DEPTH + 10),
+            "]".repeat(km_schema::DEFAULT_MAX_PARSE_DEPTH + 10)
+        );
+        std::fs::write(dir.path().join("deep.json"), deep).unwrap();
+        let scan = scan_for_plaintext_secrets(dir.path()).unwrap();
+        assert_eq!(scan["scanned_files"], 1);
+        assert!(scan["clean"].as_bool().unwrap());
+
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside_secret.env");
+            std::fs::write(&outside, "AWS_KEY=AKIAIOSFODNN7EXAMPLE\n").unwrap();
+            let sub = dir.path().join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::os::unix::fs::symlink(&outside, sub.join("linked.env")).unwrap();
+            let scan_sub = scan_for_plaintext_secrets(&sub).unwrap();
+            assert_eq!(scan_sub["scanned_files"], 0);
+            assert!(scan_sub["clean"].as_bool().unwrap());
+        }
+    }
+
+    fn assert_strictly_linear_audit_chain(log_path: &Path, key: &[u8], expected_entries: usize) -> Vec<Value> {
+        let verified = verify_audit_chain(log_path, key).unwrap();
+        assert_eq!(verified["verified"], true);
+        assert_eq!(verified["entries"], expected_entries);
+
+        let raw = std::fs::read_to_string(log_path).unwrap();
+        let rows: Vec<Value> = raw
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(rows.len(), expected_entries);
+
+        let mut expected_prev = GENESIS_ZERO_HASH.to_string();
+        for (idx, row) in rows.iter().enumerate() {
+            let prev = row["prev_hash"].as_str().unwrap();
+            assert_eq!(prev, expected_prev, "row {idx} must chain strictly to its single predecessor");
+            let sig = row["signature"].as_str().unwrap();
+            assert!(!sig.is_empty());
+            expected_prev = sig.to_string();
+        }
+        rows
+    }
+
+    #[test]
+    fn audit_chain_concurrent_24_threads_remains_linear() {
+        let dir = tempdir().unwrap();
+        let log_path = dir.path().join("audit.log");
+        let key = b"synthetic-audit-key";
+
+        append_audit_chain_entry(&log_path, &json!({"event": "seed"}), key).unwrap();
+
+        let thread_count = 24usize;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(thread_count));
+        let mut handles = Vec::with_capacity(thread_count);
+        for tid in 0..thread_count {
+            let barrier = std::sync::Arc::clone(&barrier);
+            let path = log_path.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                append_audit_chain_entry(
+                    &path,
+                    &json!({"event": "concurrent", "thread_id": tid}),
+                    key,
+                )
+            }));
+        }
+
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+
+        let rows = assert_strictly_linear_audit_chain(&log_path, key, 1 + thread_count);
+        let seen_ids: BTreeSet<u64> = rows
+            .iter()
+            .skip(1)
+            .map(|r| r["thread_id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seen_ids.len(), thread_count);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn audit_chain_multiprocess_child_helper() {
+        let Ok(log_path) = std::env::var("KM_AUDIT_MP_LOG") else {
+            return;
+        };
+        let ready_path = std::env::var("KM_AUDIT_MP_READY").unwrap();
+        let go_path = std::env::var("KM_AUDIT_MP_GO").unwrap();
+        let proc_id: u64 = std::env::var("KM_AUDIT_MP_ID").unwrap().parse().unwrap();
+        let iters: u64 = std::env::var("KM_AUDIT_MP_ITERS").unwrap().parse().unwrap();
+        let key = b"synthetic-audit-key";
+
+        std::fs::write(&ready_path, b"ready").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !Path::new(&go_path).exists() {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for go gate");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        for seq in 0..iters {
+            append_audit_chain_entry(
+                Path::new(&log_path),
+                &json!({"event": "mp", "proc_id": proc_id, "seq": seq}),
+                key,
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn audit_chain_concurrent_processes_remain_linear() {
+        let dir = tempdir().unwrap();
+        let log_path = dir.path().join("audit.log");
+        let ready_dir = dir.path().join("ready");
+        let go_path = dir.path().join("go");
+        std::fs::create_dir_all(&ready_dir).unwrap();
+        let key = b"synthetic-audit-key";
+
+        append_audit_chain_entry(&log_path, &json!({"event": "seed"}), key).unwrap();
+
+        let proc_count = 8usize;
+        let iters = 4usize;
+        let exe = std::env::current_exe().unwrap();
+        let mut children = Vec::with_capacity(proc_count);
+
+        for proc_id in 0..proc_count {
+            let ready_file = ready_dir.join(format!("p{proc_id}"));
+            let child = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "governance::tests::audit_chain_multiprocess_child_helper",
+                    "--nocapture",
+                ])
+                .env("KM_AUDIT_MP_LOG", &log_path)
+                .env("KM_AUDIT_MP_READY", &ready_file)
+                .env("KM_AUDIT_MP_GO", &go_path)
+                .env("KM_AUDIT_MP_ID", proc_id.to_string())
+                .env("KM_AUDIT_MP_ITERS", iters.to_string())
+                .spawn()
+                .unwrap();
+            children.push(child);
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let ready = (0..proc_count)
+                .filter(|id| ready_dir.join(format!("p{id}")).exists())
+                .count();
+            if ready == proc_count {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "only {ready}/{proc_count} child processes reached ready gate"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::write(&go_path, b"go").unwrap();
+
+        for mut child in children {
+            let status = child.wait().unwrap();
+            assert!(status.success(), "child process failed: {status}");
+        }
+
+        let expected = 1 + proc_count * iters;
+        let rows = assert_strictly_linear_audit_chain(&log_path, key, expected);
+        let seen_pairs: BTreeSet<(u64, u64)> = rows
+            .iter()
+            .skip(1)
+            .map(|r| (r["proc_id"].as_u64().unwrap(), r["seq"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(seen_pairs.len(), proc_count * iters);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_chain_reopens_after_concurrent_rotation() {
+        let dir = tempdir().unwrap();
+        let log_path = dir.path().join("audit.log");
+        let rotated_path = dir.path().join("audit.log.rotated");
+        let key = b"synthetic-audit-key";
+
+        append_audit_chain_entry(&log_path, &json!({"event": "old-seed"}), key).unwrap();
+
+        // Hold an exclusive lock on the original inode so the writer blocks until rotation completes.
+        let old_fh = km_schema::open_file_nofollow_rw_append_0600(&log_path, "audit log").unwrap();
+        old_fh.lock().unwrap();
+
+        let writer_path = log_path.clone();
+        let handle = std::thread::spawn(move || {
+            append_audit_chain_entry(&writer_path, &json!({"event": "after-rotate"}), key)
+        });
+
+        // Give the writer thread a moment to open the old inode and block on its lock.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        // Rotate the locked inode away and seed a fresh inode at log_path.
+        std::fs::rename(&log_path, &rotated_path).unwrap();
+        append_audit_chain_entry(&log_path, &json!({"event": "new-seed"}), key).unwrap();
+
+        // Release the lock on the rotated inode; writer must detect the inode change and reopen log_path.
+        old_fh.unlock().unwrap();
+        drop(old_fh);
+
+        handle.join().unwrap().unwrap();
+
+        let old_rows = assert_strictly_linear_audit_chain(&rotated_path, key, 1);
+        assert_eq!(old_rows[0]["event"], "old-seed");
+
+        let new_rows = assert_strictly_linear_audit_chain(&log_path, key, 2);
+        assert_eq!(new_rows[0]["event"], "new-seed");
+        assert_eq!(new_rows[1]["event"], "after-rotate");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_audit_chain_entry_refuses_symlinked_ancestor_without_creating_target() {
+        let dir = tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&outside, &alias).unwrap();
+
+        let err = append_audit_chain_entry(
+            &alias.join("nested").join("audit.jsonl"),
+            &json!({"event": "synthetic"}),
+            b"synthetic-audit-key",
+        )
+        .expect_err("symlinked ancestor must fail closed");
+        assert!(
+            err.to_string().contains("symlink"),
+            "unexpected error: {err}"
+        );
+        assert!(!outside.join("nested").exists());
+        assert!(!outside.join("nested").join("audit.jsonl").exists());
+
+        // Missing nested subdirectory under a regular private parent still succeeds.
+        let nested_ok = dir.path().join("priv_a").join("priv_b").join("audit.jsonl");
+        append_audit_chain_entry(&nested_ok, &json!({"event": "ok"}), b"synthetic-audit-key")
+            .expect("nested private audit sink should succeed");
+        assert_strictly_linear_audit_chain(&nested_ok, b"synthetic-audit-key", 1);
     }
 }

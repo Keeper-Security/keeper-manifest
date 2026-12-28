@@ -18,12 +18,29 @@ use km_schema::{
     normalize_vault_field_type, normalize_vault_record_type,
 };
 
+pub mod boundaries;
+pub mod canonical_ref;
+pub mod field_names;
+pub mod identity;
+mod domains_common;
 pub mod domains_vault_sharing_drive;
 pub mod domains_enterprise_msp;
 pub mod domains_pam_workflow;
 pub mod domains_remaining;
 pub mod governance;
 pub mod migrate_and_gen;
+
+pub use field_names::{
+    OWNERSHIP_MARKER_LABELS, PRIMARY_MARKER_LABEL, RESERVED_SYSTEM_MARKER_LABELS,
+    canonical_collision_key, extract_field_label, extract_field_label_from_map,
+    extract_field_label_strict, field_label_eq, fold_alnum_unicode,
+    has_disallowed_control_char, is_ownership_marker_label, is_primary_marker_label,
+    is_reserved_marker_label, normalize_field_label, strip_typed_prefix, validate_field_label,
+};
+pub use identity::{
+    IdentityError, index_unique_by_key, require_unique_by_key, select_unique_by_key,
+    select_unique_matching,
+};
 
 pub const MANAGER_NAME: &str = "keeper-manifest";
 pub const LEGACY_MANAGER_NAME: &str = "keeper-pam-declarative";
@@ -91,9 +108,10 @@ pub fn serialize_marker(marker: &Map<String, Value>) -> String {
 
 pub fn decode_marker(raw: &str) -> Option<Map<String, Value>> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.len() > 1024 * 1024 {
         return None;
     }
+    km_schema::check_json_nesting_depth(trimmed, km_schema::DEFAULT_MAX_PARSE_DEPTH).ok()?;
     match serde_json::from_str::<Value>(trimmed).ok()? {
         Value::Object(map) => Some(map),
         _ => None,
@@ -239,6 +257,7 @@ pub struct Plan {
     pub changes: Vec<Change>,
     pub order: Vec<String>,
     pub allow_delete: bool,
+    pub terraform_workspace_digest: Option<String>,
 }
 
 impl Plan {
@@ -248,6 +267,7 @@ impl Plan {
             changes,
             order,
             allow_delete: false,
+            terraform_workspace_digest: None,
         }
     }
 
@@ -546,8 +566,8 @@ const SECRET_FIELD_TYPES: &[&str] = &[
 
 fn compact_alnum_lower(s: &str) -> String {
     s.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
         .collect()
 }
 
@@ -556,18 +576,20 @@ fn split_identifier_tokens(s: &str) -> Vec<String> {
     let mut cur = String::new();
     let mut prev_lower = false;
     for ch in s.chars() {
-        if !ch.is_ascii_alphanumeric() {
+        if !ch.is_alphanumeric() {
             if !cur.is_empty() {
                 tokens.push(std::mem::take(&mut cur));
             }
             prev_lower = false;
             continue;
         }
-        if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+        if ch.is_uppercase() && prev_lower && !cur.is_empty() {
             tokens.push(std::mem::take(&mut cur));
         }
-        prev_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
-        cur.push(ch.to_ascii_lowercase());
+        prev_lower = ch.is_lowercase() || ch.is_numeric();
+        for lc in ch.to_lowercase() {
+            cur.push(lc);
+        }
     }
     if !cur.is_empty() {
         tokens.push(cur);
@@ -579,7 +601,7 @@ pub fn is_secret_key_name(key: &str) -> bool {
     if NON_SECRET_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key)) {
         return false;
     }
-    let low = key.trim().to_ascii_lowercase();
+    let low = key.trim().to_lowercase();
     if matches!(
         low.as_str(),
         "scim_and_api_keys"
@@ -757,12 +779,91 @@ fn redact_leaf_secret(v: &Value) -> Value {
     }
 }
 
+/// Return origin-only display form (`scheme://host[:port]`).
+///
+/// Never includes userinfo, path, query, or fragment so bearer credentials
+/// embedded in webhook, audit, or `spiffe://` URLs cannot leak into logs or
+/// error messages.
+pub fn format_url_origin(raw: &str) -> String {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return "<invalid-url>".to_string();
+    };
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let Some(host) = parsed.host_str() else {
+        return "<redacted-url>".to_string();
+    };
+    if scheme.is_empty() || host.is_empty() {
+        return "<redacted-url>".to_string();
+    }
+    match parsed.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    }
+}
+
+fn spiffe_path_has_bearer_segment(path: &str) -> bool {
+    let mut prev_sensitive = false;
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        let lower = seg.to_ascii_lowercase();
+        if prev_sensitive {
+            return true;
+        }
+        if matches!(
+            lower.as_str(),
+            "token" | "bearer" | "secret" | "secrets" | "api-key" | "apikey" | "api_key"
+                | "auth" | "sig" | "signature" | "cred" | "creds" | "credentials"
+        ) {
+            prev_sensitive = true;
+            continue;
+        }
+        if seg.contains('=') {
+            return true;
+        }
+        if seg.len() >= 20 {
+            let has_digit = seg.bytes().any(|b| b.is_ascii_digit());
+            let is_token_chars = seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'='));
+            if has_digit && is_token_chars {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn scrub_spiffe_urls(input: &str) -> String {
+    static SPIFFE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = SPIFFE_RE.get_or_init(|| Regex::new(r#"(?i)\bspiffe://[^\s"'<>(),;]+"#).unwrap());
+    re.replace_all(input, |caps: &regex::Captures<'_>| {
+        let raw = &caps[0];
+        let rest = &raw["spiffe://".len()..];
+        let has_userinfo = rest.split(['/', '?', '#']).next().is_some_and(|a| a.contains('@'));
+        let has_query = rest.contains('?');
+        let has_frag = rest.contains('#');
+        let path = rest
+            .split(['?', '#'])
+            .next()
+            .and_then(|s| s.find('/').map(|idx| &s[idx..]))
+            .unwrap_or("");
+        if has_userinfo || has_query || has_frag || spiffe_path_has_bearer_segment(path) {
+            format_url_origin(raw)
+        } else {
+            raw.to_string()
+        }
+    })
+    .into_owned()
+}
+
 pub fn redact_str(input: &str) -> String {
     static INLINE_RE: OnceLock<Regex> = OnceLock::new();
     static AUTH_RE: OnceLock<Regex> = OnceLock::new();
     static USERINFO_RE: OnceLock<Regex> = OnceLock::new();
+    static QUERY_SECRET_RE: OnceLock<Regex> = OnceLock::new();
+    static PATH_BEARER_RE: OnceLock<Regex> = OnceLock::new();
     static PEM_RE: OnceLock<Regex> = OnceLock::new();
     static TOKEN_RE: OnceLock<Regex> = OnceLock::new();
+    static OTS_RE: OnceLock<Regex> = OnceLock::new();
 
     let inline_re = INLINE_RE.get_or_init(|| {
         Regex::new(
@@ -774,10 +875,22 @@ pub fn redact_str(input: &str) -> String {
         Regex::new(r"(?i)(\bAuthorization\s*:\s*(?:Bearer|Basic)\s+)[^\s,;]+").unwrap()
     });
     let userinfo_re = USERINFO_RE.get_or_init(|| {
-        Regex::new(r"(https?://)[^/@\s]+@").unwrap()
+        Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@").unwrap()
+    });
+    let query_secret_re = QUERY_SECRET_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)([?&](?:token|access[_-]?token|id[_-]?token|refresh[_-]?token|session[_-]?token|ksm[_-]?token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|private[_-]?key|totp|otp|sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature|sas|auth|authorization|bearer|code|key|webhook[_-]?token)=)[^&#\s"'<>);,]+"#,
+        )
+        .unwrap()
+    });
+    let path_bearer_re = PATH_BEARER_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)((?:https?|wss?|ftps?)://[^\s?#"'<>);,]*/(?:token|bearer|secret|api[_-]?key|webhooks?|services)/)[^\s?#"'<>);,]+"#,
+        )
+        .unwrap()
     });
     let pem_re = PEM_RE.get_or_init(|| {
-        Regex::new(r"-----BEGIN (?:[A-Z0-9 ]* )?(?:PRIVATE|ENCRYPTED) KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9 ]* )?(?:PRIVATE|ENCRYPTED) KEY-----|$)")
+        Regex::new(r"-----BEGIN (?:[A-Z0-9 ]* )?(?:PRIVATE|ENCRYPTED) (?:KEY|KEY BLOCK)-----[\s\S]*?(?:-----END (?:[A-Z0-9 ]* )?(?:PRIVATE|ENCRYPTED) (?:KEY|KEY BLOCK)-----|$)")
             .unwrap()
     });
     let token_re = TOKEN_RE.get_or_init(|| {
@@ -785,17 +898,19 @@ pub fn redact_str(input: &str) -> String {
             .unwrap()
     });
     let ots_re = OTS_RE.get_or_init(|| {
-        Regex::new(r"(https?://[^/\s]*keepersecurity[^/\s]*/[^#\s]*#)[A-Za-z0-9_\-=]{16,}")
+        Regex::new(r"(?i)(https?://[^/\s]*keepersecurity[^/\s#]*(?:/[^#\s]*)?#)[A-Za-z0-9_\-=+/%]{16,}")
             .unwrap()
     });
 
-    static OTS_RE: OnceLock<Regex> = OnceLock::new();
-    let step1 = pem_re.replace_all(input, REDACTED_SENTINEL);
+    let step0 = scrub_spiffe_urls(input);
+    let step1 = pem_re.replace_all(&step0, REDACTED_SENTINEL);
     let step2 = userinfo_re.replace_all(&step1, "$1<redacted>@");
-    let step3 = auth_re.replace_all(&step2, format!("$1{REDACTED_SENTINEL}"));
-    let step4 = inline_re.replace_all(&step3, format!("$1{REDACTED_SENTINEL}"));
-    let step5 = ots_re.replace_all(&step4, format!("$1{REDACTED_SENTINEL}"));
-    token_re.replace_all(&step5, REDACTED_SENTINEL).into_owned()
+    let step3 = query_secret_re.replace_all(&step2, format!("$1{REDACTED_SENTINEL}"));
+    let step4 = path_bearer_re.replace_all(&step3, format!("$1{REDACTED_SENTINEL}"));
+    let step5 = auth_re.replace_all(&step4, format!("$1{REDACTED_SENTINEL}"));
+    let step6 = inline_re.replace_all(&step5, format!("$1{REDACTED_SENTINEL}"));
+    let step7 = ots_re.replace_all(&step6, format!("$1{REDACTED_SENTINEL}"));
+    token_re.replace_all(&step7, REDACTED_SENTINEL).into_owned()
 }
 
 pub fn redact_value(val: &Value) -> Value {
@@ -824,7 +939,7 @@ pub fn redact_value(val: &Value) -> Value {
             let mut out = Map::new();
             for (k, v) in map {
                 if k == MARKER_FIELD_LABEL {
-                    out.insert(k.clone(), v.clone());
+                    out.insert(k.clone(), strip_ansi_and_bidi_value(&redact_value(v)));
                 } else if is_secret_key_name(k) {
                     out.insert(k.clone(), redact_leaf_secret(v));
                 } else {
@@ -833,6 +948,85 @@ pub fn redact_value(val: &Value) -> Value {
             }
             Value::Object(out)
         }
+    }
+}
+
+fn is_keeper_uid_shape(s: &str) -> bool {
+    s.len() == 22 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn shannon_entropy_bits(s: &str) -> f64 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0usize; 256];
+    let bytes = s.as_bytes();
+    for &b in bytes {
+        counts[b as usize] += 1;
+    }
+    let len = bytes.len() as f64;
+    let mut ent = 0.0;
+    for &c in &counts {
+        if c > 0 {
+            let p = c as f64 / len;
+            ent -= p * p.log2();
+        }
+    }
+    ent
+}
+
+/// Detect high-entropy secret `#fragment` values on custom (non-`keepersecurity`) HTTP(S) URLs
+/// without flagging normal lowercase documentation section anchors like `#getting-started-guide`.
+fn has_high_entropy_url_fragment(s: &str) -> bool {
+    static URL_FRAG_RE: OnceLock<Regex> = OnceLock::new();
+    let re = URL_FRAG_RE.get_or_init(|| {
+        Regex::new(r"(?i)https?://[^\s#]+#([A-Za-z0-9_\-=+/%]{16,})").unwrap()
+    });
+    for caps in re.captures_iter(s) {
+        let frag = &caps[1];
+        let has_upper = frag.bytes().any(|b| b.is_ascii_uppercase());
+        let has_lower = frag.bytes().any(|b| b.is_ascii_lowercase());
+        let has_digit = frag.bytes().any(|b| b.is_ascii_digit());
+        let has_b64_punct = frag
+            .bytes()
+            .any(|b| matches!(b, b'+' | b'/' | b'=' | b'%'));
+        if (has_upper && has_lower && has_digit)
+            || (has_b64_punct && (has_digit || has_upper))
+            || (frag.len() >= 22 && shannon_entropy_bits(frag) >= 4.0)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Recursively strip ANSI escape sequences and BiDi control characters from JSON strings and keys.
+pub fn strip_ansi_and_bidi_value(val: &Value) -> Value {
+    match val {
+        Value::String(s) => Value::String(strip_ansi_and_bidi(s)),
+        Value::Array(arr) => Value::Array(arr.iter().map(strip_ansi_and_bidi_value).collect()),
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(strip_ansi_and_bidi(k), strip_ansi_and_bidi_value(v));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Returns whether any string in `value` carries a secret (share-link `#fragment`,
+/// URL userinfo password, `otpauth://` secret, private key, or token), while
+/// treating bare 22-character Keeper UIDs as non-secrets.
+pub fn holds_secret(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.values().any(holds_secret),
+        Value::Array(arr) => arr.iter().any(holds_secret),
+        Value::String(s) => {
+            !is_keeper_uid_shape(s) && (redact_str(s) != *s || has_high_entropy_url_fragment(s))
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
 }
 
@@ -1127,6 +1321,112 @@ pub fn ksm_apply_order(manifest: &KsmManifestV1) -> Result<Vec<String>, KmError>
 // Vault Diff Engine (`compute_vault_diff`)
 // ============================================================================
 
+fn live_native_owner_unverified(live: &LiveRecord) -> bool {
+    live.payload
+        .get("_native_owner_verified")
+        .and_then(Value::as_bool)
+        == Some(false)
+        || live
+            .marker
+            .as_ref()
+            .and_then(|m| m.get("_native_owner_verified"))
+            .and_then(Value::as_bool)
+            == Some(false)
+}
+
+/// Outcome of querying Keeper Trash prior to planning vault `Create` actions.
+///
+/// Distinguishes a verified (possibly empty) Trash listing from an unavailable
+/// or failed Trash query so callers never conflate a query error with an empty bin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrashObservation {
+    /// Trash listing succeeded; tuples are `(uid, record_type, title, marker_uid_ref)`.
+    Verified(Vec<(String, String, String, Option<String>)>),
+    /// Trash listing failed or could not be verified; contains a redacted error summary.
+    Unavailable(String),
+}
+
+/// Convert planned `Create` actions into `Conflict` (`exit 4`) when a matching record
+/// exists in Keeper Trash (instructing the operator to run `trash restore <uid>` first
+/// instead of silently recreating with a brand-new UID), or when Keeper Trash cannot
+/// be verified (`TrashObservation::Unavailable`).
+///
+/// Plans with zero `Create` actions (`Noop`, `Update`, `Delete`) are not blocked by
+/// an unavailable Trash observation.
+pub fn apply_vault_trash_conflicts(
+    manifest: &VaultManifestV1,
+    observation: &TrashObservation,
+    changes: &mut [Change],
+) {
+    let trashed = match observation {
+        TrashObservation::Unavailable(reason) => {
+            let trimmed = reason.trim();
+            let safe_reason = if trimmed.is_empty() {
+                "unknown error".to_string()
+            } else {
+                redact_str(trimmed)
+            };
+            for ch in changes.iter_mut() {
+                if ch.kind != ChangeKind::Create {
+                    continue;
+                }
+                ch.kind = ChangeKind::Conflict;
+                ch.reason = Some(format!(
+                    "cannot verify Keeper Trash: {safe_reason}; refusing to CREATE without verified Trash observation"
+                ));
+            }
+            return;
+        }
+        TrashObservation::Verified(items) => {
+            if items.is_empty() {
+                return;
+            }
+            items
+        }
+    };
+    let desired_by_ref: HashMap<&str, _> = manifest
+        .records
+        .iter()
+        .map(|r| (r.uid_ref.as_str(), r))
+        .collect();
+    for ch in changes.iter_mut() {
+        if ch.kind != ChangeKind::Create {
+            continue;
+        }
+        let Some(uid_ref) = ch.uid_ref.as_deref() else {
+            continue;
+        };
+        let Some(rec) = desired_by_ref.get(uid_ref) else {
+            continue;
+        };
+        let want_type = normalize_vault_record_type(&rec.record_type);
+        let hit = trashed.iter().find(|(t_uid, t_type, t_title, t_marker_ref)| {
+            if t_marker_ref.as_deref() == Some(uid_ref) {
+                return true;
+            }
+            if ch
+                .after
+                .get("keeper_uid")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|ku| !ku.is_empty() && ku == t_uid.as_str())
+            {
+                return true;
+            }
+            !t_title.is_empty()
+                && t_title == &rec.title
+                && normalize_vault_record_type(t_type) == want_type
+        });
+        if let Some((trash_uid, _, _, _)) = hit {
+            ch.kind = ChangeKind::Conflict;
+            ch.keeper_uid = Some(trash_uid.clone());
+            ch.reason = Some(format!(
+                "record '{uid_ref}' is in Keeper Trash (uid={trash_uid}); run `keeper-manifest trash restore {trash_uid}` before applying"
+            ));
+        }
+    }
+}
+
 pub fn compute_vault_diff(
     manifest: &VaultManifestV1,
     raw_live_records: &[LiveRecord],
@@ -1162,7 +1462,7 @@ pub fn compute_vault_diff(
         })
         .collect();
 
-    let mut by_uid_ref: HashMap<String, usize> = HashMap::new();
+    let mut by_uid_ref: HashMap<String, Vec<usize>> = HashMap::new();
     let mut by_keeper_uid: HashMap<String, usize> = HashMap::new();
     let mut by_title: HashMap<(String, String), Vec<usize>> = HashMap::new();
     for (idx, live) in live_records.iter().enumerate() {
@@ -1176,7 +1476,7 @@ pub fn compute_vault_diff(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
-            by_uid_ref.insert(m_uid.to_string(), idx);
+            by_uid_ref.entry(m_uid.to_string()).or_default().push(idx);
         }
         by_title
             .entry((live.resource_type.clone(), live.title.clone()))
@@ -1184,14 +1484,35 @@ pub fn compute_vault_diff(
             .push(idx);
     }
 
-    let desired_refs: HashSet<&str> = desired_rows.iter().map(|r| r.0.as_str()).collect();
     let mut matches: Vec<Option<usize>> = Vec::with_capacity(desired_rows.len());
     let mut row_conflicts: HashMap<usize, String> = HashMap::new();
     let mut protected_uids: HashSet<String> = HashSet::new();
     let mut claims: HashMap<String, Vec<usize>> = HashMap::new();
 
     for (idx, (uid_ref, rtype, title, payload)) in desired_rows.iter().enumerate() {
-        let mut matched_idx = by_uid_ref.get(uid_ref).copied();
+        let mut matched_idx = match by_uid_ref.get(uid_ref) {
+            Some(cands) if cands.len() > 1 => {
+                let mut uids: Vec<String> = cands
+                    .iter()
+                    .map(|&ci| live_records[ci].keeper_uid.clone())
+                    .collect();
+                uids.sort();
+                for u in &uids {
+                    protected_uids.insert(u.clone());
+                }
+                row_conflicts.insert(
+                    idx,
+                    format!(
+                        "ambiguous marker uid_ref match for '{uid_ref}': {}",
+                        uids.join(", ")
+                    ),
+                );
+                matches.push(None);
+                continue;
+            }
+            Some(cands) => cands.first().copied(),
+            None => None,
+        };
         if matched_idx.is_none() {
             if let Some(exp_uid) = payload
                 .get("keeper_uid")
@@ -1214,9 +1535,10 @@ pub fn compute_vault_diff(
                         .as_ref()
                         .and_then(|m| m.get("uid_ref"))
                         .and_then(Value::as_str);
+                    // Never fall back by title onto a live record owned under a different explicit uid_ref.
                     !matches!(
                         c_ref,
-                        Some(cr) if !cr.is_empty() && cr != uid_ref && desired_refs.contains(cr)
+                        Some(cr) if !cr.is_empty() && cr != uid_ref
                     )
                 })
                 .collect();
@@ -1335,6 +1657,17 @@ pub fn compute_vault_diff(
             }
         }
 
+        if live_native_owner_unverified(live) {
+            let mut ch = Change::new(ChangeKind::Conflict, Some(uid_ref.clone()), rtype, title);
+            ch.keeper_uid = Some(live.keeper_uid.clone());
+            ch.reason = Some(
+                "refusing update: native ownership verification failed (_native_owner_verified=false)"
+                    .to_string(),
+            );
+            changes.push(ch);
+            continue;
+        }
+
         let diff_fields = diff_vault_login_fields(&live.payload, payload);
 
         if diff_fields.is_empty() {
@@ -1383,13 +1716,16 @@ pub fn compute_vault_diff(
             .get("uid_ref")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        if !live.owned {
+        if !live.owned || live_native_owner_unverified(live) {
             let mut ch = Change::new(ChangeKind::Conflict, m_uid, &live.resource_type, &live.title);
             ch.keeper_uid = Some(live.keeper_uid.clone());
-            ch.reason = Some(
+            ch.reason = Some(if !live.owned {
                 "refusing delete: live record is not owned (owned=false) despite matching marker"
-                    .to_string(),
-            );
+                    .to_string()
+            } else {
+                "refusing delete: native ownership verification failed (_native_owner_verified=false)"
+                    .to_string()
+            });
             changes.push(ch);
             continue;
         }
@@ -1408,6 +1744,46 @@ pub fn compute_vault_diff(
             );
             changes.push(ch);
         }
+    }
+
+    // Surface declared custom record_type schemas explicitly so apply only dispatches
+    // record_types mutations present in plan.changes.
+    for rt_val in &manifest.record_types {
+        let Some(obj) = rt_val.as_object() else {
+            return Err(KmError::manifest(
+                "keeper-vault.v1 record_types[] entry must be a JSON object",
+            ));
+        };
+        let content = obj.get("content").and_then(Value::as_object).unwrap_or(obj);
+        let title = content
+            .get("$id")
+            .or_else(|| content.get("name"))
+            .or_else(|| content.get("title"))
+            .or_else(|| obj.get("name"))
+            .or_else(|| obj.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                KmError::manifest("keeper-vault.v1 record_types[] entry requires content.$id or name")
+            })?
+            .to_string();
+        let uid_ref = obj
+            .get("uid_ref")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("record_type.{title}"));
+        let explicit_id = obj
+            .get("record_type_id")
+            .and_then(Value::as_i64)
+            .map(|n| n.to_string());
+        let mut ch = Change::new(ChangeKind::Create, Some(uid_ref), "record_type", &title);
+        ch.keeper_uid = explicit_id;
+        ch.after = obj.clone();
+        ch.manifest_name = Some(manifest_name.to_string());
+        changes.push(ch);
     }
 
     Ok(changes)
@@ -1626,17 +2002,31 @@ pub fn compute_vault_attachment_changes(
             Value::String(parent_live.keeper_uid.clone()),
         );
 
-        let existing_hit = parent_live
+        let existing_hit = match parent_live
             .payload
             .get("attachments")
             .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter().find(|f| {
-                    f.get("name")
-                        .and_then(Value::as_str)
-                        .is_some_and(|n| n == name)
-                })
-            });
+        {
+            Some(arr) => match identity::select_unique_by_key(
+                arr,
+                |f| f.get("name").and_then(Value::as_str).unwrap_or(""),
+                &name,
+                "attachment",
+                "deduplicate live attachments sharing the same name before applying",
+                false,
+            ) {
+                Ok(hit) => hit,
+                Err(err) => {
+                    let mut ch =
+                        Change::new(ChangeKind::Conflict, Some(uid_ref), "attachment", &display_title);
+                    ch.after = after;
+                    ch.reason = Some(err.to_string());
+                    changes.push(ch);
+                    continue;
+                }
+            },
+            None => None,
+        };
 
         let Some(hit) = existing_hit else {
             let mut ch = Change::new(ChangeKind::Create, Some(uid_ref), "attachment", &display_title);
@@ -1841,14 +2231,9 @@ fn check_live_collisions(live_records: &[LiveRecord]) -> Result<(), KmError> {
 }
 
 fn norm_field_label(entry: &Map<String, Value>) -> String {
-    entry
-        .get("label")
-        .or_else(|| entry.get("key"))
-        .or_else(|| entry.get("name"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase()
+    extract_field_label_from_map(entry)
+        .map(normalize_field_label)
+        .unwrap_or_default()
 }
 
 fn canonical_typed_fields(entries: &[Value]) -> Vec<Value> {
@@ -2010,7 +2395,9 @@ fn diff_vault_login_fields(live: &Map<String, Value>, desired: &Map<String, Valu
                 let Some(obj) = e.as_object() else {
                     return false;
                 };
-                !norm_field_label(obj).eq_ignore_ascii_case(MARKER_FIELD_LABEL)
+                let lbl = extract_field_label_from_map(obj).unwrap_or("");
+                let ft = obj.get("type").and_then(Value::as_str).unwrap_or("");
+                !is_reserved_marker_label(lbl) && !is_reserved_marker_label(ft)
             })
             .cloned()
             .collect();
@@ -2715,6 +3102,218 @@ pub fn has_credential_refs(doc: &Value) -> bool {
     }
 }
 
+/// Strip ANSI terminal escape sequences, control characters (preserving `\n`/`\t`),
+/// and Unicode bidirectional override characters from untrusted display text.
+pub fn strip_ansi_and_bidi(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for nc in chars.by_ref() {
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    let mut prev_esc = false;
+                    for nc in chars.by_ref() {
+                        if nc == '\x07' || (prev_esc && nc == '\\') {
+                            break;
+                        }
+                        prev_esc = nc == '\x1b';
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        ) {
+            continue;
+        }
+        if c.is_control() && !matches!(c, '\n' | '\t') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Return true if `name` strictly matches ASCII POSIX env-var syntax `^[A-Za-z_][A-Za-z0-9_]*$`
+/// (no trimming, no non-ASCII / fullwidth / invisible characters).
+pub fn is_valid_posix_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Return true if `name` is a blocked ambient secret or process-control environment variable
+/// that manifests must not read via `*_env_ref`, `env:<VAR>`, or `client_secret_env`, nor export
+/// via `env`, `generate-compose`, or `migrate from-env`.
+pub fn is_blocked_ambient_secret_env_key(name: &str) -> bool {
+    let trimmed = name.trim();
+    if !is_valid_posix_env_name(trimmed) {
+        return true;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if upper == "NODE_ENV" {
+        return false;
+    }
+    const BLOCKED_PREFIXES: &[&str] = &[
+        "KEEPER_",
+        "KSM_",
+        "AWS_",
+        "GITHUB_",
+        "GH_",
+        "GIT_",
+        "DOCKER_",
+        "COMPOSE_",
+        "KUBE",
+        "AZURE_",
+        "GCP_",
+        "GOOGLE_",
+        "OPENAI_",
+        "ANTHROPIC_",
+        "SLACK_",
+        "LD_",
+        "DYLD_",
+        "SSH_",
+        "TF_",
+        "OPENSSL_",
+        "PYTHON",
+        "NODE_",
+        "RUBY",
+        "PERL",
+        "NPM_",
+        "PIP_",
+        "UV_",
+        "CARGO_",
+        "RUSTC_",
+        "JAVA_",
+        "DOTNET_",
+        "BASH",
+    ];
+    if BLOCKED_PREFIXES.iter().any(|p| upper.starts_with(p)) {
+        return true;
+    }
+    matches!(
+        upper.as_str(),
+        "PATH"
+            | "HOME"
+            | "USER"
+            | "LOGNAME"
+            | "SHELL"
+            | "SHELLOPTS"
+            | "IFS"
+            | "ENV"
+            | "CDPATH"
+            | "PROMPT_COMMAND"
+            | "ZDOTDIR"
+            | "FPATH"
+            | "MAIL"
+            | "GLOBIGNORE"
+            | "TMPDIR"
+            | "TEMP"
+            | "TMP"
+            | "PS4"
+            | "RUSTFLAGS"
+            | "RUSTDOCFLAGS"
+            | "CLASSPATH"
+            | "JAVA_TOOL_OPTIONS"
+            | "_JAVA_OPTIONS"
+            | "EDITOR"
+            | "VISUAL"
+            | "PAGER"
+            | "BROWSER"
+            | "LESS"
+            | "LESSOPEN"
+            | "LESSCLOSE"
+            | "LV"
+            | "MANPAGER"
+            | "DELTA_PAGER"
+            | "BAT_PAGER"
+            | "SUDO_ASKPASS"
+            | "GPG_TTY"
+            | "GNUPGHOME"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "FTP_PROXY"
+            | "ALL_PROXY"
+            | "NO_PROXY"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "REQUESTS_CA_BUNDLE"
+            | "CURL_CA_BUNDLE"
+            | "NODE_EXTRA_CA_CERTS"
+            | "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH"
+            | "NETRC"
+            | "CI_JOB_TOKEN"
+            | "VAULT_TOKEN"
+            | "NPM_TOKEN"
+            | "PYPI_PASSWORD"
+            | "TWINE_PASSWORD"
+            | "HF_TOKEN"
+    )
+}
+
+/// Validate an environment variable name before exporting/emitting it in `env`,
+/// `generate-compose`, or `migrate from-env`. Rejects non-POSIX/non-ASCII names and
+/// all dangerous process-control or ambient-secret variable names.
+pub fn validate_export_env_name(name: &str, context: &str) -> Result<String, KmError> {
+    if !is_valid_posix_env_name(name) {
+        return Err(KmError::manifest(format!(
+            "invalid environment variable name '{name}' for {context}; must match ^[A-Za-z_][A-Za-z0-9_]*$"
+        )));
+    }
+    if is_blocked_ambient_secret_env_key(name) {
+        return Err(KmError::manifest(format!(
+            "refusing to export dangerous or blocked environment variable '{name}' for {context}"
+        )));
+    }
+    Ok(name.to_string())
+}
+
+/// Resolve an environment variable reference from a manifest after enforcing the
+/// ambient secret/control-env denylist.
+pub fn read_manifest_env_ref(
+    var_name: &str,
+    field_label: &str,
+    allow_exact: Option<&str>,
+) -> Result<String, KmError> {
+    let trimmed = var_name.trim();
+    let explicitly_allowed = allow_exact.is_some_and(|allowed| trimmed == allowed);
+    if !explicitly_allowed && is_blocked_ambient_secret_env_key(trimmed) {
+        return Err(KmError::manifest(format!(
+            "refusing to read blocked ambient environment variable '{trimmed}' referenced by '{field_label}'"
+        )));
+    }
+    std::env::var(trimmed).map_err(|_| {
+        KmError::manifest(format!(
+            "environment variable '{trimmed}' referenced by '{field_label}' is not set"
+        ))
+    })
+}
+
 pub fn resolve_document_credential_refs<F>(doc: &Value, resolve_ksm: &mut F) -> Result<Value, KmError>
 where
     F: FnMut(&str, &str, Option<&str>) -> Result<String, KmError>,
@@ -2748,19 +3347,11 @@ where
                             .strip_prefix("env:")
                             .or_else(|| notation.trim().strip_prefix("ENV:"))
                             .unwrap_or(notation.trim());
-                        std::env::var(var_name).map_err(|_| {
-                            KmError::manifest(format!(
-                                "environment variable '{var_name}' referenced by '{k}' is not set"
-                            ))
-                        })?
+                        read_manifest_env_ref(var_name, k, None)?
                     } else {
                         match parse_credential_ref(notation)? {
                             CredentialRef::Env(var_name) => {
-                                std::env::var(&var_name).map_err(|_| {
-                                    KmError::manifest(format!(
-                                        "environment variable '{var_name}' referenced by '{k}' is not set"
-                                    ))
-                                })?
+                                read_manifest_env_ref(&var_name, k, None)?
                             }
                             CredentialRef::Ksm {
                                 uid,
@@ -2829,6 +3420,9 @@ impl ApplyCheckpoint {
         let path = Self::sidecar_path(manifest_path);
         let data = km_schema::read_file_nofollow_bounded(&path, 4 * 1024 * 1024, "checkpoint")
             .ok()
+            .filter(|s| {
+                km_schema::check_json_nesting_depth(s, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_ok()
+            })
             .and_then(|s| serde_json::from_str::<ApplyCheckpointData>(&s).ok())
             .filter(|d| d.manifest_name == manifest_name)
             .unwrap_or_else(|| ApplyCheckpointData {
@@ -2854,6 +3448,7 @@ impl ApplyCheckpoint {
         }
     }
 
+    #[allow(clippy::disallowed_methods)] // ALLOWED_IO_CRATE: km-core checkpoint cleanup
     pub fn clear(&self) {
         let _ = std::fs::remove_file(&self.path);
     }
@@ -2976,10 +3571,23 @@ pub fn compute_any_family_plan(
     if is_live_provider {
         km_schema::check_live_family_supported(family)?;
     }
+    km_schema::reject_unknown_fields_recursive(family, doc)?;
 
     match family {
         km_schema::VAULT_FAMILY => {
             let vm = VaultManifestV1::from_document(doc)?;
+            if vm.keeper_fill.is_some() {
+                return Err(KmError::capability(
+                    "keeper-vault.v1 keeper_fill is not supported at plan/apply time",
+                    Some("remove keeper_fill from the keeper-vault.v1 manifest".to_string()),
+                ));
+            }
+            if is_live_provider && !vm.shared_folders.is_empty() {
+                return Err(KmError::capability(
+                    "keeper-vault.v1 shared_folders[] live management is deferred; use keeper-vault-sharing.v1 or omit shared_folders",
+                    Some("move shared_folders[] to a keeper-vault-sharing.v1 manifest or remove it before live planning".to_string()),
+                ));
+            }
             let order = vault_record_apply_order(&vm)?;
             let manifest_name = resolve_stem_or_doc_name(doc, file_stem, km_schema::VAULT_FAMILY);
             let live_records = parse_vault_live_state(live_state)?;
@@ -3067,5 +3675,310 @@ pub fn compute_any_family_plan(
                 next_action: Some("set schema: to a known packaged family".to_string()),
             })
         }
+    }
+}
+
+/// Insert `(key, value)` into `map`, failing closed with `KmError::Collision`
+/// if `key` is already present instead of silently overwriting.
+pub fn insert_unique<K, V, S>(
+    map: &mut HashMap<K, V, S>,
+    key: K,
+    value: V,
+    context: &str,
+) -> Result<(), KmError>
+where
+    K: Eq + std::hash::Hash + std::fmt::Debug,
+    S: std::hash::BuildHasher,
+{
+    use std::collections::hash_map::Entry;
+    match map.entry(key) {
+        Entry::Vacant(slot) => {
+            slot.insert(value);
+            Ok(())
+        }
+        Entry::Occupied(slot) => Err(KmError::Collision {
+            reason: format!("duplicate/ambiguous key {:?} in {context}", slot.key()),
+            uid_ref: None,
+            next_action: Some(
+                "disambiguate duplicate names, keys, or uid_ref values and retry".to_string(),
+            ),
+        }),
+    }
+}
+
+/// Insert `(key, value)` into `map`, allowing idempotent re-insertion of the
+/// exact same value (`existing == &value`) while failing closed with
+/// `KmError::Collision` if `key` maps to a different value.
+pub fn insert_unique_or_same<K, V, S>(
+    map: &mut HashMap<K, V, S>,
+    key: K,
+    value: V,
+    context: &str,
+) -> Result<(), KmError>
+where
+    K: Eq + std::hash::Hash + std::fmt::Debug,
+    V: PartialEq,
+    S: std::hash::BuildHasher,
+{
+    use std::collections::hash_map::Entry;
+    match map.entry(key) {
+        Entry::Vacant(slot) => {
+            slot.insert(value);
+            Ok(())
+        }
+        Entry::Occupied(slot) if slot.get() == &value => Ok(()),
+        Entry::Occupied(slot) => Err(KmError::Collision {
+            reason: format!("conflicting duplicate key {:?} in {context}", slot.key()),
+            uid_ref: None,
+            next_action: Some(
+                "disambiguate conflicting names, keys, or uid_ref values and retry".to_string(),
+            ),
+        }),
+    }
+}
+
+/// Insert `(key, value)` into a JSON object map, failing closed with
+/// `KmError::Collision` if `key` is already present.
+pub fn insert_unique_json(
+    map: &mut Map<String, Value>,
+    key: String,
+    value: Value,
+    context: &str,
+) -> Result<(), KmError> {
+    if map.contains_key(&key) {
+        return Err(KmError::Collision {
+            reason: format!("duplicate/ambiguous key {:?} in {context}", key),
+            uid_ref: None,
+            next_action: Some(
+                "disambiguate duplicate names, keys, or uid_ref values and retry".to_string(),
+            ),
+        });
+    }
+    map.insert(key, value);
+    Ok(())
+}
+
+#[cfg(test)]
+mod security_env_ref_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rs_d01_blocks_ambient_secret_and_control_env_vars() {
+        for blocked in [
+            "KEEPER_PASSWORD",
+            "keeper_ai_service_token",
+            "KSM_CONFIG",
+            "AWS_SECRET_ACCESS_KEY",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "GIT_SSH_COMMAND",
+            "DOCKER_AUTH_CONFIG",
+            "KUBECONFIG",
+            "AZURE_CLIENT_SECRET",
+            "GCP_SERVICE_ACCOUNT_KEY",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "SLACK_BOT_TOKEN",
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "PATH",
+            "HOME",
+            "HTTP_PROXY",
+            "1BAD",
+            "BAD-NAME",
+            "",
+        ] {
+            assert!(
+                is_blocked_ambient_secret_env_key(blocked),
+                "expected '{blocked}' to be blocked"
+            );
+            let doc = json!({ "password_env_ref": blocked });
+            let err = resolve_document_credential_refs(&doc, &mut |_, _, _| Ok(String::new()))
+                .expect_err(&format!("expected '{blocked}' to be rejected"));
+            assert!(
+                err.to_string().contains("blocked ambient environment variable"),
+                "unexpected error for '{blocked}': {err}"
+            );
+        }
+
+        let ksm_env_doc = json!({ "password_ksm_ref": "env:KEEPER_PASSWORD" });
+        assert!(
+            resolve_document_credential_refs(&ksm_env_doc, &mut |_, _, _| Ok(String::new()))
+                .is_err()
+        );
+
+        assert!(!is_blocked_ambient_secret_env_key("OPS_PASSWORD"));
+        assert!(!is_blocked_ambient_secret_env_key("DATABASE_PASSWORD"));
+        assert!(
+            !is_blocked_ambient_secret_env_key("TEST_KM_ENV_SECRET")
+        );
+
+        for extra_blocked in [
+            "COMPOSE_FILE",
+            "COMPOSE_PROFILES",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_EXEC_PATH",
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_PAGER",
+            "GIT_EDITOR",
+            "GIT_SEQUENCE_EDITOR",
+            "GIT_ATTR_SOURCE",
+            "GIT_PROXY_COMMAND",
+            "GIT_TRACE",
+            "git_pager",
+            "BASH_FUNC_foo",
+            "BASHOPTS",
+            "TF_CLI_ARGS_plan",
+            "PERL5OPT",
+            "RUBYOPT",
+            "NODE_OPTIONS",
+            "NPM_CONFIG_SCRIPT_SHELL",
+            "PIP_CONFIG_FILE",
+            "UV_INDEX_URL",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS",
+            "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+            "FTP_PROXY",
+            "CDPATH",
+            "PROMPT_COMMAND",
+            "FPATH",
+            "MAIL",
+            "GLOBIGNORE",
+            "CLASSPATH",
+            "JAVA_TOOL_OPTIONS",
+            "_JAVA_OPTIONS",
+            "SSH_ASKPASS",
+            "SSH_ASKPASS_REQUIRE",
+            "EDITOR",
+            "VISUAL",
+            "PAGER",
+            "BROWSER",
+            "LESS",
+            "LESSOPEN",
+            "LESSCLOSE",
+            "LV",
+            "MANPAGER",
+            "DELTA_PAGER",
+            "BAT_PAGER",
+            "GH_PAGER",
+            "GH_EDITOR",
+            "GH_BROWSER",
+            "SUDO_ASKPASS",
+            "GPG_TTY",
+            "GNUPGHOME",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AWS_CONFIG_FILE",
+            "\u{ff30}\u{ff21}\u{ff34}\u{ff28}", // fullwidth PATH
+            "PATH\u{200b}",                     // zero-width space
+            " OPS_PASSWORD ",                   // untrimmed whitespace
+            "BASH_FUNC_x%%",
+        ] {
+            assert!(
+                validate_export_env_name(extra_blocked, "test").is_err(),
+                "expected export validator to reject '{extra_blocked}'"
+            );
+        }
+        assert_eq!(
+            validate_export_env_name("OPS_PASSWORD", "test").unwrap(),
+            "OPS_PASSWORD"
+        );
+        assert_eq!(
+            validate_export_env_name("db_password_2", "test").unwrap(),
+            "db_password_2"
+        );
+        for allowed in ["APP_API_KEY", "DATABASE_URL", "NODE_ENV"] {
+            assert!(
+                !is_blocked_ambient_secret_env_key(allowed),
+                "expected benign env var '{allowed}' to be allowed"
+            );
+            assert_eq!(
+                validate_export_env_name(allowed, "test").unwrap(),
+                allowed
+            );
+        }
+
+        if let Err(err) = read_manifest_env_ref(
+            "KEEPER_CNAPP_CLIENT_SECRET",
+            "client_secret_env",
+            Some("KEEPER_CNAPP_CLIENT_SECRET"),
+        ) {
+            assert!(
+                !err.to_string().contains("blocked ambient environment variable"),
+                "explicit default should not be blocked: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn vault_diff_emits_explicit_record_type_changes() {
+        let doc = json!({
+            "schema": "keeper-vault.v1",
+            "record_types": [
+                {
+                    "uid_ref": "rt.service-account",
+                    "scope": "enterprise",
+                    "record_type_id": 3001001,
+                    "content": {
+                        "$id": "serviceAccount",
+                        "categories": ["login"],
+                        "description": "Service account credential",
+                        "fields": [{ "$ref": "login", "required": true }]
+                    }
+                },
+                {
+                    "uid_ref": "",
+                    "scope": "enterprise",
+                    "content": {
+                        "$id": "customApiKey"
+                    }
+                }
+            ]
+        });
+        let vm = VaultManifestV1::from_document(&doc).expect("valid vault manifest");
+        let changes = compute_vault_diff(&vm, &[], "rt-manifest", false, false)
+            .expect("compute_vault_diff");
+        let rt_changes: Vec<&Change> = changes
+            .iter()
+            .filter(|c| c.resource_type == "record_type")
+            .collect();
+        assert_eq!(rt_changes.len(), 2, "expected explicit record_type plan rows");
+        assert_eq!(rt_changes[0].kind, ChangeKind::Create);
+        assert_eq!(rt_changes[0].uid_ref.as_deref(), Some("rt.service-account"));
+        assert_eq!(rt_changes[0].title, "serviceAccount");
+        assert_eq!(rt_changes[0].keeper_uid.as_deref(), Some("3001001"));
+        assert_eq!(rt_changes[0].manifest_name.as_deref(), Some("rt-manifest"));
+
+        assert_eq!(rt_changes[1].kind, ChangeKind::Create);
+        assert_eq!(rt_changes[1].uid_ref.as_deref(), Some("record_type.customApiKey"));
+        assert_eq!(rt_changes[1].title, "customApiKey");
+        assert_eq!(rt_changes[1].keeper_uid, None);
+
+        let plan = compute_any_family_plan(
+            km_schema::VAULT_FAMILY,
+            &doc,
+            &json!({}),
+            "rt-manifest",
+            false,
+            false,
+        )
+        .expect("compute_any_family_plan");
+        assert_eq!(
+            plan.changes
+                .iter()
+                .filter(|c| c.resource_type == "record_type" && c.kind == ChangeKind::Create)
+                .count(),
+            2
+        );
     }
 }

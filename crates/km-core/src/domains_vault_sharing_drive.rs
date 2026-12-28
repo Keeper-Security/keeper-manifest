@@ -3,7 +3,7 @@
 //! MCP Secrets Binding (7 canonical manifest families), plus `keeper-vault.v1`
 //! `shared_folders[]` change classification.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
@@ -13,10 +13,13 @@ use sha2::{Digest, Sha256};
 
 use km_schema::{check_live_family_supported, KmError};
 
+use crate::domains_common::{
+    canonical_json_str, is_empty_live, non_empty_str, strip_nulls_map, value_as_string_id,
+};
 use crate::{
-    decode_marker, encode_marker, is_supported_marker_manager_name, marker_owned_by_manifest,
-    row_owned_by_manifest, Change, ChangeKind, Plan, MANAGER_NAME, MARKER_FIELD_LABEL,
-    MARKER_VERSION,
+    decode_marker, encode_marker, extract_field_label_from_map, is_ownership_marker_label,
+    is_supported_marker_manager_name, marker_owned_by_manifest, row_owned_by_manifest, Change,
+    ChangeKind, Plan, MANAGER_NAME, MARKER_FIELD_LABEL, MARKER_VERSION,
 };
 
 const SLICE1_FAMILIES: &[&str] = &[
@@ -81,10 +84,6 @@ pub fn compute_slice1_family_plan(
 // Shared Low-Level & Table-Driven Diff Helpers
 // ============================================================================
 
-fn non_empty_str(val: Option<&Value>) -> Option<&str> {
-    val.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-}
-
 fn effective_stem<'a>(file_stem: &'a str, doc: &'a Value, fallback: &'a str) -> &'a str {
     let trimmed = file_stem.trim();
     if !trimmed.is_empty() {
@@ -104,65 +103,6 @@ fn manifest_name_prefer_doc(doc: &Value, file_stem: &str, fallback: &str) -> Str
     explicit_doc_manifest_name(doc)
         .unwrap_or_else(|| effective_stem(file_stem, doc, fallback))
         .to_string()
-}
-
-fn is_empty_live(live_state: &Value) -> bool {
-    match live_state {
-        Value::Null => true,
-        Value::Array(a) => a.is_empty(),
-        Value::Object(m) => m.is_empty(),
-        _ => false,
-    }
-}
-
-fn value_as_string_id(v: &Value) -> Option<String> {
-    match v {
-        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-fn strip_nulls_value(val: &Value) -> Value {
-    match val {
-        Value::Object(map) => Value::Object(strip_nulls_map(map)),
-        Value::Array(arr) => Value::Array(
-            arr.iter()
-                .filter(|v| !v.is_null())
-                .map(strip_nulls_value)
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-fn strip_nulls_map(map: &Map<String, Value>) -> Map<String, Value> {
-    let mut out = Map::new();
-    for (k, v) in map {
-        if !v.is_null() {
-            out.insert(k.clone(), strip_nulls_value(v));
-        }
-    }
-    out
-}
-
-fn canonical_json_str(val: &Value) -> String {
-    fn sort_val(v: &Value) -> Value {
-        match v {
-            Value::Object(m) => {
-                let sorted: BTreeMap<String, Value> =
-                    m.iter().map(|(k, child)| (k.clone(), sort_val(child))).collect();
-                let mut out = Map::new();
-                for (k, child) in sorted {
-                    out.insert(k, child);
-                }
-                Value::Object(out)
-            }
-            Value::Array(a) => Value::Array(a.iter().map(sort_val).collect()),
-            other => other.clone(),
-        }
-    }
-    serde_json::to_string(&sort_val(val)).unwrap_or_default()
 }
 
 /// Directed dependency graph topological sort matching Python `execution_order`.
@@ -554,12 +494,10 @@ struct LiveVaultSharedFolder {
     title: String,
     payload: Map<String, Value>,
     marker: Option<Map<String, Value>>,
-    #[allow(dead_code)]
-    from_dedicated_section: bool,
 }
 
 fn extract_live_vault_shared_folders(live_state: &Value) -> Vec<LiveVaultSharedFolder> {
-    let mut raw_items: Vec<(Map<String, Value>, bool)> = Vec::new();
+    let mut raw_items: Vec<Map<String, Value>> = Vec::new();
     match live_state {
         Value::Array(arr) => {
             for v in arr {
@@ -571,7 +509,7 @@ fn extract_live_vault_shared_folders(live_state: &Value) -> Vec<LiveVaultSharedF
                                 || obj.contains_key("members")
                                 || obj.contains_key("permissions")))
                     {
-                        raw_items.push((obj.clone(), rtype.is_none()));
+                        raw_items.push(obj.clone());
                     }
                 }
             }
@@ -582,7 +520,7 @@ fn extract_live_vault_shared_folders(live_state: &Value) -> Vec<LiveVaultSharedF
                     Value::Array(arr) => {
                         for v in arr {
                             if let Some(obj) = v.as_object() {
-                                raw_items.push((obj.clone(), true));
+                                raw_items.push(obj.clone());
                             }
                         }
                     }
@@ -593,7 +531,7 @@ fn extract_live_vault_shared_folders(live_state: &Value) -> Vec<LiveVaultSharedF
                                 cloned
                                     .entry("uid_ref".to_string())
                                     .or_insert_with(|| Value::String(k.clone()));
-                                raw_items.push((cloned, true));
+                                raw_items.push(cloned);
                             }
                         }
                     }
@@ -606,7 +544,7 @@ fn extract_live_vault_shared_folders(live_state: &Value) -> Vec<LiveVaultSharedF
                         if obj.get("resource_type").and_then(Value::as_str)
                             == Some("shared_folder")
                         {
-                            raw_items.push((obj.clone(), false));
+                            raw_items.push(obj.clone());
                         }
                     }
                 }
@@ -616,7 +554,7 @@ fn extract_live_vault_shared_folders(live_state: &Value) -> Vec<LiveVaultSharedF
     }
 
     let mut out = Vec::with_capacity(raw_items.len());
-    for (row, from_dedicated_section) in raw_items {
+    for row in raw_items {
         let marker = extract_sharing_marker(&row);
         let keeper_uid = extract_keeper_uid(&row, &["shared_folder_uid", "folder_uid"]);
         let mut payload = if let Some(nested) = row.get("payload").and_then(Value::as_object) {
@@ -645,7 +583,6 @@ fn extract_live_vault_shared_folders(live_state: &Value) -> Vec<LiveVaultSharedF
             title,
             payload,
             marker,
-            from_dedicated_section,
         });
     }
     out
@@ -882,15 +819,24 @@ fn extract_sharing_marker(row: &Map<String, Value>) -> Option<Map<String, Value>
             if cm.contains_key("manager") || cm.contains_key("uid_ref") {
                 return Some(cm.clone());
             }
-            marker_from_value(cm.get(MARKER_FIELD_LABEL))
+            if let Some(m) = marker_from_value(cm.get(MARKER_FIELD_LABEL)) {
+                return Some(m);
+            }
+            for (k, v) in cm {
+                if is_ownership_marker_label(k) {
+                    if let Some(m) = marker_from_value(Some(v)) {
+                        return Some(m);
+                    }
+                }
+            }
+            None
         }
         Some(Value::Array(arr)) => {
             for entry in arr {
                 if let Some(em) = entry.as_object() {
-                    let is_label = em.get("label").and_then(Value::as_str)
-                        == Some(MARKER_FIELD_LABEL)
-                        || em.get("name").and_then(Value::as_str) == Some(MARKER_FIELD_LABEL);
-                    if is_label {
+                    let lbl = extract_field_label_from_map(em).unwrap_or("");
+                    let ft = em.get("type").and_then(Value::as_str).unwrap_or("");
+                    if is_ownership_marker_label(lbl) || is_ownership_marker_label(ft) {
                         if let Some(m) = marker_from_value(em.get("value")) {
                             return Some(m);
                         }
@@ -1481,6 +1427,14 @@ fn sharing_graph_order(doc: &Value) -> Result<Vec<String>, KmError> {
 }
 
 
+fn marker_native_owner_unverified(raw: &Map<String, Value>, marker: Option<&Map<String, Value>>) -> bool {
+    raw.get("_native_owner_verified").and_then(Value::as_bool) == Some(false)
+        || marker
+            .and_then(|m| m.get("_native_owner_verified"))
+            .and_then(Value::as_bool)
+            == Some(false)
+}
+
 fn plan_vault_sharing(
     doc: &Value,
     live_state: &Value,
@@ -1488,8 +1442,12 @@ fn plan_vault_sharing(
     allow_delete: bool,
 ) -> Result<Plan, KmError> {
     let has_explicit_name = explicit_doc_manifest_name(doc).is_some();
-    let manifest_name = manifest_name_prefer_doc(doc, file_stem, SHARING_CANONICAL_DEFAULT_MANIFEST);
-    let allow_default_alias = !has_explicit_name;
+    let trimmed_stem = file_stem.trim();
+    let manifest_name = manifest_name_prefer_doc(doc, trimmed_stem, SHARING_CANONICAL_DEFAULT_MANIFEST);
+    // Isolate unnamed manifests by file stem so two separate unnamed files never share
+    // the global `"vault-sharing"` namespace and delete each other's folders.
+    let allow_default_alias = !has_explicit_name
+        && (trimmed_stem.is_empty() || trimmed_stem == SHARING_CANONICAL_DEFAULT_MANIFEST);
     let order = sharing_graph_order(doc)?;
     let buckets = parse_sharing_live_buckets(live_state)?;
     let mut changes: Vec<Change> = Vec::new();
@@ -1550,25 +1508,27 @@ fn diff_sharing_folders(
         keeper_uid: Option<String>,
         uid_ref: Option<String>,
         path: Option<String>,
+        native_owner_unverified: bool,
     }
     let mut live_rows = Vec::with_capacity(live_folders.len());
-    let mut by_uid: HashMap<String, usize> = HashMap::new();
-    let mut by_path: HashMap<String, usize> = HashMap::new();
+    let mut by_uid: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, raw) in live_folders.iter().enumerate() {
         let payload = unwrap_sharing_payload(
             raw,
             &["uid_ref", "path", "parent_folder_uid_ref", "color"],
         );
         let marker = extract_sharing_marker(raw);
+        let native_owner_unverified = marker_native_owner_unverified(raw, marker.as_ref());
         let uid_ref = non_empty_str(payload.get("uid_ref"))
             .or_else(|| marker.as_ref().and_then(|m| non_empty_str(m.get("uid_ref"))))
             .map(ToOwned::to_owned);
         let path = non_empty_str(payload.get("path")).map(ToOwned::to_owned);
         if let Some(ref u) = uid_ref {
-            by_uid.entry(u.clone()).or_insert(idx);
+            by_uid.entry(u.clone()).or_default().push(idx);
         }
         if let Some(ref p) = path {
-            by_path.entry(p.clone()).or_insert(idx);
+            by_path.entry(p.clone()).or_default().push(idx);
         }
         live_rows.push(LiveRow {
             payload,
@@ -1576,6 +1536,7 @@ fn diff_sharing_folders(
             keeper_uid: extract_keeper_uid(raw, &["folder_uid"]),
             uid_ref,
             path,
+            native_owner_unverified,
         });
     }
 
@@ -1590,10 +1551,68 @@ fn diff_sharing_folders(
             .or_else(|| non_empty_str(desired.get("title")))
             .unwrap_or(&uid_ref)
             .to_string();
-        let found = by_uid
-            .get(&uid_ref)
-            .copied()
-            .or_else(|| path.and_then(|p| by_path.get(p).copied()));
+        let mut found: Option<usize> = None;
+        if !uid_ref.is_empty() {
+            if let Some(cands) = by_uid.get(&uid_ref) {
+                if cands.len() > 1 {
+                    for &ci in cands {
+                        matched.insert(ci);
+                    }
+                    let mut ch = Change::new(
+                        ChangeKind::Conflict,
+                        Some(uid_ref.clone()),
+                        "sharing_folder",
+                        title,
+                    );
+                    ch.after = desired.clone();
+                    ch.reason = Some(format!(
+                        "duplicate live folder ownership marker for uid_ref '{uid_ref}' ({} candidates)",
+                        cands.len()
+                    ));
+                    ch.manifest_name = Some(manifest_name.to_string());
+                    changes.push(ch);
+                    continue;
+                }
+                found = cands.first().copied();
+            }
+        }
+        if found.is_none() {
+            if let Some(p) = path {
+                let cands: Vec<usize> = by_path
+                    .get(p)
+                    .map(|v| {
+                        v.iter()
+                            .copied()
+                            .filter(|&ci| {
+                                uid_ref.is_empty()
+                                    || live_rows[ci].uid_ref.is_none()
+                                    || live_rows[ci].uid_ref.as_deref() == Some(uid_ref.as_str())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if cands.len() > 1 {
+                    for &ci in &cands {
+                        matched.insert(ci);
+                    }
+                    let mut ch = Change::new(
+                        ChangeKind::Conflict,
+                        Some(uid_ref.clone()),
+                        "sharing_folder",
+                        title,
+                    );
+                    ch.after = desired.clone();
+                    ch.reason = Some(format!(
+                        "ambiguous live folder path match for '{p}' ({} candidates)",
+                        cands.len()
+                    ));
+                    ch.manifest_name = Some(manifest_name.to_string());
+                    changes.push(ch);
+                    continue;
+                }
+                found = cands.first().copied();
+            }
+        }
 
         let Some(idx) = found else {
             let parent_ref = non_empty_str(desired.get("parent_folder_uid_ref"));
@@ -1616,6 +1635,18 @@ fn diff_sharing_folders(
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
             ch.reason = Some("unmanaged folder".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
+            changes.push(ch);
+            continue;
+        }
+        if live.native_owner_unverified {
+            let mut ch = Change::new(ChangeKind::Conflict, Some(uid_ref), "sharing_folder", title);
+            ch.keeper_uid = live.keeper_uid.clone();
+            ch.before = live.payload.clone();
+            ch.reason = Some(
+                "refusing update: native ownership verification failed (_native_owner_verified=false)"
+                    .to_string(),
+            );
             ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
             continue;
@@ -1670,6 +1701,27 @@ fn diff_sharing_folders(
             changes.push(ch);
             continue;
         }
+        let dup_marker_count = live
+            .uid_ref
+            .as_deref()
+            .and_then(|u| by_uid.get(u))
+            .map_or(0, Vec::len);
+        if dup_marker_count > 1 || live.native_owner_unverified {
+            let mut ch = Change::new(ChangeKind::Conflict, orphan_uid, "sharing_folder", title);
+            ch.keeper_uid = live.keeper_uid.clone();
+            ch.before = live.payload.clone();
+            ch.reason = Some(if dup_marker_count > 1 {
+                format!(
+                    "refusing delete: duplicate live folder ownership marker ({dup_marker_count} copies)"
+                )
+            } else {
+                "refusing delete: native ownership verification failed (_native_owner_verified=false)"
+                    .to_string()
+            });
+            ch.manifest_name = Some(manifest_name.to_string());
+            changes.push(ch);
+            continue;
+        }
         let kind = if allow_delete { ChangeKind::Delete } else { ChangeKind::Skip };
         let mut ch = Change::new(kind, orphan_uid, "sharing_folder", title);
         ch.keeper_uid = live.keeper_uid.clone();
@@ -1697,10 +1749,11 @@ fn diff_sharing_shared_folders(
         keeper_uid: Option<String>,
         uid_ref: Option<String>,
         name: Option<String>,
+        native_owner_unverified: bool,
     }
     let mut live_rows = Vec::with_capacity(live_sfs.len());
-    let mut by_uid: HashMap<String, usize> = HashMap::new();
-    let mut by_name: HashMap<String, usize> = HashMap::new();
+    let mut by_uid: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, raw) in live_sfs.iter().enumerate() {
         let unwrapped = unwrap_sharing_payload(
             raw,
@@ -1717,6 +1770,7 @@ fn diff_sharing_shared_folders(
         );
         let payload = normalize_sharing_sf_payload(&unwrapped);
         let marker = extract_sharing_marker(raw);
+        let native_owner_unverified = marker_native_owner_unverified(raw, marker.as_ref());
         let uid_ref = non_empty_str(payload.get("uid_ref"))
             .or_else(|| marker.as_ref().and_then(|m| non_empty_str(m.get("uid_ref"))))
             .map(ToOwned::to_owned);
@@ -1724,10 +1778,10 @@ fn diff_sharing_shared_folders(
             .or_else(|| non_empty_str(payload.get("path")))
             .map(ToOwned::to_owned);
         if let Some(ref u) = uid_ref {
-            by_uid.entry(u.clone()).or_insert(idx);
+            by_uid.entry(u.clone()).or_default().push(idx);
         }
         if let Some(ref n) = name {
-            by_name.entry(n.clone()).or_insert(idx);
+            by_name.entry(n.clone()).or_default().push(idx);
         }
         live_rows.push(LiveRow {
             payload,
@@ -1735,6 +1789,7 @@ fn diff_sharing_shared_folders(
             keeper_uid: extract_keeper_uid(raw, &["shared_folder_uid", "folder_uid"]),
             uid_ref,
             name,
+            native_owner_unverified,
         });
     }
 
@@ -1749,10 +1804,64 @@ fn diff_sharing_shared_folders(
             .or_else(|| non_empty_str(desired.get("title")))
             .unwrap_or(&uid_ref)
             .to_string();
-        let found = by_uid
-            .get(&uid_ref)
-            .copied()
-            .or_else(|| name.and_then(|n| by_name.get(n).copied()));
+        let mut found: Option<usize> = None;
+        if let Some(cands) = by_uid.get(&uid_ref) {
+            if cands.len() > 1 {
+                for &ci in cands {
+                    matched.insert(ci);
+                }
+                let mut ch = Change::new(
+                    ChangeKind::Conflict,
+                    Some(uid_ref.clone()),
+                    "sharing_shared_folder",
+                    title,
+                );
+                ch.after = desired.clone();
+                ch.reason = Some(format!(
+                    "ambiguous live shared_folder uid_ref match for '{uid_ref}' ({} candidates)",
+                    cands.len()
+                ));
+                ch.manifest_name = Some(manifest_name.to_string());
+                changes.push(ch);
+                continue;
+            }
+            found = cands.first().copied();
+        }
+        if found.is_none() {
+            if let Some(n) = name {
+                if let Some(raw_cands) = by_name.get(n) {
+                    let cands: Vec<usize> = raw_cands
+                        .iter()
+                        .copied()
+                        .filter(|&ci| {
+                            uid_ref.is_empty()
+                                || live_rows[ci].uid_ref.is_none()
+                                || live_rows[ci].uid_ref.as_deref() == Some(uid_ref.as_str())
+                        })
+                        .collect();
+                    if cands.len() > 1 {
+                        for &ci in &cands {
+                            matched.insert(ci);
+                        }
+                        let mut ch = Change::new(
+                            ChangeKind::Conflict,
+                            Some(uid_ref.clone()),
+                            "sharing_shared_folder",
+                            title,
+                        );
+                        ch.after = desired.clone();
+                        ch.reason = Some(format!(
+                            "ambiguous live shared_folder name match for '{n}' ({} candidates)",
+                            cands.len()
+                        ));
+                        ch.manifest_name = Some(manifest_name.to_string());
+                        changes.push(ch);
+                        continue;
+                    }
+                    found = cands.first().copied();
+                }
+            }
+        }
 
         let Some(idx) = found else {
             let mut ch = Change::new(
@@ -1785,6 +1894,18 @@ fn diff_sharing_shared_folders(
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
             ch.reason = Some("unmanaged shared_folder".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
+            changes.push(ch);
+            continue;
+        }
+        if live.native_owner_unverified {
+            let mut ch = Change::new(ChangeKind::Conflict, Some(uid_ref), "sharing_shared_folder", title);
+            ch.keeper_uid = live.keeper_uid.clone();
+            ch.before = live.payload.clone();
+            ch.reason = Some(
+                "refusing update: native ownership verification failed (_native_owner_verified=false)"
+                    .to_string(),
+            );
             ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
             continue;
@@ -1847,6 +1968,27 @@ fn diff_sharing_shared_folders(
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
             ch.reason = Some("unmanaged shared_folder".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
+            changes.push(ch);
+            continue;
+        }
+        let dup_marker_count = live
+            .uid_ref
+            .as_deref()
+            .and_then(|u| by_uid.get(u))
+            .map_or(0, Vec::len);
+        if dup_marker_count > 1 || live.native_owner_unverified {
+            let mut ch = Change::new(ChangeKind::Conflict, orphan_uid, "sharing_shared_folder", title);
+            ch.keeper_uid = live.keeper_uid.clone();
+            ch.before = live.payload.clone();
+            ch.reason = Some(if dup_marker_count > 1 {
+                format!(
+                    "refusing delete: duplicate live shared_folder ownership marker ({dup_marker_count} copies)"
+                )
+            } else {
+                "refusing delete: native ownership verification failed (_native_owner_verified=false)"
+                    .to_string()
+            });
             ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
             continue;
@@ -2322,24 +2464,138 @@ fn diff_sharing_share_folders(
 // Family 2: `keeper-drive.v1` (`keeper_drive_diff.py` + `models_keeper_drive.py`)
 // ============================================================================
 
-fn drive_leaf_uid(raw_ref: &str) -> &str {
-    raw_ref.rsplit(':').next().unwrap_or(raw_ref)
+const DRIVE_REF_PREFIXES: &[&str] = &[
+    "keeper-drive:folders:",
+    "keeper-drive:files:",
+    "keeper-drive:shares:",
+];
+
+/// Strip only known `keeper-drive:{folders,files,shares}:` prefixes while
+/// preserving full canonical `uid_ref` identity (including embedded colons).
+pub fn drive_leaf_uid(raw_ref: &str) -> &str {
+    let (prefix, rest) = crate::canonical_ref::split_known_prefix(raw_ref, DRIVE_REF_PREFIXES);
+    if !prefix.is_empty() && !rest.is_empty() {
+        rest
+    } else {
+        raw_ref
+    }
+}
+
+/// Trailing colon-delimited segment used solely for bare-leaf ambiguity detection.
+/// Never replaces canonical identity.
+fn trailing_bare_leaf(canonical: &str) -> &str {
+    let mut tail = canonical;
+    while let Some((_, next)) = tail.split_once(':') {
+        tail = next;
+    }
+    tail
+}
+
+/// Index mapping canonical `keeper-drive` `uid_ref`s (with only known
+/// `keeper-drive:{folders,files,shares}:` prefixes stripped) to values.
+/// Bare short leaves (without `:`) resolve only when unambiguous.
+#[derive(Debug, Clone)]
+pub struct DriveRefIndex<V> {
+    exact: HashMap<String, V>,
+    short_to_canonicals: HashMap<String, Vec<String>>,
+}
+
+impl<V> Default for DriveRefIndex<V> {
+    fn default() -> Self {
+        Self {
+            exact: HashMap::new(),
+            short_to_canonicals: HashMap::new(),
+        }
+    }
+}
+
+impl<V> DriveRefIndex<V> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, raw_ref: &str, value: V) {
+        let canonical = drive_leaf_uid(raw_ref).to_string();
+        let short = trailing_bare_leaf(&canonical).to_string();
+        if !self.exact.contains_key(&canonical) {
+            let entry = self.short_to_canonicals.entry(short).or_default();
+            if !entry.contains(&canonical) {
+                entry.push(canonical.clone());
+                entry.sort();
+            }
+        }
+        self.exact.insert(canonical, value);
+    }
+
+    pub fn contains_exact(&self, raw_ref: &str) -> bool {
+        self.exact.contains_key(drive_leaf_uid(raw_ref))
+    }
+
+    pub fn resolve(&self, raw_ref: &str) -> Result<Option<&V>, Vec<String>> {
+        let canonical = drive_leaf_uid(raw_ref);
+        if let Some(v) = self.exact.get(canonical) {
+            return Ok(Some(v));
+        }
+        if !canonical.contains(':') {
+            if let Some(cands) = self.short_to_canonicals.get(canonical) {
+                if cands.len() == 1 {
+                    return Ok(self.exact.get(&cands[0]));
+                }
+                if cands.len() > 1 {
+                    return Err(cands.clone());
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn resolve_or_err(&self, raw_ref: &str, kind: &str) -> Result<Option<&V>, KmError> {
+        self.resolve(raw_ref).map_err(|cands| {
+            KmError::schema(format!(
+                "ambiguous KeeperDrive {kind} ref '{raw_ref}': matches {cands:?}"
+            ))
+        })
+    }
+}
+
+fn drive_refs_equal(index: &DriveRefIndex<String>, bv: &str, dv: &str) -> bool {
+    match (index.resolve(bv), index.resolve(dv)) {
+        (Ok(Some(b_full)), Ok(Some(d_full))) => drive_leaf_uid(b_full) == drive_leaf_uid(d_full),
+        (Ok(_), Ok(_)) => drive_leaf_uid(bv) == drive_leaf_uid(dv),
+        _ => false,
+    }
 }
 
 fn find_live_drive_row<'a>(
     rows: &'a [Map<String, Value>],
     uid_ref: &str,
     name: &str,
+    index: &DriveRefIndex<String>,
 ) -> Option<(usize, &'a Map<String, Value>)> {
-    let leaf = drive_leaf_uid(uid_ref);
+    let canonical = drive_leaf_uid(uid_ref);
     for (idx, row) in rows.iter().enumerate() {
         if let Some(ru) = non_empty_str(row.get("uid_ref")) {
-            if ru == uid_ref || ru == leaf {
+            let ru_canonical = drive_leaf_uid(ru);
+            if ru == uid_ref
+                || ru_canonical == canonical
+                || matches!(
+                    index.resolve(ru),
+                    Ok(Some(full)) if drive_leaf_uid(full) == canonical
+                )
+            {
                 return Some((idx, row));
             }
         }
     }
     for (idx, row) in rows.iter().enumerate() {
+        if let Some(ru) = non_empty_str(row.get("uid_ref")) {
+            let ru_canonical = drive_leaf_uid(ru);
+            if ru_canonical != canonical
+                && (index.contains_exact(ru) || index.resolve(ru).is_err())
+            {
+                continue;
+            }
+        }
         let rname = non_empty_str(row.get("name"))
             .or_else(|| non_empty_str(row.get("title")))
             .unwrap_or("");
@@ -2374,13 +2630,13 @@ fn compute_keeper_drive_order(
     shares: &[Value],
 ) -> Result<Vec<String>, KmError> {
     let mut nodes = Vec::new();
-    let mut leaf_to_full: HashMap<String, String> = HashMap::new();
+    let mut folder_index: DriveRefIndex<String> = DriveRefIndex::new();
     let mut edges = Vec::new();
 
     for f in folders {
         if let Some(u) = non_empty_str(f.get("uid_ref")) {
             nodes.push(u.to_string());
-            leaf_to_full.insert(drive_leaf_uid(u).to_string(), u.to_string());
+            folder_index.insert(u, u.to_string());
         }
     }
     for f in folders {
@@ -2388,18 +2644,18 @@ fn compute_keeper_drive_order(
             non_empty_str(f.get("uid_ref")),
             non_empty_str(f.get("parent_folder_uid_ref")),
         ) {
-            if let Some(parent_full) = leaf_to_full.get(drive_leaf_uid(pref)) {
+            if let Some(parent_full) = folder_index.resolve_or_err(pref, "folder")? {
                 edges.push((u.to_string(), parent_full.clone()));
             }
         }
     }
-    let mut file_leaf_to_full: HashMap<String, String> = HashMap::new();
+    let mut file_index: DriveRefIndex<String> = DriveRefIndex::new();
     for fl in files {
         if let Some(u) = non_empty_str(fl.get("uid_ref")) {
             nodes.push(u.to_string());
-            file_leaf_to_full.insert(drive_leaf_uid(u).to_string(), u.to_string());
+            file_index.insert(u, u.to_string());
             if let Some(fref) = non_empty_str(fl.get("folder_uid_ref")) {
-                if let Some(parent_full) = leaf_to_full.get(drive_leaf_uid(fref)) {
+                if let Some(parent_full) = folder_index.resolve_or_err(fref, "folder")? {
                     edges.push((u.to_string(), parent_full.clone()));
                 }
             }
@@ -2409,7 +2665,7 @@ fn compute_keeper_drive_order(
         if let Some(u) = non_empty_str(sh.get("uid_ref")) {
             nodes.push(u.to_string());
             if let Some(fref) = non_empty_str(sh.get("file_uid_ref")) {
-                if let Some(file_full) = file_leaf_to_full.get(drive_leaf_uid(fref)) {
+                if let Some(file_full) = file_index.resolve_or_err(fref, "file")? {
                     edges.push((u.to_string(), file_full.clone()));
                 }
             }
@@ -2433,26 +2689,33 @@ fn plan_keeper_drive(
 
     // Semantic uniqueness & cross-reference checks (`KeeperDriveManifestV1._refs_are_consistent`)
     let mut seen_uids: HashSet<String> = HashSet::new();
+    let mut seen_section_canonicals: [HashSet<String>; 3] = Default::default();
     let mut dup_uids: BTreeSet<String> = BTreeSet::new();
-    let mut folder_leaves: HashSet<String> = HashSet::new();
-    let mut file_leaves: HashSet<String> = HashSet::new();
+    let mut folder_index: DriveRefIndex<String> = DriveRefIndex::new();
+    let mut file_index: DriveRefIndex<String> = DriveRefIndex::new();
 
-    for (sec, is_folder, is_file) in [
+    for (sec_idx, (sec, is_folder, is_file)) in [
         (folders, true, false),
         (files, false, true),
         (shares, false, false),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         for item in sec {
             let Some(u) = non_empty_str(item.get("uid_ref")) else {
                 return Err(KmError::schema("keeper-drive.v1 entry missing uid_ref"));
             };
-            if !seen_uids.insert(u.to_string()) {
+            let canonical = drive_leaf_uid(u);
+            if !seen_uids.insert(u.to_string())
+                || !seen_section_canonicals[sec_idx].insert(canonical.to_string())
+            {
                 dup_uids.insert(u.to_string());
             }
             if is_folder {
-                folder_leaves.insert(drive_leaf_uid(u).to_string());
+                folder_index.insert(u, u.to_string());
             } else if is_file {
-                file_leaves.insert(drive_leaf_uid(u).to_string());
+                file_index.insert(u, u.to_string());
             }
         }
     }
@@ -2464,9 +2727,8 @@ fn plan_keeper_drive(
     let mut missing_folders: BTreeSet<String> = BTreeSet::new();
     for f in folders {
         if let Some(pref) = non_empty_str(f.get("parent_folder_uid_ref")) {
-            let leaf = drive_leaf_uid(pref);
-            if !folder_leaves.contains(leaf) {
-                missing_folders.insert(leaf.to_string());
+            if folder_index.resolve_or_err(pref, "folder")?.is_none() {
+                missing_folders.insert(drive_leaf_uid(pref).to_string());
             }
         }
     }
@@ -2474,9 +2736,8 @@ fn plan_keeper_drive(
         let Some(fref) = non_empty_str(fl.get("folder_uid_ref")) else {
             return Err(KmError::schema("keeper-drive.v1 file missing folder_uid_ref"));
         };
-        let leaf = drive_leaf_uid(fref);
-        if !folder_leaves.contains(leaf) {
-            missing_folders.insert(leaf.to_string());
+        if folder_index.resolve_or_err(fref, "folder")?.is_none() {
+            missing_folders.insert(drive_leaf_uid(fref).to_string());
         }
     }
     if !missing_folders.is_empty() {
@@ -2489,9 +2750,8 @@ fn plan_keeper_drive(
         let Some(fref) = non_empty_str(sh.get("file_uid_ref")) else {
             return Err(KmError::schema("keeper-drive.v1 share missing file_uid_ref"));
         };
-        let leaf = drive_leaf_uid(fref);
-        if !file_leaves.contains(leaf) {
-            missing_files.insert(leaf.to_string());
+        if file_index.resolve_or_err(fref, "file")?.is_none() {
+            missing_files.insert(drive_leaf_uid(fref).to_string());
         }
     }
     if !missing_files.is_empty() {
@@ -2533,7 +2793,7 @@ fn plan_keeper_drive(
         let payload = strip_nulls_map(obj);
         let uid_ref = payload.get("uid_ref").and_then(Value::as_str).unwrap_or("").to_string();
         let name = payload.get("name").and_then(Value::as_str).unwrap_or(&uid_ref).to_string();
-        if let Some((idx, row)) = find_live_drive_row(&live_folders, &uid_ref, &name) {
+        if let Some((idx, row)) = find_live_drive_row(&live_folders, &uid_ref, &name, &folder_index) {
             matched_folders.insert(idx);
             let mut before = Map::new();
             before.insert(
@@ -2565,7 +2825,7 @@ fn plan_keeper_drive(
                 (Some(Value::String(bv)), Value::String(dv))
                     if matches!(k.as_str(), "uid_ref" | "parent_folder_uid_ref") =>
                 {
-                    drive_leaf_uid(bv) == drive_leaf_uid(dv)
+                    drive_refs_equal(&folder_index, bv, dv)
                 }
                 (bv, dv) => bv == Some(dv),
             });
@@ -2597,7 +2857,7 @@ fn plan_keeper_drive(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        if let Some((idx, row)) = find_live_drive_row(&live_files, &uid_ref, &name) {
+        if let Some((idx, row)) = find_live_drive_row(&live_files, &uid_ref, &name, &file_index) {
             matched_files.insert(idx);
             let mut before = Map::new();
             before.insert(
@@ -2629,10 +2889,11 @@ fn plan_keeper_drive(
                 .iter()
                 .filter(|(k, _)| k.as_str() != "source_path" && k.as_str() != "content_hash")
                 .all(|(k, v)| match (before.get(k), v) {
-                    (Some(Value::String(bv)), Value::String(dv))
-                        if matches!(k.as_str(), "uid_ref" | "folder_uid_ref") =>
-                    {
-                        drive_leaf_uid(bv) == drive_leaf_uid(dv)
+                    (Some(Value::String(bv)), Value::String(dv)) if k == "uid_ref" => {
+                        drive_refs_equal(&file_index, bv, dv)
+                    }
+                    (Some(Value::String(bv)), Value::String(dv)) if k == "folder_uid_ref" => {
+                        drive_refs_equal(&folder_index, bv, dv)
                     }
                     (bv, dv) => bv == Some(dv),
                 });
@@ -2665,20 +2926,30 @@ fn plan_keeper_drive(
         let grantee = payload.get("grantee").and_then(Value::as_str).unwrap_or("").to_string();
         let perm = payload.get("permission").and_then(Value::as_str).unwrap_or("read").to_string();
 
-        let file_leaf = drive_leaf_uid(&file_ref);
+        let target_file_canonical = file_index
+            .resolve_or_err(&file_ref, "file")?
+            .map(|s| drive_leaf_uid(s))
+            .unwrap_or_else(|| drive_leaf_uid(&file_ref));
+        let share_canonical = drive_leaf_uid(&uid_ref);
         let found = live_shares
             .iter()
             .enumerate()
-            .find(|(_, r)| non_empty_str(r.get("uid_ref")) == Some(uid_ref.as_str()))
+            .find(|(_, r)| {
+                non_empty_str(r.get("uid_ref")).map(drive_leaf_uid) == Some(share_canonical)
+            })
             .or_else(|| {
                 live_shares.iter().enumerate().find(|(_, r)| {
-                    let rf = non_empty_str(r.get("file_uid_ref"))
-                        .map(drive_leaf_uid)
-                        .unwrap_or("");
+                    let rf_match = non_empty_str(r.get("file_uid_ref"))
+                        .map(|rf| match file_index.resolve(rf) {
+                            Ok(Some(full)) => drive_leaf_uid(full) == target_file_canonical,
+                            Ok(None) => drive_leaf_uid(rf) == target_file_canonical,
+                            Err(_) => false,
+                        })
+                        .unwrap_or(false);
                     let rg = non_empty_str(r.get("grantee"))
                         .or_else(|| non_empty_str(r.get("accessor_name")))
                         .unwrap_or("");
-                    rf == file_leaf && rg.eq_ignore_ascii_case(&grantee)
+                    rf_match && rg.eq_ignore_ascii_case(&grantee)
                 })
             });
 
@@ -3264,6 +3535,29 @@ fn plan_secret_scanner_bridge(
     file_stem: &str,
     allow_delete: bool,
 ) -> Result<Plan, KmError> {
+    let ai_triage_min_confidence: Option<f64> = match doc.get("ai_triage_min_confidence") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let Some(score) = v.as_f64().filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+            else {
+                return Err(KmError::Schema {
+                    reason: "secret-scanner-bridge.v1 ai_triage_min_confidence must be a finite number between 0.0 and 1.0".to_string(),
+                    next_action: Some("set ai_triage_min_confidence within [0.0, 1.0]".to_string()),
+                });
+            };
+            Some(score)
+        }
+    };
+    let dry_run_mode: Option<bool> = match doc.get("dry_run_mode") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            return Err(KmError::Schema {
+                reason: "secret-scanner-bridge.v1 dry_run_mode must be a boolean".to_string(),
+                next_action: Some("set dry_run_mode to true or false".to_string()),
+            });
+        }
+    };
     let manifest_name = effective_stem(file_stem, doc, "secret-scanner-bridge").to_string();
     let (live_index, raw_rows) = extract_live_collection(
         live_state,
@@ -3287,6 +3581,9 @@ fn plan_secret_scanner_bridge(
         let uid_ref = format!("{manifest_name}.repos.{idx}");
         let mut payload = Map::new();
         payload.insert("repo".to_string(), Value::String(repo.to_string()));
+        if dry_run_mode == Some(true) {
+            payload.insert("dry_run_mode".to_string(), Value::Bool(true));
+        }
         let (ch, mr) = classify_live_item_change(
             &uid_ref,
             "secret_scanner_repo",
@@ -3307,6 +3604,12 @@ fn plan_secret_scanner_bridge(
         let uid_ref = format!("{manifest_name}.mappings.{idx}");
         let mut payload = strip_nulls_map(obj);
         apply_map_defaults(&mut payload, &mapping_defaults);
+        if let Some(score) = ai_triage_min_confidence {
+            payload.insert("ai_triage_min_confidence".to_string(), json!(score));
+        }
+        if dry_run_mode == Some(true) {
+            payload.insert("dry_run_mode".to_string(), Value::Bool(true));
+        }
         let title = non_empty_str(payload.get("name"))
             .or_else(|| non_empty_str(payload.get("repo")))
             .unwrap_or(&uid_ref)
@@ -3678,6 +3981,219 @@ mod tests {
     }
 
     #[test]
+    fn keeper_drive_preserves_embedded_colons_and_fails_closed_on_ambiguity() {
+        // 1. Canonical stripping preserves embedded colons and handles all 3 prefixes
+        assert_eq!(drive_leaf_uid("keeper-drive:folders:eng"), "eng");
+        assert_eq!(
+            drive_leaf_uid("keeper-drive:folders:alpha:shared"),
+            "alpha:shared"
+        );
+        assert_eq!(
+            drive_leaf_uid("keeper-drive:files:beta:shared"),
+            "beta:shared"
+        );
+        assert_eq!(
+            drive_leaf_uid("keeper-drive:shares:alpha:sh1"),
+            "alpha:sh1"
+        );
+        assert_eq!(drive_leaf_uid("alpha:shared"), "alpha:shared");
+
+        // 2. alpha:shared and beta:shared folders/files/shares must not collide in planning or diffing
+        let drive_doc = json!({
+            "schema": "keeper-drive.v1",
+            "folders": [
+                { "uid_ref": "alpha:shared", "name": "Alpha Shared" },
+                { "uid_ref": "beta:shared", "name": "Beta Shared" }
+            ],
+            "files": [
+                {
+                    "uid_ref": "alpha:doc",
+                    "name": "doc-a.txt",
+                    "folder_uid_ref": "keeper-drive:folders:alpha:shared"
+                },
+                {
+                    "uid_ref": "beta:doc",
+                    "name": "doc-b.txt",
+                    "folder_uid_ref": "keeper-drive:folders:beta:shared"
+                }
+            ],
+            "shares": [
+                {
+                    "uid_ref": "alpha:sh",
+                    "file_uid_ref": "keeper-drive:files:alpha:doc",
+                    "grantee": "a@example.com",
+                    "permission": "read"
+                },
+                {
+                    "uid_ref": "beta:sh",
+                    "file_uid_ref": "keeper-drive:files:beta:doc",
+                    "grantee": "a@example.com",
+                    "permission": "write"
+                }
+            ]
+        });
+        let live_state = json!({
+            "folders": [
+                { "uid_ref": "keeper-drive:folders:alpha:shared", "name": "Alpha Shared", "folder_uid": "F_A" },
+                { "uid_ref": "keeper-drive:folders:beta:shared", "name": "Beta Shared", "folder_uid": "F_B" }
+            ],
+            "files": [
+                { "uid_ref": "keeper-drive:files:alpha:doc", "name": "doc-a.txt", "folder_uid_ref": "keeper-drive:folders:alpha:shared", "record_uid": "R_A" },
+                { "uid_ref": "keeper-drive:files:beta:doc", "name": "doc-b.txt", "folder_uid_ref": "keeper-drive:folders:beta:shared", "record_uid": "R_B" }
+            ],
+            "shares": [
+                { "uid_ref": "alpha:sh", "file_uid_ref": "keeper-drive:files:alpha:doc", "grantee": "a@example.com", "permission": "read" },
+                { "uid_ref": "beta:sh", "file_uid_ref": "keeper-drive:files:beta:doc", "grantee": "a@example.com", "permission": "read" }
+            ]
+        });
+        let plan = compute_slice1_family_plan(
+            "keeper-drive.v1",
+            &drive_doc,
+            &live_state,
+            "colon-drive",
+            false,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.noops().len(), 5);
+        assert_eq!(plan.updates().len(), 1);
+        assert_eq!(plan.updates()[0].uid_ref.as_deref(), Some("beta:sh"));
+
+        // Mismatched namespace (alpha:shared vs beta:shared) must Conflict, never Noop
+        let swapped_live = json!({
+            "folders": [
+                { "uid_ref": "alpha:shared", "name": "Alpha Shared", "folder_uid": "F_A" },
+                { "uid_ref": "beta:shared", "name": "Beta Shared", "folder_uid": "F_B" }
+            ],
+            "files": [
+                { "uid_ref": "alpha:doc", "name": "doc-a.txt", "folder_uid_ref": "keeper-drive:folders:beta:shared", "record_uid": "R_A" },
+                { "uid_ref": "beta:doc", "name": "doc-b.txt", "folder_uid_ref": "keeper-drive:folders:alpha:shared", "record_uid": "R_B" }
+            ],
+            "shares": []
+        });
+        let swapped_plan = compute_slice1_family_plan(
+            "keeper-drive.v1",
+            &drive_doc,
+            &swapped_live,
+            "colon-drive",
+            false,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(swapped_plan.conflicts().len(), 2);
+
+        // 3. Ambiguous bare short leaf "shared" must fail closed
+        let ambiguous_doc = json!({
+            "schema": "keeper-drive.v1",
+            "folders": [
+                { "uid_ref": "alpha:shared", "name": "Alpha Shared" },
+                { "uid_ref": "beta:shared", "name": "Beta Shared" }
+            ],
+            "files": [
+                {
+                    "uid_ref": "doc1",
+                    "name": "doc1.txt",
+                    "folder_uid_ref": "keeper-drive:folders:shared"
+                }
+            ]
+        });
+        let err = compute_slice1_family_plan(
+            "keeper-drive.v1",
+            &ambiguous_doc,
+            &json!({ "folders": [], "files": [] }),
+            "ambig-drive",
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().to_lowercase().contains("ambiguous"),
+            "expected ambiguous error, got: {err}"
+        );
+
+        // 4. Unambiguous bare short leaf "only" resolves to "alpha:only"
+        let unambig_doc = json!({
+            "schema": "keeper-drive.v1",
+            "folders": [
+                { "uid_ref": "alpha:only", "name": "Only Alpha" }
+            ],
+            "files": [
+                {
+                    "uid_ref": "doc1",
+                    "name": "doc1.txt",
+                    "folder_uid_ref": "keeper-drive:folders:only"
+                }
+            ]
+        });
+        let unambig_plan = compute_slice1_family_plan(
+            "keeper-drive.v1",
+            &unambig_doc,
+            &json!({ "folders": [], "files": [] }),
+            "unambig-drive",
+            false,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            unambig_plan.order,
+            vec!["alpha:only".to_string(), "doc1".to_string()]
+        );
+
+        // 5. Prefixed non-leaf ref "keeper-drive:folders:gamma:shared" must NOT fall back to "alpha:shared"
+        let wrong_ns_doc = json!({
+            "schema": "keeper-drive.v1",
+            "folders": [
+                { "uid_ref": "alpha:shared", "name": "Alpha Shared" }
+            ],
+            "files": [
+                {
+                    "uid_ref": "doc1",
+                    "name": "doc1.txt",
+                    "folder_uid_ref": "keeper-drive:folders:gamma:shared"
+                }
+            ]
+        });
+        let err2 = compute_slice1_family_plan(
+            "keeper-drive.v1",
+            &wrong_ns_doc,
+            &json!({ "folders": [], "files": [] }),
+            "wrong-ns-drive",
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            err2.to_string().contains("gamma:shared"),
+            "expected unknown gamma:shared error, got: {err2}"
+        );
+
+        // 6. Duplicate canonical uid_ref within same section ("keeper-drive:folders:alpha:shared" vs "alpha:shared") fails closed
+        let dup_canon_doc = json!({
+            "schema": "keeper-drive.v1",
+            "folders": [
+                { "uid_ref": "alpha:shared", "name": "Alpha One" },
+                { "uid_ref": "keeper-drive:folders:alpha:shared", "name": "Alpha Two" }
+            ]
+        });
+        let err_dup = compute_slice1_family_plan(
+            "keeper-drive.v1",
+            &dup_canon_doc,
+            &json!({ "folders": [], "files": [] }),
+            "dup-canon-drive",
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            err_dup.to_string().to_lowercase().contains("duplicate"),
+            "expected duplicate uid_ref error, got: {err_dup}"
+        );
+    }
+
+    #[test]
     fn policy_allowlist_scanner_and_mcp_binding_parity() {
         let skill_doc = json!({
             "schema": "agentic-skill-policy.v1",
@@ -3830,12 +4346,28 @@ mod tests {
             }]
         });
 
-        // Unnamed manifest with different file stem matches PY canonical "vault-sharing" + legacy manager
-        let plan_same = compute_slice1_family_plan(
+        // Unnamed manifest with distinct file stem is isolated from "vault-sharing" markers.
+        let plan_other_stem = compute_slice1_family_plan(
             "keeper-vault-sharing.v1",
             &unnamed_doc,
             &py_live,
             "sharing_py",
+            true,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan_other_stem.manifest_name, "sharing_py");
+        assert_eq!(plan_other_stem.deletes().len(), 0);
+        assert_eq!(plan_other_stem.noops().len(), 0);
+        assert_eq!(plan_other_stem.skips().len(), 2);
+
+        // Unnamed manifest whose file stem IS "vault-sharing" matches legacy canonical markers.
+        let plan_same = compute_slice1_family_plan(
+            "keeper-vault-sharing.v1",
+            &unnamed_doc,
+            &py_live,
+            "vault-sharing",
             true,
             true,
         )
@@ -3848,7 +4380,7 @@ mod tests {
         assert_eq!(plan_same.updates().len(), 0);
         assert_eq!(plan_same.deletes().len(), 0);
 
-        // Empty unnamed manifest with another stem deletes PY-owned folders when allow_delete=true
+        // Empty unnamed manifest with another stem MUST NOT delete "vault-sharing"-owned folders.
         let empty_doc = json!({
             "schema": "keeper-vault-sharing.v1",
             "folders": [],
@@ -3864,8 +4396,8 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(plan_del.deletes().len(), 2);
-        assert_eq!(plan_del.skips().len(), 0);
+        assert_eq!(plan_del.deletes().len(), 0);
+        assert_eq!(plan_del.skips().len(), 2);
 
         // Explicitly named manifest MUST NOT claim "vault-sharing" markers
         let named_doc = json!({
@@ -3889,5 +4421,111 @@ mod tests {
         assert_eq!(plan_isolated.deletes().len(), 0);
         assert_eq!(plan_isolated.noops().len(), 0);
         assert!(!plan_isolated.skips().is_empty());
+    }
+
+    #[test]
+    fn sharing_folder_dup_marker_and_unverified_native_owner_conflict() {
+        let dup_live = json!({
+            "folders": [
+                {
+                    "keeper_uid": "FLD_1",
+                    "uid_ref": "dup-f",
+                    "path": "/dup",
+                    "marker": {
+                        "manager": "keeper-manifest",
+                        "version": "1",
+                        "manifest": "team-dup",
+                        "uid_ref": "dup-f",
+                        "resource_type": "sharing_folder"
+                    }
+                },
+                {
+                    "keeper_uid": "FLD_2",
+                    "uid_ref": "dup-f",
+                    "path": "/dup",
+                    "marker": {
+                        "manager": "keeper-manifest",
+                        "version": "1",
+                        "manifest": "team-dup",
+                        "uid_ref": "dup-f",
+                        "resource_type": "sharing_folder"
+                    }
+                }
+            ],
+            "shared_folders": []
+        });
+        let doc_present = json!({
+            "schema": "keeper-vault-sharing.v1",
+            "name": "team-dup",
+            "folders": [{ "uid_ref": "dup-f", "path": "/dup" }],
+            "shared_folders": []
+        });
+        let plan_present = compute_slice1_family_plan(
+            "keeper-vault-sharing.v1",
+            &doc_present,
+            &dup_live,
+            "team-dup",
+            true,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan_present.exit_code(), 4);
+        assert_eq!(plan_present.deletes().len(), 0);
+        assert!(!plan_present.conflicts().is_empty());
+
+        let doc_empty = json!({
+            "schema": "keeper-vault-sharing.v1",
+            "name": "team-dup",
+            "folders": [],
+            "shared_folders": []
+        });
+        let plan_empty = compute_slice1_family_plan(
+            "keeper-vault-sharing.v1",
+            &doc_empty,
+            &dup_live,
+            "team-dup",
+            true,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan_empty.exit_code(), 4);
+        assert_eq!(plan_empty.deletes().len(), 0);
+
+        let unverified_live = json!({
+            "folders": [{
+                "keeper_uid": "FLD_U",
+                "uid_ref": "unv-f",
+                "path": "/unv",
+                "_native_owner_verified": false,
+                "marker": {
+                    "manager": "keeper-manifest",
+                    "version": "1",
+                    "manifest": "team-unv",
+                    "uid_ref": "unv-f",
+                    "resource_type": "sharing_folder"
+                }
+            }],
+            "shared_folders": []
+        });
+        let doc_unv = json!({
+            "schema": "keeper-vault-sharing.v1",
+            "name": "team-unv",
+            "folders": [{ "uid_ref": "unv-f", "path": "/unv" }],
+            "shared_folders": []
+        });
+        let plan_unv = compute_slice1_family_plan(
+            "keeper-vault-sharing.v1",
+            &doc_unv,
+            &unverified_live,
+            "team-unv",
+            true,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan_unv.exit_code(), 4);
+        assert!(!plan_unv.conflicts().is_empty());
     }
 }

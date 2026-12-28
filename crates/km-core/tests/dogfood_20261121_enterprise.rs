@@ -5,7 +5,6 @@ use serde_json::json;
 fn rs02_top_level_node_omitting_parent_uid_ref_has_zero_drift() {
     let doc = json!({
         "schema": "keeper-enterprise.v1",
-        "name": "ent-rs02",
         "nodes": [
             { "uid_ref": "node.eng", "name": "Engineering", "restrict_visibility": false }
         ]
@@ -41,7 +40,6 @@ fn rs03_enterprise_sidecar_markers_allow_delete_of_managed_and_protect_unmanaged
     // Manifest emptied to trigger deletion of previously self-created objects
     let empty_doc = json!({
         "schema": "keeper-enterprise.v1",
-        "name": "ent-rs03",
         "nodes": [],
         "roles": [],
         "teams": []
