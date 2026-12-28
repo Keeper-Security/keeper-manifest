@@ -51,6 +51,13 @@
           "type": "integer",
           "description": "Commander enterprise node ID to which this automator is attached."
         },
+        "automator_id": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "description": "Optional explicit Keeper automator ID for deterministic adoption without name fallback."
+        },
         "url": {
           "type": "string",
           "minLength": 1,

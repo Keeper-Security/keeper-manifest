@@ -18,9 +18,9 @@ Global flags: `--provider {mock,commander,service}` or `KEEPER_MANIFEST_PROVIDER
 | Command    | What it does                                                                               | Exit codes                                              |
 | ---------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
 | `validate` | Schema, cross-reference, and offline business-rule checks. Add `--online` for live checks. | `0` ok / `2` schema / `3` unresolved ref / `4` conflict |
-| `plan`     | Compute the delta between your manifest and the live tenant.                               | `0` no changes / `2` changes / `4` conflict             |
-| `apply`    | Execute the plan. Idempotent. Writes ownership markers.                                    | `0` ok / `5` provider error                             |
-| `diff`     | Field-level side-by-side diff with redaction.                                              | `0` / `2`                                               |
+| `plan`     | Compute the delta between your manifest and the live tenant. Add `--out <path>` to save a canonical pre-credential plan artifact with `plan_sha256` (zero secret bytes; accepted field aliases canonicalized before hashing). Supports `--max-deletes <N>` and `--allow-empty-delete` blast-radius guards. Live `keeper-vault.v1` planning checks Keeper Trash and fails closed (`exit 4`) with a `trash restore <uid>` hint when a managed record is in Trash or when Trash cannot be observed before a planned `CREATE`. | `0` no changes / `2` changes / `4` conflict             |
+| `apply`    | Execute the plan. Idempotent. Writes ownership markers. Live `--auto-approve` (non-mock, non-`--dry-run`) requires `--plan <path> --expected-plan-sha256 <64-hex>` (breaking change). Preflight verifies the saved plan against the canonicalized pre-credential document before resolving KSM secrets and binds `password_ksm_ref` identity without writing secret bytes to saved plans or logs. Supports `--max-deletes <N>` and `--allow-empty-delete`. | `0` ok / `4` conflict / `5` provider error                             |
+| `diff`     | Field-level side-by-side diff with redaction. Supports `--max-deletes <N>` and `--allow-empty-delete`. | `0` / `2` / `4`                                               |
 
 ### Adopt an existing tenant
 
@@ -76,12 +76,12 @@ See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md).
 | ------------------- | --------------------------------------------------------- |
 | `bundle` / `report` | See Ongoing Operations.                                   |
 | `spiffe-verify`     | Verify a JWT-SVID against a `spiffe-binding.v1` manifest. |
-| `panic-revoke`      | Emergency credential revocation.                          |
+| `panic-revoke`      | Annotate manifest with `# PANIC-REVOKE` comment (preserving strict schema validation) and emit a redacted revoke proposal JSON. |
 | `refusal`           | Refusal-policy checks.                                    |
 | `env`               | Environment helpers.                                      |
 | `shim-info`         | Show shim, Commander pin, and build metadata.             |
 | `live-smoke`        | Live tenant proof loop for development.                   |
-| `ci-check`          | CI convenience wrapper.                                   |
+| `ci-check`          | CI convenience wrapper (`--strict` turns warnings/skips into exit `2`). Exit codes: `0` clean / `2` drift or `--strict` warning / `4` conflict. |
 | `keeper-run`        | Thin Commander pass-through. Legacy convenience.          |
 
 ### Exit codes
@@ -97,6 +97,8 @@ See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md).
 
 `mock` is the default provider.
 
-Live writes require `--provider commander` or `service`.
+Live writes require `--provider kpr` (or `commander` alias). Conflicting `KEEPER_*` auth environment variables fail closed at connect time; set `KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY=0` to disable implicit `~/.config/keeper/ksm-config.json` and `~/.keeper/ksm-config.json` probing.
+
+Delete safety guards: `--max-deletes <N>` fails closed (`exit 4`) when planned deletes exceed `N`. An empty manifest with `--allow-delete` refuses to delete 100% of owned resources unless `--allow-empty-delete` is passed (`exit 4`).
 
 See [Provider Modes](../concepts/provider-modes.md).

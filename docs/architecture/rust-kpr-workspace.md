@@ -1,6 +1,6 @@
 # Pure-Rust Workspace Architecture (`kpr` Provider)
 
-Alongside the Python package in `src/`, this repository includes a standalone, pure-Rust Cargo workspace implementing both the `keeper-manifest` CLI and the `keeper-manifest-mcp` stdio server directly on [`Keeper-Security/kpr`](https://github.com/Keeper-Security/kpr) (`keeper-sdk` `0.1.0-rc.22` with `CacheMode::Memory`), with zero runtime dependency on Python or `keepercommander`.
+Alongside the Python package in `src/`, this repository includes a standalone, pure-Rust Cargo workspace (`v0.2.0`, `edition = "2021"`) implementing both the `keeper-manifest` CLI and the `keeper-manifest-mcp` stdio server directly on [`Keeper-Security/kpr`](https://github.com/Keeper-Security/kpr) (`v0.1.0-rc.55`, `keeper-sdk` with `default-features = false` and `CacheMode::Memory`), with zero runtime dependency on Python or `keepercommander`.
 
 ```mermaid
 flowchart LR
@@ -9,10 +9,11 @@ flowchart LR
     cli["km-cli (keeper-manifest)"]
     mcp["km-mcp (keeper-manifest-mcp)"]
     core["km-core (58-family planner, DAG, governance)"]
-    schema["km-schema (embedded JSON Schemas, locks)"]
+    schema["km-schema (63 embedded JSON Schemas, locks)"]
+    mock["km-mock (offline in-memory provider)"]
     provider["km-provider (KprProvider, MockProvider, KSM client)"]
     proto["km-proto-ext (automator, pedm, ssocloud)"]
-    kpr["Keeper-Security/kpr (keeper-sdk 0.1.0-rc.22)"]
+    kpr["Keeper-Security/kpr (v0.1.0-rc.55)"]
     ksm[Keeper Secrets Manager API]
     cloud[Keeper Cloud / Router]
 
@@ -21,9 +22,12 @@ flowchart LR
     cli --> core
     cli --> provider
     mcp --> core
-    mcp --> provider
+    mcp --> mock
     core --> schema
+    mock --> core
+    mock --> schema
     provider --> core
+    provider --> mock
     provider --> proto
     provider --> kpr
     provider -->|ECDSA P-256 + AES-256-GCM| ksm
@@ -33,17 +37,17 @@ flowchart LR
 
 ## Workspace Crates
 
-The Cargo workspace at the repository root (`Cargo.toml` and `Cargo.lock`) defines six member crates under `crates/` plus one isolated build-time stub under `vendor-stubs/`:
+The Cargo workspace at the repository root (`Cargo.toml` and `Cargo.lock`, `v0.2.0`, `edition = "2021"`) defines **7** member crates under `crates/`:
 
 | Path | Crate | Responsibility |
 | --- | --- | --- |
-| `crates/km-schema` | `km-schema` | Embeds all 58 canonical JSON Schemas plus common/lock fragments, exposes `FAMILY_DESCRIPTORS` capability metadata, enforces safe YAML/JSON loading (depth/alias/size caps), and validates `lock:` fragments. |
+| `crates/km-schema` | `km-schema` | Embeds all 58 manifest families across 63 JSON schema files (including shared fragment and meta schemas), exposes `FAMILY_DESCRIPTORS` capability metadata, enforces safe YAML/JSON loading (depth/alias/size caps), and validates `lock:` fragments. |
 | `crates/km-proto-ext` | `km-proto-ext` | Pure-Rust `prost` protobuf extensions for Keeper surfaces beyond core `keeper-sdk` (`automator`, `pedm`, `ssocloud`), AES-256-GCM Router transmission-key framing, and 2-step P-256 ECIES Automator key exchange. |
 | `crates/km-core` | `km-core` | Deterministic diff and plan engines across all 58 manifest families, topological DAG ordering, UUIDv5 `stable_uid` derivation, ownership markers, secret redaction, SCITT SHA-256 receipts, Ed25519/Minisign bundle verification, and migration/generator converters. |
-| `crates/km-provider` | `km-provider` | Live `KprProvider` backed by `Keeper-Security/kpr` (Vault, Keeper Drive `nsf`, Enterprise, MSP `target_mc` switching, PAM, Automator, PEDM/EPM, Cloud JIT, SaaS rotation), stateful 58-family `MockProvider`, `0600` session persistence, and a pure-Rust KSM `/api/rest/sm/v1/get_secret` client. |
-| `crates/km-mcp` | `km-mcp` | `keeper-manifest-mcp` NDJSON JSON-RPC 2.0 stdio server exposing all 17 canonical `keeper-manifest.*` read and propose-only tools with mutation-name refusal guards, path-traversal protection, output redaction, and SCITT receipts. |
-| `crates/km-cli` | `km-cli` | `keeper-manifest` binary implementing `validate`, `plan`, `diff`, `apply` (including multi-context `keeper-manifest-apply-envelope.v1` and `--rehearse-convergence`), `drift-watch` (`--once` and `--push` WebSocket mode), and 42 operational, governance, discovery, and reporting subcommands. |
-| `vendor-stubs/keeper-pam-webrtc-rs` | `keeper-pam-webrtc-rs` | Workspace `[patch]` stub overriding the transitive WebRTC crate from `keeper-tunnel` so builds remain self-contained without native C/WebRTC toolchains; interactive WebRTC tunnel calls fail closed at runtime with an explicit error. |
+| `crates/km-mock` | `km-mock` | Pure offline in-memory mock provider decoupled from `km-provider`, Keeper SDK, crypto, and networking crates (used by `km-mcp` and `km-provider`). |
+| `crates/km-provider` | `km-provider` | Live `KprProvider` backed by `Keeper-Security/kpr` (Vault, Keeper Drive `nsf`, Enterprise, MSP `target_mc` switching, PAM, Automator, PEDM/EPM, Cloud JIT, SaaS rotation), integration with `km-mock`, `0600` session persistence, and a pure-Rust KSM `/api/rest/sm/v1/get_secret` client. |
+| `crates/km-mcp` | `km-mcp` | Standalone offline/mock-only `keeper-manifest-mcp` NDJSON JSON-RPC 2.0 stdio server exposing 17 read and propose-only `keeper-manifest.*` tools against `km-mock` with mutation-name refusal guards, path-traversal protection, output redaction, and SCITT receipts. |
+| `crates/km-cli` | `km-cli` | `keeper-manifest` binary implementing `validate`, `plan`, `diff`, `apply` (including saved-plan binding, multi-context `keeper-manifest-apply-envelope.v1`, and `--rehearse-convergence`), `drift-watch` (`--once` and `--push` WebSocket mode), and operational, governance, discovery, and reporting subcommands. |
 
 ## Build and Verification Commands
 

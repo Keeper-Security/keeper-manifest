@@ -4,42 +4,197 @@
   "title": "slack-approval-gate.v1",
   "description": "Slack approval gate \u2014 declare Slack-based approval workflows for privileged access requests. Offline validation; Commander apply awaits Slack integration API GA.",
   "x-keeper-live-proof": {
-    "status": "supported",
+    "status": "preview-gated",
     "evidence": "memo:slack-approval-gate.v1-schema",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "slack-approval-gate.v1",
       "description": "Must be 'slack-approval-gate.v1'"
     },
-    "gates": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "on_timeout": {
-            "type": "string",
-            "enum": [
-              "block",
-              "auto_approve",
-              "auto_reject"
-            ]
-          },
-          "require_explicit_approval_opt_in": {
-            "type": "boolean",
-            "description": "Must be true when on_timeout is auto_approve. Confirms the operator acknowledges the self-approval escalation risk."
-          }
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "slack_workspace_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
         }
-      }
+      ],
+      "default": null,
+      "title": "Slack Workspace Id"
+    },
+    "gates": {
+      "items": {
+        "$ref": "#/$defs/SlackApprovalGate"
+      },
+      "title": "Gates",
+      "type": "array"
+    },
+    "default_gate": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Name of gate to apply when no specific gate matches",
+      "title": "Default Gate"
+    }
+  },
+  "$defs": {
+    "SlackApprovalGate": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "channel": {
+          "description": "Slack channel ID, e.g. C01234567",
+          "title": "Channel",
+          "type": "string"
+        },
+        "message_template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Jinja2 template for the approval request message",
+          "title": "Message Template"
+        },
+        "approvers": {
+          "items": {
+            "$ref": "#/$defs/SlackApprover"
+          },
+          "title": "Approvers",
+          "type": "array"
+        },
+        "mode": {
+          "$ref": "#/$defs/SlackApprovalMode",
+          "default": "any_approver"
+        },
+        "timeout_minutes": {
+          "default": 30,
+          "maximum": 10080,
+          "minimum": 1,
+          "title": "Timeout Minutes",
+          "type": "integer"
+        },
+        "on_timeout": {
+          "$ref": "#/$defs/SlackEscalationAction",
+          "default": "block"
+        },
+        "require_explicit_approval_opt_in": {
+          "default": false,
+          "description": "Must be true when on_timeout is auto_approve. Confirms the operator acknowledges the self-approval escalation risk.",
+          "title": "Require Explicit Approval Opt In",
+          "type": "boolean"
+        },
+        "require_reason": {
+          "default": false,
+          "title": "Require Reason",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "channel"
+      ],
+      "title": "SlackApprovalGate",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "SlackApprovalMode": {
+      "enum": [
+        "any_approver",
+        "all_approvers",
+        "majority"
+      ],
+      "title": "SlackApprovalMode",
+      "type": "string"
+    },
+    "SlackApprover": {
+      "properties": {
+        "slack_user_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Slack User Id"
+        },
+        "slack_group_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Slack Group Id"
+        },
+        "keeper_uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Keeper Uid Ref"
+        }
+      },
+      "title": "SlackApprover",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "SlackEscalationAction": {
+      "enum": [
+        "block",
+        "auto_approve",
+        "auto_reject"
+      ],
+      "title": "SlackEscalationAction",
+      "type": "string"
     }
   }
 }

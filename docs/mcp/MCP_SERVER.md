@@ -11,11 +11,7 @@ while Keeper Manifest MCP handles declarative PAM infrastructure lifecycle.
 | KSM MCP | Secret records, app configs, and secret CRUD. |
 | Keeper Manifest MCP | `validate`, `plan`, `diff`, `apply`, `export`, reports, and KSM bus calls for declarative PAM state. |
 
-The server speaks JSON-RPC 2.0 over stdio and calls Keeper Manifest Python APIs in-process.
-It does not shell out to `keeper-manifest`. If `KEEPER_SERVICE_URL` and
-`KEEPER_SERVICE_API_KEY` are set, lifecycle tools try to use a
-`CommanderServiceProvider` extension. Without those variables, the server uses
-`MockProvider` for offline operation.
+The standalone Rust server (`crates/km-mcp`, binary `keeper-manifest-mcp`) speaks JSON-RPC 2.0 over stdio and runs **strictly offline against `km-mock`**. The legacy discovery broker and live service pass-through have been removed; `km-mcp` does not shell out to `keeper-manifest`, connect to live Keeper APIs, or hold tenant credentials.
 
 ## Setup
 

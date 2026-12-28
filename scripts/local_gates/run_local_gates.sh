@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# Canonical pre-commit / CI gate: ruff (lint+format) + mypy + pytest (full root
-# config) + capability drift audit + mkdocs strict build.
-# Replaces the removed in-tree `scripts/agent/phase0_gates.sh` (see AGENTS.md).
-# Safe for CI and local: no live tenant, no network by default.
-#
-# THIS IS THE ONLY ACCEPTED GATE. Narrow pytest selectors (e.g. -k "not live",
-# scoped to tests/ only) are for debugging only - never use them to decide
-# whether a change is safe to land. See CONTRIBUTING.md.
+# Canonical Rust workspace & trust-boundary local gate.
+# Mirrors `.github/workflows/ci.yml` `rust` job exactly.
+# Safe for CI and local runs: offline, no live tenant, no network.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy -p keeper_manifest
-uv run pytest -q
-uv run python scripts/coverage/capability_audit.py --fail-on-drift
-uv run mkdocs build --strict --site-dir /tmp/km-mkdocs-gate
+
+export PATH="$HOME/.cargo/bin:$PATH"
+
+python3 tests/ci/test_workflow_security_harness.py
+python3 scripts/test_rust_boundary_gate.py
+python3 scripts/rust_boundary_gate.py --root .
+cargo +1.93 clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo check -p km-provider --no-default-features

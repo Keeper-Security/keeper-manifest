@@ -49,6 +49,14 @@ external_secrets:
 - Planner read-back tries live `ExternalSecret` objects; absent `kubectl`, manifests fall back to create-only semantics (document honestly to operators).
 - Dry-run `apply` uses `kubectl apply --dry-run=client`.
 
+## Bridge naming & upgrade guidance
+
+Generated `ExternalSecret` bridge names (`k8s_eso_bridge_name` in Rust, matching Python) use a deterministic **24-hex (96-bit) SHA-256 suffix** with the sanitized source prefix truncated to **`<=34` characters** (`<prefix>-<24-hex>-ksm`, or `secret-<24-hex>-ksm` if the sanitized prefix is empty), keeping total length **`<=63` DNS label characters**. This prevents truncation collisions, punctuation collisions (such as `app.db` vs `app-db`), and 32-bit birthday collisions, with `allow_retarget=False` blocking silent retargeting of already-managed `ExternalSecret` objects.
+
+> **Upgrade note (from 1.1.3 / 8-hex bridge names):** Nothing is auto-deleted or silently renamed during upgrade. Before regenerating manifests that target existing 1.1.3 / 8-hex `ExternalSecret` objects, pin each legacy `external_secrets[].name` explicitly in your manifest to avoid duplicate resources or target-Secret conflicts.
+
+> **Security caveat:** Forged-label protection in the Rust/KPR build is mitigated at precheck only. Cluster RBAC and admission policies are still required for full TOCTOU race closure against concurrent `Secret` mutations. No live Kubernetes applies have been executed against the Rust build yet.
+
 ## What's still upstream
 
 Commander **`plan`/`apply` parity does not apply** - delivery is **`kubectl`/ESO**, not Keeper Commander session verbs. Operator-level guarantees (automatic drift reversal inside Keeper Manifest after ESO mutates `Secret` data) remain ESO/out-of-band tooling.

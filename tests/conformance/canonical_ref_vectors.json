@@ -1,0 +1,333 @@
+{
+  "version": 1,
+  "description": "Shared language-neutral CanonicalRef conformance corpus (B3 / F03 / F18).",
+  "known_prefixes": [
+    "keeper-vault-sharing:folders:",
+    "keeper-vault-sharing:shared_folders:",
+    "keeper-vault-sharing:share_folders:",
+    "keeper-vault-sharing:record_shares:",
+    "keeper-msp:",
+    "msp:",
+    "keeper-vault:records:",
+    "keeper-vault:folders:",
+    "keeper-vault:shared_folders:",
+    "keeper-ksm:apps:",
+    "keeper-ksm:clients:",
+    "keeper-sharing:shared_folders:",
+    "keeper-enterprise:nodes:",
+    "keeper-enterprise:roles:",
+    "keeper-enterprise:teams:",
+    "keeper-enterprise:users:",
+    "keeper-workflow:workflows:",
+    "keeper-pam:resources:",
+    "keeper-pam:configs:",
+    "keeper-pam:gateways:",
+    "keeper-drive:folders:",
+    "keeper-drive:files:",
+    "keeper-drive:shares:"
+  ],
+  "vectors": [
+    {
+      "id": "CR-01",
+      "category": "prefix_and_embedded_colon",
+      "description": "Known prefix stripped cleanly while preserving embedded colon in key.",
+      "operation": "parse",
+      "input": {
+        "raw": "keeper-drive:folders:alpha:shared"
+      },
+      "expected": {
+        "ok": true,
+        "ns": "keeper-drive",
+        "block": "folders",
+        "key": "alpha:shared",
+        "formatted": "keeper-drive:folders:alpha:shared"
+      }
+    },
+    {
+      "id": "CR-02",
+      "category": "prefix_and_embedded_colon",
+      "description": "Embedded-colon keys sharing the same suffix remain distinct (never rsplit-truncated).",
+      "operation": "compare_distinct",
+      "input": {
+        "a": "keeper-drive:folders:alpha:shared",
+        "b": "keeper-drive:folders:beta:shared"
+      },
+      "expected": {
+        "equal": false,
+        "a_key": "alpha:shared",
+        "b_key": "beta:shared"
+      }
+    },
+    {
+      "id": "CR-03",
+      "category": "prefix_and_embedded_colon",
+      "description": "Unknown namespace prefix is rejected instead of rsplit-truncating to leaf.",
+      "operation": "parse",
+      "input": {
+        "raw": "unknown:ns:x"
+      },
+      "expected": {
+        "ok": false,
+        "error_kind": "unknown_prefix"
+      }
+    },
+    {
+      "id": "CR-04",
+      "category": "prefix_and_embedded_colon",
+      "description": "Ref containing whitespace or control characters is rejected.",
+      "operation": "parse",
+      "input": {
+        "raw": "keeper-drive:folders:alpha shared\n"
+      },
+      "expected": {
+        "ok": false,
+        "error_kind": "invalid_ref"
+      }
+    },
+    {
+      "id": "CR-05",
+      "category": "ambiguity_collision",
+      "description": "Two distinct canonical refs sharing bare leaf 'shared' refuse bare-leaf lookup.",
+      "operation": "index_register_and_lookup",
+      "input": {
+        "entries": [
+          {
+            "raw": "keeper-drive:folders:shared",
+            "native_uid": "UID_ALPHA_0001",
+            "source": "discovered",
+            "aliases": []
+          },
+          {
+            "raw": "keeper-drive:files:shared",
+            "native_uid": "UID_BETA_0002",
+            "source": "discovered",
+            "aliases": []
+          }
+        ],
+        "lookup": "shared",
+        "allow_bare_leaf": true
+      },
+      "expected": {
+        "ok": false,
+        "error_kind": "ambiguous_ref"
+      }
+    },
+    {
+      "id": "CR-06",
+      "category": "ambiguity_collision",
+      "description": "Duplicate canonical ref registration fails closed (zero last-write-wins overwrite).",
+      "operation": "index_register_and_lookup",
+      "input": {
+        "entries": [
+          {
+            "raw": "keeper-vault:records:dup",
+            "native_uid": "UID_FIRST_0001",
+            "source": "discovered",
+            "aliases": []
+          },
+          {
+            "raw": "keeper-vault:records:dup",
+            "native_uid": "UID_SECOND_0002",
+            "source": "verified_create",
+            "aliases": []
+          }
+        ],
+        "lookup": "keeper-vault:records:dup",
+        "allow_bare_leaf": false
+      },
+      "expected": {
+        "ok": false,
+        "error_kind": "ambiguous_ref"
+      }
+    },
+    {
+      "id": "CR-07",
+      "category": "ambiguity_collision",
+      "description": "Two canonical refs sharing an explicit alias/title refuse alias lookup (zero first-match).",
+      "operation": "index_register_and_lookup",
+      "input": {
+        "entries": [
+          {
+            "raw": "keeper-vault:records:db-a",
+            "native_uid": "UID_DBA_0001",
+            "source": "discovered",
+            "aliases": ["prod-db"]
+          },
+          {
+            "raw": "keeper-vault:records:db-b",
+            "native_uid": "UID_DBB_0002",
+            "source": "discovered",
+            "aliases": ["prod-db"]
+          }
+        ],
+        "lookup": "prod-db",
+        "allow_bare_leaf": false
+      },
+      "expected": {
+        "ok": false,
+        "error_kind": "ambiguous_ref"
+      }
+    },
+    {
+      "id": "CR-08",
+      "category": "ambiguity_collision",
+      "description": "Full canonical lookup succeeds unambiguously even when sibling keys share a colon suffix.",
+      "operation": "index_register_and_lookup",
+      "input": {
+        "entries": [
+          {
+            "raw": "keeper-drive:folders:alpha:shared",
+            "native_uid": "UID_ALPHA_0001",
+            "source": "discovered",
+            "aliases": []
+          },
+          {
+            "raw": "keeper-drive:folders:beta:shared",
+            "native_uid": "UID_BETA_0002",
+            "source": "discovered",
+            "aliases": []
+          }
+        ],
+        "lookup": "keeper-drive:folders:alpha:shared",
+        "allow_bare_leaf": false
+      },
+      "expected": {
+        "ok": true,
+        "native_uid": "UID_ALPHA_0001"
+      }
+    },
+    {
+      "id": "CR-09",
+      "category": "pending_ref_sink",
+      "description": "PendingCreateRef cannot satisfy a resolved native UID sink.",
+      "operation": "require_resolved",
+      "input": {
+        "ref_kind": "pending",
+        "raw": "keeper-vault:records:new-db",
+        "native_uid": null,
+        "source": null
+      },
+      "expected": {
+        "ok": false,
+        "error_kind": "unresolved_ref"
+      }
+    },
+    {
+      "id": "CR-10",
+      "category": "pending_ref_sink",
+      "description": "Raw bare string cannot satisfy a resolved native UID sink.",
+      "operation": "require_resolved",
+      "input": {
+        "ref_kind": "raw_string",
+        "raw": "new-db",
+        "native_uid": null,
+        "source": null
+      },
+      "expected": {
+        "ok": false,
+        "error_kind": "invalid_type"
+      }
+    },
+    {
+      "id": "CR-11",
+      "category": "pending_ref_sink",
+      "description": "Strict index lookup fails closed on miss instead of returning raw symbolic ref.",
+      "operation": "index_register_and_lookup",
+      "input": {
+        "entries": [
+          {
+            "raw": "keeper-vault:records:existing-db",
+            "native_uid": "UID_EXIST_0001",
+            "source": "discovered",
+            "aliases": []
+          }
+        ],
+        "lookup": "keeper-vault:records:missing-db",
+        "allow_bare_leaf": false
+      },
+      "expected": {
+        "ok": false,
+        "error_kind": "unresolved_ref"
+      }
+    },
+    {
+      "id": "CR-12",
+      "category": "pending_ref_sink",
+      "description": "ResolvedNativeRef backed by verified_create satisfies resolved native UID sink.",
+      "operation": "require_resolved",
+      "input": {
+        "ref_kind": "resolved",
+        "raw": "keeper-pam:resources:bastion",
+        "native_uid": "UID_BASTION_01",
+        "source": "verified_create"
+      },
+      "expected": {
+        "ok": true,
+        "native_uid": "UID_BASTION_01"
+      }
+    },
+    {
+      "id": "CR-13",
+      "category": "cross_namespace_and_provenance",
+      "description": "Same key in different namespaces remains distinct.",
+      "operation": "compare_distinct",
+      "input": {
+        "a": "keeper-vault:records:foo",
+        "b": "keeper-pam:resources:foo"
+      },
+      "expected": {
+        "equal": false,
+        "a_key": "foo",
+        "b_key": "foo"
+      }
+    },
+    {
+      "id": "CR-14",
+      "category": "cross_namespace_and_provenance",
+      "description": "ResolvedNativeRef backed by discovered provenance satisfies sink.",
+      "operation": "require_resolved",
+      "input": {
+        "ref_kind": "resolved",
+        "raw": "keeper-vault:records:foo",
+        "native_uid": "UID_DISC_0001",
+        "source": "discovered"
+      },
+      "expected": {
+        "ok": true,
+        "native_uid": "UID_DISC_0001"
+      }
+    },
+    {
+      "id": "CR-15",
+      "category": "cross_namespace_and_provenance",
+      "description": "ResolvedNativeRef rejects empty or whitespace-only native UID.",
+      "operation": "require_resolved",
+      "input": {
+        "ref_kind": "resolved",
+        "raw": "keeper-vault:records:foo",
+        "native_uid": "   ",
+        "source": "verified_create"
+      },
+      "expected": {
+        "ok": false,
+        "error_kind": "invalid_native_uid"
+      }
+    },
+    {
+      "id": "CR-16",
+      "category": "cross_namespace_and_provenance",
+      "description": "ResolvedNativeRef rejects legacy unscoped source provenance.",
+      "operation": "require_resolved",
+      "input": {
+        "ref_kind": "resolved",
+        "raw": "keeper-vault:records:foo",
+        "native_uid": "UID_LEGACY_01",
+        "source": "legacy_bare_leaf"
+      },
+      "expected": {
+        "ok": false,
+        "error_kind": "invalid_source"
+      }
+    }
+  ]
+}

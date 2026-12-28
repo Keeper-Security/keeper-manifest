@@ -1,69 +1,52 @@
 # Installation
 
-Keeper Manifest uses `uv` for every supported install and contributor workflow. Install `uv` first, then run `keeper-manifest doctor`. If that prints a clean health summary, you're ready for the [Quick Start](QUICK_START.md).
+This edition of Keeper Manifest (`v0.2.0`, pure-Rust / KPR) is built from source with `cargo`. It produces two standalone binaries with no Python or Commander runtime dependency:
+
+- `keeper-manifest` (`crates/km-cli`) — declarative CLI (`validate`, `plan`, `diff`, `apply`, `discover`, `report`, `drift-watch`, `ci-check`, `mcp`, `doctor`)
+- `keeper-manifest-mcp` (`crates/km-mcp`) — standalone offline/mock-only JSON-RPC MCP server
+
+Once verified, continue with the [Quick Start](QUICK_START.md).
 
 ## Requirements
 
-- **Python** 3.11 or newer (3.12 and 3.13 are routinely tested).
-- **uv** for environment management, editable installs, and tool installs.
-- **keepercommander** from the dependency window in `pyproject.toml` when using the live `commander` provider; install time wins over older docs.
+- **Rust toolchain (`cargo` / `rustc`)**: `Cargo.toml` sets `edition = "2021"` and does not declare a `rust-version` MSRV. Lab verification uses Rust `1.93.1` (`rustc 1.93.1`, `cargo 1.93.1`).
+- **`protoc`** (Protocol Buffers compiler) for compiling upstream `kpr` protobuf definitions (lab-verified with `libprotoc 29.3`). Set `PROTOC=/path/to/protoc` if it is not on `PATH`.
+- **Network access** on the first build to fetch crates pinned in `Cargo.lock` (including `Keeper-Security/kpr` at the pinned revision in `Cargo.toml`), or a pre-populated Cargo vendor directory with `--offline` / `CARGO_NET_OFFLINE=true`.
 
-Optional extras (defined in `pyproject.toml`): `[dev]` (contributor tooling), `[hcl]` (HCL validation / export), `[ksm]` (KSM client libraries for bridges), `[spiffe]`, `[slack]`, `[langchain]`, `[service]` (HTTPS service-provider client), `[integrations]`, `[mcp]`, and `[full]` (everything). The MCP server and drift-watch ship as sibling distributions.
+`keeper-sdk` is configured with `default-features = false`, so `Cargo.lock` excludes `keeper-tunnel` and `keeper-pam-webrtc-rs`; no private repository credentials are required.
 
 ---
 
-## Source checkout
+## Build from source
 
 From a clone of this repository:
 
 ```bash
+git clone -b feat/rust-kpr https://github.com/Keeper-Security/keeper-manifest.git
 cd keeper-manifest
-uv sync --extra dev
+cargo build --release --locked
 ```
 
-Use this for contributor work and local validation before the public package is published.
+Compiled binaries are written to `target/release/keeper-manifest` and `target/release/keeper-manifest-mcp`.
 
----
-
-## Consumer install
-
-Once published, install the standalone CLI as a uv tool:
+For offline builds against a vendored cache:
 
 ```bash
-uv tool install keeper-manifest
-```
-
-For an existing project environment, install into that environment instead:
-
-```bash
-uv pip install keeper-manifest
-```
-
-With optional extras:
-
-```bash
-uv pip install "keeper-manifest[hcl]"
-uv pip install "keeper-manifest[ksm]"
-uv pip install "keeper-manifest[full]"
+CARGO_NET_OFFLINE=true cargo build --release --locked
 ```
 
 ---
 
-## Git source
+## Install into `~/.cargo/bin`
 
-For a public GitHub ref:
-
-```bash
-uv pip install "git+https://github.com/Keeper-Security/keeper-manifest.git@main"
-```
-
-For a controlled fork or mirror, point `uv pip install` at your internal URL and ref:
+Install both binaries from the workspace checkout with `--locked`:
 
 ```bash
-uv pip install "git+https://oauth2:<TOKEN>@git.example.com/org/keeper-manifest.git@keeper-manifest-vX.Y.Z"
+cargo install --path crates/km-cli --locked
+cargo install --path crates/km-mcp --locked
 ```
 
-Use a read-only credential, short-lived token, or SSH URL your CI already trusts. Never commit tokens into manifests or wheels.
+Ensure `~/.cargo/bin` is on your `PATH`.
 
 ---
 
@@ -71,16 +54,35 @@ Use a read-only credential, short-lived token, or SSH URL your CI already trusts
 
 ```bash
 keeper-manifest --version
+keeper-manifest-mcp --version
 keeper-manifest doctor
 ```
 
-`keeper-manifest doctor` prints Python, `keepercommander`, package version, and a non-secret snapshot of relevant environment hints. If `keeper-manifest` is not found, ensure the install target's `bin` directory is on `PATH`.
+Expected version output starts with `keeper-manifest 0.2.0` / `keeper-manifest-mcp 0.2.0`. Run the offline workspace test suite to verify the full 7-crate workspace (`km-schema`, `km-core`, `km-mock`, `km-proto-ext`, `km-provider`, `km-mcp`, `km-cli`):
+
+```bash
+RUSTFLAGS="-D warnings" cargo test --locked --workspace
+```
+
+---
+
+## Python CLI cross-reference (`1.1.3`)
+
+If you need the Python / Commander implementation of Keeper Manifest (`1.1.3`), it is distributed separately and installed with `uv` (requires Python `>=3.11` and `keepercommander` as pinned in the Python package):
+
+```bash
+uv tool install keeper-manifest
+# Or into an existing environment:
+uv pip install keeper-manifest
+```
+
+See the Python release documentation for optional extras (`[hcl]`, `[ksm]`, `[full]`) and sibling distributions (`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`). The Python `1.1.3` and Rust `0.2.0` editions share the 58 manifest families across 63 JSON schema files (including shared fragment and meta schemas).
 
 ---
 
 ## Documentation site
 
-Maintainers building the MkDocs Material site can use the dev environment:
+Maintainers building the MkDocs Material site can use the Python dev environment (`uv`):
 
 ```bash
 uv sync --extra dev
