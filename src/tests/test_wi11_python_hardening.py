@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
+from keeper_manifest.core.boundaries.net import require_safe_url
 from keeper_manifest.core.domains.spec.models_keeper_manifest_spec import resolve_source_path
-from keeper_manifest.core.url_guard import require_safe_url
 from keeper_manifest.integrations.ticket_gate import TicketGateError, check_ticket
 from keeper_manifest.providers._commander.transport_helpers import _prepare_share_or_vault_argv
 
@@ -151,7 +151,7 @@ def test_ticket_gate_loopback_http_redirect_and_cleartext_private_rejection(
         check_ticket("CHG0099", system="servicenow", required_status="approved")
 
     for sys_name, env_url, env_tok, t_id, req_state in (
-        ("jira", "JIRA_BASE_URL", "JIRA_TOKEN", "INFRA-REB", "Approved"),
+        ("jira", "JIRA_BASE_URL", "JIRA_TOKEN", "INFRA-999", "Approved"),
         ("servicenow", "SNOW_INSTANCE", "SNOW_TOKEN", "CHG-REB", "approved"),
     ):
         call_count = 0
@@ -159,7 +159,9 @@ def test_ticket_gate_loopback_http_redirect_and_cleartext_private_rejection(
         def _rebinding_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
             nonlocal call_count
             call_count += 1
-            ip = "93.184.216.34" if call_count <= 2 else "169.254.169.254"
+            # Lookup 1 (caller base-URL pre-check) passes; lookup 2
+            # (net boundary single-shot resolve) rebinds to IMDS.
+            ip = "93.184.216.34" if call_count <= 1 else "169.254.169.254"
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))]
 
         monkeypatch.setattr(socket, "getaddrinfo", _rebinding_getaddrinfo)
