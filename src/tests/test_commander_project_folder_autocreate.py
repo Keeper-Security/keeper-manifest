@@ -409,9 +409,26 @@ def test_delete_folder_rejects_nsf_records_and_uses_resolved_uid(
 
     params.nested_share_folder_records = {}
     calls: list[list[str]] = []
-    handler._run_cmd = lambda args: calls.append(args) or ""
+    monkeypatch.setattr(
+        _vault_folders,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _params: None),
+    )
+
+    def _remove_and_sync(args: list[str]) -> str:
+        calls.append(args)
+        params.folder_cache.pop("REAL_UID", None)
+        return ""
+
+    handler._run_cmd = _remove_and_sync
     handler.delete_folder(path_or_uid="glob*name")
     assert calls == [["rmdir", "-f", "REAL_UID"]]
+
+    # A silent no-op rmdir that leaves the target UID in folder_cache fails closed.
+    params.folder_cache["REAL_UID"] = node
+    handler._run_cmd = lambda args: calls.append(args) or ""
+    with pytest.raises(CapabilityError, match="post-write readback verification failed"):
+        handler.delete_folder(path_or_uid="glob*name")
 
 
 def test_delete_folder_shared_folder_fails_closed_when_ownership_unverified(

@@ -50,7 +50,7 @@ def test_run_cmd_routes_ksm_app_list_in_process(
 ) -> None:
     """``secrets-manager app list --format json`` runs in-process."""
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
 
@@ -95,7 +95,7 @@ def test_in_process_ksm_app_list_empty_returns_empty_array(
     ``_ksm_app_rows`` sees ``[]`` instead of attempting to decode a None.
     """
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
 
@@ -129,7 +129,7 @@ def test_in_process_ksm_app_list_propagates_real_failure(
 ) -> None:
     """A real KSMCommand failure surfaces as CapabilityError."""
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
 

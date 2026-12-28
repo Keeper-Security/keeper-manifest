@@ -555,7 +555,7 @@ def test_km31_negative_malformed_or_missing_sdk_surface_diagnostics(
         PAMRotationSchedule=_msg_with_fields("recordUid", "scheduleData"),
     )
 
-    real_import = commander_version.import_module
+    real_import = commander_version.import_commander_module
 
     def _fake_proto_import(name: str) -> Any:
         if name == "keepercommander.proto.APIRequest_pb2":
@@ -566,7 +566,7 @@ def test_km31_negative_malformed_or_missing_sdk_surface_diagnostics(
             return fake_pam_pb2
         return real_import(name)
 
-    monkeypatch.setattr(commander_version, "import_module", _fake_proto_import)
+    monkeypatch.setattr(commander_version, "import_commander_module", _fake_proto_import)
     assert commander_version.supports_proto_api_request() is False
     assert commander_version.supports_proto_enterprise() is False
     assert commander_version.supports_proto_pam() is False

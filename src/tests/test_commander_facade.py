@@ -58,3 +58,23 @@ def test_record_remove_prefers_base_then_falls_back(monkeypatch: pytest.MonkeyPa
 def test_commander_attr_reports_capability_error() -> None:
     with pytest.raises(CapabilityError, match="keepercommander.commands.missing"):
         facade.commander_attr("keepercommander.commands.missing", "MissingCommand")
+
+
+def test_import_commander_module_preserves_raw_exceptions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ImportError):
+        facade.import_commander_module("keepercommander.commands.definitely_missing_xyz")
+
+    monkeypatch.setitem(sys.modules, "keepercommander", _fake_package("keepercommander"))
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands",
+        _fake_package("keepercommander.commands"),
+    )
+    mod = types.ModuleType("keepercommander.commands.present_only")
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.present_only", mod)
+
+    assert facade.import_commander_module("keepercommander.commands.present_only") is mod
+    with pytest.raises(AttributeError):
+        facade.import_commander_attr("keepercommander.commands.present_only", "MissingCommand")

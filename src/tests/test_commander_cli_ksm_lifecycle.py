@@ -68,6 +68,7 @@ class _LifecycleKsmCommand(FakeKsmCommand):
                 "force": force,
             }
         )
+        params.record_cache.pop(app_name_or_uid, None)
 
     @classmethod
     def update_app_share(
@@ -109,6 +110,8 @@ class _LifecycleKsmCommand(FakeKsmCommand):
                 "is_editable": is_editable,
             }
         )
+        for suid in secret_uids:
+            cls.shares_state[suid] = bool(is_editable)
 
     @staticmethod
     def update_secrets_user_permissions(_params: FakeKeeperParams, _app_uid: str) -> None:
@@ -161,7 +164,7 @@ def test_ksm_app_remove_calls_commander_remove_v5_app(monkeypatch) -> None:
     assert _LifecycleKsmCommand.remove_calls == [
         {"app_name_or_uid": APP_UID, "purge": True, "force": True}
     ]
-    assert params.sync_calls == 1
+    assert params.sync_calls == 2
 
 
 def test_ksm_app_share_update_calls_commander_update_app_share(monkeypatch) -> None:
@@ -183,10 +186,13 @@ def test_ksm_app_share_update_calls_commander_update_app_share(monkeypatch) -> N
 
 
 def test_apply_ksm_plan_deletes_app_and_updates_share(monkeypatch) -> None:
+    from keeper_manifest.providers._commander_handlers import _ksm_helpers
+
     params = _owned_params()
     _LifecycleKsmCommand.reset()
     _install_fake_ksm_module(monkeypatch, _LifecycleKsmCommand, owned_app_uids=(APP_UID,))
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    monkeypatch.setattr(_ksm_helpers, "_ksm_save_sidecar_markers", lambda *_a, **_kw: False)
     provider = _provider(params)
     changes = [
         Change(

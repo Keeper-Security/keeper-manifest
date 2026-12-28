@@ -33,7 +33,8 @@ def _provider(
     manifest_source: dict[str, Any] | None = None,
 ) -> CommanderCliProvider:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     return CommanderCliProvider(folder_uid=folder_uid, manifest_source=manifest_source)
 
@@ -132,7 +133,10 @@ def test_manifest_source_is_vault_rejects_opaque_source() -> None:
 
 def test_provider_init_rejects_missing_keeper_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     """covers L205 (constructor raises when keeper CLI is unavailable)."""
-    monkeypatch.setattr("keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: None)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
 
     with pytest.raises(CapabilityError) as exc_info:
         CommanderCliProvider(folder_uid="folder-uid")
@@ -737,7 +741,13 @@ def test_apply_wraps_discover_failure_after_import(
     monkeypatch.setattr(provider, "_run_cmd", lambda _args: "")
     monkeypatch.setattr(provider, "_resolve_project_resources_folder", lambda _name: "folder-uid")
 
+    discover_calls = 0
+
     def fail_discover() -> list[LiveRecord]:
+        nonlocal discover_calls
+        discover_calls += 1
+        if discover_calls == 1:
+            return []
         raise CapabilityError(
             reason="discover boom",
             next_action="inspect tenant",

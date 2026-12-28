@@ -55,7 +55,7 @@ def test_supports_pam_cnapp_commands_returns_bool() -> None:
 
 def test_pam_project_export_probe_handles_import_error() -> None:
     """If the import path doesn't exist, probe returns False, doesn't raise."""
-    with mock.patch.object(commander_version, "import_module", side_effect=ImportError):
+    with mock.patch.object(commander_version, "import_commander_module", side_effect=ImportError):
         assert supports_pam_project_export() is False
 
 
@@ -67,12 +67,12 @@ def test_pam_project_export_probe_detects_command_class(
 
     fake_module = types.SimpleNamespace(PAMProjectExportCommand=PAMProjectExportCommand)
 
-    def fake_import_module(name: str):
+    def fake_import_commander_module(name: str):
         if name == "keepercommander.commands.pam_import.export":
             return fake_module
         raise ImportError(name)
 
-    monkeypatch.setattr(commander_version, "import_module", fake_import_module)
+    monkeypatch.setattr(commander_version, "import_commander_module", fake_import_commander_module)
 
     assert supports_pam_project_export() is True
 
@@ -89,12 +89,12 @@ def test_rotation_info_json_probe_inspects_parser(
 
     fake_module = types.SimpleNamespace(PAMRouterGetRotationInfo=PAMRouterGetRotationInfo)
 
-    def fake_import_module(name: str):
+    def fake_import_commander_module(name: str):
         if name == "keepercommander.commands.discoveryrotation":
             return fake_module
         raise ImportError(name)
 
-    monkeypatch.setattr(commander_version, "import_module", fake_import_module)
+    monkeypatch.setattr(commander_version, "import_commander_module", fake_import_commander_module)
 
     assert supports_rotation_info_json() is True
 
@@ -111,12 +111,12 @@ def test_rotation_info_json_probe_rejects_parser_without_json(
 
     fake_module = types.SimpleNamespace(PAMRouterGetRotationInfo=PAMRouterGetRotationInfo)
 
-    def fake_import_module(name: str):
+    def fake_import_commander_module(name: str):
         if name == "keepercommander.commands.discoveryrotation":
             return fake_module
         raise ImportError(name)
 
-    monkeypatch.setattr(commander_version, "import_module", fake_import_module)
+    monkeypatch.setattr(commander_version, "import_commander_module", fake_import_commander_module)
 
     assert supports_rotation_info_json() is False
 
@@ -142,12 +142,12 @@ def test_secrets_manager_token_add_probe_detects_positional_command(
 
     fake_module = types.SimpleNamespace(KSMCommand=KSMCommand, available_ksm_commands="")
 
-    def fake_import_module(name: str):
+    def fake_import_commander_module(name: str):
         if name == "keepercommander.commands.ksm":
             return fake_module
         raise ImportError(name)
 
-    monkeypatch.setattr(commander_version, "import_module", fake_import_module)
+    monkeypatch.setattr(commander_version, "import_commander_module", fake_import_commander_module)
 
     assert supports_secrets_manager_token_add() is True
 
@@ -163,12 +163,12 @@ def test_secrets_manager_token_add_probe_rejects_missing_token_help(
 
     fake_module = types.SimpleNamespace(KSMCommand=KSMCommand, available_ksm_commands="")
 
-    def fake_import_module(name: str):
+    def fake_import_commander_module(name: str):
         if name == "keepercommander.commands.ksm":
             return fake_module
         raise ImportError(name)
 
-    monkeypatch.setattr(commander_version, "import_module", fake_import_module)
+    monkeypatch.setattr(commander_version, "import_commander_module", fake_import_commander_module)
 
     assert supports_secrets_manager_token_add() is False
 
@@ -194,12 +194,12 @@ def test_secrets_manager_usage_probe_detects_parser_and_handler(
         ksm_usage_parser=usage_parser,
     )
 
-    def fake_import_module(name: str):
+    def fake_import_commander_module(name: str):
         if name == "keepercommander.commands.ksm":
             return fake_module
         raise ImportError(name)
 
-    monkeypatch.setattr(commander_version, "import_module", fake_import_module)
+    monkeypatch.setattr(commander_version, "import_commander_module", fake_import_commander_module)
 
     assert supports_secrets_manager_usage_report() is True
 
@@ -219,12 +219,12 @@ def test_pam_project_cyberark_import_probe_inspects_required_flags(
 
     fake_module = types.SimpleNamespace(CyberArkPAMImportCommand=CyberArkPAMImportCommand)
 
-    def fake_import_module(name: str):
+    def fake_import_commander_module(name: str):
         if name == "keepercommander.commands.pam_import.cyberark_import":
             return fake_module
         raise ImportError(name)
 
-    monkeypatch.setattr(commander_version, "import_module", fake_import_module)
+    monkeypatch.setattr(commander_version, "import_commander_module", fake_import_commander_module)
 
     assert supports_pam_project_cyberark_import() is True
 
@@ -250,12 +250,12 @@ def test_pam_cnapp_probe_detects_config_and_queue_groups(
         PAMCnappQueueCommand=PAMCnappQueueCommand,
     )
 
-    def fake_import_module(name: str):
+    def fake_import_commander_module(name: str):
         if name == "keepercommander.commands.pam.cnapp_commands":
             return fake_module
         raise ImportError(name)
 
-    monkeypatch.setattr(commander_version, "import_module", fake_import_module)
+    monkeypatch.setattr(commander_version, "import_commander_module", fake_import_commander_module)
 
     assert supports_pam_cnapp_commands() is True
 
@@ -805,13 +805,13 @@ def test_nsf_convert_probe_supports_commander_module_layouts(monkeypatch, module
             parser.add_argument("--force", action="store_true")
             return parser
 
-    def fake_import_module(name):
+    def fake_import_commander_module(name):
         if module_name is not None and name == module_name:
             return types.SimpleNamespace(NestedShareConvertCommand=NestedShareConvertCommand)
         raise ImportError(name)
 
     monkeypatch.setattr(commander_version, "get_commander_version", lambda: (18, 1, 11))
-    monkeypatch.setattr(commander_version, "import_module", fake_import_module)
+    monkeypatch.setattr(commander_version, "import_commander_module", fake_import_commander_module)
     assert commander_version.supports_nsf_convert() is (module_name is not None)
 
 

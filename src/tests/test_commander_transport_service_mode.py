@@ -12,7 +12,9 @@ from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
 
 def _provider(monkeypatch: pytest.MonkeyPatch, **kwargs: object) -> CommanderCliProvider:
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     return CommanderCliProvider(folder_uid="MARKERS", **kwargs)
 
 

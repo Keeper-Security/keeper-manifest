@@ -161,7 +161,14 @@ def test_b2_01_batch_and_vault_failures_scrub_unlabelled_known_secrets_preservin
         "keeper_manifest.providers._commander_handlers.vault.record_add_command_class",
         lambda: FailingRecordAdd,
     )
-    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _p: None),
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers._vault_records.keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _p: None),
+    )
     monkeypatch.setattr(
         provider,
         "_get_keeper_params",
@@ -172,6 +179,8 @@ def test_b2_01_batch_and_vault_failures_scrub_unlabelled_known_secrets_preservin
                     uid=safe_uid, type="user_folder", parent_uid="", subfolders=[]
                 )
             },
+            shared_folder_cache={},
+            subfolder_record_cache={safe_uid: []},
         ),
     )
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())

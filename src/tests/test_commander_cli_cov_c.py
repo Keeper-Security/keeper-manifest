@@ -30,8 +30,8 @@ def _provider(
     stdout: str = "",
 ) -> CommanderCliProvider:
     monkeypatch.setattr(
-        commander_cli_mod.shutil,
-        "which",
+        commander_cli_mod,
+        "resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     monkeypatch.setattr(CommanderCliProvider, "_run_cmd", lambda self, args: stdout)
@@ -42,7 +42,8 @@ def _provider(
 
 
 class _FakeTypedRecord:
-    def __init__(self, custom: list[Any] | None = None) -> None:
+    def __init__(self, custom: list[Any] | None = None, record_uid: str = "record-uid") -> None:
+        self.record_uid = record_uid
         self.custom = custom or []
 
 
@@ -139,7 +140,53 @@ def test_share_folder_to_ksm_app_ignores_already_shared_and_reraises_other(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Covers commander_cli.py lines 1525-1530."""
+    from base64 import urlsafe_b64encode
+
+    from keepercommander import api
+    from keepercommander.params import KeeperParams
+    from keepercommander.proto import SyncDown_pb2
+    from keepercommander.subfolder import RootFolderNode, SharedFolderNode
+
+    folder_raw = b"shared-folder-01"
+    folder_uid = urlsafe_b64encode(folder_raw).rstrip(b"=").decode("ascii")
+    app_uid = urlsafe_b64encode(b"ksm-app-dummy-01").rstrip(b"=").decode("ascii")
+    acct_raw = b"native-account01"
+    acct_uid = urlsafe_b64encode(acct_raw).rstrip(b"=").decode("ascii")
+
+    params = KeeperParams()
+    params.account_uid_bytes = acct_raw
+    params.root_folder = RootFolderNode()
+    params.root_folder.subfolders = [folder_uid]
+    sf = SharedFolderNode()
+    sf.uid, sf.name, sf.parent_uid = folder_uid, "PAM", ""
+    params.folder_cache = {folder_uid: sf}
+    params.shared_folder_cache = {
+        folder_uid: {"shared_folder_uid": folder_uid, "owner_account_uid": acct_uid}
+    }
+    params.record_cache = {app_uid: {"record_uid": app_uid}}
+    params.record_owner_cache = {app_uid: types.SimpleNamespace(owner=True)}
+    snapshot = SyncDown_pb2.SyncDownResponse(cacheStatus=SyncDown_pb2.CLEAR)
+    snapshot.sharedFolders.add(sharedFolderUid=folder_raw, ownerAccountUid=acct_raw)
+    monkeypatch.setattr(api, "sync_down", lambda _p: None)
+    monkeypatch.setattr(api, "communicate_rest", lambda *_a, **_kw: snapshot)
+    from keepercommander.commands.ksm import KSMCommand
+
+    monkeypatch.setattr(
+        KSMCommand,
+        "get_app_info",
+        staticmethod(
+            lambda _p, _app: [
+                types.SimpleNamespace(
+                    appRecordUid=b"ksm-app-dummy-01",
+                    shares=[types.SimpleNamespace(secretUid=folder_raw, editable=True)],
+                )
+            ]
+        ),
+    )
+
     provider = _provider(monkeypatch)
+    provider._folder_uid = folder_uid
+    provider._keeper_params = params
     calls: list[list[str]] = []
 
     def fake_run(_self: CommanderCliProvider, args: list[str]) -> str:
@@ -150,9 +197,9 @@ def test_share_folder_to_ksm_app_ignores_already_shared_and_reraises_other(
 
     monkeypatch.setattr(CommanderCliProvider, "_run_cmd", fake_run)
 
-    provider._share_folder_to_ksm_app(folder_uid="folder-uid", app_uid="app-uid")
+    provider._share_folder_to_ksm_app(folder_uid=folder_uid, app_uid=app_uid)
     with pytest.raises(CapabilityError, match="share failed"):
-        provider._share_folder_to_ksm_app(folder_uid="folder-uid", app_uid="app-uid")
+        provider._share_folder_to_ksm_app(folder_uid=folder_uid, app_uid=app_uid)
 
 
 def test_reference_configuration_reports_missing_gateway_and_config(
@@ -294,7 +341,10 @@ def test_write_marker_reports_import_error_and_non_typed_record(
     """Covers commander_cli.py lines 1719-1720 and 1730."""
     provider = _provider(monkeypatch)
     marker = encode_marker(uid_ref="res", manifest="Project", resource_type="pamMachine")
+    import importlib
+
     original_import = builtins.__import__
+    original_import_module = importlib.import_module
 
     def fake_import(
         name: str,
@@ -307,11 +357,18 @@ def test_write_marker_reports_import_error_and_non_typed_record(
             raise ImportError("blocked")
         return original_import(name, globals_, locals_, fromlist, level)
 
+    def fake_import_module(name: str, package: str | None = None) -> Any:
+        if name == "keepercommander" or name.startswith("keepercommander."):
+            raise ImportError("blocked")
+        return original_import_module(name, package)
+
     monkeypatch.setattr(builtins, "__import__", fake_import)
+    monkeypatch.setattr(importlib, "import_module", fake_import_module)
     with pytest.raises(CapabilityError, match="keepercommander unavailable"):
         provider._write_marker("record-uid", marker)
 
     monkeypatch.setattr(builtins, "__import__", original_import)
+    monkeypatch.setattr(importlib, "import_module", original_import_module)
     _install_marker_modules(monkeypatch, record=object())
     provider._keeper_params = types.SimpleNamespace(
         record_owner_cache={"record-uid": types.SimpleNamespace(owner=True)}
@@ -329,7 +386,8 @@ def test_write_marker_updates_existing_marker_field(monkeypatch: pytest.MonkeyPa
     _install_marker_modules(monkeypatch, record=record, updates=updates)
     provider = _provider(monkeypatch)
     provider._keeper_params = types.SimpleNamespace(
-        record_owner_cache={"record-uid": types.SimpleNamespace(owner=True)}
+        record_cache={"record-uid": {"record_uid": "record-uid"}},
+        record_owner_cache={"record-uid": types.SimpleNamespace(owner=True)},
     )
     marker = encode_marker(uid_ref="res", manifest="Project", resource_type="pamMachine")
 

@@ -24,6 +24,8 @@ _CANONICAL_TEST_FOLDER_UID = "FOLDER_UID_AAAAAAAAAAA"
 class _Params:
     def __init__(self, record_cache: dict[str, dict[str, Any]] | None = None) -> None:
         self.record_cache = record_cache if record_cache is not None else {}
+        self.subfolder_record_cache: dict[str, set[str]] = {}
+        self.session_token = "offline-session-token"
         self.sync_calls = 0
         self.root_folder = types.SimpleNamespace(
             type="/", uid="", subfolders=[_CANONICAL_TEST_FOLDER_UID]
@@ -40,7 +42,7 @@ class _Params:
 
 def _allow_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     monkeypatch.delenv("KEEPER_DECLARATIVE_FOLDER", raising=False)
@@ -159,7 +161,10 @@ def _install_record_add(
 
 
 def _patch_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
     real_import = builtins.__import__
+    real_import_module = importlib.import_module
 
     def fake_import(
         name: str,
@@ -172,7 +177,13 @@ def _patch_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
             raise ImportError("missing keepercommander")
         return real_import(name, globals_, locals_, fromlist, level)
 
+    def fake_import_module(name: str, package: str | None = None) -> Any:
+        if name == "keepercommander" or name.startswith("keepercommander."):
+            raise ImportError("missing keepercommander")
+        return real_import_module(name, package)
+
     monkeypatch.setattr(builtins, "__import__", fake_import)
+    monkeypatch.setattr(importlib, "import_module", fake_import_module)
 
 
 def test_pam_delete_reraises_capability_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -406,18 +417,20 @@ def test_vault_delete_success_marks_removed(monkeypatch: pytest.MonkeyPatch) -> 
 
     _disable_apply_version_gate(monkeypatch)
     calls: list[list[str]] = []
-    provider = _provider(monkeypatch)
-    params = types.SimpleNamespace(
-        record_cache={"UID1": {"revision": 1}},
-        record_owner_cache={"UID1": types.SimpleNamespace(owner=True)},
-    )
+    provider = _provider(monkeypatch, folder_uid=_CANONICAL_TEST_FOLDER_UID)
+    params = _Params({"UID1": {"revision": 1}})
+    params.subfolder_record_cache[_CANONICAL_TEST_FOLDER_UID] = {"UID1"}
+    params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}  # type: ignore[attr-defined]
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
     monkeypatch.setattr(
         _vault_records, "keeper_api_module", lambda: types.SimpleNamespace(sync_down=lambda p: None)
     )
 
     def record_rm(self: CommanderCliProvider, args: list[str]) -> str:
         calls.append(args)
+        params.record_cache.pop(args[-1], None)
+        params.subfolder_record_cache[_CANONICAL_TEST_FOLDER_UID].discard(args[-1])
         return ""
 
     monkeypatch.setattr(
@@ -442,12 +455,12 @@ def test_vault_delete_reraises_capability_error(monkeypatch: pytest.MonkeyPatch)
     from keeper_manifest.providers._commander_handlers import _vault_records
 
     _disable_apply_version_gate(monkeypatch)
-    provider = _provider(monkeypatch)
-    params = types.SimpleNamespace(
-        record_cache={"UID1": {"revision": 1}},
-        record_owner_cache={"UID1": types.SimpleNamespace(owner=True)},
-    )
+    provider = _provider(monkeypatch, folder_uid=_CANONICAL_TEST_FOLDER_UID)
+    params = _Params({"UID1": {"revision": 1}})
+    params.subfolder_record_cache[_CANONICAL_TEST_FOLDER_UID] = {"UID1"}
+    params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}  # type: ignore[attr-defined]
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
     monkeypatch.setattr(
         _vault_records, "keeper_api_module", lambda: types.SimpleNamespace(sync_down=lambda p: None)
     )
@@ -538,7 +551,7 @@ def test_vault_merge_custom_preserves_omitted_marker() -> None:
 def test_vault_merge_custom_defensively_reappends_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Covers commander_cli.py line 1003: defensive marker append fallback."""
+    """Reserved live ownership marker is preserved exactly once even if label helper drifts."""
     original_label = CommanderCliProvider._vault_custom_field_label
     marker_calls = 0
 
@@ -559,7 +572,7 @@ def test_vault_merge_custom_defensively_reappends_marker(
     marker = {"label": MARKER_FIELD_LABEL, "value": ["marker"]}
     out = CommanderCliProvider._vault_merge_custom_for_update([marker], [])
 
-    assert out == [marker, marker]
+    assert out == [marker]
 
 
 def test_vault_patch_custom_non_list_is_ignored() -> None:
@@ -686,17 +699,19 @@ def test_vault_apply_login_body_update_success_with_bytes_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Covers commander_cli.py lines 1067-1082: bytes data edit sets update_record_v3."""
-    provider = _provider(monkeypatch)
+    provider = _provider(monkeypatch, folder_uid=_CANONICAL_TEST_FOLDER_UID)
     existing = {"type": "login", "title": "Old", "fields": []}
     params = _Params(
         {"UID1": _record_cache_entry(data_unencrypted=json.dumps(existing).encode("utf-8"))}
     )
+    params.subfolder_record_cache[_CANONICAL_TEST_FOLDER_UID] = {"UID1"}
     seen: list[dict[str, Any]] = []
 
     def execute(params_arg: object, kwargs: dict[str, Any]) -> None:
         assert params_arg is params
         seen.append(kwargs)
         kwargs["return_result"]["update_record_v3"] = True
+        params.record_cache["UID1"]["data_unencrypted"] = kwargs["data"].encode("utf-8")
 
     _install_record_edit(monkeypatch, execute=execute)
     params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}
@@ -713,7 +728,7 @@ def test_vault_apply_login_body_update_success_with_str_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Covers commander_cli.py lines 1067-1082: str data edit sets update_record_v3."""
-    provider = _provider(monkeypatch)
+    provider = _provider(monkeypatch, folder_uid=_CANONICAL_TEST_FOLDER_UID)
     params = _Params(
         {
             "UID1": _record_cache_entry(
@@ -721,12 +736,14 @@ def test_vault_apply_login_body_update_success_with_str_data(
             )
         }
     )
+    params.subfolder_record_cache[_CANONICAL_TEST_FOLDER_UID] = {"UID1"}
     seen: list[dict[str, Any]] = []
 
     def execute(params_arg: object, kwargs: dict[str, Any]) -> None:
         assert params_arg is params
         seen.append(kwargs)
         kwargs["return_result"]["update_record_v3"] = True
+        params.record_cache["UID1"]["data_unencrypted"] = kwargs["data"]
 
     _install_record_edit(monkeypatch, execute=execute)
     params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}
@@ -742,7 +759,7 @@ def test_vault_apply_login_body_update_rejects_falsey_edit_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Covers commander_cli.py lines 1082-1096: falsey edit result includes stderr tail."""
-    provider = _provider(monkeypatch)
+    provider = _provider(monkeypatch, folder_uid=_CANONICAL_TEST_FOLDER_UID)
     params = _Params(
         {
             "UID1": _record_cache_entry(
@@ -750,6 +767,7 @@ def test_vault_apply_login_body_update_rejects_falsey_edit_result(
             )
         }
     )
+    params.subfolder_record_cache[_CANONICAL_TEST_FOLDER_UID] = {"UID1"}
 
     def execute(params_arg: object, kwargs: dict[str, Any]) -> None:
         assert params_arg is params
@@ -825,6 +843,8 @@ def test_vault_add_login_record_success_strips_string_uid(
     def execute(params_arg: object, kwargs: dict[str, Any]) -> object:
         assert params_arg is params
         seen.append(kwargs)
+        params.record_cache["UID1"] = _record_cache_entry(data_unencrypted=kwargs["data"])
+        params.subfolder_record_cache.setdefault(kwargs["folder"], set()).add("UID1")
         return " UID1 \n"
 
     _install_record_add(monkeypatch, execute=execute)
@@ -865,6 +885,8 @@ def test_vault_add_login_record_decodes_bytes_uid_and_omits_blank_notes(
     def execute(params_arg: object, kwargs: dict[str, Any]) -> object:
         assert params_arg is params
         seen.append(json.loads(kwargs["data"]))
+        params.record_cache["UID-BYTES"] = _record_cache_entry(data_unencrypted=kwargs["data"])
+        params.subfolder_record_cache.setdefault(kwargs["folder"], set()).add("UID-BYTES")
         return b" UID-BYTES \n"
 
     _install_record_add(monkeypatch, execute=execute)
@@ -882,8 +904,18 @@ def test_vault_add_login_record_coerces_non_string_uid(
 ) -> None:
     """Covers commander_cli.py lines 1156-1157: non-string record-add UID coercion."""
     provider = _vault_add_provider(monkeypatch)
-    _install_record_add(monkeypatch, execute=lambda params, kwargs: 12345)
-    monkeypatch.setattr(provider, "_get_keeper_params", lambda: _Params())
+    params = _Params()
+    _install_record_add(
+        monkeypatch,
+        execute=lambda p, kwargs: (
+            p.record_cache.__setitem__(
+                "12345", _record_cache_entry(data_unencrypted=kwargs["data"])
+            )
+            or p.subfolder_record_cache.setdefault(kwargs["folder"], set()).add("12345")
+            or 12345
+        ),
+    )
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
 
     assert provider._vault_add_login_record({"title": "Login"}) == "12345"
@@ -944,19 +976,34 @@ def test_vault_add_login_record_rejects_empty_uid(
 def test_vault_add_login_record_passes_labels_to_record_add(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Labels fail closed pre-effect because pinned Commander recordv3 ignores ``labels``."""
+    from keeper_manifest.providers._gateway.operations import UncertainWriteEffectError
+
     provider = _vault_add_provider(monkeypatch)
     seen: dict[str, Any] = {}
+    calls = 0
 
-    def execute(params: object, kwargs: dict[str, Any]) -> object:
+    params = _Params()
+
+    def execute(p: object, kwargs: dict[str, Any]) -> object:
+        nonlocal calls
+        calls += 1
         seen.update(kwargs)
+        params.record_cache["UID"] = _record_cache_entry(data_unencrypted=kwargs["data"])
+        params.subfolder_record_cache.setdefault(kwargs["folder"], set()).add("UID")
         return "UID"
 
     _install_record_add(monkeypatch, execute=execute)
-    monkeypatch.setattr(provider, "_get_keeper_params", lambda: _Params())
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
 
-    assert provider._vault_add_login_record({"title": "Login", "labels": True}) == "UID"
-    assert seen["labels"] is True
+    with pytest.raises(CapabilityError, match="labels") as exc_info:
+        provider._vault_add_login_record({"title": "Login", "labels": True})
+    assert not isinstance(exc_info.value, UncertainWriteEffectError)
+    assert calls == 0
+    assert seen == {}
+    assert params.record_cache == {}
+    assert params.subfolder_record_cache == {}
 
 
 def test_vault_add_login_record_generate_true_requests_commander_password(
@@ -973,6 +1020,11 @@ def test_vault_add_login_record_generate_true_requests_commander_password(
 
     def execute(params_arg: object, kwargs: dict[str, Any]) -> object:
         seen.append(kwargs)
+        raw_data = json.loads(kwargs["data"])
+        if kwargs.get("generate"):
+            raw_data["fields"].append({"type": "password", "value": ["GeneratedPass!123"]})
+        params.record_cache["UID_GEN"] = _record_cache_entry(data_unencrypted=json.dumps(raw_data))
+        params.subfolder_record_cache.setdefault(kwargs["folder"], set()).add("UID_GEN")
         return "UID_GEN"
 
     _install_record_add(monkeypatch, execute=execute)
@@ -999,6 +1051,15 @@ def test_vault_add_login_record_field_level_generate_sets_kwarg_and_strips_metad
 
     def execute(params_arg: object, kwargs: dict[str, Any]) -> object:
         seen.append(kwargs)
+        raw_data = json.loads(kwargs["data"])
+        if kwargs.get("generate"):
+            for item in raw_data["fields"]:
+                if item.get("type") == "password":
+                    item["value"] = ["GeneratedPass!456"]
+        params.record_cache["UID_FIELD_GEN"] = _record_cache_entry(
+            data_unencrypted=json.dumps(raw_data)
+        )
+        params.subfolder_record_cache.setdefault(kwargs["folder"], set()).add("UID_FIELD_GEN")
         return "UID_FIELD_GEN"
 
     _install_record_add(monkeypatch, execute=execute)
@@ -1029,6 +1090,8 @@ def test_vault_add_login_record_generate_keeps_explicit_password(
 
     def execute(params_arg: object, kwargs: dict[str, Any]) -> object:
         seen.append(kwargs)
+        params.record_cache["UID_PW"] = _record_cache_entry(data_unencrypted=kwargs["data"])
+        params.subfolder_record_cache.setdefault(kwargs["folder"], set()).add("UID_PW")
         return "UID_PW"
 
     _install_record_add(monkeypatch, execute=execute)
