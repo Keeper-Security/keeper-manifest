@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -10,7 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from keeper_manifest.core.path_guard import is_symlink_or_junction, is_windows_unsafe_path_name
+from keeper_manifest.core.path_guard import (
+    is_symlink_or_junction,
+    is_windows_unsafe_path_name,
+    open_dir_fd_no_follow,
+)
 from keeper_manifest.core.redact import redact
 
 
@@ -153,23 +158,30 @@ def read_text_limited(
     ).decode(encoding)
 
 
-def read_bytes_limited(
+def _read_bytes_limited_fallback(
     path: Path,
     *,
     max_bytes: int,
     label: str,
     limit_name: str,
 ) -> bytes:
-    """Read a regular file through an open descriptor under a byte cap.
-
-    Rejects symlinks, junctions, directories, FIFOs, and devices without blocking.
-    """
+    """Windows / non-dirfd fallback: check every ancestor segment and verify dev/ino."""
     if os.name == "nt":
-        unsafe_reason = is_windows_unsafe_path_name(path)
-        if unsafe_reason is not None:
-            raise ResourceLimitError(f"{label} unreadable: {unsafe_reason}")
-    if is_symlink_or_junction(path):
-        raise ResourceLimitError(f"{label} unreadable: symlink or junction refused")
+        for part in path.parts:
+            unsafe_reason = is_windows_unsafe_path_name(part)
+            if unsafe_reason is not None:
+                raise ResourceLimitError(f"{label} unreadable: {unsafe_reason}")
+    abs_path = path if path.is_absolute() else Path(os.path.join(os.getcwd(), path))
+    anchor = abs_path.parts[0]
+    current = Path(anchor)
+    for part in abs_path.parts[1:]:
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            raise ResourceLimitError(f"{label} unreadable: invalid path segment")
+        current = current / part
+        if is_symlink_or_junction(current):
+            raise ResourceLimitError(f"{label} unreadable: symlink or junction refused")
     try:
         lst = os.lstat(path)
     except OSError as exc:
@@ -182,16 +194,116 @@ def read_bytes_limited(
         | getattr(os, "O_BINARY", 0)
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
     )
     try:
         fd = os.open(path, flags)
     except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ResourceLimitError(f"{label} unreadable: symlink or junction refused") from exc
         raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
 
+    return _read_regular_fd_limited(
+        fd,
+        max_bytes=max_bytes,
+        label=label,
+        limit_name=limit_name,
+        expected_id=(lst.st_dev, lst.st_ino),
+    )
+
+
+def read_bytes_limited(
+    path: Path,
+    *,
+    max_bytes: int,
+    label: str,
+    limit_name: str,
+) -> bytes:
+    """Read a regular file through an open descriptor under a byte cap.
+
+    Walks every parent directory component with ``O_DIRECTORY | O_NOFOLLOW`` on
+    POSIX (and checks every ancestor component on platforms without ``dir_fd``)
+    so symlink parents, leaf symlinks, junctions, directories, FIFOs, and
+    devices are rejected without blocking.
+    """
+    raw_str = os.fspath(path)
+    if not raw_str or "\x00" in raw_str or raw_str.endswith(("/", "\\")):
+        raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+    if ".." in path.parts:
+        raise ResourceLimitError(f"{label} unreadable: invalid path segment")
+    leaf = path.name
+    if leaf in {"", ".", ".."}:
+        raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+
+    if os.name == "nt":
+        for part in path.parts:
+            unsafe_reason = is_windows_unsafe_path_name(part)
+            if unsafe_reason is not None:
+                raise ResourceLimitError(f"{label} unreadable: {unsafe_reason}")
+
+    if (
+        os.open not in os.supports_dir_fd
+        or getattr(os, "O_DIRECTORY", None) is None
+        or getattr(os, "O_NOFOLLOW", None) is None
+    ):
+        return _read_bytes_limited_fallback(
+            path,
+            max_bytes=max_bytes,
+            label=label,
+            limit_name=limit_name,
+        )
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    leaf_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    _parent_canon, parent_fd = _open_dir_fd_no_follow(
+        path.parent,
+        dir_flags=dir_flags,
+        o_nofollow=getattr(os, "O_NOFOLLOW", 0),
+        label=label,
+    )
+    try:
+        try:
+            fd = os.open(leaf, leaf_flags, dir_fd=parent_fd)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ResourceLimitError(
+                    f"{label} unreadable: symlink or junction refused"
+                ) from exc
+            if os.lstat in os.supports_dir_fd:
+                try:
+                    if stat.S_ISLNK(os.lstat(leaf, dir_fd=parent_fd).st_mode):
+                        raise ResourceLimitError(
+                            f"{label} unreadable: symlink or junction refused"
+                        ) from exc
+                except OSError:
+                    pass
+            raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
+    finally:
+        os.close(parent_fd)
+
+    return _read_regular_fd_limited(fd, max_bytes=max_bytes, label=label, limit_name=limit_name)
+
+
+def _read_regular_fd_limited(
+    fd: int,
+    *,
+    max_bytes: int,
+    label: str,
+    limit_name: str,
+    expected_id: tuple[int, int] | None = None,
+) -> bytes:
     try:
         fst = os.fstat(fd)
         if not stat.S_ISREG(fst.st_mode):
             raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+        if expected_id is not None and (fst.st_dev, fst.st_ino) != expected_id:
+            raise ResourceLimitError(f"{label} unreadable: file changed during open")
         size = fst.st_size
         if size > max_bytes:
             raise ResourceLimitError(f"{label} is {size} bytes, exceeding {limit_name}={max_bytes}")
@@ -211,6 +323,194 @@ def read_bytes_limited(
     if len(data) > max_bytes:
         raise ResourceLimitError(f"{label} exceeds {limit_name}={max_bytes}")
     return data
+
+
+def _relative_parts_under_root(raw_path: Path, root: Path) -> tuple[str, ...]:
+    """Return path components of *raw_path* beneath *root* without resolving inside *root*."""
+    root_abs = Path(os.path.abspath(root))
+    root_real = Path(os.path.realpath(root))
+    cand = Path(raw_path)
+    if not cand.is_absolute():
+        cand = Path(os.path.join(os.getcwd(), cand))
+    if ".." in cand.parts:
+        raise ResourceLimitError("path outside workspace root")
+    for base in (root_abs, root_real):
+        try:
+            rel = cand.relative_to(base)
+            return tuple(part for part in rel.parts if part not in {"", "."})
+        except ValueError:
+            continue
+    # Match OS-level symlinked ancestors of the workspace root itself (e.g. macOS
+    # /var -> /private/var) without following any symlink component inside root.
+    parts = cand.parts
+    for idx in range(1, len(parts)):
+        prefix = Path(*parts[:idx])
+        try:
+            if Path(os.path.realpath(prefix)) == root_real:
+                return tuple(part for part in parts[idx:] if part not in {"", "."})
+        except OSError:
+            break
+    raise ResourceLimitError("path outside workspace root")
+
+
+def _open_dir_fd_no_follow(
+    root: Path,
+    *,
+    dir_flags: int,
+    o_nofollow: int,
+    label: str,
+) -> tuple[Path, int]:
+    """Walk *root* from the filesystem anchor using ``O_DIRECTORY | O_NOFOLLOW``.
+
+    Only genuine macOS OS-level symlinks (``/var``, ``/tmp``, ``/etc`` pointing to
+    ``/private/<name>``) are translated; any user-controlled symlink at *root* or an
+    ancestor fails closed with :class:`ResourceLimitError`.
+    """
+    try:
+        return open_dir_fd_no_follow(
+            root,
+            dir_flags=dir_flags,
+            o_nofollow=o_nofollow,
+            label=label,
+        )
+    except ValueError as exc:
+        raise ResourceLimitError(str(exc)) from exc
+
+
+def open_confined_regular_fd(
+    root: Path,
+    path: Path,
+    *,
+    label: str,
+) -> tuple[Path, int]:
+    """Open *path* strictly beneath *root* using ``dir_fd`` + ``O_NOFOLLOW | O_DIRECTORY``.
+
+    Walks every directory component from the filesystem anchor through *root* and down
+    to *path* with ``O_NOFOLLOW | O_DIRECTORY`` so concurrently swapping *root* or any
+    ancestor for a symlink fails with ``ELOOP`` (or stays on the original directory inode)
+    instead of escaping *root*. Callers own the returned file descriptor and must close it.
+    """
+    if os.name == "nt":
+        for candidate in (root, path):
+            unsafe_reason = is_windows_unsafe_path_name(candidate)
+            if unsafe_reason is not None:
+                raise ResourceLimitError(f"{label} unreadable: {unsafe_reason}")
+    raw_str = os.fspath(path)
+    if "\x00" in raw_str or raw_str.endswith(("/", "\\")):
+        raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+
+    o_dir = getattr(os, "O_DIRECTORY", None)
+    o_nofollow = getattr(os, "O_NOFOLLOW", None)
+    if os.open not in os.supports_dir_fd or o_dir is None or o_nofollow is None:
+        raise ResourceLimitError(
+            f"{label} unreadable: descriptor-confined open is not supported on this platform"
+        )
+
+    rel_parts = _relative_parts_under_root(path, root)
+    if not rel_parts:
+        raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+    if os.name == "nt":
+        for part in rel_parts:
+            unsafe_reason = is_windows_unsafe_path_name(part)
+            if unsafe_reason is not None:
+                raise ResourceLimitError(f"{label} unreadable: {unsafe_reason}")
+
+    dir_flags = os.O_RDONLY | o_dir | getattr(os, "O_CLOEXEC", 0)
+    leaf_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | o_nofollow
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    root_real, cur_fd = _open_dir_fd_no_follow(
+        root, dir_flags=dir_flags, o_nofollow=o_nofollow, label=label
+    )
+
+    file_fd = -1
+    try:
+        for segment in rel_parts[:-1]:
+            if segment in {"", ".", ".."}:
+                raise ResourceLimitError(f"{label} unreadable: invalid path segment")
+            try:
+                next_fd = os.open(segment, dir_flags | o_nofollow, dir_fd=cur_fd)
+            except OSError as exc:
+                if os.lstat in os.supports_dir_fd:
+                    try:
+                        if stat.S_ISLNK(os.lstat(segment, dir_fd=cur_fd).st_mode):
+                            raise ResourceLimitError(
+                                f"{label} unreadable: symlink or junction refused"
+                            ) from exc
+                    except OSError:
+                        pass
+                raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
+            os.close(cur_fd)
+            cur_fd = next_fd
+        leaf = rel_parts[-1]
+        if leaf in {"", ".", ".."}:
+            raise ResourceLimitError(f"{label} unreadable: invalid path segment")
+        try:
+            file_fd = os.open(leaf, leaf_flags, dir_fd=cur_fd)
+        except OSError as exc:
+            if os.lstat in os.supports_dir_fd:
+                try:
+                    if stat.S_ISLNK(os.lstat(leaf, dir_fd=cur_fd).st_mode):
+                        raise ResourceLimitError(
+                            f"{label} unreadable: symlink or junction refused"
+                        ) from exc
+                except OSError:
+                    pass
+            raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
+    finally:
+        os.close(cur_fd)
+
+    try:
+        fst = os.fstat(file_fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+    except BaseException:
+        os.close(file_fd)
+        raise
+    return root_real.joinpath(*rel_parts), file_fd
+
+
+def read_bytes_confined(
+    root: Path,
+    path: Path,
+    *,
+    max_bytes: int,
+    label: str,
+    limit_name: str,
+) -> tuple[Path, bytes]:
+    """Read a regular file strictly beneath *root* via descriptor-confined traversal."""
+    canonical_path, file_fd = open_confined_regular_fd(root, path, label=label)
+    data = _read_regular_fd_limited(
+        file_fd,
+        max_bytes=max_bytes,
+        label=label,
+        limit_name=limit_name,
+    )
+    return canonical_path, data
+
+
+def read_text_confined(
+    root: Path,
+    path: Path,
+    *,
+    max_bytes: int,
+    label: str,
+    limit_name: str,
+    encoding: str = "utf-8",
+) -> tuple[Path, str]:
+    """Read a UTF-8 text file strictly beneath *root* via descriptor-confined traversal."""
+    canonical_path, data = read_bytes_confined(
+        root,
+        path,
+        max_bytes=max_bytes,
+        label=label,
+        limit_name=limit_name,
+    )
+    return canonical_path, data.decode(encoding)
 
 
 def structural_depth(value: Any, _seen: set[int] | None = None) -> int:

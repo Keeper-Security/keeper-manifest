@@ -1,10 +1,7 @@
 """IR (Incident Response) adapter helpers for Keeper Manifest core.
 
 Wraps the existing SiemManifestV1 / compute_siem_diff infrastructure with
-higher-level helpers useful for IR loops.
-
-NOTE: schedule_rotation is a stub - actual rotation scheduling goes through
-Commander and is not implemented here.  Fully offline; no network calls,
+higher-level helpers useful for IR loops.  Fully offline; no network calls,
 no subprocess, no Commander imports.
 """
 
@@ -12,9 +9,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # SIEM reconcile
@@ -105,33 +101,3 @@ def classify_secret(resource_dict: dict[str, Any]) -> BuildVsRuntimeClass:
         return BuildVsRuntimeClass.BUILD
 
     return BuildVsRuntimeClass.HYBRID
-
-
-# ---------------------------------------------------------------------------
-# Async rotation stub
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class AsyncRotationStub:
-    """Planned (not applied) rotation intent for one secret.
-
-    IMPORTANT: Actual rotation goes through Commander.  This stub records
-    offline planning intent only; nothing is executed by creating this object.
-    """
-
-    uid_ref: str
-    scheduled_at: str  # ISO8601
-    status: Literal["pending", "in_progress", "complete", "failed"] = "pending"
-    error: str | None = None
-
-
-def schedule_rotation(uid_ref: str, delay_seconds: int = 0) -> AsyncRotationStub:
-    """Return a pending rotation stub for *uid_ref*.
-
-    NOTE: This is a stub - actual rotation goes through Commander.  Nothing is
-    scheduled or applied by this call; it records offline planning intent only.
-    """
-    now = datetime.now(UTC)
-    scheduled_at = (now + timedelta(seconds=delay_seconds)).isoformat()
-    return AsyncRotationStub(uid_ref=uid_ref, scheduled_at=scheduled_at)

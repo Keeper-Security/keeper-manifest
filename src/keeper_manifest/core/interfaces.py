@@ -9,11 +9,12 @@ service) implement these Protocols; the core consumes them to execute plans.
 from __future__ import annotations
 
 import math
-from collections.abc import Sized
+from collections.abc import Iterable, Mapping, Sequence, Sized
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeAlias, TypeVar
 
 if TYPE_CHECKING:
+    from keeper_manifest.core.diff import Change
     from keeper_manifest.core.planner import Plan
 
 _T_co = TypeVar("_T_co", covariant=True)
@@ -291,6 +292,38 @@ class VerifiedOutcome(ApplyOutcome):
 
 
 @dataclass(frozen=True)
+class TrashObservation:
+    """Explicit result of observing Keeper Trash for conflict checks.
+
+    Distinguishes a verified empty Trash (``verified=True, records=()``) from
+    an unavailable or failed Trash lookup (``verified=False, error=...``).
+    """
+
+    verified: bool
+    records: tuple[dict[str, Any], ...] = ()
+    error: str | None = None
+
+    @classmethod
+    def verified_records(
+        cls, records: Iterable[Mapping[str, Any]] | None = None
+    ) -> "TrashObservation":
+        """Construct a verified Trash observation from decoded row mappings."""
+        return cls(
+            verified=True,
+            records=tuple(dict(row) for row in (records or ()) if isinstance(row, Mapping)),
+            error=None,
+        )
+
+    @classmethod
+    def unavailable(cls, error: str) -> "TrashObservation":
+        """Construct an unverified/unavailable Trash observation."""
+        detail = (
+            str(error or "Trash discovery unavailable").strip() or "Trash discovery unavailable"
+        )
+        return cls(verified=False, records=(), error=detail)
+
+
+@dataclass(frozen=True)
 class RecoveryObservation:
     """Fresh, scoped evidence for exactly one journal operation."""
 
@@ -352,6 +385,25 @@ class Provider(Protocol):
         """
         ...
 
+    def plan_sidecar_reconciliations(
+        self,
+        manifest: Any,  # noqa: ARG002
+        live_records: Sequence[LiveRecord],  # noqa: ARG002
+        changes: Sequence["Change"],  # noqa: ARG002
+    ) -> list["Change"]:
+        """Return first-class sidecar ``Change`` rows before plan finalisation.
+
+        Must be pure and read-only (zero writes, zero leases, zero mutations to
+        the vault or local files). Implementations surface sidecar mutations such
+        as ``pam_rotation_script``, ``pam_resource_attachment``, and
+        ``pam_folder_permission`` so digests, target UIDs, retention/GC
+        warnings, and ``script_archive_record_uid`` are bound into ``Plan`` and
+        ``PreparedPlan`` before ``Plan.is_clean`` is evaluated.
+
+        Default for providers without sidecar reconciliation: return ``[]``.
+        """
+        return []
+
 
 class MetadataStore(Protocol):
     """Reads/writes declarative-ownership metadata on live records."""
@@ -384,6 +436,7 @@ __all__ = [
     "RecoveryObservation",
     "Renderer",
     "SessionReadiness",
+    "TrashObservation",
     "VerificationState",
     "VerifiedOutcome",
 ]

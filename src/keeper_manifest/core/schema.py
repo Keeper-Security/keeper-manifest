@@ -252,7 +252,11 @@ def _read_packaged_schema_bytes(family: str) -> str:
         ) from exc
     node = root.joinpath(rel)
     try:
-        return node.read_text(encoding="utf-8")
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+        with resources.as_file(node) as schema_path:
+            with km_fs.WorkspaceRoot(schema_path.parent, label="packaged schema") as schema_root:
+                return km_fs.read_text(schema_root, schema_path.name, label=f"schema {rel}")
     except (FileNotFoundError, OSError) as exc:
         raise SchemaError(
             reason=f"packaged schema not found for {family} ({rel})",

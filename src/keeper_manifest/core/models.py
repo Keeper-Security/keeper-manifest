@@ -360,6 +360,18 @@ class _PamConfigBase(_Model):
     scripts: list[dict[str, Any]] | None = None
     attachments: list[str] | None = None
 
+    @model_validator(mode="after")
+    def _reject_unsupported_config_sidecars(self) -> _PamConfigBase:
+        if self.scripts:
+            raise ValueError(
+                "pam_configurations[].scripts is unsupported and cannot be planned or applied"
+            )
+        if self.attachments:
+            raise ValueError(
+                "pam_configurations[].attachments is unsupported and cannot be planned or applied"
+            )
+        return self
+
 
 class PamConfigurationLocal(_PamConfigBase):
     environment: Literal["local"] = "local"
@@ -498,7 +510,14 @@ class PamUser(_Model):
     rotation_settings: RotationSettings | None = None
     saas_plugins: list[SaasPluginConfig] = Field(default_factory=list)
     rotation_scripts: list[RotationScript] = Field(default_factory=list)
+    script_archive_record_uid: str | None = None
     aal_binding: AalBinding | None = None
+
+    @model_validator(mode="after")
+    def _reject_unsupported_user_attachments(self) -> PamUser:
+        if self.attachments:
+            raise ValueError("pamUser.attachments is unsupported and cannot be planned or applied")
+        return self
 
 
 class LoginRecord(_Model):
@@ -559,6 +578,15 @@ class _ResourceBase(_Model):
         if not isinstance(options, dict) or options.get("workflow") is None:
             return data
         return {**data, "workflow_settings": options.get("workflow")}
+
+    @model_validator(mode="after")
+    def _reject_unsupported_resource_scripts(self) -> _ResourceBase:
+        if self.scripts:
+            raise ValueError(
+                "resources[].scripts is unsupported; attach rotation scripts on "
+                "resources[].users[].scripts instead"
+            )
+        return self
 
 
 class PamMachine(_ResourceBase):
@@ -676,6 +704,25 @@ class Manifest(_Model):
         ),
     )
     drift_policy: DriftPolicy | None = None
+
+    @model_validator(mode="after")
+    def _reject_unsupported_top_level_user_sidecars(self) -> Manifest:
+        for user in self.users:
+            if not isinstance(user, PamUser):
+                continue
+            ident = user.uid_ref or user.title
+            for field_name in (
+                "scripts",
+                "rotation_scripts",
+                "script_archive_record_uid",
+                "attachments",
+            ):
+                if getattr(user, field_name, None):
+                    raise ValueError(
+                        f"top-level users[].{field_name} is unsupported for {ident!r}; "
+                        "nest pamUser entries under resources[].users[] instead"
+                    )
+        return self
 
     # --- accessor helpers -----------------------------------------------
 

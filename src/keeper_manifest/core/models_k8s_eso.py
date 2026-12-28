@@ -7,6 +7,7 @@ Kubernetes YAML, but Kubernetes remains the resource applier.
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal, TypeAlias
 
 from pydantic import (
@@ -15,6 +16,7 @@ from pydantic import (
     Field,
     StringConstraints,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
@@ -22,6 +24,7 @@ from keeper_manifest.core.diff_helpers import _duplicates
 from keeper_manifest.core.errors import SchemaError
 
 K8S_ESO_FAMILY: Literal["keeper-k8s-eso.v1"] = "keeper-k8s-eso.v1"
+KEEPER_UID_RE = re.compile(r"^[A-Za-z0-9_-]{21}[AQgw]$")
 
 NonEmptyString: TypeAlias = Annotated[str, StringConstraints(min_length=1)]
 
@@ -64,11 +67,27 @@ class EsoStore(_K8sEsoModel):
 
 
 class ExternalSecretData(_K8sEsoModel):
-    """One Kubernetes secret key sourced from one Keeper record property."""
+    """One Kubernetes secret key sourced from one Keeper record property.
+
+    ``keeper_uid_ref`` must be a canonical native Keeper record UID
+    (22-character base64url-encoded 16-byte UID ending in ``[AQgw]``), matching
+    ESO v3 ``remoteRef.key`` semantics and ``cli/cmd_generate_k8s.py``.
+    """
 
     keeper_uid_ref: NonEmptyString
     remote_key: NonEmptyString
     property: NonEmptyString | None = None
+
+    @field_validator("keeper_uid_ref")
+    @classmethod
+    def _validate_native_keeper_uid(cls, value: str) -> str:
+        if KEEPER_UID_RE.fullmatch(value) is None:
+            raise ValueError(
+                f"keeper_uid_ref {value!r} must be a canonical native Keeper record UID "
+                "(22-char base64url UID matching [A-Za-z0-9_-]{21}[AQgw]); "
+                "manifest aliases are not supported by ESO remoteRef.key"
+            )
+        return value
 
 
 class ExternalSecret(_K8sEsoModel):
@@ -78,6 +97,7 @@ class ExternalSecret(_K8sEsoModel):
     store_ref: NonEmptyString
     target_k8s_secret: NonEmptyString
     namespace: NonEmptyString | None = None
+    adopt_existing_secret: bool = False
     data: list[ExternalSecretData] = Field(min_length=1)
 
 
@@ -103,16 +123,31 @@ class K8sEsoManifestV1(_K8sEsoModel):
         if duplicate_external_secrets:
             raise ValueError(f"duplicate external_secrets names: {duplicate_external_secrets}")
 
-        declared_stores = set(store_names)
+        stores_by_name = {store.name: store for store in self.eso_stores}
         missing_store_refs = sorted(
             {
                 secret.store_ref
                 for secret in self.external_secrets
-                if secret.store_ref not in declared_stores
+                if secret.store_ref not in stores_by_name
             }
         )
         if missing_store_refs:
             raise ValueError(f"unknown store_ref values: {missing_store_refs}")
+
+        disallowed: list[str] = []
+        for secret in self.external_secrets:
+            store = stores_by_name[secret.store_ref]
+            resolved_namespace = secret.namespace or store.namespace
+            if not store.allow_cluster_wide and (
+                not store.allowed_namespaces or resolved_namespace not in store.allowed_namespaces
+            ):
+                disallowed.append(
+                    f"external_secret {secret.name!r} resolves to namespace "
+                    f"{resolved_namespace!r}, which is not permitted by store "
+                    f"{store.name!r} allowed_namespaces {store.allowed_namespaces!r}"
+                )
+        if disallowed:
+            raise ValueError("; ".join(disallowed))
 
         return self
 
@@ -143,6 +178,7 @@ def load_k8s_eso_manifest(document: dict[str, object]) -> K8sEsoManifestV1:
 
 __all__ = [
     "K8S_ESO_FAMILY",
+    "KEEPER_UID_RE",
     "EsoStore",
     "ExternalSecret",
     "ExternalSecretData",

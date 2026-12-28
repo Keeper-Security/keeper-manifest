@@ -376,23 +376,6 @@ def normalize_lifted_collection(
         out[key].append(node)
 
 
-def _pam_import_lift_gateways(
-    doc: dict[str, Any],
-    out: dict[str, Any],
-    assign_ref: Callable[[str, str], str],
-) -> None:
-    normalize_lifted_collection(
-        doc,
-        None,
-        out,
-        assign_ref,
-        key="gateways",
-        prefix="gw",
-        seed_keys=("name",),
-        default_seed="gateway",
-    )
-
-
 def _pam_import_lift_pam_configurations(
     doc: dict[str, Any],
     out: dict[str, Any],
@@ -428,42 +411,6 @@ def _pam_import_lift_nested_users(
         uitem.setdefault("uid_ref", assign_ref(seed, "usr"))
         users.append(uitem)
     item["users"] = users
-
-
-def _pam_import_lift_resources(
-    doc: dict[str, Any],
-    pam_data: dict[str, Any],
-    out: dict[str, Any],
-    assign_ref: Callable[[str, str], str],
-) -> None:
-    normalize_lifted_collection(
-        doc,
-        pam_data,
-        out,
-        assign_ref,
-        key="resources",
-        prefix="res",
-        seed_keys=("title",),
-        default_seed="resource",
-    )
-
-
-def _pam_import_lift_users(
-    doc: dict[str, Any],
-    pam_data: dict[str, Any],
-    out: dict[str, Any],
-    assign_ref: Callable[[str, str], str],
-) -> None:
-    normalize_lifted_collection(
-        doc,
-        pam_data,
-        out,
-        assign_ref,
-        key="users",
-        prefix="usr",
-        seed_keys=("title", "login"),
-        default_seed="user",
-    )
 
 
 def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -> dict[str, Any]:

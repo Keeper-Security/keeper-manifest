@@ -24,12 +24,78 @@ import datetime as _dt
 import json
 from typing import Any
 
+from keeper_manifest.core.field_names import (
+    _field_name_candidates,
+    fold_reserved_marker_key,
+)
+
 _CANONICAL_MANAGER_NAME = "keeper-manifest"
 MANAGER_NAME = _CANONICAL_MANAGER_NAME
 LEGACY_MANAGER_NAME = "keeper-pam-declarative"
 ACCEPTED_MANAGER_NAMES: frozenset[str] = frozenset({MANAGER_NAME, LEGACY_MANAGER_NAME})
 MARKER_VERSION = "1"
 MARKER_FIELD_LABEL = "keeper_declarative_manager"
+
+OWNERSHIP_MARKER_LABELS: frozenset[str] = frozenset(
+    {
+        MARKER_FIELD_LABEL,
+        "_keeper_manifest",
+        "__keeper_manifest",
+        "keeper_manifest",
+    }
+)
+
+RESERVED_SYSTEM_FIELD_LABELS: frozenset[str] = frozenset(
+    {
+        *OWNERSHIP_MARKER_LABELS,
+        "_keeper_manifest_owner",
+        "keeper_declarative_payload",
+        "keeper_manifest_policy",
+        "keeper_manifest_email",
+        "__email_config__",
+        "km_policy_payload",
+        "__km_mcp_agent_uid",
+        "keeper_manifest_sha256",
+    }
+)
+_RESERVED_SYSTEM_FIELD_KEYS: frozenset[str] = frozenset(
+    fold_reserved_marker_key(label) for label in RESERVED_SYSTEM_FIELD_LABELS
+)
+_OWNERSHIP_MARKER_KEYS: frozenset[str] = frozenset(
+    fold_reserved_marker_key(label) for label in OWNERSHIP_MARKER_LABELS
+)
+_PRIMARY_MARKER_KEYS: frozenset[str] = frozenset({fold_reserved_marker_key(MARKER_FIELD_LABEL)})
+
+
+def _matches_folded_label_set(raw: object, folded_keys: frozenset[str]) -> bool:
+    if not isinstance(raw, str):
+        return False
+    return any(
+        fold_reserved_marker_key(candidate) in folded_keys
+        for candidate in _field_name_candidates(raw)
+    )
+
+
+def is_reserved_system_label(raw: object) -> bool:
+    """Return True when ``raw`` names a reserved system custom-field marker.
+
+    Uses Unicode NFKC + UTS #39 Latin-confusable skeleton folding, trimming,
+    full Unicode casefolding, and alphanumeric folding (without rejecting
+    invisible/control chars), and recognizes ``$<type>:<label>`` / ``$<label>``
+    lookalike forms (checking both sides of ``:``). User-field identity stays
+    strictly NFC. Returns ``False`` for non-strings.
+    """
+    return _matches_folded_label_set(raw, _RESERVED_SYSTEM_FIELD_KEYS)
+
+
+def is_ownership_marker_label(raw: object) -> bool:
+    """Return True when ``raw`` folds to any ownership marker label."""
+    return _matches_folded_label_set(raw, _OWNERSHIP_MARKER_KEYS)
+
+
+def is_primary_marker_label(raw: object) -> bool:
+    """Return True when ``raw`` folds to the primary ownership marker label."""
+    return _matches_folded_label_set(raw, _PRIMARY_MARKER_KEYS)
 
 
 def is_accepted_manager(manager: Any, *, expected: str | None = None) -> bool:
@@ -116,9 +182,14 @@ __all__ = [
     "MANAGER_NAME",
     "MARKER_FIELD_LABEL",
     "MARKER_VERSION",
+    "OWNERSHIP_MARKER_LABELS",
+    "RESERVED_SYSTEM_FIELD_LABELS",
     "decode_marker",
     "encode_marker",
     "is_accepted_manager",
+    "is_ownership_marker_label",
+    "is_primary_marker_label",
+    "is_reserved_system_label",
     "serialize_marker",
     "utc_timestamp",
 ]

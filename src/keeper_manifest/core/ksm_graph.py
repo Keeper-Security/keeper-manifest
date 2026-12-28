@@ -11,13 +11,13 @@ import re
 
 import networkx as nx
 
-from keeper_manifest.core.errors import RefError
-from keeper_manifest.core.graph import execution_order
-from keeper_manifest.core.models_ksm import (
+from keeper_manifest.core.domains.ksm.models_ksm import (
     KsmManifestV1,
     config_output_key,
     share_key,
 )
+from keeper_manifest.core.errors import RefError
+from keeper_manifest.core.graph import execution_order
 
 KSM_SHARE_NODE_PREFIX = "_ksm_share:"
 KSM_CONFIG_OUTPUT_NODE_PREFIX = "_ksm_config_output:"
@@ -25,11 +25,11 @@ KSM_RECORD_NODE_PREFIX = "_ksm_record:"
 
 _APP_REF_RE = re.compile(r"^keeper-ksm:apps:(?P<uid_ref>[A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$")
 _RECORD_REF_RE = re.compile(
-    r"^keeper-vault:records:(?P<uid_ref>[A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$"
+    r"^keeper-vault:records:(?P<uid_ref>[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127})$"
 )
 _SHARED_FOLDER_REF_RE = re.compile(
     r"^(keeper-vault-sharing:shared_folders|keeper-vault:shared[-_]folders):"
-    r"(?P<uid_ref>[A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$"
+    r"(?P<uid_ref>[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127})$"
 )
 
 

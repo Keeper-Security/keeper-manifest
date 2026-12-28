@@ -254,6 +254,45 @@ def read_manifest_document_with_locks(
     return _canonical_document_with_locks(_read_raw_manifest_document(source))
 
 
+def read_raw_manifest_from_root(
+    root: Any,
+    rel_path: str | os.PathLike[str],
+    *,
+    label: str = "manifest",
+) -> Any:
+    """Read and parse a manifest file strictly beneath a pinned ``TypedRoot`` in one read."""
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+    max_bytes = _max_manifest_bytes()
+    try:
+        raw = km_fs.read_text(
+            root,
+            rel_path,
+            max_bytes=max_bytes,
+            label=label,
+            limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+        )
+    except ResourceLimitError as exc:
+        raise ManifestError(
+            reason=str(exc),
+            next_action="check the path, permissions, or KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+        ) from exc
+    return _parse(raw, Path(rel_path).suffix)
+
+
+def read_manifest_document_with_locks_from_root(
+    root: Any,
+    rel_path: str | os.PathLike[str],
+    *,
+    label: str = "manifest",
+) -> tuple[dict[str, Any], dict[str | None, Any]]:
+    """Read, parse, canonicalise, and extract lock intents in a single dirfd-pinned pass."""
+    data = read_raw_manifest_from_root(root, rel_path, label=label)
+    if not isinstance(data, dict):
+        raise SchemaError(reason="manifest must be a JSON object / YAML mapping")
+    return _canonical_document_with_locks(data)
+
+
 def _parse(raw: str, suffix: str) -> Any:
     data: Any
     if suffix.lower() in (".yaml", ".yml"):
