@@ -596,6 +596,11 @@ def test_vault_and_keeper_drive_nsf_convert(monkeypatch: pytest.MonkeyPatch) -> 
         return "converted"
 
     monkeypatch.setattr(provider, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(
+        provider,
+        "_get_keeper_params",
+        lambda: (_ for _ in ()).throw(CapabilityError(reason="offline")),
+    )
     monkeypatch.setattr(commander_version, "supports_nsf_convert", lambda: True)
 
     rec1 = "ClassicRecordUid000001"
@@ -669,9 +674,9 @@ def test_vault_and_keeper_drive_nsf_convert(monkeypatch: pytest.MonkeyPatch) -> 
 def test_keeper_drive_nsf_convert_supports_commander_module_layouts(
     monkeypatch: pytest.MonkeyPatch, module_name: str
 ) -> None:
-    import builtins
+    import importlib
 
-    real_import = builtins.__import__
+    real_import_module = importlib.import_module
     calls: list[dict[str, Any]] = []
 
     class NestedShareConvertCommand:
@@ -679,15 +684,15 @@ def test_keeper_drive_nsf_convert_supports_commander_module_layouts(
             calls.append({"params": params, **kwargs})
             return "converted"
 
-    def fake_import(name, *args, **kwargs):
+    def fake_import_module(name, package=None):
         if name.startswith("keepercommander.commands.nested_share_folder"):
             if name == module_name:
                 return types.SimpleNamespace(NestedShareConvertCommand=NestedShareConvertCommand)
             raise ImportError(name)
-        return real_import(name, *args, **kwargs)
+        return real_import_module(name, package)
 
     monkeypatch.setattr(commander_version, "supports_nsf_convert", lambda: True)
-    monkeypatch.setattr(builtins, "__import__", fake_import)
+    monkeypatch.setattr(importlib, "import_module", fake_import_module)
     rec_kd = "DriveRecordUid00000001"
     fld_kd = "DriveFolderUid00000001"
     kd_params = types.SimpleNamespace(

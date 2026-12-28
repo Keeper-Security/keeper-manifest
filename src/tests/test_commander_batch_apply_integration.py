@@ -86,6 +86,14 @@ def test_sidecar_caching_optimizes_redundant_calls(
     ]
 
     owned_params = SimpleNamespace(
+        root_folder=SimpleNamespace(uid="", type="/", subfolders=["FOLDER123"]),
+        folder_cache={
+            "FOLDER123": SimpleNamespace(
+                uid="FOLDER123", type="user_folder", parent_uid="", subfolders=[]
+            )
+        },
+        shared_folder_cache={},
+        subfolder_record_cache={"FOLDER123": ["sidecar1_uid"]},
         record_cache={"sidecar1_uid": {"record_uid": "sidecar1_uid"}},
         record_owner_cache={"sidecar1_uid": SimpleNamespace(owner=True)},
     )
@@ -98,7 +106,13 @@ def test_sidecar_caching_optimizes_redundant_calls(
 
     mock_discover = MagicMock(return_value=mock_sidecars)
     provider._discover_sharing_sidecars = mock_discover
-    provider._run_cmd = MagicMock()
+
+    def _run_rm(args: list[str]) -> str:
+        if args and args[0] == "rm":
+            owned_params.record_cache.pop(args[-1], None)
+        return ""
+
+    provider._run_cmd = MagicMock(side_effect=_run_rm)
 
     # Call multiple times inside a batching context
     with provider.batch_commands_scope():

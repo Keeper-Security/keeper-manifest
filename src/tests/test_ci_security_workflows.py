@@ -43,6 +43,20 @@ def _stub_exe(bin_dir: Path, name: str, script_body: str) -> Path:
     return target
 
 
+def _allow_tmp_stub_exe(monkeypatch: pytest.MonkeyPatch, stub_path: Path) -> None:
+    """Allow one exact pytest tmp_path stub through the trusted-exe check."""
+    allowed = os.path.abspath(str(stub_path))
+    orig = cve_mod._check_trusted_file_and_ancestors
+
+    def _wrapped(name: str, candidate: str) -> str:
+        abs_cand = os.path.abspath(candidate)
+        if abs_cand == allowed:
+            return abs_cand
+        return str(orig(name, candidate))
+
+    monkeypatch.setattr(cve_mod, "_check_trusted_file_and_ancestors", _wrapped)
+
+
 def _init_git_repo(repo_dir: Path, files: dict[str, str]) -> str:
     subprocess.run(["git", "init", "-q", str(repo_dir)], check=True)
     for rel, content in files.items():
@@ -667,6 +681,7 @@ def test_no_cve_scanning_on_github_runners_and_local_taskfile_wired() -> None:
 
 def test_cve_mitigation_end_to_end_auto_mitigates_patched_and_preserves_unpatched_orjson(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo_dir = tmp_path / "repo"
     orig_pyproject = _minimal_pyproject(urllib3_floor="2.7.0")
@@ -715,12 +730,13 @@ def test_cve_mitigation_end_to_end_auto_mitigates_patched_and_preserves_unpatche
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     upgraded_lock = _minimal_lock(urllib3_ver="2.7.2", orjson_ver="3.13.0")
-    _stub_exe(
+    uv_stub = _stub_exe(
         bin_dir,
         "uv",
         f'[[ "$1" == "lock" && "$2" == "--upgrade-package" && "$3" == "urllib3" ]]\n'
         f"cat > uv.lock <<'LOCK'\n{upgraded_lock}LOCK\n",
     )
+    _allow_tmp_stub_exe(monkeypatch, uv_stub)
 
     bundle_dir = tmp_path / "cve-bundle"
     gh_out = tmp_path / "gh_out"
@@ -868,14 +884,18 @@ def test_cve_mitigation_unpatched_only_triggers_issue_mode_without_file_changes(
     )
 
 
-def test_pip_audit_crash_fails_closed(tmp_path: Path) -> None:
+def test_pip_audit_crash_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    _stub_exe(bin_dir, "fake-pip-audit", "exit 2\n")
+    fake_audit = _stub_exe(bin_dir, "fake-pip-audit", "exit 2\n")
+    _allow_tmp_stub_exe(monkeypatch, fake_audit)
     with pytest.raises(cve_mod.BundleValidationError, match="failed closed"):
         cve_mod.run_pip_audit(
             {"urllib3": "2.7.0"},
-            pip_audit_bin=str(bin_dir / "fake-pip-audit"),
+            pip_audit_bin=str(fake_audit),
         )
 
 
@@ -1212,3 +1232,152 @@ def test_pr_plan_on_pr_step_executes_cleanly_and_rejects_partial_summary(tmp_pat
         text=True,
     )
     assert bad.returncode != 0
+
+
+# ---------------------------------------------------------------------------
+# F10-F13 workflow hardening and explicit routes-and-contracts gate wiring
+# ---------------------------------------------------------------------------
+
+
+def test_sbom_verifies_commit_sha_before_generate_sbom() -> None:
+    wf = _load_yaml(".github/workflows/keeper-manifest-sbom-pipeline.yml")
+    steps = wf["jobs"]["generate-keeper-manifest"]["steps"]
+    names = [str(s.get("name", "")) for s in steps]
+    verify_idx = names.index("Verify SBOM source commit matches authorized version")
+    generate_idx = names.index("Generate SBOM")
+    assert verify_idx < generate_idx, (
+        "SBOM source commit SHA must be verified before Generate SBOM runs"
+    )
+
+
+@pytest.mark.parametrize(
+    "rel_path",
+    [
+        ".github/workflows/live-smoke.yml",
+        ".github/workflows/live-adversarial-smoke.yml",
+    ],
+)
+def test_credentialed_smoke_workflows_disable_uv_cache(rel_path: str) -> None:
+    wf = _load_yaml(rel_path)
+    uv_steps = [
+        step
+        for job in wf["jobs"].values()
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+    ]
+    assert uv_steps, f"Expected astral-sh/setup-uv step in {rel_path}"
+    for step in uv_steps:
+        assert step.get("with", {}).get("enable-cache") is False, (
+            f"Credentialed workflow {rel_path} must set enable-cache: false"
+        )
+
+
+def test_ci_publish_and_release_please_hygiene() -> None:
+    ci = _load_yaml(".github/workflows/ci.yml")
+    ci_build_step = next(
+        s for s in ci["jobs"]["build"]["steps"] if s.get("name") == "Build all three distributions"
+    )
+    assert "github.workspace" not in ci_build_step["run"]
+    assert ci_build_step["env"]["DIST_DIR"] == "${{ github.workspace }}/dist"
+
+    publish = _load_yaml(".github/workflows/publish.yml")
+    pub_build_steps = {s.get("name"): s for s in publish["jobs"]["build"]["steps"]}
+    assert "github.workspace" not in pub_build_steps["Build all three distributions"]["run"]
+    assert "github.workspace" not in pub_build_steps["Generate SHA256SUMS.txt"]["run"]
+    assert "runner.temp" not in pub_build_steps["Clean-venv three-wheel installed smoke"]["run"]
+    attach_step = next(
+        s
+        for s in publish["jobs"]["attach-to-release"]["steps"]
+        if s.get("name") == "Verify SHA256SUMS.txt and upload dist to GitHub Release"
+    )
+    assert "set -eux" not in attach_step["run"]
+    assert "set -euo pipefail" in attach_step["run"]
+
+    rp_text = (ROOT / ".github/workflows/release-please.yml").read_text(encoding="utf-8")
+    for line in rp_text.splitlines():
+        if "uses: actions/upload-artifact@" in line or "uses: actions/download-artifact@" in line:
+            assert " # v" in line, f"Missing version tag comment on {line.strip()!r}"
+
+
+def test_cli_manifest_paths_use_double_dash_and_cred_scan_fails_closed(tmp_path: Path) -> None:
+    plan_action = _load_yaml(".github/actions/keeper-manifest-plan/action.yml")
+    plan_step = next(s for s in plan_action["runs"]["steps"] if s.get("id") == "plan")
+    assert 'plan_cmd+=(-- "$INPUT_MANIFEST_PATH")' in plan_step["run"]
+    assert plan_step["env"]["INPUT_ALLOW_PLAINTEXT_CREDENTIALS"] == (
+        "${{ inputs.allow_plaintext_credentials }}"
+    )
+    assert 'if [ "$plaintext_count" = - ]; then' in plan_step["run"]
+
+    # Extract and execute the exact plaintext_count fallback guard from the YAML.
+    guard_lines: list[str] = []
+    depth = 0
+    for line in plan_step["run"].splitlines():
+        stripped = line.strip()
+        if depth == 0 and stripped == 'if [ "$plaintext_count" = - ]; then':
+            depth = 1
+            guard_lines.append(line)
+        elif depth > 0:
+            guard_lines.append(line)
+            if stripped.startswith("if "):
+                depth += 1
+            elif stripped == "fi":
+                depth -= 1
+                if depth == 0:
+                    break
+    guard_script = "\n".join(guard_lines)
+    assert "exit 1" in guard_script
+
+    denied = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", guard_script],
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "plaintext_count": "-",
+            "INPUT_ALLOW_PLAINTEXT_CREDENTIALS": "false",
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert denied.returncode == 1
+    assert "Plain-text credential scanner unavailable" in denied.stdout
+
+    allowed = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", guard_script + '\necho "FINAL=$plaintext_count"\n'],
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "plaintext_count": "-",
+            "INPUT_ALLOW_PLAINTEXT_CREDENTIALS": "true",
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert allowed.returncode == 0
+    assert "FINAL=0" in allowed.stdout
+
+    legacy_action = _load_yaml(".github/actions/keeper-manifest/action.yml")
+    legacy_run = next(
+        s["run"] for s in legacy_action["runs"]["steps"] if s.get("id") == "run-keeper-manifest"
+    )
+    assert 'plan --json -- "$INPUT_MANIFEST_PATH"' in legacy_run
+    assert '"$INPUT_COMMAND" -- "$INPUT_MANIFEST_PATH"' in legacy_run
+
+    pr_wf = _load_yaml(".github/workflows/keeper-manifest-plan-on-pr.yml")
+    changed_step = next(
+        s["run"]
+        for s in pr_wf["jobs"]["keeper-manifest-plan"]["steps"]
+        if s.get("name") == "Validate and plan changed manifests"
+    )
+    assert 'validate -- "$file"' in changed_step
+    assert 'plan --json -- "$file"' in changed_step
+
+
+def test_ci_and_local_gates_wire_routes_and_contracts_gate() -> None:
+    ci = _load_yaml(".github/workflows/ci.yml")
+    sast_runs = [str(s.get("run", "")) for s in ci["jobs"]["sast"]["steps"]]
+    assert any("scripts/security/check_routes_and_contracts.py" in run for run in sast_runs), (
+        "ci.yml sast job must run scripts/security/check_routes_and_contracts.py explicitly"
+    )
+
+    local_gate = (ROOT / "scripts/local_gates/run_local_gates.sh").read_text(encoding="utf-8")
+    assert "scripts/security/check_routes_and_contracts.py" in local_gate

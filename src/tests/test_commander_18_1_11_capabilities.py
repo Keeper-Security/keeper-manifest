@@ -194,7 +194,7 @@ def test_ksm_federated_probe_requires_method_and_parser_flags(
     monkeypatch.setattr(commander_version, "get_commander_version", lambda: (18, 1, 11))
     monkeypatch.setattr(
         commander_version,
-        "import_module",
+        "import_commander_module",
         lambda _name: types.SimpleNamespace(KSMCommand=FakeKSMMissingMethod),
     )
     assert commander_version.supports_ksm_federated_clients() is False

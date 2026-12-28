@@ -15,8 +15,13 @@ from keeper_manifest.cli import cmd_history, main
 NOW = datetime(2026, 5, 17, 14, 0, tzinfo=UTC)
 
 
-def test_history_commander_uses_private_child_cwd(monkeypatch) -> None:
-    monkeypatch.setattr(cmd_history.shutil, "which", lambda _name: "/usr/bin/keeper")
+def test_history_commander_uses_private_child_cwd(monkeypatch, tmp_path: Path) -> None:
+    fake_keeper = tmp_path / "keeper"
+    fake_keeper.write_text("#!/bin/sh\necho '[]'\n", encoding="utf-8")
+    fake_keeper.chmod(0o755)
+    monkeypatch.setattr(
+        cmd_history, "resolve_safe_keeper_executable", lambda _name: str(fake_keeper)
+    )
     observed: dict[str, str] = {}
 
     def fake_run(args, **kwargs):  # type: ignore[no-untyped-def]

@@ -391,3 +391,105 @@ def test_env_login_helper_falls_back_to_keeper_directory_config(
         "server": "keepersecurity.com",
         "config_path": str(config_file),
     }
+
+
+def test_a_login_saved_in_protected_storage_is_used(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Commander leaves only a ``config_storage`` URL in the file when it uses the keychain."""
+    loader = pytest.importorskip("keepercommander.config_storage.loader")
+
+    class Store:
+        def load_configuration(self, url: str, encrypted_data: Any = None) -> dict[str, str]:
+            assert url == "os-keychain://synthetic"
+            return {
+                "user": "operator@example.test",
+                "server": "keepersecurity.eu",
+                "device_token": "synthetic-device",
+                "private_key": "synthetic-key",  # pragma: allowlist secret
+            }
+
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"config_storage": "os-keychain://synthetic"}))
+    monkeypatch.setattr(loader, "_get_plugin", lambda _url: Store())
+    for name in ("KEEPER_EMAIL", "KEEPER_PASSWORD", "KEEPER_TOTP_SECRET", "KEEPER_SERVER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("KEEPER_COMMANDER_CONFIG", raising=False)
+    monkeypatch.setenv("KEEPER_CONFIG", str(config))
+
+    creds = EnvLoginHelper().load_keeper_creds()
+
+    assert creds["email"] == "operator@example.test"
+    assert creds["server"] == "keepersecurity.eu"
+    assert json.loads(config.read_text()) == {"config_storage": "os-keychain://synthetic"}
+
+
+def test_autodiscovery_disabled_skips_protected_storage_probe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    keeper_dir = tmp_path / ".keeper"
+    keeper_dir.mkdir()
+    (keeper_dir / "config.json").write_text(json.dumps({"config_storage": "os-keychain://synth"}))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("KEEPER_CONFIG", raising=False)
+    monkeypatch.delenv("KEEPER_COMMANDER_CONFIG", raising=False)
+    monkeypatch.setenv("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY", "0")
+
+    loader = pytest.importorskip("keepercommander.config_storage.loader")
+    called = False
+
+    def fail_probe(_url: str) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("keychain probe must not run when autodiscovery is disabled")
+
+    monkeypatch.setattr(loader, "_get_plugin", fail_probe)
+    from keeper_manifest.auth._config_probe import discover_commander_config
+
+    path, config = discover_commander_config()
+    assert path is None
+    assert config == {}
+    assert not called
+
+
+def test_protected_storage_error_logs_only_exception_type(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    loader = pytest.importorskip("keepercommander.config_storage.loader")
+    secret_detail = "sensitive-keychain-blob-xyz"  # pragma: allowlist secret
+
+    def boom(_url: str) -> Any:
+        raise RuntimeError(secret_detail)
+
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"config_storage": "os-keychain://synthetic"}))
+    monkeypatch.setattr(loader, "_get_plugin", boom)
+    monkeypatch.delenv("KEEPER_COMMANDER_CONFIG", raising=False)
+    monkeypatch.setenv("KEEPER_CONFIG", str(config))
+
+    from keeper_manifest.auth._config_probe import discover_commander_config
+
+    with caplog.at_level("WARNING"):
+        _path, loaded = discover_commander_config()
+
+    assert loaded == {"config_storage": "os-keychain://synthetic"}
+    assert "RuntimeError" in caplog.text
+    assert secret_detail not in caplog.text
+
+
+def test_an_ended_saved_login_never_sends_an_empty_password() -> None:
+    class Step:
+        def verify_password(self, _value: str) -> None:
+            raise AssertionError("an empty password was sent")
+
+    ui = _AutoLoginUi(
+        password="",
+        totp_secret="",
+        login_ui_base=object,
+        device_approval_channel=None,
+        two_factor_duration=None,
+    )
+    with pytest.raises(CapabilityError, match="saved login"):
+        ui.on_password(Step())
+    with pytest.raises(CapabilityError, match="saved login"):
+        ui._fresh_totp()

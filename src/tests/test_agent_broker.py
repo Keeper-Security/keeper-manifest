@@ -702,18 +702,14 @@ def test_km37_acquire_fail_closed_unless_passthrough_labeled_unscoped_unenforced
         )
 
     monkeypatch.setenv("KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH", "1")
-    creds = acquire_credential(
-        scope_uids=["rec.build-secrets"],
-        identity_id="ci-bot",
-        ttl_seconds=300,
-        ksm_config_path=cfg_file,
-    )
-    err_text = capsys.readouterr().err.lower()
-    assert "warning" in err_text
-    assert "unscoped" in err_text
-    assert "unenforced" in err_text
-    assert creds["KEEPER_MANIFEST_IDENTITY"] == "ci-bot"
-    assert creds["KEEPER_MANIFEST_SCOPE"] == "rec.build-secrets"
+    with pytest.raises(CapabilityError, match="unscoped passthrough has been removed"):
+        acquire_credential(
+            scope_uids=["rec.build-secrets"],
+            identity_id="ci-bot",
+            ttl_seconds=300,
+            ksm_config_path=cfg_file,
+        )
+    assert capsys.readouterr().err == ""
 
 
 def test_km37_acquired_credentials_exposes_only_non_empty_provenance_bounded_secrets() -> None:

@@ -179,15 +179,14 @@ def test_discover_classifier_never_treats_desired_echo_as_live_proof():
 
 def test_km30_single_source_parity_across_capabilities_registries_mcp_and_audit() -> None:
     """KM-30: capabilities.py, schema.py, registry.py, MCP tools, and capability_audit agree 1:1."""
-    from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
-    from keeper_manifest_mcp_server.tools.km_list_families import km_list_families
-
     from keeper_manifest.cli._dispatch.registry import FAMILY_REGISTRY
     from keeper_manifest.core.capabilities import (
         FAMILY_DESCRIPTORS,
         family_lane_counts,
     )
     from keeper_manifest.core.schema import SCHEMA_RESOURCE_BY_FAMILY
+    from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
+    from keeper_manifest_mcp_server.tools.km_list_families import km_list_families
     from scripts.coverage.capability_audit import (
         _mcp_registered_tool_names,
         _mcp_runtime_summary,
@@ -293,12 +292,12 @@ def test_c2b_cap03_gateway_ha_descriptor_mcp_and_current_docs_agree_with_native_
     """C2B-CAP-03: gateway-ha.v1 descriptor, MCP describe_family, and current docs match accepted 2A readback."""
     import types
 
-    from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
     from keepercommander.commands.pam import gateway_helper
     from keepercommander.proto import pam_pb2
 
     from keeper_manifest.core.capabilities import FAMILY_DESCRIPTORS
     from keeper_manifest.providers.commander_cli import CommanderCliProvider
+    from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
     from scripts.coverage.capability_audit import MATRIX_PATH, STATUS_PATH
 
     # 1. Positive runtime control: CommanderCliProvider.discover_gateway_ha reads maxInstanceCount=3.

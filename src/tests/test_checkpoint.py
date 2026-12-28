@@ -458,9 +458,9 @@ def test_p3a_journal_intent_durable_before_callback(tmp_path, monkeypatch):
         events.append("dir-sync" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file-sync")
         return fsync(fd)
 
-    def publish(src, dst):
+    def publish(src, dst, **kwargs):
         events.append("replace")
-        return replace(src, dst)
+        return replace(src, dst, **kwargs)
 
     monkeypatch.setattr(checkpoint.os, "fsync", sync)
     monkeypatch.setattr(checkpoint.os, "replace", publish)
@@ -722,7 +722,7 @@ def test_p3a_journal_failed_publish_never_reaches_remote_callback(tmp_path, monk
     before = path.read_bytes()
     calls = []
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise OSError("synthetic journal publication failure")
 
     monkeypatch.setattr(checkpoint.os, "replace", fail)
@@ -941,9 +941,6 @@ def test_p3a_journal_include_epoch_keeps_consumed_order_duplicates_and_prior_eve
     import hashlib
 
     from keeper_manifest import api
-    from keeper_manifest.core.diff import Change, ChangeKind
-    from keeper_manifest.core.planner import Plan
-    from tests.test_commander_service_contract import create
     from tests.test_shim_library import _p3a_public_service_target
 
     source, _, provider, client = _p3a_public_service_target(tmp_path, monkeypatch)
@@ -966,9 +963,19 @@ def test_p3a_journal_include_epoch_keeps_consumed_order_duplicates_and_prior_eve
     assert sorted((i["path"], i["sha256"]) for i in inputs_a) == sorted(
         (i["path"], i["sha256"]) for i in inputs_b
     )
-    created = create("res.new", "New")
+    from keeper_manifest.core.planner import ContextIdentity, PreparedPlan
+
+    plan_a = api.plan(
+        source,
+        include_paths=paths_a[1:],
+        provider="service",
+        folder_uid="FOLDER",
+    )
     result_a = api.apply(
-        Plan("p3a-service", [created], ["res.new"]),
+        PreparedPlan.from_plan(
+            plan_a,
+            context=ContextIdentity(provider="service", folder_uid="FOLDER"),
+        ),
         manifest_path=source,
         include_paths=paths_a[1:],
         provider="service",
@@ -990,11 +997,17 @@ def test_p3a_journal_include_epoch_keeps_consumed_order_duplicates_and_prior_eve
     # Fresh external drift makes epoch B need a real update even though the
     # consumed input multiset and desired document are unchanged.
     client.records["UID1"]["title"] = "Drifted outside this run"
-    updated = Change(
-        ChangeKind.UPDATE, "res.new", "pamMachine", "New", keeper_uid="UID1", after={"title": "New"}
+    plan_b = api.plan(
+        source,
+        include_paths=paths_b[1:],
+        provider="service",
+        folder_uid="FOLDER",
     )
     result_b = api.apply(
-        Plan("p3a-service", [updated], ["res.new"]),
+        PreparedPlan.from_plan(
+            plan_b,
+            context=ContextIdentity(provider="service", folder_uid="FOLDER"),
+        ),
         manifest_path=source,
         include_paths=paths_b[1:],
         provider="service",

@@ -117,8 +117,16 @@ def test_p3a_api_apply_consumes_shared_lock_and_journal(tmp_path, monkeypatch):
         return original(command, filedata)
 
     monkeypatch.setattr(client, "_post_async", post)
+    from keeper_manifest.core.planner import ContextIdentity, PreparedPlan
+
     result = api.apply(
-        supplied, manifest_path=source, provider="service", folder_uid="FOLDER", auto_approve=True
+        PreparedPlan.from_plan(
+            supplied, context=ContextIdentity(provider="service", folder_uid="FOLDER")
+        ),
+        manifest_path=source,
+        provider="service",
+        folder_uid="FOLDER",
+        auto_approve=True,
     )
     assert result.exit_code == 0, result.stderr
     assert reached == [True] and len(client.records) == 1
@@ -176,7 +184,7 @@ def _p3a_r3_native_vault_target(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from keeper_manifest import api
-    from keeper_manifest.core import Change, ChangeKind, Plan
+    from keeper_manifest.core import Plan
     from keeper_manifest.core.interfaces import ContextIdentity, LiveRecord
     from keeper_manifest.core.metadata import decode_marker, encode_marker
     from keeper_manifest.providers._commander_handlers import _vault_apply, _vault_records
@@ -221,6 +229,7 @@ def _p3a_r3_native_vault_target(tmp_path, monkeypatch):
     writes = []
     monkeypatch.setattr(provider, "discover", lambda: list(rows))
     monkeypatch.setattr(provider, "_discover_marker_records", lambda: list(rows))
+    monkeypatch.setattr(provider, "discover_trashed_records", lambda: [])
 
     def add(after):
         uid = "CREATED2"
@@ -244,30 +253,24 @@ def _p3a_r3_native_vault_target(tmp_path, monkeypatch):
     monkeypatch.setattr(provider, "_write_marker", marker)
     source = tmp_path / "vault.yaml"
     source.write_text(
-        "schema: keeper-vault.v1\nrecords:\n  - uid_ref: login.one\n    type: login\n    title: Source One\n  - uid_ref: login.two\n    type: login\n    title: Source Two\n"
+        "schema: keeper-vault.v1\nrecords:\n"
+        "  - uid_ref: login.one\n    type: login\n    title: Caller One\n"
+        "    fields:\n      - type: login\n        value: [caller-one]\n"
+        "  - uid_ref: login.two\n    type: login\n    title: Caller Two\n"
+        "    fields:\n      - type: login\n        value: [caller-two]\n"
     )
     import yaml
 
     provider._manifest_source = yaml.safe_load(source.read_text())
     full = api.plan(source, provider="commander", folder_uid="F1")
     assert {c.uid_ref for c in full.changes} == {"login.one", "login.two"}
-    # Caller-selected order and full payload deliberately differ from the fresh source plan.
-    create = Change(
-        ChangeKind.CREATE,
-        "login.two",
-        "login",
-        "Caller Two",
-        after={"type": "login", "title": "Caller Two", "fields": {"login": "caller-two"}},
-    )
-    update = Change(
-        ChangeKind.UPDATE,
-        "login.one",
-        "login",
-        "Caller One",
-        keeper_uid="EXISTING1",
-        before=copy.deepcopy(before),
-        after={"type": "login", "title": "Caller One", "fields": {"login": "caller-one"}},
-    )
+    # Caller-selected execution order differs from the fresh source plan, while
+    # change payloads match the manifest intent (C327 strict intent match).
+    by_ref = {c.uid_ref: c for c in full.changes}
+    create = copy.deepcopy(by_ref["login.two"])
+    update = copy.deepcopy(by_ref["login.one"])
+    update.keeper_uid = "EXISTING1"
+    update.before = copy.deepcopy(before)
     supplied = Plan(full.manifest_name, [update, create], ["login.two", "login.one"])
     consumed = []
     original_apply = provider._apply_vault_plan
@@ -289,12 +292,17 @@ def _p3a_r3_native_vault_target(tmp_path, monkeypatch):
 
 
 def _p3a_r3_assert_native_intent(module, source, supplied, writes, rows, provider):
-    from keeper_manifest.core.planner import Plan, PreparedPlan
+    from keeper_manifest.core.planner import Plan, PreparedPlan, _thaw
     from tests.test_checkpoint import _p3a_r3_attempt
 
+    prepared = (
+        supplied
+        if isinstance(supplied, PreparedPlan)
+        else PreparedPlan.from_plan(supplied, context=provider._context_identity_for_params())
+    )
     result = _p3a_r3_attempt(
         lambda: module.apply(
-            supplied, manifest_path=source, provider="commander", folder_uid="F1", auto_approve=True
+            prepared, manifest_path=source, provider="commander", folder_uid="F1", auto_approve=True
         )
     )
     assert result["returned"], result
@@ -320,9 +328,9 @@ def _p3a_r3_assert_native_intent(module, source, supplied, writes, rows, provide
             "after",
             "reason",
         ):
-            assert getattr(actual, name) == getattr(expected, name), name
+            assert _thaw(getattr(actual, name)) == _thaw(getattr(expected, name)), name
     assert [
-        (kind, uid, after["title"], after["fields"]["login"]) for kind, uid, after in writes
+        (kind, uid, after["title"], after["fields"][0]["value"][0]) for kind, uid, after in writes
     ] == [
         ("create", "CREATED2", "Caller Two", "caller-two"),
         ("update", "EXISTING1", "Caller One", "caller-one"),
