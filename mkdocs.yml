@@ -186,6 +186,7 @@ nav:
   - keeper-manifest migrate and keeper-manifest ksm-ref - command reference: reference/MIGRATE.md
   - Keeper Manifest Semantic Versioning Contract: reference/SEMVER.md
   - Validation stages and exit codes: reference/VALIDATION_STAGES.md
+  - Migration diff vs 1.1.3: MIGRATION_DIFF_VS_113.md
   - API Stability: api/stability.md
   - Authentication Contexts: guides/AUTH_CONTEXTS.md
 - About:

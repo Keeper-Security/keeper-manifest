@@ -12,7 +12,7 @@ Need installation or login details first? See [Installation and Setup](INSTALLAT
 ## 1: Install
 
 ```bash
-uv tool install keeper-manifest
+uv tool install --with-executables-from keepercommander keeper-manifest
 ```
 
 If that package is not available in your environment yet, install from a source checkout - see [Installation](INSTALLATION.md).
@@ -56,7 +56,7 @@ records:
 ### 4: Preview the changes
 
 ```bash
-keeper-manifest plan my-first-manifest.yaml --provider mock
+keeper-manifest --provider mock plan my-first-manifest.yaml
 ```
 
 You will see a table showing what would be created. Nothing has changed yet. Note: with `--provider mock` the plan runs against an empty in-memory tenant, so it always shows creates. The apply step in the next section shows the real diff against your live tenant.
@@ -66,7 +66,7 @@ You will see a table showing what would be created. Nothing has changed yet. Not
 ### 5: Apply to your account
 
 ```bash
-keeper-manifest apply my-first-manifest.yaml --provider commander
+keeper-manifest --provider commander apply my-first-manifest.yaml
 ```
 
 Review the plan and type `yes` to confirm. Open your Keeper Vault. "My First Secret" is now there.

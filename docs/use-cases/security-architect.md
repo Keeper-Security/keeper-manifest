@@ -11,7 +11,7 @@ Operator workflows that ship today:
 - `keeper-manifest refusal` - offline policy refusal checks with strict exit semantics.
 - `KEEPER_MANIFEST_PREVIEW=drift-watch keeper-manifest drift-watch manifests/*.yaml` - preview daemon for unattended drift signalling (polling + optional PR integrations).
 - `keeper-manifest audit explain <run-dir>/audit.log` - legacy migration audit-chain forensics (`audit` subgroup).
-- `keeper-manifest panic-revoke --manifest path/to/stack.yaml --reason "incident-4412" res.db-prod-mysql` - annotates manifests with emergency intents (`--manifest` plus `--reason` are required flags).
+- `keeper-manifest panic-revoke` - **disabled** (exits `1` without editing manifests, because YAML comments do not revoke live credentials). Use `keeper pam action rotate -r <UID>` or `keeper enterprise-user --lock <email>`.
 
 MCP layering:
 
@@ -53,7 +53,7 @@ Approve apply only once refusal + MCP policy checks satisfy your control matrix.
 
 **Cross-family blast radius.** Model dependencies by reusing canonical `uid_ref` handles (`gw.prod`, `cfg.prod`, teams, MSP codes) consistent with [`examples/templates/minimal-lab.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/templates/minimal-lab.yaml). Even when AI families cannot apply, their schema presence forces teams to document intended scope.
 
-**Emergency annotations.** Layer `panic-revoke` markers onto rotation manifests so incident bridges know which YAML blocks are frozen pending manual investigation.
+**Emergency revocation.** Do not rely on `panic-revoke` (disabled; exits `1`). Rotate compromised credentials immediately with `keeper pam action rotate -r <UID>` and lock affected accounts with `keeper enterprise-user --lock <email>`.
 
 ## Where to go next
 

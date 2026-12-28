@@ -51,7 +51,8 @@ Edit the YAML (titles, JIT JSON, SaaS payloads, MSP rows, vault pointers). Then 
 python3 -P -m keeper_manifest.cli validate current-state.yaml --provider commander --online
 python3 -P -m keeper_manifest.cli plan current-state.yaml --provider commander --json
 python3 -P -m keeper_manifest.cli apply current-state.yaml --provider commander --dry-run
-python3 -P -m keeper_manifest.cli apply current-state.yaml --provider commander --auto-approve
+python3 -P -m keeper_manifest.cli plan current-state.yaml --provider commander --json --out plan.json
+python3 -P -m keeper_manifest.cli apply current-state.yaml --provider commander --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve
 ```
 
 Interpret exit codes via [`../reference/VALIDATION_STAGES.md`](../reference/VALIDATION_STAGES.md). Capability skips return exit `5` with `next_action` text pointing to [`../capabilities/CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).

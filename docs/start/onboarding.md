@@ -168,7 +168,8 @@ keeper-manifest validate manifest.yaml
 keeper-manifest plan manifest.yaml --json
 keeper-manifest diff manifest.yaml
 keeper-manifest apply manifest.yaml --dry-run
-keeper-manifest apply manifest.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json manifest.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve manifest.yaml
 ```
 
 Adoption and migration:
@@ -316,7 +317,7 @@ Core safety properties:
 
 - Ownership markers identify Keeper Manifest-managed resources.
 - Unmanaged or externally managed resources become conflicts, not mutations.
-- Mutating commands require explicit apply flow and often `--auto-approve`.
+- Mutating commands require explicit apply flow (for live `--auto-approve`, pass `--plan <file> --expected-plan-sha256 <plan_sha256>`).
 - Delete behavior requires explicit gates such as `--allow-delete`.
 - Secrets are redacted in renderers and report surfaces.
 - Legacy migration run-dir consumption verifies integrity before adoption.

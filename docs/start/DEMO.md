@@ -162,7 +162,8 @@ Stop if the plan wants to create a new `enterprise_node`. That means the root no
 Only apply if the plan shows the new team and no conflicts:
 
 ```bash
-keeper-manifest --provider commander apply test-team.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json test-team.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve test-team.yaml
 ```
 
 `apply` routes mutations through Keeper Manifest's Commander execution layer (not loose shell loops): compatible sharing/removal verbs are **coalesced into a single `keeper --batch-mode` stream**, **paced at ~1.1s boundaries** against the platform's **10 mutations / 10 s** burst budget, with **Managed Company session contexts cached** across consecutive operations targeting the same MC. Large manifests therefore scale on **steady-state throughput** instead of spawning **N** independent subprocess-auth cycles.

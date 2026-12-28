@@ -38,7 +38,8 @@ keeper-manifest --provider commander validate --online manifests/mc/acme-pam/sta
 keeper-manifest --provider commander validate msp-registry.yaml --online
 keeper-manifest --provider commander plan msp-registry.yaml --json
 keeper-manifest --provider commander apply msp-registry.yaml --dry-run
-keeper-manifest --provider commander apply msp-registry.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out msp-registry.plan.json msp-registry.yaml
+keeper-manifest --provider commander apply --plan msp-registry.plan.json --expected-plan-sha256 <plan_sha256> --auto-approve msp-registry.yaml
 ```
 
 **Provisioning per-child admins (`msp-target-admin-bootstrap.v1`)**
@@ -46,7 +47,8 @@ keeper-manifest --provider commander apply msp-registry.yaml --auto-approve
 ```
 keeper-manifest validate msp-target-admins/acme.yaml
 keeper-manifest --provider commander plan msp-target-admins/acme.yaml
-keeper-manifest --provider commander apply msp-target-admins/acme.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out acme.plan.json msp-target-admins/acme.yaml
+keeper-manifest --provider commander apply --plan acme.plan.json --expected-plan-sha256 <plan_sha256> --auto-approve msp-target-admins/acme.yaml
 ```
 
 MSPs rehearse onboarding using committed manifests under [`../../examples/msp-demo/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/msp-demo/); sanitized Commander evidence is summarized in [`LIVE_TEST_RESULTS.md`](../capabilities/LIVE_TEST_RESULTS.md). Treat sample enterprise IDs strictly as illustrative.

@@ -23,7 +23,7 @@ python3 -P -m keeper_manifest.cli import manifests/vault-sharing.yaml --dry-run
 python3 -P -m keeper_manifest.cli import manifests/vault-sharing.yaml
 ```
 
-Only add `--auto-approve` when CAB policy requires non-interactive pipelines.
+Only add `--plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve` when CAB policy requires non-interactive pipelines.
 
 For PAM-adjacent assets, still export PAM JSON and lift with `keeper-manifest export pam-project.json -o pam/baseline.yaml` so rotation metadata lines up with vault rows.
 
@@ -33,7 +33,8 @@ For PAM-adjacent assets, still export PAM JSON and lift with `keeper-manifest ex
 keeper-manifest --provider commander validate vault/records.yaml
 keeper-manifest --provider commander plan vault/records.yaml --json
 keeper-manifest --provider commander apply vault/records.yaml --dry-run
-keeper-manifest --provider commander apply vault/records.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json vault/records.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve vault/records.yaml
 ```
 
 Sharing manifests follow the same sequence when mutating `keeper-vault-sharing.v1`.

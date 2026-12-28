@@ -97,7 +97,7 @@ Boundary G: Legacy Migration to Keeper Manifest.
 
 Boundary H: outbound HTTP, migration sources, and external integrations.
 
-- Outbound HTTP requests handled by `keeper_manifest.core.url_guard.safe_urlopen()` block non-HTTP(S) schemes, cloud metadata / link-local endpoints, redirects, and ambient proxy variables, and pin resolved addresses at connect time.
+- Outbound HTTP requests handled by `keeper_manifest.core.boundaries.net.safe_urlopen()` block non-HTTP(S) schemes, cloud metadata / link-local endpoints, redirects, and ambient proxy variables, and pin resolved addresses at connect time.
 - Migration inputs and archives (including 1Password `.1pux` exports and Secrets Scanner SARIF/JSON reports) are treated as untrusted data and validated against schema contracts before generating manifests.
 - Optional policy and execution integrations (OPA, Cedar, Terraform workspaces, kubeconfig `exec` plugins, custom login helpers) should remain opt-in, run with minimal environments in private temporary directories, and source executables and configuration only from operator-controlled paths.
 - Approval gates (Slack, ticketing) require explicit authorized approver lists and quorum configuration; avoid configuring unattended timeout auto-approval for production applies.
@@ -448,6 +448,6 @@ Library-provider accidental promotion:
 - Confirm any promotion proposal links an operator approval.
 - Confirm CI/local checks include the provider interface tests.
 - [ ] Confirm untrusted tenant, manifest, and error text passes through `safe_text()` for the target surface (terminal, Markdown, HTML, CSV, log, or MCP).
-- [ ] Confirm outbound HTTP calls use `url_guard.safe_urlopen()` (with DNS pinning, redirects disabled, and explicit localhost/private opt-in policy).
+- [ ] Confirm outbound HTTP calls use `core.boundaries.net.safe_urlopen()` (with DNS pinning, redirects disabled, and explicit localhost/private opt-in policy).
 - [ ] Confirm local state, lock, and checkpoint writes remain atomic, symlink-safe (`O_NOFOLLOW`), and excluded from Git where local-only.
 - [ ] Confirm release pipeline changes preserve SHA-pinned Actions, version lockstep, and protected environment gates.

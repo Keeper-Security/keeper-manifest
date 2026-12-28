@@ -146,7 +146,8 @@ keeper-manifest --provider mock apply ./ksm-migration/vault-import.yaml --auto-a
 **Apply for real:**
 
 ```bash
-keeper-manifest apply ./ksm-migration/vault-import.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json ./ksm-migration/vault-import.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve ./ksm-migration/vault-import.yaml
 ```
 
 The apply step produces the actual KSM record UIDs. Paste them into `./ksm-migration/uid-map.yaml`:

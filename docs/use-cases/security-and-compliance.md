@@ -34,7 +34,7 @@ records:
 
 Plaintext credential scanning is fail-closed. If you put a raw secret in a manifest, the command stops.
 
-Vault fields use `value_ksm_ref`, and PAM user/login fields use `password_ksm_ref` or `otp_ksm_ref`. For child process injection, use `keeper-manifest run --identity <ID> --manifest <PATH>` or `keeper-manifest keeper-run --map VAR=keeper://UID/field/password`.
+Vault fields use `value_ksm_ref`, and PAM user/login fields use `password_ksm_ref` or `otp_ksm_ref`. For scoped child-process secret injection, use `keeper-manifest run --identity <ID> --manifest <PATH>`. For thin Commander CLI pass-through, use `keeper-manifest keeper-run [--sanitize-uids] [--json] <COMMAND>...`.
 
 ### 2. Every apply is audited
 

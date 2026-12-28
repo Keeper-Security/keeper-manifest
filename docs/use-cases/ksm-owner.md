@@ -39,7 +39,8 @@ Treat `examples/templates/ksm-application.yaml` plus [`examples/templates/vault-
 keeper-manifest --provider commander validate ksm/stack.yaml
 keeper-manifest --provider commander plan ksm/stack.yaml --json
 keeper-manifest --provider commander apply ksm/stack.yaml --dry-run
-keeper-manifest --provider commander apply ksm/stack.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json ksm/stack.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve ksm/stack.yaml
 ```
 
 When Commander raises `CapabilityError`, read `stderr` carefully - Capability Status documents which payloads still await Commander readback proofs.

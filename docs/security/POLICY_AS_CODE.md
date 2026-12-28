@@ -32,11 +32,9 @@ scrubbed plain `stdout`, then the exit code) so error results are never blank.
 ## What it enables
 
 ```bash
-keeper-manifest validate manifest.yaml --policy policies/baseline.rego
-# Validates: schema yes | references yes | policy: 2 violations no
-#
-# POLICY VIOLATION: pamMachine 'res.db-prod' has no rotation_settings - rotation required
-# POLICY VIOLATION: pamConfiguration 'cfg.prod' missing required tag 'cost_center'
+keeper-manifest validate manifest.yaml
+# Library API: OPA policy evaluation runs via the Python policy bridge
+# (no `--policy` CLI flag on `keeper-manifest validate` today).
 ```
 
 PAM access decisions become version-controlled, peer-reviewed policy code -
