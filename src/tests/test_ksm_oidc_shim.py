@@ -131,22 +131,31 @@ def test_federated_shim_encrypts_token_re_reads_file_and_skips_private_key(
 
     captured: list[dict[str, Any]] = []
 
-    def fake_post(url: str, headers: dict[str, str], data: bytes, **kwargs: Any) -> Any:
-        captured.append({"url": url, "headers": headers, "data": data, "kwargs": kwargs})
-        return type("Resp", (), {"status_code": 200, "content": b"ok", "text": "ok"})()
+    def fake_safe_urlopen(req: Any, **kwargs: Any) -> Any:
+        assert kwargs.get("allow_http") is False
+        assert kwargs.get("timeout") == 30
+        captured.append(
+            {
+                "url": req.full_url,
+                "headers": dict(req.header_items()),
+                "data": req.data,
+                "kwargs": kwargs,
+            }
+        )
+        return type(
+            "Resp",
+            (),
+            {"status": 200, "read": lambda _self: b"ok", "close": lambda _self: None},
+        )()
 
-    class _FakeSession:
-        trust_env = True
-
-        def post(self, url: str, headers: dict[str, str], data: bytes, **kwargs: Any) -> Any:
-            assert self.trust_env is False
-            assert kwargs.get("allow_redirects") is False
-            return fake_post(url, headers=headers, data=data, **kwargs)
-
-        def close(self) -> None:
-            return None
-
-    monkeypatch.setattr(shim.requests, "Session", _FakeSession)
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.untrusted_input.safe_urlopen",
+        fake_safe_urlopen,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.net.socket.getaddrinfo",
+        lambda host, port, *_a, **_k: [(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
 
     # First request encrypts _JWT_ONE; rotate file before second request.
     tx_key = TransmissionKey("10", b"\x11" * 32, b"\x22" * 32)

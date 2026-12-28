@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from keeper_manifest.core import CapabilityError, Change, ChangeKind, Plan
@@ -668,8 +670,15 @@ def _p3a_r3_project_case(tmp_path, case):
         # Keep the semantic scalar normalization control schema-valid. Native
         # configuration membership is covered by the typed R4 relation cases.
         observed.update(port=22)
+    observed["_vault_owner_verified"] = True
     row = LiveRecord(
-        "PAM1", title, observed["type"], "FOLDER", observed, marker("machine", "pamMachine")
+        "PAM1",
+        title,
+        observed["type"],
+        "FOLDER",
+        observed,
+        marker("machine", "pamMachine"),
+        owned=True,
     )
     handler._discover = lambda: [row]
     handler._get_keeper_params = lambda: SimpleNamespace()
@@ -773,8 +782,9 @@ def test_p3a_ag03_effect_requires_postcondition(tmp_path, monkeypatch, absent):
             "Machine",
             "pamMachine",
             "FOLDER",
-            {"title": "Machine"},
+            {"title": "Machine", "_vault_owner_verified": True},
             _p3a_r3_marker("machine", "pamMachine"),
+            owned=True,
         )
     ]
     effects, cache = [], {"PAM1": {"record_uid": "PAM1"}}
@@ -1295,6 +1305,7 @@ def _p3a_sec_r4_relation(tmp_path, monkeypatch, relation, case, *, scalar_only_u
             manifest="foreign" if case == "wrong-owner" else "probe",
             resource_type=resource_type,
         ),
+        owned=True,
     )
     provider._manifest_source = {
         "version": "1",
@@ -1668,9 +1679,16 @@ def test_apply_pam_import_or_extend_restores_pinned_folder_uid_for_identity_chec
         "keeper_manifest.providers._commander_handlers._pam_core_apply._pam_shared_folder_owner_uids",
         lambda _p, _a=None: {"SCAFFOLD_RES_UID": "b3duZXI", "SCAFFOLD_USR_UID": "b3duZXI"},
     )
+    run1 = tmp_path / "run1"
+    run1.mkdir()
+    run2 = tmp_path / "run2"
+    run2.mkdir()
+    run3 = tmp_path / "run3"
+    run3.mkdir()
+    dirs = iter([str(run1), str(run2), str(run3)])
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_handlers.pam_core.tempfile.mkdtemp",
-        lambda **kw: str(tmp_path),
+        lambda **kw: next(dirs),
     )
     seen_during_cmd: list[str] = []
     handler._run_cmd = lambda _cmd: seen_during_cmd.append(state["_folder_uid"]) or "ok"
@@ -2147,3 +2165,211 @@ def test_discover_synthetic_merge_uses_synthetic_marker_when_real_unmarked(
     assert row.payload["_vault_owner_verified"] is True
     assert row.marker == syn_marker
     assert row.folder_uid == "SF_RES_00000000000001"
+
+
+def test_apply_pam_import_refuses_tuning_and_marking_preexisting_or_unowned(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from keeper_manifest.core.errors import OwnershipError
+    from keeper_manifest.providers._commander_handlers._pam_core_apply import _PamCoreApplyMixin
+
+    handler = _PamCoreApplyMixin()
+    handler._get_provider_attr = lambda _name: None
+    handler._set_folder_uid = Mock()
+    handler._set_last_resolved_folder_uid = Mock()
+    handler._set_resolved_resources_folder_uid = Mock()
+    handler._set_last_resolved_users_folder_uid = Mock()
+    handler._get_last_resolved_folder_uid = lambda: "SCAFFOLD_RES_UID"
+    handler._get_last_resolved_users_folder_uid = lambda: "SCAFFOLD_USR_UID"
+    handler._get_manifest_source = lambda: {
+        "name": "proj-a",
+        "pam_configurations": [{"uid_ref": "cfg.1", "title": "Cfg"}],
+        "resources": [
+            {
+                "uid_ref": "res.victim",
+                "type": "pamMachine",
+                "title": "victim-title",
+                "pam_configuration_uid_ref": "cfg.1",
+                "pam_settings": {"options": {"connections": True}},
+            }
+        ],
+    }
+    handler._to_pam_import_json = lambda _src: {"resources": []}
+    handler._all_gateways_reference_existing = lambda: False
+    handler._rotation_apply_is_enabled = lambda: False
+    handler._pam_apply_manifest_shared_folder_permissions = Mock()
+    handler._pam_scaffold_folders = Mock()
+    handler._resolve_project_resources_folder = Mock()
+    handler._utc_timestamp = lambda: "2026-12-25T00:00:00Z"
+    handler._get_keeper_params = lambda: SimpleNamespace(folder_cache={}, shared_folder_cache={})
+    handler._get_cached_keeper_params = lambda: None
+    handler._apply_rotation_settings = lambda *_a: []
+    handler._apply_rotation_scripts = lambda *_a: []
+    handler._apply_resource_attachments = lambda *_a: []
+    handler._apply_pam_user_saas_plugins = lambda *_a: []
+    run1 = tmp_path / "run1"
+    run1.mkdir()
+    run2 = tmp_path / "run2"
+    run2.mkdir()
+    run3 = tmp_path / "run3"
+    run3.mkdir()
+    dirs = iter([str(run1), str(run2), str(run3)])
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.pam_core.tempfile.mkdtemp",
+        lambda **kw: next(dirs),
+    )
+    calls: list[list[str]] = []
+    markers: list[str] = []
+    handler._run_cmd = lambda cmd: calls.append(list(cmd)) or "ok"
+    handler._write_marker = lambda uid, _marker: markers.append(uid)
+    handler._discover = lambda: [
+        LiveRecord("CFG_UID", "Cfg", "pam_configuration", "F", {}, owned=True),
+        LiveRecord("PRE_UID", "victim-title", "pamMachine", "F", {}, owned=True),
+    ]
+    change = Change(ChangeKind.CREATE, "res.victim", "pamMachine", "victim-title")
+    with pytest.raises(OwnershipError, match="pre-existing record"):
+        handler._apply_pam_import_or_extend(
+            Plan("proj-a", [change], ["res.victim"]),
+            [change],
+            dry_run=False,
+            checkpoint=None,
+            outcomes=[],
+        )
+    assert not any(c[:3] == ["pam", "connection", "edit"] for c in calls)
+    assert markers == []
+
+    # Explicit owned=False newly appearing record is also refused before tuning/marking.
+    discover_calls = {"n": 0}
+
+    def _discover_unowned() -> list[LiveRecord]:
+        discover_calls["n"] += 1
+        if discover_calls["n"] == 1:
+            return [LiveRecord("CFG_UID", "Cfg", "pam_configuration", "F", {})]
+        return [
+            LiveRecord("CFG_UID", "Cfg", "pam_configuration", "F", {}),
+            LiveRecord("FOREIGN_UID", "victim-title", "pamMachine", "F", {}, owned=False),
+        ]
+
+    calls.clear()
+    handler._discover = _discover_unowned
+    with pytest.raises(OwnershipError, match="ownership"):
+        handler._apply_pam_import_or_extend(
+            Plan("proj-a", [change], ["res.victim"]),
+            [change],
+            dry_run=False,
+            checkpoint=None,
+            outcomes=[],
+        )
+    assert not any(c[:3] == ["pam", "connection", "edit"] for c in calls)
+    assert markers == []
+
+    # Unknown ownership (owned=None) newly appearing record is also refused before tuning/marking.
+    discover_calls["n"] = 0
+
+    def _discover_unknown_owner() -> list[LiveRecord]:
+        discover_calls["n"] += 1
+        if discover_calls["n"] == 1:
+            return [LiveRecord("CFG_UID", "Cfg", "pam_configuration", "F", {}, owned=True)]
+        return [
+            LiveRecord("CFG_UID", "Cfg", "pam_configuration", "F", {}, owned=True),
+            LiveRecord("D" * 22, "victim-title", "pamMachine", "F", {}, owned=None),
+        ]
+
+    calls.clear()
+    handler._discover = _discover_unknown_owner
+    with pytest.raises(OwnershipError, match="ownership"):
+        handler._apply_pam_import_or_extend(
+            Plan("proj-a", [change], ["res.victim"]),
+            [change],
+            dry_run=False,
+            checkpoint=None,
+            outcomes=[],
+        )
+    assert not any(c[:3] == ["pam", "connection", "edit"] for c in calls)
+    assert markers == []
+    assert markers == []
+
+
+@pytest.mark.parametrize("owner_flag", [True, False])
+def test_c364_pam_discover_fast_path_binds_active_params_for_synthetic_ref_config(
+    monkeypatch: pytest.MonkeyPatch,
+    owner_flag: bool,
+) -> None:
+    """C364: in_memory_records fast path must bind active_params for synthetic ref config owner check."""
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers._commander_handlers import _pam_core_discover
+
+    cfg_uid = "CFG_SYNTH_UID_12345678"
+    folder_uid = "FOLDER_UID_1234567890A"
+    verified_params = SimpleNamespace(
+        record_cache={},
+        record_owner_cache={cfg_uid: SimpleNamespace(owner=owner_flag)},
+    )
+    stale_params = SimpleNamespace(
+        record_cache={},
+        record_owner_cache={cfg_uid: SimpleNamespace(owner=not owner_flag)},
+    )
+
+    monkeypatch.setattr(
+        _pam_core_discover,
+        "_is_default_run_cmd_fn",
+        lambda _fn: True,
+    )
+    monkeypatch.setattr(
+        _pam_core_discover,
+        "_discover_folder_tree_in_memory",
+        lambda params, f_uids: (
+            [] if params is verified_params and f_uids == (folder_uid,) else None
+        ),
+    )
+
+    synthetic_cfg = LiveRecord(
+        keeper_uid=cfg_uid,
+        title="Ref Config",
+        resource_type="pam_configuration",
+        folder_uid=folder_uid,
+        payload={},
+        owned=None,
+    )
+
+    provider = _provider(monkeypatch)
+    setattr(provider, "_manifest_source", {"schema": "pam-environment.v1", "name": "c364-test"})
+    setattr(provider, "_service_mode", False)
+    setattr(provider, "_get_cached_keeper_params", lambda: stale_params)
+    setattr(provider, "_last_in_process_params", stale_params)
+    setattr(
+        provider, "_validate_pam_discovery_folders", lambda _f: (verified_params, (folder_uid,))
+    )
+    setattr(provider, "_synthetic_reference_configuration_record", lambda: synthetic_cfg)
+    setattr(provider, "_keeper_uid_reference_pam_config_records", lambda: [])
+    setattr(provider, "_enrich_pam_remote_browser_dag_options", lambda _recs: None)
+    setattr(provider, "_enrich_pam_user_rotation_settings", lambda _recs: None)
+
+    handler = _pam_core_discover._PamCoreDiscoverMixin()
+    handler._get_provider_attr = lambda name: getattr(provider, name, None)
+    handler._set_provider_attr = lambda name, value: setattr(provider, name, value)
+    handler._get_manifest_source = lambda: getattr(provider, "_manifest_source")
+    handler._get_cached_keeper_params = lambda: stale_params
+    handler._get_folder_uid = lambda: folder_uid
+    handler._get_last_resolved_folder_uid = lambda: None
+    handler._get_last_resolved_users_folder_uid = lambda: None
+    handler._get_run_cmd = lambda: None
+    handler._discover_folder_uids = lambda: (folder_uid,)
+    handler.validate_pam_discovery_folders = lambda f_uids: (verified_params, (folder_uid,))
+    handler._synthetic_reference_configuration_record = lambda: synthetic_cfg
+    handler._keeper_uid_reference_pam_config_records = lambda: []
+    handler._enrich_pam_remote_browser_dag_options = lambda _recs: None
+    handler._enrich_pam_user_rotation_settings = lambda _recs: None
+    handler._manifest_has_resource_entries = lambda: False
+
+    # Call the real discover() path via the handler mixin.
+    records = handler.discover()
+    assert len(records) == 1
+    assert records[0].keeper_uid == cfg_uid
+    # Ownership MUST come from verified_params (pam_params), never stale_params.
+    assert records[0].owned is owner_flag
+    assert records[0].payload["_vault_owner_verified"] is owner_flag

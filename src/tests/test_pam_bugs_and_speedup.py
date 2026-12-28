@@ -746,10 +746,10 @@ def test_speedup_skip_redundant_post_import_tuning_on_create_only() -> None:
         ],
     }
     live = [
-        LiveRecord("CFG_UID", "Cfg 1", "pam_configuration", "F", {}),
-        LiveRecord("USR_UID", "svc-1", "pamUser", "F", {}),
-        LiveRecord("RES_SIMPLE_UID", "simple-ssh", "pamMachine", "F", {}),
-        LiveRecord("RES_TUNED_UID", "tuned-ssh", "pamMachine", "F", {}),
+        LiveRecord("CFG_UID", "Cfg 1", "pam_configuration", "F", {}, owned=True),
+        LiveRecord("USR_UID", "svc-1", "pamUser", "F", {}, owned=True),
+        LiveRecord("RES_SIMPLE_UID", "simple-ssh", "pamMachine", "F", {}, owned=True),
+        LiveRecord("RES_TUNED_UID", "tuned-ssh", "pamMachine", "F", {}, owned=True),
     ]
     c_simple_create = Change(ChangeKind.CREATE, "res.simple", "pamMachine", "simple-ssh")
     c_tuned_create = Change(ChangeKind.CREATE, "res.tuned", "pamMachine", "tuned-ssh")
@@ -919,6 +919,200 @@ def test_speedup_write_markers_batch_chunks_updates_into_100_per_rpc(
     assert decoded is not None and decoded["manifest"] == "m"
 
 
+@pytest.mark.parametrize(
+    ("bad_mode", "match"),
+    [
+        ("empty", "missing status entry"),
+        ("partial", "missing status entry"),
+        ("duplicate", "duplicate status entry"),
+        ("unexpected", "unexpected status entry"),
+        ("failed_status", "batched ownership marker update failed"),
+    ],
+)
+def test_c358_write_markers_batch_rejects_incomplete_or_mismatched_status(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_mode: str,
+    match: str,
+) -> None:
+    """C358: require an exact 1:1 RS_SUCCESS response entry per UID before recording success."""
+    from keepercommander import api as kc_api
+    from keepercommander import record_management as kc_rm
+    from keepercommander import utils as kc_utils
+    from keepercommander import vault as kc_vault
+    from keepercommander.params import RecordOwner
+    from keepercommander.proto import record_pb2
+
+    uids = [kc_utils.base64_url_encode(f"c358-{i:011d}".encode()) for i in range(2)]
+    extra_uid = kc_utils.base64_url_encode(b"c358-extra-00001")
+    records_by_uid: dict[str, kc_vault.TypedRecord] = {}
+    items: list[tuple[str, dict[str, Any]]] = []
+    for i, uid in enumerate(uids):
+        rec = kc_vault.TypedRecord()
+        rec.record_uid = uid
+        rec.record_key = b"0" * 32
+        rec.type_name = "pamMachine"
+        rec.title = f"box-{i}"
+        rec.revision = 1
+        rec.fields = []
+        rec.custom = []
+        records_by_uid[uid] = rec
+        items.append(
+            (uid, encode_marker(uid_ref=f"res.{i}", manifest="m", resource_type="pamMachine"))
+        )
+
+    fake_params = types.SimpleNamespace(
+        account_uid="signed-in-account",
+        record_cache={},
+        record_owner_cache={
+            uid: RecordOwner(owner=True, account_uid="signed-in-account") for uid in uids
+        },
+        enterprise_ec_key=None,
+        forbid_rsa=False,
+    )
+    synced_uids: list[str] = []
+
+    monkeypatch.setattr(kc_api, "sync_down", lambda _p: None)
+    monkeypatch.setattr(
+        kc_vault.KeeperRecord, "load", staticmethod(lambda _p, uid: records_by_uid[uid])
+    )
+    monkeypatch.setattr(kc_rm, "attach_security_data", lambda _p, _r, ru: ru)
+    monkeypatch.setattr(
+        kc_rm, "_sync_cached_record", lambda _p, uid, *_a, **_kw: synced_uids.append(uid)
+    )
+
+    def fake_communicate_rest(_p: Any, rq: Any, endpoint: str, rs_type: Any = None) -> Any:
+        assert endpoint == "vault/records_update"
+        rs = record_pb2.RecordsModifyResponse()
+        rs.revision = 2
+        if bad_mode == "empty":
+            return rs
+        if bad_mode == "partial":
+            e0 = rs.records.add()
+            e0.record_uid = rq.records[0].record_uid
+            e0.status = record_pb2.RS_SUCCESS
+            return rs
+        if bad_mode == "duplicate":
+            for _ in range(2):
+                e = rs.records.add()
+                e.record_uid = rq.records[0].record_uid
+                e.status = record_pb2.RS_SUCCESS
+            return rs
+        if bad_mode == "unexpected":
+            for ru in rq.records:
+                e = rs.records.add()
+                e.record_uid = ru.record_uid
+                e.status = record_pb2.RS_SUCCESS
+            ex = rs.records.add()
+            ex.record_uid = kc_utils.base64_url_decode(extra_uid)
+            ex.status = record_pb2.RS_SUCCESS
+            return rs
+        # failed_status
+        e0 = rs.records.add()
+        e0.record_uid = rq.records[0].record_uid
+        e0.status = record_pb2.RS_SUCCESS
+        e1 = rs.records.add()
+        e1.record_uid = rq.records[1].record_uid
+        e1.status = record_pb2.RS_ACCESS_DENIED
+        return rs
+
+    monkeypatch.setattr(kc_api, "communicate_rest", fake_communicate_rest)
+
+    handler = VaultHandler.for_marker_writes(
+        get_keeper_params=lambda: fake_params,
+        with_keeper_session_refresh=lambda fn: fn(),
+        get_manifest_name=lambda: "m",
+    )
+    with pytest.raises(CapabilityError, match=match):
+        handler.write_markers_batch(items, chunk_size=10)
+    assert synced_uids == []
+    assert all(rec.revision == 1 for rec in records_by_uid.values())
+
+
+@pytest.mark.parametrize(
+    ("bad_mode", "match"),
+    [
+        ("empty", "missing status entry"),
+        ("partial", "missing status entry"),
+        ("duplicate", "duplicate status entry"),
+        ("unexpected", "unexpected status entry"),
+        ("failed_status", "fast-batch records_add failed"),
+    ],
+)
+def test_c360_flush_records_add_rejects_incomplete_or_mismatched_status(
+    bad_mode: str,
+    match: str,
+) -> None:
+    """C360 sibling of C358: require exact 1:1 RS_SUCCESS response entries in _flush_records_add."""
+    from keepercommander import utils as kc_utils
+    from keepercommander.proto import record_pb2
+
+    from keeper_manifest.providers._commander.pam_fast_batch import _flush_records_add
+
+    uids = [kc_utils.base64_url_encode(f"c360-{i:011d}".encode()) for i in range(2)]
+    extra_uid = kc_utils.base64_url_encode(b"c360-extra-00001")
+    recs = [
+        (f"res.{i}", types.SimpleNamespace(record_uid=uid), "FLD_00000000000000000Q")
+        for i, uid in enumerate(uids)
+    ]
+
+    class _FakeReq:
+        def __init__(self) -> None:
+            self.records: list[Any] = []
+
+    fake_rm = types.SimpleNamespace(
+        get_records_add_request=lambda _p: _FakeReq(),
+        add_record_to_folder=lambda _p, rec, folder_uid, pb_only=True: types.SimpleNamespace(
+            record_uid=kc_utils.base64_url_decode(rec.record_uid)
+        ),
+    )
+
+    def _communicate_rest(_p: Any, rq: Any, endpoint: str, rs_type: Any = None) -> Any:
+        assert endpoint == "vault/records_add"
+        rs = record_pb2.RecordsModifyResponse()
+        if bad_mode == "empty":
+            return rs
+        if bad_mode == "partial":
+            e0 = rs.records.add()
+            e0.record_uid = rq.records[0].record_uid
+            e0.status = record_pb2.RS_SUCCESS
+            return rs
+        if bad_mode == "duplicate":
+            for _ in range(2):
+                e = rs.records.add()
+                e.record_uid = rq.records[0].record_uid
+                e.status = record_pb2.RS_SUCCESS
+            return rs
+        if bad_mode == "unexpected":
+            for pb in rq.records:
+                e = rs.records.add()
+                e.record_uid = pb.record_uid
+                e.status = record_pb2.RS_SUCCESS
+            ex = rs.records.add()
+            ex.record_uid = kc_utils.base64_url_decode(extra_uid)
+            ex.status = record_pb2.RS_SUCCESS
+            return rs
+        e0 = rs.records.add()
+        e0.record_uid = rq.records[0].record_uid
+        e0.status = record_pb2.RS_SUCCESS
+        e1 = rs.records.add()
+        e1.record_uid = rq.records[1].record_uid
+        e1.status = record_pb2.RS_ACCESS_DENIED
+        return rs
+
+    fake_api = types.SimpleNamespace(communicate_rest=_communicate_rest)
+
+    with pytest.raises(CapabilityError, match=match):
+        _flush_records_add(
+            types.SimpleNamespace(),
+            recs,
+            api=fake_api,
+            record_management=fake_rm,
+            utils=kc_utils,
+            record_pb2=record_pb2,
+            chunk_size=10,
+        )
+
+
 # ── Speedup 4: Native Fast Batch Engine (KEEPER_MANIFEST_PAM_FAST_BATCH=1) ───
 
 
@@ -937,6 +1131,7 @@ def test_speedup_apply_pam_fast_batch_embeds_markers_and_single_dag_save(
         data_key=b"k" * 32,
         folder_cache={},
         shared_folder_cache={},
+        record_cache={},
         enterprise_ec_key=None,
         environment_variables={},
         forbid_rsa=False,
@@ -958,6 +1153,8 @@ def test_speedup_apply_pam_fast_batch_embeds_markers_and_single_dag_save(
         rs = record_pb2.RecordsModifyResponse()
         rs.revision = 1
         for rec_add in rq.records:
+            uid_str = kc_utils.base64_url_encode(rec_add.record_uid)
+            _p.record_cache[uid_str] = {"record_uid": uid_str}
             entry = rs.records.add()
             entry.record_uid = rec_add.record_uid
             entry.status = record_pb2.RS_SUCCESS
@@ -1254,6 +1451,7 @@ def test_p3_fast_batch_creates_nested_subfolders_and_respects_create_uid_refs(
             res_sf_uid: {"shared_folder_key_unencrypted": b"r" * 32},
             usr_sf_uid: {"shared_folder_key_unencrypted": b"u" * 32},
         },
+        record_cache={},
         enterprise_ec_key=None,
         environment_variables={},
         forbid_rsa=False,
@@ -1283,6 +1481,8 @@ def test_p3_fast_batch_creates_nested_subfolders_and_respects_create_uid_refs(
         rs = record_pb2.RecordsModifyResponse()
         rs.revision = 1
         for rec_add in rq.records:
+            uid_str = kc_utils.base64_url_encode(rec_add.record_uid)
+            _p.record_cache[uid_str] = {"record_uid": uid_str}
             entry = rs.records.add()
             entry.record_uid = rec_add.record_uid
             entry.status = record_pb2.RS_SUCCESS

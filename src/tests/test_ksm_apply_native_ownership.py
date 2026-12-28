@@ -47,6 +47,60 @@ def native(monkeypatch):
         calls.append((args, kwargs))
         return []
 
+    def update_app(p, app_uid, new_name):
+        calls.append(((p, app_uid, new_name), {}))
+        record = p.record_cache.get(app_uid)
+        if isinstance(record, dict):
+            record["data_unencrypted"] = json.dumps({"type": "app", "title": new_name}).encode()
+        return None
+
+    def remove_v5_app(p, app_uid, purge, force):
+        calls.append(((p, app_uid, purge, force), {}))
+        p.record_cache.pop(app_uid, None)
+        return None
+
+    def add_client(
+        p,
+        app_uid,
+        count,
+        unlock_ip,
+        first_access_expire_on,
+        access_expire_in_min,
+        *,
+        client_name=None,
+        config_init=None,
+        silent=True,
+        client_type=1,
+    ):
+        calls.append(
+            (
+                (
+                    p,
+                    app_uid,
+                    count,
+                    unlock_ip,
+                    first_access_expire_on,
+                    access_expire_in_min,
+                ),
+                {
+                    "client_name": client_name,
+                    "config_init": config_init,
+                    "silent": silent,
+                    "client_type": client_type,
+                },
+            )
+        )
+        out = []
+        for idx in range(count):
+            clients_state.append((f"new-client-{len(clients_state) + idx}", client_name or "cli"))
+            row = {"deviceToken": f"dev-synthetic-{idx}"}
+            if config_init:
+                row["config"] = f"cfg-synthetic-{idx}"
+            else:
+                row["oneTimeToken"] = f"US:tok-synthetic-{idx}"
+            out.append(row)
+        return out
+
     def update_app_share(p, secret_uids, app_uid, is_editable):
         calls.append(((p, secret_uids, app_uid, is_editable), {}))
         for suid in secret_uids:
@@ -81,9 +135,9 @@ def native(monkeypatch):
     cmd = SimpleNamespace(
         get_app_record=KSMCommand.get_app_record,
         get_app_info=get_app_info,
-        remove_v5_app=mutate,
-        update_app=mutate,
-        add_client=mutate,
+        remove_v5_app=remove_v5_app,
+        update_app=update_app,
+        add_client=add_client,
         remove_client=remove_client,
         remove_all_clients=mutate,
         update_app_share=update_app_share,
@@ -390,16 +444,21 @@ def test_real_pinned_sdk_uses_exact_uid_not_a_duplicate_title(native, monkeypatc
     # instead of native-key lookup would select the wrong record.
     params.record_cache[OTHER] = _app(OTHER, APP)
     wire = []
+    live_clients: list[Any] = []
 
     def communicate(p, request, endpoint, **kwargs):
         wire.append((p, request, endpoint))
         if endpoint == "vault/records_update":
+            params.record_cache[APP]["data_unencrypted"] = json.dumps(
+                {"type": "app", "title": "Renamed"}
+            ).encode()
             response = record_pb2.RecordsModifyResponse()
             response.records.add(
                 record_uid=utils.base64_url_decode(APP), status=record_pb2.RS_SUCCESS
             )
             return response
         if endpoint == "vault/app_client_add":
+            live_clients.append(SimpleNamespace(clientId=CLIENT, id="cli"))
             return APIRequest_pb2.Device(encryptedDeviceToken=b"device-token")
         return None
 
@@ -409,13 +468,16 @@ def test_real_pinned_sdk_uses_exact_uid_not_a_duplicate_title(native, monkeypatc
         sdk_api, "get_records_update_request", lambda p: record_pb2.RecordsUpdateRequest()
     )
     monkeypatch.setattr(
-        KSMCommand, "get_app_info", lambda p, uid: [SimpleNamespace(clients=[], shares=[])]
+        KSMCommand,
+        "get_app_info",
+        lambda p, uid: [SimpleNamespace(clients=list(live_clients), shares=[])],
     )
     monkeypatch.setattr(KSMCommand, "resolve_secret_uids", lambda p, uids: uids)
     monkeypatch.setattr(KSMCommand, "classify_secret", lambda p, uid: None)
 
     class Remove:
         def execute(self, p, *, record, purge, force):
+            p.record_cache.pop(record, None)
             wire.append((p, record, "delete"))
 
     monkeypatch.setattr(sdk_record, "RecordRemoveCommand", Remove)
@@ -545,3 +607,188 @@ def test_forged_noop_app_plan_cannot_authorize_child_mutations(native, resource,
     with pytest.raises(CapabilityError):
         handler.apply_ksm_plan(Plan("test", [noop, child], [noop.uid_ref, child.uid_ref]))
     assert calls == []
+
+
+# ── C361 holdouts: share_secret silent skip / missing key / readback ─────────
+
+
+def test_c361_share_add_false_return_without_share_fails_closed(native):
+    """C361: share_secret returning False with no live share must never report CREATE."""
+    handler, _params, _api, cmd, calls = native
+    new_secret = "EEEEEEEEEEEEEEEEEEEEEA"  # pragma: allowlist secret
+    cmd.share_secret = lambda **kwargs: calls.append("share_secret") and False
+    change = Change(
+        kind=ChangeKind.CREATE,
+        resource_type="ksm_record_share",
+        uid_ref="share.missing",
+        title="share.missing",
+        keeper_uid=f"{APP}|{new_secret}",
+        after={"app_uid_ref": APP, "record_uid_ref": new_secret, "editable": False},
+    )
+    with pytest.raises(CapabilityError, match="readback failed"):
+        handler._ksm_apply_record_share_create(
+            change, name="share.missing", dry_run=False, app_uid_by_uid_ref={}
+        )
+    assert calls[0] == "share_secret"
+
+
+def test_c361_share_add_idempotent_when_matching_share_exists(native):
+    """C361: duplicate share returning False succeeds when readback matches requested editable."""
+    handler, _params, _api, cmd, calls = native
+    cmd.share_secret = lambda **kwargs: calls.append("share_secret") and False
+    change = Change(
+        kind=ChangeKind.CREATE,
+        resource_type="ksm_record_share",
+        uid_ref="share.existing",
+        title="share.existing",
+        keeper_uid=f"{APP}|{SECRET}",
+        after={"app_uid_ref": APP, "record_uid_ref": SECRET, "editable": False},
+    )
+    res = handler._ksm_apply_record_share_create(
+        change, name="share.existing", dry_run=False, app_uid_by_uid_ref={}
+    )
+    assert res.action == "create"
+    assert calls[0] == "share_secret"
+    assert len(calls) == 2
+
+
+def test_c361_share_add_existing_share_wrong_editable_fails_closed(native):
+    """C361: existing share with wrong editable bit must fail closed."""
+    handler, _params, _api, cmd, _calls = native
+    cmd.share_secret = lambda **kwargs: False
+    with pytest.raises(CapabilityError, match="readback failed"):
+        handler.ksm_app_share_add(APP, [SECRET], True)
+
+
+def test_c361_share_add_record_key_none_with_real_commander_fails_closed(native, monkeypatch):
+    """C361: real KSMCommand.share_secret with record_key_unencrypted=None must not report CREATE."""
+    handler, params, _api, _cmd, _calls = native
+    new_secret = "EEEEEEEEEEEEEEEEEEEEEA"  # pragma: allowlist secret
+    params.record_cache[new_secret] = {
+        "record_uid": new_secret,
+        "version": 3,
+        "data_unencrypted": b"{}",
+        "record_key_unencrypted": None,
+        "revision": 1,
+    }
+    monkeypatch.setattr(ksm, "_ksm_command", lambda: KSMCommand)
+    monkeypatch.setattr(
+        KSMCommand, "get_app_info", lambda p, uid: [SimpleNamespace(shares=[], clients=[])]
+    )
+    monkeypatch.setattr(KSMCommand, "resolve_secret_uids", lambda p, uids: list(uids))
+    monkeypatch.setattr(KSMCommand, "update_secrets_user_permissions", lambda p, uid: None)
+    change = Change(
+        kind=ChangeKind.CREATE,
+        resource_type="ksm_record_share",
+        uid_ref="share.nokey",
+        title="share.nokey",
+        keeper_uid=f"{APP}|{new_secret}",
+        after={"app_uid_ref": APP, "record_uid_ref": new_secret, "editable": False},
+    )
+    with pytest.raises(CapabilityError, match="readback failed"):
+        handler._ksm_apply_record_share_create(
+            change, name="share.nokey", dry_run=False, app_uid_by_uid_ref={}
+        )
+
+
+def test_c361_share_add_app_record_missing_key_fails_closed(native):
+    handler, params, _api, _cmd, calls = native
+    params.record_cache[APP]["record_key_unencrypted"] = None
+    with pytest.raises(CapabilityError, match="decrypted record key"):
+        handler.ksm_app_share_add(APP, [SECRET], False)
+    assert calls == []
+
+
+# ── C362 holdouts: add_client empty / partial / missing deviceToken ──────────
+
+
+@pytest.mark.parametrize(
+    ("count", "returned", "canary"),
+    [
+        (1, [], None),
+        (1, None, None),
+        (
+            2,
+            [{"oneTimeToken": "US:LEAK-CANARY-PARTIAL", "deviceToken": "DEV-CANARY-1"}],
+            "LEAK-CANARY-PARTIAL",
+        ),
+        (
+            1,
+            [{"oneTimeToken": "US:LEAK-CANARY-EMPTYDEV", "deviceToken": ""}],
+            "LEAK-CANARY-EMPTYDEV",
+        ),
+        (1, [{"oneTimeToken": "", "deviceToken": "DEV-CANARY-EMPTYTOK"}], "DEV-CANARY-EMPTYTOK"),
+    ],
+)
+def test_c362_client_create_incomplete_tokens_fail_closed_without_leak(
+    native, monkeypatch, capsys, caplog, count, returned, canary
+):
+    """C362: [] / None / partial / empty deviceToken or oneTimeToken fail closed with zero secret leak."""
+    handler, _params, _api, _cmd, _calls = native
+    monkeypatch.setattr(handler, "ksm_client_add", lambda *a, **kw: returned)
+    change = Change(
+        kind=ChangeKind.CREATE,
+        resource_type="ksm_client",
+        uid_ref="client.c362",
+        title="client.c362",
+        after={"app_uid_ref": APP, "count": count, "name": "cli"},
+    )
+    with pytest.raises(CapabilityError) as exc_info:
+        handler._ksm_apply_client_create(
+            change, name="client.c362", dry_run=False, app_uid_by_uid_ref={}
+        )
+    msg = str(exc_info.value)
+    assert f"count={count}" in msg
+    assert "do not blindly replay" in msg
+    captured = capsys.readouterr()
+    if canary:
+        assert canary not in msg + captured.out + captured.err + caplog.text
+
+
+def test_c362_real_commander_empty_encrypted_device_token_fails_closed(native, monkeypatch):
+    """C362: real KSMCommand.add_client receiving empty encryptedDeviceToken fails closed."""
+    from keepercommander import api as sdk_api
+    from keepercommander.proto import APIRequest_pb2
+
+    handler, params, _api, _cmd, _calls = native
+    params.server = "keepersecurity.com"
+    wire: list[str] = []
+
+    def communicate(p, request, endpoint, **kwargs):
+        wire.append(endpoint)
+        return APIRequest_pb2.Device(encryptedDeviceToken=b"")
+
+    monkeypatch.setattr(ksm, "_ksm_command", lambda: KSMCommand)
+    monkeypatch.setattr(sdk_api, "communicate_rest", communicate)
+    monkeypatch.setattr(
+        KSMCommand, "get_app_info", lambda p, uid: [SimpleNamespace(clients=[], shares=[])]
+    )
+    with pytest.raises(CapabilityError, match="partial or uncertain"):
+        handler.ksm_client_add(
+            APP,
+            count=1,
+            unlock_ip=False,
+            first_access_expire_on=10,
+            access_expire_in_min=None,
+            client_name="c362-test",
+            config_init=None,
+            client_type=1,
+        )
+    assert wire == ["vault/app_client_add"]
+
+
+# ── Sibling KSM readback audits (app_remove, app_update) ─────────────────────
+
+
+def test_sibling_ksm_app_remove_fails_closed_when_app_remains(native):
+    handler, _params, _api, cmd, _calls = native
+    cmd.remove_v5_app = lambda *args, **kwargs: None  # silent no-op
+    with pytest.raises(CapabilityError, match="removal readback failed"):
+        handler.ksm_app_remove(APP, purge=False, force=True)
+
+
+def test_sibling_ksm_app_update_fails_closed_when_title_unchanged(native):
+    handler, _params, _api, cmd, _calls = native
+    cmd.update_app = lambda *args, **kwargs: None  # Commander table mode swallows errors
+    with pytest.raises(CapabilityError, match="rename readback failed"):
+        _apply(handler, _change(ChangeKind.UPDATE, uid=APP))

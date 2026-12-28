@@ -24,7 +24,9 @@ from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
-    monkeypatch.setattr(commander_cli_mod.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli_mod, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     provider = CommanderCliProvider(
         folder_uid="folder-uid",
         manifest_source={"schema": "keeper-pam-extended.v1"},
@@ -638,7 +640,7 @@ def test_discover_pam_extended_queries_rule_list_and_update_uses_keeper_uid(
                 "name": "SSH hosts",
                 "target_cidr": "10.0.0.0/16",
                 "protocol": "ssh",
-                "gateway_uid_ref": "pam:gateways:GW-TEST-01",
+                "gateway_uid_ref": "keeper-pam:gateways:GW-TEST-01",
                 "rule_action": "add",
                 "priority": 1,
             }

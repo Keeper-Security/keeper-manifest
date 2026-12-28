@@ -488,7 +488,7 @@ def test_explicit_folder_uids_do_not_bypass_apply_ownership_checks(monkeypatch, 
         handler._get_last_resolved_folder_uid = lambda: "res"
         handler._get_last_resolved_users_folder_uid = lambda: "usr"
         handler._run_cmd = Mock(return_value="ok")
-        handler._discover = Mock(side_effect=CapabilityError(reason="post-apply stop"))
+        handler._discover = Mock(side_effect=[[], CapabilityError(reason="post-apply stop")])
         handler._pam_apply_manifest_shared_folder_permissions = Mock()
         with pytest.raises(CapabilityError, match="post-apply stop"):
             handler._apply_pam_import_or_extend(
@@ -602,6 +602,7 @@ def test_project_import_preflights_existing_scaffold_before_command(monkeypatch,
     else:
         params.shared_folder_cache["usr"]["teams"] = [{"team_uid": "team"}]
     apply = _PamCoreApplyMixin()
+    apply._discover = lambda: []
     apply._get_manifest_source = lambda: {}
     apply._to_pam_import_json = lambda src: {}
     apply._all_gateways_reference_existing = lambda: False

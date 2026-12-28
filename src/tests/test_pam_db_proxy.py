@@ -41,7 +41,8 @@ def test_apply_dry_run_with_db_proxy_enabled_no_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     calls: list[list[str]] = []
 
@@ -97,7 +98,8 @@ def test_apply_raises_on_keeper_manifest_symbolic_uid_ref(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     calls: list[list[str]] = []
 
@@ -151,7 +153,8 @@ def test_apply_with_live_vault_uid_runs_tunnel_edit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-05-02T12:00:00Z"

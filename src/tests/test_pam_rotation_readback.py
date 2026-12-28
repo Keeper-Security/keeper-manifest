@@ -219,7 +219,8 @@ policies:
 
 def test_get_pam_rotation_state_calls_record_uid_json(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     monkeypatch.setattr(commander_cli, "_supports_rotation_info_json", lambda: True)
     calls: list[list[str]] = []
@@ -254,7 +255,8 @@ def test_discover_populates_rotation_settings_on_nested_pam_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     monkeypatch.setattr(commander_cli, "_supports_rotation_info_json", lambda: True)
     calls: list[list[str]] = []

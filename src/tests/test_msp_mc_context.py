@@ -384,3 +384,145 @@ def test_with_mc_context_prefers_mc_enterprise_name(monkeypatch: pytest.MonkeyPa
     rows_888 = provider._pam_config_rows()
     assert rows_888[0]["config_uid"] == "CFG-888"
     assert seen_aliases == ["777", "888"]
+
+
+def test_c311_two_parent_sessions_never_reuse_cached_mc_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two parent sessions targeting the same MC ID must each re-login and never share mc_params."""
+    import keepercommander.api as kc_api
+    import keepercommander.commands.msp as kc_msp
+
+    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+
+    parent_a = types.SimpleNamespace(
+        user="admin-a@example.com",
+        session_token="session-token-a",
+        server="keepersecurity.com",
+        enterprise_id=1000,
+        enterprise={
+            "managed_companies": [{"mc_enterprise_id": 101, "mc_enterprise_name": "SharedMC"}]
+        },
+    )
+    parent_b = types.SimpleNamespace(
+        user="admin-b@example.com",
+        session_token="session-token-b",
+        server="keepersecurity.com",
+        enterprise_id=2000,
+        enterprise={
+            "managed_companies": [{"mc_enterprise_id": 101, "mc_enterprise_name": "SharedMC"}]
+        },
+    )
+    mc_a = types.SimpleNamespace(
+        user="admin-a@example.com",
+        session_token="mc-session-from-a",
+        server="keepersecurity.com",
+        enterprise_id=101,
+    )
+    mc_b = types.SimpleNamespace(
+        user="admin-b@example.com",
+        session_token="mc-session-from-b",
+        server="keepersecurity.com",
+        enterprise_id=101,
+    )
+
+    login_calls: list[tuple[object, int]] = []
+
+    def fake_login_mc(params: object, mc_id: int) -> object:
+        login_calls.append((params, mc_id))
+        if params is parent_a:
+            return mc_a
+        if params is parent_b:
+            return mc_b
+        raise AssertionError(f"unexpected parent params: {params!r}")
+
+    monkeypatch.setattr(kc_api, "login_and_get_mc_params_login_v3", fake_login_mc)
+    monkeypatch.setattr(kc_api, "query_enterprise", lambda _params: None)
+    kc_msp.current_mc_id = None
+    kc_msp.mc_params_dict.clear()
+    kc_msp.msp_params = None
+
+    provider_a = CommanderCliProvider.__new__(CommanderCliProvider)
+    monkeypatch.setattr(provider_a, "_get_keeper_params", lambda: parent_a)
+    provider_b = CommanderCliProvider.__new__(CommanderCliProvider)
+    monkeypatch.setattr(provider_b, "_get_keeper_params", lambda: parent_b)
+
+    seen_a: list[object] = []
+    seen_b: list[object] = []
+    provider_a._with_mc_context(101, seen_a.append)
+    assert kc_msp.current_mc_id is None
+    assert kc_msp.mc_params_dict == {}
+
+    # Even if mc_params_dict is externally poisoned with A's credentials before B runs,
+    # B must still clear the stale entry and authenticate fresh for B.
+    kc_msp.mc_params_dict[101] = mc_a
+    provider_b._with_mc_context(101, seen_b.append)
+
+    assert login_calls == [(parent_a, 101), (parent_b, 101)]
+    assert seen_a == [mc_a]
+    assert seen_b == [mc_b]
+    assert seen_b[0] is not mc_a
+    assert kc_msp.current_mc_id is None
+    assert kc_msp.mc_params_dict == {}
+    assert kc_msp.msp_params is None
+
+
+def test_c311_refuses_mismatched_active_mc_id_and_unbound_preexisting_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail closed on target MC mismatch, mc_params mismatch, or unbound pre-existing cache."""
+
+    class Restore:
+        def execute(self, _params: object, **_kwargs: Any) -> None:
+            import keepercommander.commands.msp as _mod  # noqa: PLC0415
+
+            _mod.current_mc_id = None
+
+    class NeverSwitch:
+        def execute(self, _params: object, **_kwargs: Any) -> None:
+            raise AssertionError("must not call SwitchToMcCommand on unbound pre-existing context")
+
+    # (a) Active current_mc_id left set outside with_mc_context must never be reused.
+    _install_msp_module(
+        monkeypatch,
+        switch_to_mc=NeverSwitch,
+        switch_to_msp=Restore,
+        seed_mc_id=101,
+        seed_mc_params=types.SimpleNamespace(),
+    )
+    provider = _provider(
+        monkeypatch,
+        types.SimpleNamespace(
+            user="admin-b@example.com",
+            session_token="tok-b",
+            enterprise={"managed_companies": [{"mc_enterprise_id": 101}]},
+        ),
+    )
+    with pytest.raises(CapabilityError, match="not bound to the current parent session"):
+        provider._with_mc_context(101, lambda _p: pytest.fail("must not reuse unbound context"))
+
+    # (b) SwitchToMcCommand landing on a different current_mc_id than resolved target fails closed.
+    class WrongIdSwitch:
+        def execute(self, params: object, **_kwargs: Any) -> None:
+            import keepercommander.commands.msp as _mod  # noqa: PLC0415
+
+            _mod.current_mc_id = 999
+            _mod.mc_params_dict[999] = types.SimpleNamespace(enterprise_id=999)
+            _mod.msp_params = params
+
+    _install_msp_module(monkeypatch, switch_to_mc=WrongIdSwitch, switch_to_msp=Restore)
+    with pytest.raises(CapabilityError, match="unexpected current_mc_id"):
+        provider._with_mc_context(101, lambda _p: pytest.fail("must not run on wrong MC ID"))
+
+    # (c) mc_params exposing a mismatched enterprise_id fails closed before callback.
+    class MismatchedMcParamsSwitch:
+        def execute(self, params: object, **_kwargs: Any) -> None:
+            import keepercommander.commands.msp as _mod  # noqa: PLC0415
+
+            _mod.current_mc_id = 101
+            _mod.mc_params_dict[101] = types.SimpleNamespace(enterprise_id=999)
+            _mod.msp_params = params
+
+    _install_msp_module(monkeypatch, switch_to_mc=MismatchedMcParamsSwitch, switch_to_msp=Restore)
+    with pytest.raises(CapabilityError, match="enterprise_id"):
+        provider._with_mc_context(101, lambda _p: pytest.fail("must not run on mismatched params"))

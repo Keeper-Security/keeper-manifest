@@ -60,12 +60,14 @@ class _FakeMcParams:
         *,
         enterprise_users: list[dict[str, Any]] | None = None,
         record_cache: dict[str, dict[str, Any]] | None = None,
+        record_owner_cache: dict[str, Any] | None = None,
     ) -> None:
         self.device_token: str | None = None
         self.device_private_key: str | None = None
         self.config: dict[str, str] = {}
         self.enterprise = {"users": list(enterprise_users or [])}
         self.record_cache: dict[str, dict[str, Any]] = dict(record_cache or {})
+        self.record_owner_cache: dict[str, Any] = dict(record_owner_cache or {})
 
 
 class _FakeMspParams:
@@ -174,8 +176,11 @@ def _patch_commander(
         # Hydrate the new record into record_cache so the TOTP wire can find it.
         if record_uid and not getattr(params, "record_cache", None):
             params.record_cache = {}
+        if record_uid and not getattr(params, "record_owner_cache", None):
+            params.record_owner_cache = {}
         if record_uid:
             params.record_cache[record_uid] = {"record_uid": record_uid}
+            params.record_owner_cache[record_uid] = type("_Owner", (), {"owner": True})()
 
     api_mock.sync_down.side_effect = _sync_down
     api_mock.query_enterprise = MagicMock()
@@ -193,6 +198,12 @@ def _patch_commander(
     # record_management fake
     rm_mock = MagicMock(name="keepercommander.record_management")
     monkeypatch.setattr(mixin_mod, "_import_commander_record_management", lambda: rm_mock)
+
+    # Also route sealed gateway facade imports to the same fakes.
+    from keeper_manifest.providers import _commander_facade
+
+    monkeypatch.setattr(_commander_facade, "keeper_vault_module", lambda: vault_mock)
+    monkeypatch.setattr(_commander_facade, "keeper_record_management_module", lambda: rm_mock)
 
     # pyotp fake
     pyotp_mock = MagicMock(name="pyotp")
@@ -218,13 +229,17 @@ def _patch_commander(
 def test_provider_generates_totp_secret_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Bootstrap row with no enrol_totp field → TOTP wire runs."""
+    """Bootstrap row with no enrol_totp field → TOTP wire runs and succeeds when
+    server-side enrolment verifies."""
     fakes = _patch_commander(
         monkeypatch,
         record_uid="rec-default-1",
         enterprise_after_sync=[{"username": "luna@acme.com", "enterprise_user_id": 1}],
     )
     provider = _Provider()
+    provider._try_enrol_totp_via_auth_as_user = (  # type: ignore[method-assign]
+        lambda **_kw: ("JBSWY3DPEHPK3PXP", "RotatedPass!123")
+    )
     manifest = _manifest({"uid_ref": "luna", "email": "luna@acme.com"})
     plan = build_plan(
         manifest_name=MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
@@ -235,6 +250,8 @@ def test_provider_generates_totp_secret_by_default(
     assert len(outcomes) == 1
     details = outcomes[0].details
     assert details["totp_requested"] is True
+    assert details["totp_enrolled_server_side"] is True
+    assert details["totp_enrolment_required"] is False
     assert details["totp_issuer"] == "Keeper Manifest"
     fakes["pyotp"].random_base32.assert_called_once()
 
@@ -278,16 +295,19 @@ def test_provider_skips_totp_when_enrol_false(
 def test_provider_stash_record_includes_otpauth_uri(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The stash record's oneTimeCode field carries the otpauth URI."""
+    """The stash record's oneTimeCode field carries the server-enrolled otpauth URI."""
     fake_record = _FakeRecord("rec-otp-1")
     fakes = _patch_commander(
         monkeypatch,
         record_uid="rec-otp-1",
         enterprise_after_sync=[{"username": "owen@acme.com", "enterprise_user_id": 3}],
         fake_record=fake_record,
-        pyotp_secret="SECRETXX",
+        pyotp_secret="LOCALXXX",  # pragma: allowlist secret
     )
     provider = _Provider()
+    provider._try_enrol_totp_via_auth_as_user = (  # type: ignore[method-assign]
+        lambda **_kw: ("SECRETXX", "RotatedPass!123")
+    )
     manifest = _manifest({"uid_ref": "owen", "email": "owen@acme.com"})
     plan = build_plan(
         manifest_name=MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
@@ -327,6 +347,9 @@ def test_provider_uses_custom_issuer_when_supplied(
         pyotp_secret="AAA",
     )
     provider = _Provider()
+    provider._try_enrol_totp_via_auth_as_user = (  # type: ignore[method-assign]
+        lambda **_kw: ("AAA", "RotatedPass!123")
+    )
     manifest = _manifest(
         {
             "uid_ref": "iris",
@@ -352,25 +375,18 @@ def test_provider_uses_custom_issuer_when_supplied(
 # ---------------------------------------------------------------------------
 
 
-def test_provider_attempts_admin_on_behalf_enrolment_then_falls_back(
+def test_provider_attempts_admin_on_behalf_enrolment_then_fails_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The provider attempts server-side TOTP enrolment exactly once per CREATE.
 
-    Phase A.3 (2026-05-15): the wire moved from the empty-probe
-    ``_try_enrol_totp_admin_on_behalf`` placeholder to the real two-step
-    auth-as-user + 2fa_add + 2fa_add_validate flow under
-    ``_try_enrol_totp_via_auth_as_user``. The test still pins:
-
-    1. The server-side enrolment helper is called exactly once per CREATE.
-    2. When it can't proceed (no OTP in the stash record on this fake), the
-       fallback path lands the provider in ``totp_enrolled_server_side=False``
-       + ``totp_enrolment_required=True``.
-
-    The legacy ``_try_enrol_totp_admin_on_behalf`` method still exists on the
-    mixin (kept for the day Commander ships an admin-on-behalf endpoint) but
-    is no longer called from the apply path.
+    When server-side enrolment cannot complete (no OTP in the stash record on
+    this fake), apply MUST fail closed with CapabilityError even for
+    ``admin: false``, exposing ``totp_enrolled_server_side=False`` +
+    ``totp_enrolment_required=True`` in error context.
     """
+    from keeper_manifest.core.errors import CapabilityError
+
     fake_record = _FakeRecord("rec-probe-1")
     _patch_commander(
         monkeypatch,
@@ -394,18 +410,17 @@ def test_provider_attempts_admin_on_behalf_enrolment_then_falls_back(
         changes=[_create_change("rita", "rita@acme.com")],
         order=["rita"],
     )
-    outcomes = provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
+    with pytest.raises(CapabilityError) as exc_info:
+        provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
 
     assert len(probe_calls) == 1
     assert probe_calls[0]["email"] == "rita@acme.com"
     assert probe_calls[0]["stash_uid"] == "rec-probe-1"
-    # The fake record carries no ``password`` typed field, so the OTP read
-    # returns None and the helper falls back cleanly. Pin the fallback
-    # post-conditions.
-    details = outcomes[0].details
-    assert details["totp_enrolled_server_side"] is False
-    assert details["totp_enrolment_required"] is True
-    assert details["totp_seed_source"] == "operator-vault"
+    mfa_status = exc_info.value.context["mfa_status"]
+    assert mfa_status["enrolled_server_side"] is False
+    assert mfa_status["enrolment_required"] is True
+    assert mfa_status["seed_source"] == "operator-vault"
+    assert exc_info.value.context["login_ready"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -425,6 +440,9 @@ def test_provider_records_totp_enrolment_status_in_stash(
         fake_record=fake_record,
     )
     provider = _Provider()
+    provider._try_enrol_totp_via_auth_as_user = (  # type: ignore[method-assign]
+        lambda **_kw: ("JBSWY3DPEHPK3PXP", "RotatedPass!123")
+    )
     manifest = _manifest({"uid_ref": "sam", "email": "sam@acme.com"})
     plan = build_plan(
         manifest_name=MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
@@ -500,7 +518,10 @@ def test_provider_remediation_appends_one_time_code_to_existing_stash(
             _FakeTypedField("url", "https://keepersecurity.com/vault"),
         ],
     )
-    mc_params = _FakeMcParams(record_cache={"rec-remed-1": {"record_uid": "rec-remed-1"}})
+    mc_params = _FakeMcParams(
+        record_cache={"rec-remed-1": {"record_uid": "rec-remed-1"}},
+        record_owner_cache={"rec-remed-1": type("_Owner", (), {"owner": True})()},
+    )
     fakes = _patch_commander(
         monkeypatch,
         record_uid="rec-remed-1",
@@ -549,7 +570,10 @@ def test_provider_remediation_replaces_existing_one_time_code(
             _FakeTypedField("oneTimeCode", "otpauth://totp/old?secret=OLD"),
         ],
     )
-    mc_params = _FakeMcParams(record_cache={"rec-remed-2": {"record_uid": "rec-remed-2"}})
+    mc_params = _FakeMcParams(
+        record_cache={"rec-remed-2": {"record_uid": "rec-remed-2"}},
+        record_owner_cache={"rec-remed-2": type("_Owner", (), {"owner": True})()},
+    )
     _patch_commander(monkeypatch, record_uid="rec-remed-2", fake_record=fake_record)
     provider = _Provider(mc_params=mc_params)
 
