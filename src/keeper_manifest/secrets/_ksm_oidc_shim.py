@@ -18,16 +18,19 @@ import json
 import logging
 import os
 import re
-import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib import error as urllib_error
+from urllib import request as urllib_request
 
-import requests
-
+from keeper_manifest.core.boundaries import untrusted_input as km_untrusted
 from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.resource_limits import ResourceLimitError, read_text_limited
 
 LOGGER = logging.getLogger(__name__)
+
+_KSM_CONFIG_MAX_BYTES = 1 * 1024 * 1024
 
 AUTH_TYPE_OAUTH = "oauth"
 OIDC_TOKEN_FILE_ENV = "KSM_OIDC_TOKEN_FILE"  # nosec B105
@@ -63,8 +66,13 @@ def ksm_sdk_supports_native_oidc(ksm_core: Any) -> bool:
 def is_federated_ksm_config(config_path: Path) -> bool:
     """Return True when ``config_path`` holds a federated (``authType: oauth``) config."""
     try:
-        raw = config_path.read_text(encoding="utf-8").strip()
-    except OSError:
+        raw = read_text_limited(
+            config_path,
+            max_bytes=_KSM_CONFIG_MAX_BYTES,
+            label="KSM config",
+            limit_name="KSM_CONFIG_MAX_BYTES",
+        ).strip()
+    except (OSError, ResourceLimitError, UnicodeDecodeError):
         return False
     if not raw:
         return False
@@ -87,6 +95,7 @@ def ksm_oidc_env_secrets() -> set[str]:
 
 def _read_oidc_token_file(path: str, env_name: str) -> str:
     """Read a regular UTF-8 OIDC token file safely without leaking path or content."""
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
 
     def _error(problem: str) -> CapabilityError:
         return CapabilityError(
@@ -94,42 +103,27 @@ def _read_oidc_token_file(path: str, env_name: str) -> str:
             next_action=f"point {env_name} at a regular UTF-8 file containing a signed JWT",
         )
 
-    fd: int | None = None
     try:
-        # os.stat follows symlinks so projected Kubernetes token symlinks work.
-        st = os.stat(path)
-        if not stat.S_ISREG(st.st_mode):
-            raise _error("is not a regular file")
-        if st.st_size > OIDC_TOKEN_MAX_LENGTH:
-            raise _error(f"is larger than {OIDC_TOKEN_MAX_LENGTH} bytes")
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        fd = os.open(path, flags)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise _error("is not a regular file")
-        chunks = bytearray()
-        while len(chunks) <= OIDC_TOKEN_MAX_LENGTH:
-            chunk = os.read(fd, OIDC_TOKEN_MAX_LENGTH + 1 - len(chunks))
-            if not chunk:
-                break
-            chunks.extend(chunk)
-        if len(chunks) > OIDC_TOKEN_MAX_LENGTH:
-            raise _error(f"is larger than {OIDC_TOKEN_MAX_LENGTH} bytes")
+        raw = km_fs.read_projected_token_file(
+            path,
+            max_bytes=OIDC_TOKEN_MAX_LENGTH,
+            label="oidc-token",
+        )
         try:
-            return chunks.decode("utf-8")
+            return raw.decode("utf-8")
         except UnicodeDecodeError:
             raise _error("is not UTF-8 text") from None
-    except CapabilityError:
-        raise
+    except km_fs.ResourceLimitError:
+        raise _error(f"is larger than {OIDC_TOKEN_MAX_LENGTH} bytes") from None
+    except ValueError as exc:
+        msg = str(exc).lower()
+        if "regular file" in msg:
+            raise _error("is not a regular file") from None
+        raise _error("could not be read") from None
     except OSError as exc:
         code = errno.errorcode.get(exc.errno) if exc.errno else None
         suffix = f" ({code})" if code else ""
         raise _error(f"could not be read{suffix}") from None
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
 
 
 def resolve_oidc_token(
@@ -293,7 +287,7 @@ def _build_federated_subclass(base_cls: type[Any]) -> type[Any]:
                 "TransmissionKey": bytes_to_base64(transmission_key.encryptedKey),
                 "Authorization": authorization,
             }
-            from keeper_manifest.core.url_guard import require_safe_url  # noqa: PLC0415
+            from keeper_manifest.core.boundaries.net import require_safe_url  # noqa: PLC0415
 
             safe_url = require_safe_url(
                 url,
@@ -302,22 +296,35 @@ def _build_federated_subclass(base_cls: type[Any]) -> type[Any]:
                 allow_localhost=True,
                 allow_private_targets=True,
             )
-            proxies = {"https": proxy_url} if proxy_url else None
-            session = requests.Session()
-            session.trust_env = False
-            try:
-                rs = session.post(
-                    safe_url,
-                    headers=headers,
-                    data=encrypted_payload_and_signature.encrypted_payload,
-                    verify=verify_ssl_certs,
-                    proxies=proxies,
-                    allow_redirects=False,
-                    timeout=_DEFAULT_POST_TIMEOUT_SECONDS,
+            if not verify_ssl_certs:
+                raise ValueError("KSM OIDC endpoint requires TLS certificate verification")
+            if proxy_url:
+                raise ValueError(
+                    "KSM OIDC endpoint does not allow explicit proxy URLs under SSRF pinning"
                 )
-            finally:
-                session.close()
-            return KSMHttpResponse(rs.status_code, rs.content, rs)
+            req = urllib_request.Request(
+                safe_url,
+                data=encrypted_payload_and_signature.encrypted_payload,
+                headers=headers,
+                method="POST",
+            )
+            try:
+                resp = km_untrusted.safe_urlopen(
+                    req,
+                    timeout=_DEFAULT_POST_TIMEOUT_SECONDS,
+                    allow_http=False,
+                    allow_localhost=True,
+                    allow_private_targets=True,
+                )
+                status = getattr(resp, "status", None)
+                if status is None:
+                    status = resp.getcode()
+                body = resp.read()
+                if hasattr(resp, "close"):
+                    resp.close()
+                return KSMHttpResponse(int(status), body, resp)
+            except urllib_error.HTTPError as exc:
+                return KSMHttpResponse(int(exc.code), exc.read(), exc)
 
     return _OidcFederatedSecretsManager
 

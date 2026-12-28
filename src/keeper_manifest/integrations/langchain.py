@@ -5,10 +5,18 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries.exec import UserCommandExec, resolve_safe_keeper_executable
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.redact import redact
+from keeper_manifest.core.resource_limits import (
+    ResourceLimitError,
+    json_loads_limited,
+    positive_int_env,
+)
 
 _SAFE_MANIFEST_EXTENSIONS = frozenset({".yaml", ".yml", ".json"})
 
@@ -83,9 +91,6 @@ _SAFE_ENV_EXACT = frozenset(
         "LANG",
         "TERM",
         "VIRTUAL_ENV",
-        "REQUESTS_CA_BUNDLE",
-        "CURL_CA_BUNDLE",
-        "KEEPER_SSL_CERT_FILE",
         "SYSTEMROOT",
         "WINDIR",
         "COMSPEC",
@@ -96,17 +101,66 @@ _SAFE_ENV_EXACT = frozenset(
         "KEEPER_MANIFEST_WORKSPACE_ROOT",
     }
 )
-_SAFE_ENV_PREFIXES = ("LC_", "SSL_CERT_", "KEEPER_", "KSM_")
+_SAFE_ENV_PREFIXES = ("LC_", "KEEPER_", "KSM_")
+_BLOCKED_ENV_EXACT = frozenset({"KEEPER_MANIFEST_LOGIN_HELPER"})
+
+
+def _safe_path_value(raw_path: str | None) -> str:
+    entries = [
+        entry
+        for entry in (raw_path or "").split(os.pathsep)
+        if entry and entry != "." and os.path.isabs(entry)
+    ]
+    return os.pathsep.join(entries)
 
 
 def _sanitized_env() -> dict[str, str]:
-    """Return a minimal environment without unrelated host secrets."""
-    return {
+    """Return a minimal environment without unrelated host secrets or loader/TLS overrides."""
+    env = {
         key: value
         for key, value in os.environ.items()
-        if key.upper() in _SAFE_ENV_EXACT
-        or any(key.upper().startswith(prefix) for prefix in _SAFE_ENV_PREFIXES)
+        if key.upper() not in _BLOCKED_ENV_EXACT
+        and (
+            key.upper() in _SAFE_ENV_EXACT
+            or any(key.upper().startswith(prefix) for prefix in _SAFE_ENV_PREFIXES)
+        )
     }
+    if "PATH" in env:
+        cleaned_path = _safe_path_value(env["PATH"])
+        if cleaned_path:
+            env["PATH"] = cleaned_path
+        else:
+            env.pop("PATH", None)
+    return child_env_for_private_cwd(env)
+
+
+def _resolve_km_bin() -> str:
+    return resolve_safe_keeper_executable("keeper-manifest")
+
+
+_MAX_SUBPROCESS_OUTPUT_BYTES = 2 * 1024 * 1024
+
+
+def _run_km_cmd(argv: list[str], *, cwd: str) -> tuple[int, str, str]:
+    """Run ``keeper-manifest`` through ``UserCommandExec`` with bounded output capture."""
+    with (
+        tempfile.TemporaryFile(mode="w+b") as stdout_file,
+        tempfile.TemporaryFile(mode="w+b") as stderr_file,
+    ):
+        resolved = UserCommandExec.resolve_and_audit(argv, cwd=cwd)
+        result = UserCommandExec.run(
+            resolved,
+            env=_sanitized_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=stdout_file.fileno(),
+            stderr=stderr_file.fileno(),
+            timeout=_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS,
+        )
+        stdout_file.seek(0)
+        stderr_file.seek(0)
+        out_text = stdout_file.read(_MAX_SUBPROCESS_OUTPUT_BYTES).decode("utf-8", errors="replace")
+        err_text = stderr_file.read(_MAX_SUBPROCESS_OUTPUT_BYTES).decode("utf-8", errors="replace")
+    return result.returncode, out_text, err_text
 
 
 def _safe_output(value: str | None) -> str:
@@ -145,20 +199,19 @@ class KeeperManifestValidateTool(BaseTool):
         except (ValueError, FileNotFoundError) as exc:
             return f"INVALID: {exc}"
         try:
-            result = subprocess.run(
-                ["keeper-manifest", "validate", safe_path],
-                capture_output=True,
-                text=True,
-                timeout=_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS,
-                check=False,
-            )
+            keeper_exe = _resolve_km_bin()
+            with private_child_cwd() as cwd:
+                returncode, stdout_text, stderr_text = _run_km_cmd(
+                    [keeper_exe, "validate", safe_path], cwd=cwd
+                )
+        except (FileNotFoundError, ValueError) as exc:
+            return f"INVALID: {exc}"
         except subprocess.TimeoutExpired:
             return f"INVALID: keeper-manifest validate timed out after {_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS}s"
-        if result.returncode == 0:
-            return f"VALID: {_safe_output(result.stdout)}"
+        if returncode == 0:
+            return f"VALID: {_safe_output(stdout_text)}"
         return (
-            f"INVALID (exit {result.returncode}): "
-            f"{_safe_output(result.stderr) or _safe_output(result.stdout)}"
+            f"INVALID (exit {returncode}): {_safe_output(stderr_text) or _safe_output(stdout_text)}"
         )
 
     async def _arun(self, manifest_path: str) -> str:
@@ -184,33 +237,41 @@ class KeeperManifestPlanTool(BaseTool):
         except (ValueError, FileNotFoundError) as exc:
             return f"PLAN ERROR: {exc}"
         try:
-            result = subprocess.run(
-                ["keeper-manifest", "plan", safe_path, "--json"],
-                capture_output=True,
-                text=True,
-                env=_sanitized_env(),
-                timeout=_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS,
-                check=False,
-            )
+            keeper_exe = _resolve_km_bin()
+            with private_child_cwd() as cwd:
+                returncode, stdout_text, stderr_text = _run_km_cmd(
+                    [keeper_exe, "plan", safe_path, "--json"], cwd=cwd
+                )
+        except (FileNotFoundError, ValueError) as exc:
+            return f"PLAN ERROR: {exc}"
         except subprocess.TimeoutExpired:
             return f"PLAN ERROR: keeper-manifest plan timed out after {_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS}s"
-        if result.returncode in (0, 2):
+        if returncode in (0, 2):
             try:
-                data = json.loads(result.stdout)
-            except (json.JSONDecodeError, ValueError):
-                return f"PLAN ERROR (exit {result.returncode}): invalid plan JSON"
+                data = json_loads_limited(
+                    stdout_text,
+                    max_bytes=positive_int_env(
+                        "KEEPER_MANIFEST_MAX_PLAN_JSON_BYTES", 10 * 1024 * 1024
+                    ),
+                    max_depth=positive_int_env("KEEPER_MANIFEST_MAX_PARSE_DEPTH", 64),
+                    label="keeper-manifest plan JSON",
+                    byte_limit_name="KEEPER_MANIFEST_MAX_PLAN_JSON_BYTES",
+                    depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+                )
+            except (ResourceLimitError, json.JSONDecodeError, ValueError):
+                return f"PLAN ERROR (exit {returncode}): invalid plan JSON"
             if not isinstance(data, dict) or not isinstance(data.get("summary"), dict):
-                return f"PLAN ERROR (exit {result.returncode}): plan JSON missing summary object"
+                return f"PLAN ERROR (exit {returncode}): plan JSON missing summary object"
             summary = data["summary"]
             return (
-                f"PLAN OK (exit {result.returncode}): "
+                f"PLAN OK (exit {returncode}): "
                 f"create={summary.get('create', 0)} "
                 f"update={summary.get('update', 0)} "
                 f"delete={summary.get('delete', 0)} "
                 f"conflict={summary.get('conflict', 0)} "
                 f"noop={summary.get('noop', 0)}"
             )
-        return f"PLAN ERROR (exit {result.returncode}): {_safe_output(result.stderr)}"
+        return f"PLAN ERROR (exit {returncode}): {_safe_output(stderr_text)}"
 
     async def _arun(self, manifest_path: str) -> str:
         return self._run(manifest_path)
@@ -256,23 +317,19 @@ class KeeperManifestApplyTool(BaseTool):
             safe_path = _validate_manifest_path(manifest_path)
         except (ValueError, FileNotFoundError) as exc:
             return f"APPLY ERROR: {exc}"
-        cmd = ["keeper-manifest", "apply", safe_path]
-        cmd.append("--dry-run")
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                env=_sanitized_env(),
-                timeout=_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS,
-                check=False,
-            )
+            keeper_exe = _resolve_km_bin()
+            cmd = [keeper_exe, "apply", safe_path, "--dry-run"]
+            with private_child_cwd() as cwd:
+                returncode, stdout_text, stderr_text = _run_km_cmd(cmd, cwd=cwd)
+        except (FileNotFoundError, ValueError) as exc:
+            return f"APPLY ERROR: {exc}"
         except subprocess.TimeoutExpired:
             return f"APPLY ERROR: keeper-manifest apply timed out after {_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS}s"
-        if result.returncode == 0:
+        if returncode == 0:
             dry_label = " (DRY RUN)" if dry_run else ""
-            return f"APPLIED{dry_label} (exit 0): {_safe_output(result.stdout)}"
-        return f"APPLY ERROR (exit {result.returncode}): {_safe_output(result.stderr)}"
+            return f"APPLIED{dry_label} (exit 0): {_safe_output(stdout_text)}"
+        return f"APPLY ERROR (exit {returncode}): {_safe_output(stderr_text)}"
 
     async def _arun(self, manifest_path: str, dry_run: bool = True) -> str:
         return self._run(manifest_path, dry_run)

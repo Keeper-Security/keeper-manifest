@@ -101,12 +101,12 @@ _SECRET_TEXT_PATTERNS = (
         r"client[_-]?secret|credential|cvc|cvv|encryption[_-]?key|"
         r"gcp[_-]?service[_-]?account[_-]?key|license[_-]?key|mfa[_-]?(?:code|seed)|"
         r"oci[_-]?admin[_-]?private[_-]?key|one[_-]?time[_-]?code|onetimecode|"
-        r"otp(?:[_-]?(?:code|seed|secret))?|password|pem[_-]?key|pin(?:[_-]?code)?|"
-        r"private(?:[_-]?pem)?[_-]?key|product[_-]?key|"
+        r"otp(?:[_-]?(?:code|seed|secret))?|(?<![A-Za-z])pass(?:wd|word)?|pem[_-]?key|pin(?:[_-]?code)?|"
+        r"private(?:[_-]?pem)?[_-]?key|product[_-]?key|(?<![A-Za-z])pwd|"
         r"recovery[_-]?(?:code|key|phrase)|routing[_-]?number|secret(?:[_-]?key)?|"
         r"serial[_-]?number|service[_-]?account[_-]?key|signing[_-]?key|ssh[_-]?key|"
         r"token|totp(?:[_-]?(?:code|seed|secret))?)"
-        r"[\"']?\s*[:=]\s*[\"']?[^,\s]+"
+        r"[\"']?\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^,\s]+)"
     ),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
@@ -207,7 +207,8 @@ def _json_safe(value: Any, *, key: str | None = None) -> Any:
     if isinstance(value, Mapping):
         value = _redact_structured(value)
         return {
-            str(item_key): _json_safe(item, key=str(item_key)) for item_key, item in value.items()
+            _redact_text(str(item_key)): _json_safe(item, key=str(item_key))
+            for item_key, item in value.items()
         }
     if isinstance(value, (list, tuple, set)):
         return [_json_safe(item) for item in value]

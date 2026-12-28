@@ -70,9 +70,13 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.field_names import field_name_matches
+from keeper_manifest.core.field_names import strict_field_name_matches
 from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
+from keeper_manifest.core.resource_limits import read_json_file_limited
 from keeper_manifest.secrets._ksm_oidc_shim import build_ksm_client, ksm_oidc_env_secrets
+
+_KSM_CONFIG_MAX_BYTES = 1 * 1024 * 1024
+_KSM_CONFIG_MAX_DEPTH = 64
 
 KSM_CONFIG_ENV = "KEEPER_MANIFEST_KSM_CONFIG"
 """Primary env var an operator sets to point the SDK at a KSM app config.
@@ -111,7 +115,18 @@ def _decode_inline_ksm_json(raw: str) -> list[Any]:
     if not text:
         return decoded
     try:
-        decoded.append(json.loads(text))
+        from keeper_manifest.core.resource_limits import json_loads_limited  # noqa: PLC0415
+
+        decoded.append(
+            json_loads_limited(
+                text,
+                max_bytes=1 * 1024 * 1024,
+                max_depth=32,
+                label="KSM config",
+                byte_limit_name="KSM_CONFIG_MAX_BYTES",
+                depth_limit_name="KSM_CONFIG_MAX_DEPTH",
+            )
+        )
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -133,11 +148,14 @@ def _ksm_known_secrets(config_path: str | os.PathLike[str] | None = None) -> set
         env_val = os.environ.get(env_name)
         if not env_val:
             continue
-        maybe_path = Path(env_val).expanduser()
-        try:
-            is_file = maybe_path.is_file()
-        except OSError:
+        if env_name == "KSM_CONFIG_BASE64":
             is_file = False
+        else:
+            maybe_path = Path(env_val).expanduser()
+            try:
+                is_file = maybe_path.is_file()
+            except OSError:
+                is_file = False
         if is_file:
             candidates.append(maybe_path)
         else:
@@ -154,8 +172,14 @@ def _ksm_known_secrets(config_path: str | os.PathLike[str] | None = None) -> set
                 continue
     for path in candidates:
         try:
-            raw = path.read_text(encoding="utf-8")
-            parsed = json.loads(raw)
+            parsed = read_json_file_limited(
+                path,
+                max_bytes=_KSM_CONFIG_MAX_BYTES,
+                max_depth=_KSM_CONFIG_MAX_DEPTH,
+                label="KSM config",
+                byte_limit_name="KSM_CONFIG_MAX_BYTES",
+                depth_limit_name="KSM_CONFIG_MAX_DEPTH",
+            )
         except Exception:  # noqa: BLE001
             continue
         secrets.update(extract_structured_secrets(parsed))
@@ -548,9 +572,9 @@ class KsmSecretStore:
                 return record.field(field_type, single=single)
             for source in (record.dict.get("fields", []), record.dict.get("custom", [])):
                 for entry in source or []:
-                    if field_name_matches(entry.get("type"), field_type) and field_name_matches(
-                        entry.get("label"), label
-                    ):
+                    if strict_field_name_matches(
+                        entry.get("type"), field_type
+                    ) and strict_field_name_matches(entry.get("label"), label):
                         values = entry.get("value") or []
                         return (values[0] if values else None) if single else values
         except CapabilityError:

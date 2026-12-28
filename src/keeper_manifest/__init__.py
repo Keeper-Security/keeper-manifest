@@ -12,8 +12,8 @@ from importlib import metadata
 
 from keeper_manifest import api as api
 from keeper_manifest import shim as shim
-from keeper_manifest.core.models_ksm import KsmManifestV1
-from keeper_manifest.core.models_policy import PolicyManifestV1
+from keeper_manifest.core.domains.ksm.models_ksm import KsmManifestV1
+from keeper_manifest.core.domains.policy.models_policy import PolicyManifestV1
 from keeper_manifest.core.sharing_models import SharingManifestV1
 from keeper_manifest.core.vault_models import VaultManifestV1
 

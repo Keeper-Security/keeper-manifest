@@ -19,8 +19,8 @@ import urllib.parse
 import urllib.request
 from typing import Protocol
 
-from keeper_manifest.core.url_guard import _is_localhost, safe_urlopen
-from keeper_manifest.core.url_guard import require_safe_url as _require_safe_url
+from keeper_manifest.core.boundaries.net import _is_localhost, safe_urlopen
+from keeper_manifest.core.boundaries.net import require_safe_url as _require_safe_url
 
 # Hardening: prevent SSRF / scheme-abuse via JIRA_BASE_URL / SNOW_INSTANCE,
 # AND block cloud IMDS endpoints (169.254.169.254 etc.).
@@ -28,6 +28,7 @@ _MAX_TICKET_RESPONSE_BYTES = 1_048_576
 # Human approval systems should fail fast enough to avoid blocking apply
 # workflows indefinitely, while still allowing normal SaaS latency.
 TICKET_GATE_REQUEST_TIMEOUT_SECONDS = 10
+_JIRA_TICKET_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-[0-9]+$")
 
 
 def _require_http_url(url: str, *, env_var: str) -> str:
@@ -66,6 +67,8 @@ def _read_json_response(resp: _ReadableResponse, *, label: str) -> dict:
 
 def _jira_check(ticket_id: str, required_status: str = "Approved") -> bool:
     """Return True if Jira issue is in required_status."""
+    if not isinstance(ticket_id, str) or not _JIRA_TICKET_ID_RE.fullmatch(ticket_id):
+        raise TicketGateError(f"Jira: invalid ticket_id {ticket_id!r}")
     base_url = os.environ.get("JIRA_BASE_URL", "").rstrip("/")
     token = os.environ.get("JIRA_TOKEN", "")
     if not base_url or not token:
@@ -78,8 +81,10 @@ def _jira_check(ticket_id: str, required_status: str = "Approved") -> bool:
         with safe_urlopen(
             req,
             timeout=TICKET_GATE_REQUEST_TIMEOUT_SECONDS,
+            allow_http=True,
             allow_localhost=True,
             allow_private_targets=True,
+            max_response_bytes=_MAX_TICKET_RESPONSE_BYTES + 1,
         ) as resp:
             data = _read_json_response(resp, label="Jira")
         status = str(data.get("fields", {}).get("status", {}).get("name", ""))
@@ -110,8 +115,10 @@ def _servicenow_check(ticket_id: str, required_state: str = "approved") -> bool:
         with safe_urlopen(
             req,
             timeout=TICKET_GATE_REQUEST_TIMEOUT_SECONDS,
+            allow_http=True,
             allow_localhost=True,
             allow_private_targets=True,
+            max_response_bytes=_MAX_TICKET_RESPONSE_BYTES + 1,
         ) as resp:
             data = _read_json_response(resp, label="ServiceNow")
         records = data.get("result", [])

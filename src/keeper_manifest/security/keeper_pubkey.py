@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from keeper_manifest.core.field_names import field_name_matches
+from keeper_manifest.core.field_names import strict_field_name_matches
 
 MINISIGN_PUBKEY_FIELD = "minisign_pubkey"
 _FIELD_ALIASES = (MINISIGN_PUBKEY_FIELD, "minisign public key", "minisignPubkey")
@@ -25,6 +25,10 @@ class KeeperRecordNotFound(KeeperPubkeyError):
 
 class KeeperPubkeyFieldNotFound(KeeperPubkeyError):
     """Raised when the record lacks the canonical minisign public-key field."""
+
+
+class KeeperPubkeyAmbiguous(KeeperPubkeyError):
+    """Raised when multiple conflicting minisign public-key values are present."""
 
 
 def _string_value(value: Any) -> str | None:
@@ -55,6 +59,12 @@ def _fetch_record(record_uid: str, keeper_session: Any) -> Any:
 
 
 def _extract_pubkey(record: Any) -> str | None:
+    found_values: list[str] = []
+
+    def _record_value(candidate: str) -> None:
+        if candidate not in found_values:
+            found_values.append(candidate)
+
     field_method = getattr(record, "field", None)
     if callable(field_method):
         for name in _FIELD_ALIASES:
@@ -63,24 +73,28 @@ def _extract_pubkey(record: Any) -> str | None:
             except Exception:  # noqa: BLE001 - SDK record adapters raise varied lookup errors.
                 continue
             if found := _string_value(value):
-                return found
+                _record_value(found)
 
     data = _record_mapping(record)
     for key, value in data.items():
-        if any(field_name_matches(key, name) for name in _FIELD_ALIASES):
+        if any(strict_field_name_matches(key, name) for name in _FIELD_ALIASES):
             if found := _string_value(value):
-                return found
+                _record_value(found)
     for block_name in ("fields", "custom"):
         for entry in data.get(block_name, []) or []:
             if not isinstance(entry, Mapping):
                 continue
             if any(
-                field_name_matches(entry.get("type"), name)
-                or field_name_matches(entry.get("label"), name)
+                strict_field_name_matches(entry.get("type"), name)
+                or strict_field_name_matches(entry.get("label"), name)
                 for name in _FIELD_ALIASES
             ) and (found := _string_value(entry.get("value"))):
-                return found
-    return None
+                _record_value(found)
+    if len(found_values) > 1:
+        raise KeeperPubkeyAmbiguous(
+            f"Ambiguous {MINISIGN_PUBKEY_FIELD!r}: found {len(found_values)} conflicting values"
+        )
+    return found_values[0] if found_values else None
 
 
 def fetch_minisign_pubkey_from_keeper(record_uid: str, keeper_session: Any) -> str:

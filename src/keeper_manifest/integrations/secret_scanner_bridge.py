@@ -12,8 +12,6 @@ import hmac
 import json
 import logging
 import os
-import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -22,8 +20,7 @@ from typing import Any
 
 import yaml
 
-from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
-from keeper_manifest.core.redact import redact
+from keeper_manifest.core.boundaries import fs
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     ensure_payload_within_limit,
@@ -107,21 +104,89 @@ def normalize_github_alert(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def find_mapping(secret_type: str, mappings: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Find the first mapping matching the detected secret type."""
-    for m in mappings:
-        if m.get("secret_type", "").lower() == secret_type.lower():
-            return m
-    return None
+def _mapping_allows_repo(mapping: dict[str, Any], repo: str) -> bool:
+    """Return True if *mapping*'s explicit repo binding (when present) allows *repo*."""
+    raw_bindings: list[str] = []
+    for key in ("repository", "repo"):
+        val = mapping.get(key)
+        if isinstance(val, str) and val.strip():
+            raw_bindings.append(val.strip().lower())
+    for list_key in ("repositories", "repos"):
+        repos_list = mapping.get(list_key)
+        if isinstance(repos_list, list):
+            raw_bindings.extend(
+                str(item).strip().lower() for item in repos_list if str(item).strip()
+            )
+    if not raw_bindings:
+        return True
+    target = repo.strip().lower()
+    if not target:
+        return False
+    return target in raw_bindings
+
+
+def _has_repo_binding(mapping: dict[str, Any]) -> bool:
+    for key in ("repository", "repo"):
+        val = mapping.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+    return any(
+        isinstance(mapping.get(list_key), list)
+        and any(str(item).strip() for item in mapping[list_key])
+        for list_key in ("repositories", "repos")
+    )
+
+
+def find_mapping(
+    secret_type: str,
+    mappings: list[dict[str, Any]],
+    *,
+    repo: str | None = None,
+    require_repo_binding: bool = False,
+) -> dict[str, Any] | None:
+    """Find the unique mapping matching the detected secret type and repo binding.
+
+    When *require_repo_binding* is True and *repo* is supplied, refuses any matching
+    mapping lacking an explicit repository allowlist or any alert missing *repo*.
+    """
+    if repo is not None and not str(repo).strip():
+        raise ScannerBridgeError(
+            "alert missing repository.full_name; refusing unpinned scanner event"
+        )
+    target = secret_type.lower()
+    matches = [
+        m
+        for m in mappings
+        if str(m.get("secret_type", "")).lower() == target
+        and (repo is None or _mapping_allows_repo(m, repo))
+    ]
+    if len(matches) > 1:
+        raise ScannerBridgeError(
+            f"Ambiguous mapping for secret_type {secret_type!r}: found {len(matches)} matches"
+        )
+    if not matches:
+        return None
+    selected = matches[0]
+    if require_repo_binding and not _has_repo_binding(selected):
+        raise ScannerBridgeError(
+            f"scanner mapping for {secret_type!r} has no explicit repository binding; "
+            "configure mapping.repositories, manifest_repos, or SECRET_SCANNER_ALLOWED_REPOS"
+        )
+    return selected
 
 
 def _scoped_rotation_manifest(uid_ref: str, manifest_path: str) -> tuple[str, Path | None]:
     """Create a one-resource rotation manifest for the webhook-triggered apply."""
     _validate_uid_ref(uid_ref)
     source = Path(manifest_path)
-    if not source.exists():
-        # Preserve the unit-test seam; the real CLI path is always a file.
-        return manifest_path, None
+    if source.is_symlink():
+        raise ScannerBridgeError(
+            f"rotation-policy manifest must not be a symlink: {manifest_path!r}"
+        )
+    if not source.exists() or not source.is_file():
+        raise ScannerBridgeError(
+            f"rotation-policy manifest not found or not a regular file: {manifest_path!r}"
+        )
     try:
         document = read_yaml_file_limited(
             source,
@@ -151,30 +216,34 @@ def _scoped_rotation_manifest(uid_ref: str, manifest_path: str) -> tuple[str, Pa
         raise ScannerBridgeError(f"no rotation policy in manifest targets {uid_ref!r}")
     scoped = dict(document)
     scoped["policies"] = selected
-    handle = tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", prefix="keeper-rotation-", suffix=".yaml", delete=False
-    )
+    tmp_dir = Path(tempfile.mkdtemp(prefix="keeper-rotation-"))
     try:
-        os.chmod(handle.name, 0o600)
-        with handle:
-            yaml.safe_dump(scoped, handle, sort_keys=False)
+        with fs.PrivateTempRoot(tmp_dir) as temp_root:
+            out_path = fs.write_text_atomic(
+                temp_root,
+                "keeper-rotation-manifest.yaml",
+                yaml.safe_dump(scoped, sort_keys=False),
+                mode=0o600,
+                label="scoped rotation manifest",
+            )
     except Exception:
-        Path(handle.name).unlink(missing_ok=True)
+        fs.rmtree_no_follow(tmp_dir, ignore_errors=True)
         raise
-    return handle.name, Path(handle.name)
+    return str(out_path), out_path
+
+
+_UNSUPPORTED_ROTATION_REASON = (
+    "immediate rotation via secret_scanner_bridge is unsupported "
+    "(use pam action rotate -r <UID>; see docs/integrations/SECRET_SCANNER_BRIDGE.md)"
+)
 
 
 def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str, Any]:
-    """Invoke ``keeper-manifest apply`` to rotate a credential.
+    """Fail closed instead of invoking policy ``apply`` as immediate credential rotation.
 
-    Args:
-        uid_ref: Keeper Manifest uid_ref of the credential to rotate.
-        manifest_path: Path to the rotation-policy manifest file.  When *None*
-            the subprocess call is skipped and ``triggered`` is False.
-
-    Returns:
-        Mapping with keys ``triggered`` (bool), ``uid_ref`` (str), and
-        ``exit_code`` (int or None).
+    Policy ``apply`` only runs ``pam rotation edit`` (and NOOPs when the policy
+    already matches), so reporting ``triggered=True`` would falsely claim a
+    credential was rotated. Immediate rotation requires ``pam action rotate``.
     """
     try:
         _validate_uid_ref(uid_ref)
@@ -187,73 +256,26 @@ def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str
             "trigger_rotation: no manifest_path provided for uid_ref=%r - skipping",
             uid_ref,
         )
-        return {"triggered": False, "uid_ref": uid_ref, "exit_code": None}
-
-    try:
-        scoped_manifest, temporary_manifest = _scoped_rotation_manifest(uid_ref, manifest_path)
-    except (OSError, ValueError, ScannerBridgeError) as exc:
-        log.warning("trigger_rotation: refusing unscoped apply: %s", exc)
-        return {"triggered": False, "uid_ref": uid_ref, "exit_code": None, "error": str(exc)}
-
-    if scoped_manifest.startswith("-"):
-        if temporary_manifest is not None:
-            temporary_manifest.unlink(missing_ok=True)
         return {
             "triggered": False,
+            "supported": False,
             "uid_ref": uid_ref,
             "exit_code": None,
-            "error": f"invalid manifest_path: must not start with '-': {scoped_manifest!r}",
+            "reason": _UNSUPPORTED_ROTATION_REASON,
         }
 
-    cmd = [
-        sys.executable,
-        "-P",
-        "-m",
-        "keeper_manifest",
-        "apply",
-        "--provider",
-        "commander",
-        scoped_manifest,
-    ]
-    log.info("Triggering rotation for uid_ref=%r", uid_ref)
-    try:
-        # Resolve relative manifest paths before isolating the child's cwd.
-        # Python safe-path mode and a private cwd prevent imports from a checkout
-        # or Commander config/command files from the webhook process's cwd.
-        cmd[-1] = str(Path(scoped_manifest).expanduser().resolve())
-        with private_child_cwd() as cwd:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=_ROTATION_TIMEOUT_SECONDS,
-                cwd=cwd,
-                env=child_env_for_private_cwd(),
-            )
-    except subprocess.TimeoutExpired as exc:
-        log.warning(
-            "trigger_rotation: apply timed out after %ds for uid_ref=%r",
-            _ROTATION_TIMEOUT_SECONDS,
-            uid_ref,
-        )
-        return {
-            "triggered": False,
-            "uid_ref": uid_ref,
-            "exit_code": None,
-            "error": f"rotation apply timed out after {_ROTATION_TIMEOUT_SECONDS}s: {exc}",
-        }
-    finally:
-        if temporary_manifest is not None:
-            temporary_manifest.unlink(missing_ok=True)
-    if result.returncode != 0:
-        log.warning(
-            "trigger_rotation: apply exited %d for uid_ref=%r stderr=%r",
-            result.returncode,
-            uid_ref,
-            redact(result.stderr[:500]),
-        )
-    return {"triggered": True, "uid_ref": uid_ref, "exit_code": result.returncode}
+    log.warning(
+        "trigger_rotation: refusing policy apply as immediate rotation for uid_ref=%r: %s",
+        uid_ref,
+        _UNSUPPORTED_ROTATION_REASON,
+    )
+    return {
+        "triggered": False,
+        "supported": False,
+        "uid_ref": uid_ref,
+        "exit_code": None,
+        "reason": _UNSUPPORTED_ROTATION_REASON,
+    }
 
 
 _trigger_rotation = trigger_rotation
@@ -311,6 +333,7 @@ def handle_alert(
     dry_run: bool = True,
     manifest_path: str | None = None,
     delivery_id: str | None = None,
+    manifest_repos: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict[str, Any]:
     """Process a scanner webhook alert. Returns action summary dict.
 
@@ -318,6 +341,8 @@ def handle_alert(
     authenticity but not freshness: without a nonce, a single captured signed
     request could be replayed to re-trigger a live credential rotation at an
     attacker-chosen time, repeatedly. Pass the header whenever it is available.
+    Non-dry-run calls require an explicit root repository allowlist via
+    ``manifest_repos`` or ``SECRET_SCANNER_ALLOWED_REPOS``.
     """
     try:
         ensure_payload_within_limit(
@@ -363,7 +388,37 @@ def handle_alert(
     if alert["state"] != "open":
         return {"action": "skip", "reason": f"alert state={alert['state']}"}
 
-    mapping = find_mapping(alert["secret_type"], manifest_mappings)
+    alert_repo = str(alert.get("repo") or "").strip().lower()
+    if not alert_repo:
+        raise ScannerBridgeError(
+            "alert missing repository.full_name; refusing unpinned scanner event"
+        )
+
+    raw_allowed_repos = os.environ.get("SECRET_SCANNER_ALLOWED_REPOS", "")
+    env_allowed = {item.strip().lower() for item in raw_allowed_repos.split(",") if item.strip()}
+    manifest_allowed = {
+        str(item).strip().lower() for item in (manifest_repos or ()) if str(item).strip()
+    }
+    if not dry_run and not (env_allowed or manifest_allowed):
+        raise ScannerBridgeError(
+            "non-dry-run scanner alert has no explicit repository allowlist; "
+            "pass manifest_repos or set SECRET_SCANNER_ALLOWED_REPOS"
+        )
+    if env_allowed and alert_repo not in env_allowed:
+        raise ScannerBridgeError(
+            f"repository {alert.get('repo')!r} is not in SECRET_SCANNER_ALLOWED_REPOS"
+        )
+    if manifest_allowed and alert_repo not in manifest_allowed:
+        raise ScannerBridgeError(
+            f"repository {alert.get('repo')!r} is not in manifest repos allowlist"
+        )
+
+    mapping = find_mapping(
+        alert["secret_type"],
+        manifest_mappings,
+        repo=alert_repo,
+        require_repo_binding=not (env_allowed or manifest_allowed),
+    )
     if not mapping:
         log.warning("No Keeper Manifest mapping for the supplied secret_type")
         return {
@@ -373,8 +428,9 @@ def handle_alert(
         }
 
     uid_ref = _validate_uid_ref(mapping.get("keeper_uid_ref"))
-    result = {
-        "action": "rotate" if mapping.get("auto_rotate", False) else "ticket",
+    wants_rotation = bool(mapping.get("auto_rotate", False))
+    result: dict[str, Any] = {
+        "action": "rotation_unsupported" if wants_rotation else "ticket",
         "uid_ref": uid_ref,
         "severity": mapping.get("severity", "critical"),
         "dry_run": dry_run,
@@ -382,13 +438,28 @@ def handle_alert(
         "alert_url": alert["url"],
     }
     if dry_run:
-        log.info("[DRY-RUN] Would rotate %s - %r", uid_ref, result)
-    elif result["action"] == "rotate":
-        log.warning(
-            "ROTATION TRIGGERED: uid_ref=%s",
-            uid_ref,
-        )
+        if wants_rotation:
+            result["reason"] = _UNSUPPORTED_ROTATION_REASON
+            log.warning(
+                "[DRY-RUN] ROTATION UNSUPPORTED for %s - %s",
+                uid_ref,
+                _UNSUPPORTED_ROTATION_REASON,
+            )
+        else:
+            log.info("[DRY-RUN] Would open ticket for %s - %r", uid_ref, result)
+    elif wants_rotation:
         rotation_result = trigger_rotation(uid_ref, manifest_path)
         result["rotation"] = rotation_result
+        result["action"] = (
+            "rotate" if rotation_result.get("triggered") is True else "rotation_unsupported"
+        )
+        if result["action"] == "rotate":
+            log.warning("ROTATION TRIGGERED: uid_ref=%s", uid_ref)
+        else:
+            log.warning(
+                "ROTATION UNSUPPORTED: uid_ref=%s reason=%s",
+                uid_ref,
+                rotation_result.get("reason") or rotation_result.get("error") or "not triggered",
+            )
 
     return result

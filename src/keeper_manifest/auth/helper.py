@@ -15,7 +15,7 @@ from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
-from keeper_manifest.auth._config_probe import discover_commander_config
+from keeper_manifest.auth._config_probe import discover_commander_config, has_saved_login
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.resource_limits import positive_int_env, read_json_file_limited
 from keeper_manifest.secrets import KSM_CONFIG_ENV, load_keeper_login_from_ksm
@@ -223,18 +223,25 @@ def _perform_commander_login(
     """
     try:
         import pyotp
-        from keepercommander import api
-        from keepercommander.auth.login_steps import (
-            DeviceApprovalChannel,
-            LoginUi,
-            TwoFactorDuration,
+
+        from keeper_manifest.providers._commander_facade import (
+            import_commander_attr,
+            keeper_api_module,
+            keeper_params_class,
         )
-        from keepercommander.config_storage.loader import (
-            load_config_properties,
+
+        api = keeper_api_module()
+        DeviceApprovalChannel = import_commander_attr(
+            "keepercommander.auth.login_steps", "DeviceApprovalChannel"
         )
-        from keepercommander.params import (
-            KeeperParams,
+        LoginUi = import_commander_attr("keepercommander.auth.login_steps", "LoginUi")
+        TwoFactorDuration = import_commander_attr(
+            "keepercommander.auth.login_steps", "TwoFactorDuration"
         )
+        load_config_properties = import_commander_attr(
+            "keepercommander.config_storage.loader", "load_config_properties"
+        )
+        KeeperParams = keeper_params_class()
     except ImportError as exc:
         raise CapabilityError(
             reason=f"Commander login helper requires keepercommander + pyotp: {exc}",
@@ -293,9 +300,11 @@ def _perform_commander_login(
     biometric_mod: Any = None
     orig_check_biometric: Any = None
     try:
-        import importlib as _importlib
+        from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+            import_commander_module,
+        )
 
-        _bio_mod = _importlib.import_module("keepercommander.biometric")
+        _bio_mod = import_commander_module("keepercommander.biometric")
         if hasattr(_bio_mod, "check_biometric_previously_used"):
             biometric_mod = _bio_mod
             orig_check_biometric = getattr(_bio_mod, "check_biometric_previously_used")
@@ -312,6 +321,8 @@ def _perform_commander_login(
             two_factor_duration=TwoFactorDuration.Forever,
         )
         api.login(params, login_ui=ui)
+    except CapabilityError:
+        raise
     except Exception as exc:
         raise CapabilityError(
             reason=f"Commander login failed: {type(exc).__name__}: {exc}",
@@ -407,16 +418,9 @@ class EnvLoginHelper:
     def load_keeper_creds(self) -> dict[str, str]:
         config_path, config_dict = discover_commander_config()
 
-        has_pre_auth = (
-            isinstance(config_dict, dict)
-            and config_dict.get("user")
-            and (
-                config_dict.get("session_token")
-                or (config_dict.get("device_token") and config_dict.get("private_key"))
-            )
-        )
+        has_pre_auth = has_saved_login(config_dict)
 
-        if config_dict.get("password"):
+        if config_dict.get("password") and config_dict.get("config_storage", "file") == "file":
             logger.warning(
                 "Commander config %s contains a plaintext password; prefer KEEPER_PASSWORD or a KSM record",
                 config_path,
@@ -436,9 +440,21 @@ class EnvLoginHelper:
                         "or unset KEEPER_EMAIL only when the cached account is intended"
                     ),
                 )
+            config_password = str(config_dict.get("password") or "")
+            env_password = os.environ.get("KEEPER_PASSWORD") or ""
+            if config_password and env_password and config_password != env_password:
+                raise CapabilityError(
+                    reason=(
+                        "KEEPER_PASSWORD conflicts with the password stored in the Commander config"
+                    ),
+                    next_action=(
+                        "unset KEEPER_PASSWORD or remove the plaintext password from the "
+                        "Commander config so only one password source is active"
+                    ),
+                )
             creds = {
                 "email": config_dict["user"],
-                "password": config_dict.get("password") or os.environ.get("KEEPER_PASSWORD") or "",
+                "password": config_password or env_password,
                 "totp_secret": config_dict.get("totp_secret")
                 or os.environ.get("KEEPER_TOTP_SECRET")
                 or "",
@@ -459,6 +475,8 @@ class EnvLoginHelper:
             raise CapabilityError(
                 reason=f"EnvLoginHelper missing env vars: {', '.join(missing)}",
                 next_action=(
+                    "sign in once with `keeper shell`, then run `this-device register` and "
+                    "`this-device persistent-login on`; or "
                     "export KEEPER_EMAIL / KEEPER_PASSWORD / KEEPER_TOTP_SECRET "
                     "(base32 secret, not a 6-digit code), or point "
                     "KEEPER_MANIFEST_LOGIN_HELPER at a custom helper"
@@ -649,6 +667,16 @@ class KsmLoginHelper:
         )
 
 
+def _saved_login_ended(needed: str) -> CapabilityError:
+    return CapabilityError(
+        reason=f"Commander asks for {needed}, so the saved login cannot be used on its own",
+        next_action=(
+            "sign in again with `keeper shell` and run `this-device persistent-login on`, "
+            "or set KEEPER_PASSWORD and KEEPER_TOTP_SECRET"
+        ),
+    )
+
+
 class _AutoLoginUi:
     """Answers Commander's full ``LoginUi`` protocol headlessly.
 
@@ -688,6 +716,8 @@ class _AutoLoginUi:
         self.__class__ = bound
 
     def _fresh_totp(self) -> str:
+        if not self._totp_secret:
+            raise _saved_login_ended("a two-factor code")
         import pyotp
 
         now = time.time()
@@ -708,6 +738,9 @@ class _AutoLoginUi:
         return pyotp.TOTP(self._totp_secret).now()
 
     def on_password(self, step: Any) -> None:
+        # An empty password would count as a failed sign-in attempt on the account.
+        if not self._password:
+            raise _saved_login_ended("the master password")
         step.verify_password(self._password)
 
     def on_two_factor(self, step: Any) -> None:
@@ -784,28 +817,33 @@ def load_helper_from_path(path: str | Path) -> LoginHelper:
             next_action="move the trusted helper outside the working directory and use its absolute path",
         )
     try:
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
         parent_info = os.stat(resolved.parent)
         if (parent_info.st_mode & 0o022) and not (parent_info.st_mode & stat.S_ISVTX):
             raise CapabilityError(
                 reason=f"login helper parent directory {resolved.parent} is group/world-writable without sticky bit",
                 next_action="move the helper to a private directory or chmod go-w on its parent directory",
             )
-        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if info.st_uid not in allowed_owners:
-                raise CapabilityError(
-                    reason="login helper is not owned by the current user or root"
-                )
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
-                raise CapabilityError(
-                    reason=f"login helper {candidate} is group/world-writable or not a regular file; refusing to execute",
-                    next_action="chmod go-w the helper file",
-                )
-            source_bytes = handle.read(1_048_577)
-            if len(source_bytes) > 1_048_576:
-                raise CapabilityError(reason="login helper exceeds the 1 MiB limit")
-    except OSError as exc:
+        with km_fs.WorkspaceRoot(resolved.parent, label="login helper") as helper_root:
+            source_bytes, info = km_fs.read_bytes_with_stat(
+                helper_root,
+                resolved.name,
+                max_bytes=1_048_576,
+                nonblock=True,
+                label="login helper",
+                limit_name="LOGIN_HELPER_MAX_BYTES",
+            )
+        if info.st_uid not in allowed_owners:
+            raise CapabilityError(reason="login helper is not owned by the current user or root")
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+            raise CapabilityError(
+                reason=f"login helper {candidate} is group/world-writable or not a regular file; refusing to execute",
+                next_action="chmod go-w the helper file",
+            )
+    except km_fs.ResourceLimitError as exc:
+        raise CapabilityError(reason="login helper exceeds the 1 MiB limit") from exc
+    except (OSError, ValueError) as exc:
         raise CapabilityError(reason="login helper could not be read safely") from exc
 
     class CheckedHelperLoader(importlib.machinery.SourceFileLoader):
