@@ -186,7 +186,7 @@ def _create_or_replace(
     payload = {**(change.before or {}), **(change.after or {}), "name": name}
     from pydantic import ValidationError
 
-    from keeper_manifest.core.models_email import OutboundEmailConfig
+    from keeper_manifest.core.domains.integrations.models_email import OutboundEmailConfig
 
     try:
         OutboundEmailConfig.model_validate(

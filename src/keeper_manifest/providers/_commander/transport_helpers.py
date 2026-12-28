@@ -15,11 +15,11 @@ import json
 import os
 import re
 import subprocess
-import tempfile
 from collections.abc import Callable
 from typing import Any
 
 import keeper_manifest._obs as _obs
+from keeper_manifest.core.boundaries import exec as km_exec
 from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.errors import CapabilityError
 
@@ -92,64 +92,67 @@ def _bounded_subprocess_run(
     """Run Commander with file-backed output and an explicit output ceiling."""
     effective_timeout = timeout if timeout is not None else timeout_seconds
     effective_env = child_env_for_private_cwd(env)
-    runner = run_fn or run_callable or subprocess.run
-    with (
-        _obs.phase_span("transport"),
-        tempfile.TemporaryFile() as stdout_file,
-        tempfile.TemporaryFile() as stderr_file,
-    ):
+    explicit_runner = run_fn or run_callable
+    seen_labels: set[str] = set()
+
+    def _decode_stream(handle: Any, *, max_bytes: int, label: str) -> str:
+        seen_labels.add(label)
+        handle.flush()
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        metric_name = "stdout_bytes" if label == "stdout" else "stderr_bytes"
+        _obs.record_metric(metric_name, size, stage="transport", outcome="ok")
+        if size > max_bytes:
+            _obs.record_metric("output_truncated_count", 1, stage="transport", outcome="truncated")
+            _obs.record_metric("errors_count", 1, stage="transport", outcome="truncated")
+            raise CapabilityError(
+                reason=f"keeper {label} output exceeded {max_bytes} bytes",
+                next_action="reduce Commander output or configure a narrower command",
+            )
+        handle.seek(0)
+        return handle.read(max_bytes + 1).decode("utf-8", errors="replace")
+
+    class _OutputLimitError(Exception):
+        pass
+
+    with _obs.phase_span("transport"), private_child_cwd() as cwd:
         _obs.record_metric("commander_subprocess_calls", 1, stage="transport", outcome="ok")
-        with private_child_cwd() as cwd:
-            result = runner(
+        try:
+            proc = km_exec.run_bounded_subprocess(
                 args,
-                input=None if input_text is None else input_text.encode("utf-8"),
-                check=False,
-                stdout=stdout_file,
-                stderr=stderr_file,
-                stdin=subprocess.DEVNULL if input_text is None else None,
+                cwd=cwd,
                 env=effective_env,
                 timeout=effective_timeout,
-                cwd=cwd,
+                max_output_bytes=max_output_bytes,
+                decode_fn=_decode_stream,
+                limit_error_cls=_OutputLimitError,
+                input_bytes=input_text.encode("utf-8") if input_text is not None else None,
+                run_override=explicit_runner,
             )
+        except _OutputLimitError as exc:
+            _obs.record_metric("output_truncated_count", 1, stage="transport", outcome="truncated")
+            _obs.record_metric("errors_count", 1, stage="transport", outcome="truncated")
+            reason = str(exc).replace("MCP CLI ", "keeper ", 1)
+            raise CapabilityError(
+                reason=reason,
+                next_action="reduce Commander output or configure a narrower command",
+            ) from exc
 
-        def read_output(handle: Any, label: str) -> str:
-            handle.flush()
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            metric_name = "stdout_bytes" if label == "stdout" else "stderr_bytes"
-            _obs.record_metric(metric_name, size, stage="transport", outcome="ok")
-            if size > max_output_bytes:
-                _obs.record_metric(
-                    "output_truncated_count", 1, stage="transport", outcome="truncated"
-                )
-                _obs.record_metric("errors_count", 1, stage="transport", outcome="truncated")
-                raise CapabilityError(
-                    reason=f"keeper {label} output exceeded {max_output_bytes} bytes",
-                    next_action="reduce Commander output or configure a narrower command",
-                )
-            handle.seek(0)
-            return handle.read(max_output_bytes + 1).decode("utf-8", errors="replace")
-
-        if isinstance(result.stdout, str):
-            stdout = result.stdout
-            _obs.record_metric(
-                "stdout_bytes", len(stdout.encode("utf-8")), stage="transport", outcome="ok"
-            )
-        else:
-            stdout = read_output(stdout_file, "stdout")
-        if isinstance(result.stderr, str):
-            stderr = result.stderr
-            _obs.record_metric(
-                "stderr_bytes", len(stderr.encode("utf-8")), stage="transport", outcome="ok"
-            )
-        else:
-            stderr = read_output(stderr_file, "stderr")
-        return subprocess.CompletedProcess(
-            args,
-            result.returncode,
-            stdout,
-            stderr,
+    if "stdout" not in seen_labels:
+        _obs.record_metric(
+            "stdout_bytes",
+            len((proc.stdout or "").encode("utf-8")),
+            stage="transport",
+            outcome="ok",
         )
+    if "stderr" not in seen_labels:
+        _obs.record_metric(
+            "stderr_bytes",
+            len((proc.stderr or "").encode("utf-8")),
+            stage="transport",
+            outcome="ok",
+        )
+    return proc
 
 
 def _write_command_result(buffer: io.StringIO, result: Any) -> None:
@@ -453,40 +456,34 @@ def _build_record_get_in_process_argv(args: list[str]) -> list[str]:
     )
 
 
+_VAULT_COMMAND_SPECS: dict[str, tuple[str, str]] = {
+    "mkdir": ("keepercommander.commands.folder", "FolderMakeCommand"),
+    "mv": ("keepercommander.commands.folder", "FolderMoveCommand"),
+    "rmdir": ("keepercommander.commands.folder", "FolderRemoveCommand"),
+    "rm": ("keepercommander.commands.record", "RecordRemoveCommand"),
+    "record-update": ("keepercommander.commands.record_edit", "RecordUpdateCommand"),
+    "share-folder": ("keepercommander.commands.register", "ShareFolderCommand"),
+    "share-record": ("keepercommander.commands.register", "ShareRecordCommand"),
+}
+
+_PAM_GATEWAY_COMMAND_SPECS: dict[str, tuple[str, str]] = {
+    "new": ("keepercommander.commands.discoveryrotation", "PAMCreateGatewayCommand"),
+    "edit": ("keepercommander.commands.discoveryrotation", "PAMEditGatewayCommand"),
+    "remove": ("keepercommander.commands.discoveryrotation", "PAMGatewayRemoveCommand"),
+}
+
+
 def _make_vault_command_instance(command_name: str) -> Any:
     """Instantiate the Commander command class for an in-process vault/share verb."""
-    if command_name == "mkdir":
-        from keepercommander.commands.folder import FolderMakeCommand
+    spec = _VAULT_COMMAND_SPECS.get(command_name)
+    if spec is None:
+        raise CapabilityError(
+            reason=f"unsupported in-process Commander command {command_name!r}",
+            next_action="fall back to a supported Commander CLI command",
+        )
+    from keeper_manifest.providers._commander_facade import commander_attr
 
-        return FolderMakeCommand()
-    if command_name == "mv":
-        from keepercommander.commands.folder import FolderMoveCommand
-
-        return FolderMoveCommand()
-    if command_name == "rmdir":
-        from keepercommander.commands.folder import FolderRemoveCommand
-
-        return FolderRemoveCommand()
-    if command_name == "rm":
-        from keepercommander.commands.record import RecordRemoveCommand
-
-        return RecordRemoveCommand()
-    if command_name == "record-update":
-        from keepercommander.commands.record_edit import RecordUpdateCommand
-
-        return RecordUpdateCommand()
-    if command_name == "share-folder":
-        from keepercommander.commands.register import ShareFolderCommand
-
-        return ShareFolderCommand()
-    if command_name == "share-record":
-        from keepercommander.commands.register import ShareRecordCommand
-
-        return ShareRecordCommand()
-    raise CapabilityError(
-        reason=f"unsupported in-process Commander command {command_name!r}",
-        next_action="fall back to a supported Commander CLI command",
-    )
+    return commander_attr(*spec)()
 
 
 _make_legacy_command_instance = _make_vault_command_instance
@@ -494,22 +491,15 @@ _make_legacy_command_instance = _make_vault_command_instance
 
 def _make_pam_gateway_command_instance(subcmd: str) -> Any:
     """Instantiate the Commander command class for ``pam gateway <new|edit|remove>``."""
-    if subcmd == "new":
-        from keepercommander.commands.discoveryrotation import PAMCreateGatewayCommand
+    spec = _PAM_GATEWAY_COMMAND_SPECS.get(subcmd)
+    if spec is None:
+        raise CapabilityError(
+            reason=f"unsupported PAM gateway subcommand {subcmd!r}",
+            next_action="use pam gateway new, edit, or remove",
+        )
+    from keeper_manifest.providers._commander_facade import commander_attr
 
-        return PAMCreateGatewayCommand()
-    if subcmd == "edit":
-        from keepercommander.commands.discoveryrotation import PAMEditGatewayCommand
-
-        return PAMEditGatewayCommand()
-    if subcmd == "remove":
-        from keepercommander.commands.discoveryrotation import PAMGatewayRemoveCommand
-
-        return PAMGatewayRemoveCommand()
-    raise CapabilityError(
-        reason=f"unsupported PAM gateway subcommand {subcmd!r}",
-        next_action="use pam gateway new, edit, or remove",
-    )
+    return commander_attr(*spec)()
 
 
 __all__ = [

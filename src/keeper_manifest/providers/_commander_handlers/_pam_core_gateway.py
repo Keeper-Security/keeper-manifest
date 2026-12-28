@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
+from keeper_manifest.core.boundaries.identity import select_unique_by_key
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import (
@@ -156,13 +157,14 @@ class _PamCoreGatewayMixin:
                             )
                         )
                         continue
-                    existing_ksm_app = next(
-                        (
-                            row
-                            for row in self._ksm_app_rows()
-                            if str(row.get("app_title") or "").casefold() == ksm_app_name.casefold()
-                        ),
-                        None,
+                    existing_ksm_app = select_unique_by_key(
+                        self._ksm_app_rows(),
+                        key=lambda row: str(row.get("app_title") or ""),
+                        target=ksm_app_name,
+                        entity_label="KSM application",
+                        hint="deduplicate KSM application titles before creating gateway",
+                        casefold=True,
+                        error_factory=lambda msg: OwnershipError(reason=msg),
                     )
                     if existing_ksm_app is None:
                         LOGGER.info(
@@ -344,7 +346,7 @@ class _PamCoreGatewayMixin:
                 facade.record = record
                 if facade.controller_uid:
                     return self._relation_uid(facade.controller_uid)
-        except Exception:
+        except (ImportError, AttributeError, TypeError, ValueError, CapabilityError):
             # An unavailable record read is not authority; try the exact native endpoint.
             pass
         try:
@@ -509,16 +511,11 @@ class _PamCoreGatewayMixin:
             if len(matches) != 1:
                 raise CapabilityError(reason="PAM resource lacks fresh exact scoped ownership")
             if (
-                matches[0].owned is False
-                or matches[0].payload.get("_vault_owner_verified") is False
-            ):
-                raise OwnershipError(reason="PAM resource is not natively owned; refusing mutation")
-            if change.kind is ChangeKind.DELETE and (
-                "_vault_owner_verified" in matches[0].payload
-                and matches[0].payload["_vault_owner_verified"] is not True
+                matches[0].owned is not True
+                or matches[0].payload.get("_vault_owner_verified") is not True
             ):
                 raise OwnershipError(
-                    reason="PAM delete native record ownership is unverified; refusing before effects"
+                    reason="PAM resource native ownership is unverified; refusing mutation"
                 )
             self._journal_prior = matches[0]
             return
@@ -697,11 +694,8 @@ class _PamCoreGatewayMixin:
     ) -> None:
         """Apply manifest-declared per-user grants on the PAM project shared folders.
 
-        See the wrapper mixin docstring for the full schema wire-through
-        contract; behaviour is unchanged from the historical mixin. A single
-        failing grant emits a WARN and continues - apply does not abort
-        because one bad row should not undo the other declarative grants or
-        the gateway scaffold.
+        Fails closed if any declared grant raises ``CapabilityError`` rather than
+        warning and continuing with partial folder permissions.
         """
         blocks = self._get_manifest_source().get("shared_folders") or {}
         if not isinstance(blocks, Mapping):
@@ -719,22 +713,13 @@ class _PamCoreGatewayMixin:
                 name = str(perm.get("name") or "").strip()
                 if not name:
                     continue
-                try:
-                    self._share_folder_to_grantee(
-                        shared_folder_uid=folder_uid,
-                        grantee_kind="user",
-                        identifier=name,
-                        manage_records=bool(perm.get("manage_records")),
-                        manage_users=bool(perm.get("manage_users")),
-                    )
-                except CapabilityError as exc:
-                    LOGGER.warning(
-                        "pam-environment: share-folder grant to '%s' on %s folder %s failed: %s",
-                        name,
-                        kind,
-                        folder_uid,
-                        exc,
-                    )
+                self._share_folder_to_grantee(
+                    shared_folder_uid=folder_uid,
+                    grantee_kind="user",
+                    identifier=name,
+                    manage_records=bool(perm.get("manage_records")),
+                    manage_users=bool(perm.get("manage_users")),
+                )
 
     # ── APPLY: REFERENCE RESOLUTION ────────────────────────────────────────────
     def create_pam_configuration_for_existing_gateway(
@@ -867,7 +852,9 @@ class _PamCoreGatewayMixin:
             api.sync_down(params)
             try:
                 api.query_enterprise(params)
-            except Exception:  # noqa: BLE001 - intentional broad catch: best-effort enterprise warmup
+            except PermissionError:
+                raise
+            except (CapabilityError, AttributeError, TypeError, OSError):
                 pass
             return gateway_list_command_cls().execute(params, format="json")
 
@@ -925,7 +912,11 @@ class _PamCoreGatewayMixin:
     def _pam_config_rows_cache_key(self) -> str:
         current_mc_id: Any = None
         try:
-            import keepercommander.commands.msp as _msp_mod  # noqa: PLC0415
+            from keeper_manifest.providers._commander_facade import (
+                import_commander_module,  # noqa: PLC0415
+            )
+
+            _msp_mod = import_commander_module("keepercommander.commands.msp")
 
             current_mc_id = getattr(_msp_mod, "current_mc_id", None)
         except ImportError:

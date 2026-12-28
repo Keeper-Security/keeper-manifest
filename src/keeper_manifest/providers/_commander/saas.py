@@ -46,7 +46,7 @@ def _is_canonical_saas_uid(value: Any) -> bool:
         return False
     try:
         raw = base64.urlsafe_b64decode((value + "==").encode("ascii"))
-    except Exception:  # noqa: BLE001
+    except (ValueError, TypeError):
         return False
     return len(raw) == 16
 
@@ -329,8 +329,16 @@ def _verify_saas_binding_postcondition(
     if not is_live and not cfg_uid and not gateway:
         return
     try:
-        from keepercommander.commands.discover import GatewayContext  # noqa: PLC0415
-        from keepercommander.discovery_common.record_link import RecordLink  # noqa: PLC0415
+        from keeper_manifest.providers._commander_facade import (
+            import_commander_attr,  # noqa: PLC0415
+        )
+
+        GatewayContext = import_commander_attr(
+            "keepercommander.commands.discover", "GatewayContext"
+        )
+        RecordLink = import_commander_attr(
+            "keepercommander.discovery_common.record_link", "RecordLink"
+        )
     except ImportError:
         return
 

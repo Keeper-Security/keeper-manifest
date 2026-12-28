@@ -10,6 +10,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from keeper_manifest.core.errors import CapabilityError, ManifestError
 from keeper_manifest.providers.commander_cli import _TRUTHY_ENV_VALUES
 
 _ENTERPRISE_BLOCKS = ("nodes", "users", "roles", "teams", "enforcements", "aliases")
@@ -500,7 +501,7 @@ def _enterprise_sidecar_is_shared(params: Any, uid: str, rec: Mapping[str, Any])
 
 
 def _enterprise_sidecar_record(
-    params: Any, manifest_name: str
+    params: Any, manifest_name: str, *, title: str | None = None
 ) -> tuple[str, Mapping[str, Any]] | None:
     """Select one unshared sidecar only when native sync metadata proves its ownership."""
     import json
@@ -510,7 +511,7 @@ def _enterprise_sidecar_record(
     record_cache = getattr(params, "record_cache", None)
     if not isinstance(record_cache, Mapping):
         raise CapabilityError("Enterprise sidecar requires a native vault snapshot")
-    title = _enterprise_sidecar_title(params, manifest_name)
+    title = title or _enterprise_sidecar_title(params, manifest_name)
     matches: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]] = []
     for uid, rec in record_cache.items():
         if not isinstance(rec, Mapping):
@@ -575,6 +576,21 @@ def _load_enterprise_ownership_index(
     return empty
 
 
+def _enterprise_sidecar_notes_match(
+    data: Mapping[str, Any], expected_doc: Mapping[str, Any]
+) -> bool:
+    import json
+
+    notes = data.get("notes")
+    if not isinstance(notes, str) or not notes.strip():
+        return False
+    try:
+        parsed = json.loads(notes)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(parsed, Mapping) and parsed == expected_doc
+
+
 def _save_enterprise_ownership_index(
     params: Any,
     manifest_name: str,
@@ -585,49 +601,215 @@ def _save_enterprise_ownership_index(
 
     title = _enterprise_sidecar_title(params, manifest_name)
     eid = _enterprise_sidecar_enterprise_id(params)
-    payload = json.dumps(
-        {
-            "kind": "km_sidecar_index",
-            "family": "keeper-enterprise.v1",
-            "enterprise_id": eid,
-            "manifest": manifest_name or "keeper-enterprise",
-            "managed": {
-                block: {str(k): dict(v) for k, v in (managed.get(block) or {}).items()}
-                for block in ("nodes", "roles", "teams", "users")
-            },
+    expected_doc: dict[str, Any] = {
+        "kind": "km_sidecar_index",
+        "family": "keeper-enterprise.v1",
+        "enterprise_id": eid,
+        "manifest": manifest_name or "keeper-enterprise",
+        "managed": {
+            block: {str(k): dict(v) for k, v in (managed.get(block) or {}).items()}
+            for block in ("nodes", "roles", "teams", "users")
         },
-        sort_keys=True,
+    }
+    payload = json.dumps(expected_doc, sort_keys=True)
+    return _write_owned_sidecar(
+        params,
+        title,
+        expected_doc,
+        entity_label="enterprise ownership sidecar",
+        _payload=payload,
     )
+
+
+def _write_owned_sidecar(
+    params: Any,
+    title: str,
+    expected_doc: Mapping[str, Any],
+    *,
+    entity_label: str = "ownership sidecar",
+    _payload: str | None = None,
+) -> bool:
+    """Create or update one private unshared note via the sealed gateway and verify readback."""
+    import json
+
+    payload = _payload if _payload is not None else json.dumps(expected_doc, sort_keys=True)
     try:
-        from keepercommander import api as kc_api  # type: ignore[import-not-found]
-        from keepercommander import record_management, vault  # type: ignore[import-not-found]
-    except Exception:  # noqa: BLE001
+        from keeper_manifest.providers._commander_facade import (
+            keeper_api_module,
+            keeper_record_management_module,
+            keeper_vault_module,
+        )
+
+        kc_api = keeper_api_module()
+        keeper_record_management_module()
+        keeper_vault_module()
+    except (ImportError, AttributeError, CapabilityError):
         return False
 
     try:
+        from keeper_manifest.providers._gateway.authority import IntentAuthorityIssuer
+        from keeper_manifest.providers._gateway.executor import execute_sealed_operation
+        from keeper_manifest.providers._gateway.operations import (
+            VaultRecordCreateIntent,
+            VaultRecordUpdateIntent,
+        )
+        from keeper_manifest.providers._gateway.scope import startup_scope_from_params
+        from keeper_manifest.providers._write_leases import (
+            acquire_create_lease,
+            acquire_write_lease,
+        )
+
         # Keep native ownership validation and the write on the same params, without
         # a command wrapper that could refresh/retry after the check.
         kc_api.sync_down(params)
-        selected = _enterprise_sidecar_record(params, manifest_name)
+        selected = _enterprise_sidecar_record(params, "", title=title)
+        scope = startup_scope_from_params(params)
         if selected is not None:
             existing_uid = selected[0]
-            rec_obj = vault.KeeperRecord.load(params, existing_uid)
-            if rec_obj is None or rec_obj.record_uid != existing_uid:
-                return False
-            rec_obj.notes = payload
-            record_management.update_record(params, rec_obj)
-            written_uid = existing_uid
-        else:
-            note_rec = vault.TypedRecord()
-            note_rec.type_name = "general"
-            note_rec.title = title
-            note_rec.notes = payload
-            record_management.add_record_to_folder(params, note_rec)
-            written_uid = note_rec.record_uid
-        kc_api.sync_down(params)
-        readback = _enterprise_sidecar_record(params, manifest_name)
-        return bool(written_uid and readback is not None and readback[0] == written_uid)
-    except Exception:  # noqa: BLE001
+            rec_cache = getattr(params, "record_cache", None)
+            cached_entry = rec_cache.get(existing_uid) if isinstance(rec_cache, Mapping) else None
+            raw_rev = cached_entry.get("revision") if isinstance(cached_entry, Mapping) else None
+            observed_rev = (
+                str(raw_rev).strip()
+                if raw_rev is not None and not isinstance(raw_rev, bool) and str(raw_rev).strip()
+                else "verified-owner-preflight"
+            )
+            _verified, write_lease = acquire_write_lease(
+                [{"uid": existing_uid, "title": title}],
+                id_key=lambda item: str(item["uid"]),
+                name_key=lambda item: str(item["title"]),
+                action="update",
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type="general",
+                observed_revision=observed_rev,
+                owner_proof=True,
+                target_id=existing_uid,
+                entity_label=entity_label,
+            )
+            update_intent = VaultRecordUpdateIntent(
+                target_uid=existing_uid,
+                update_mode="record_object",
+                expected_record_type="general",
+                expected_title=title,
+                expected_notes=payload,
+                notes_compare_json=True,
+                require_unshared=True,
+            )
+            update_authority = IntentAuthorityIssuer.issue_direct_cli(
+                update_intent,
+                canonical_bytes=json.dumps(
+                    {
+                        "action": "sidecar-update",
+                        "target_uid": existing_uid,
+                        "title": title,
+                        "notes": payload,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                params=params,
+                scope=scope,
+                lease=write_lease,
+                observed_revision=observed_rev,
+            )
+
+            def _readback_sidecar_update(
+                target_uid: str,
+                _out: Any,
+                *,
+                bypass_cache: bool = True,  # noqa: ARG001
+            ) -> Any:
+                kc_api.sync_down(params)
+                rb = _enterprise_sidecar_record(params, "", title=title)
+                if (
+                    rb is None
+                    or rb[0] != target_uid
+                    or rb[1].get("title") != title
+                    or not _enterprise_sidecar_notes_match(rb[1], expected_doc)
+                ):
+                    raise CapabilityError(
+                        reason=f"{entity_label} update readback verification failed"
+                    )
+                return params
+
+            execute_sealed_operation(
+                update_authority,
+                scope=scope,
+                params=params,
+                lease=write_lease,
+                readback=_readback_sidecar_update,
+                observed_revision=observed_rev,
+                uid_ref=title,
+                resource_type="general",
+            )
+            return True
+
+        before_cache = getattr(params, "record_cache", None)
+        before_uids = (
+            frozenset(str(k) for k in before_cache)
+            if isinstance(before_cache, Mapping)
+            else frozenset()
+        )
+        create_lease = acquire_create_lease(
+            tenant_id=scope.tenant_id,
+            mc_context_id=scope.mc_context_id,
+            resource_type="general",
+            uid_ref=title,
+            owner_proof=True,
+        )
+        create_intent = VaultRecordCreateIntent(
+            folder_uid="",
+            allow_root=True,
+            record_type="general",
+            title=title,
+            notes=payload,
+            use_add_record_to_folder=True,
+            preexisting_uids=before_uids,
+            uid_ref=title,
+        )
+        create_authority = IntentAuthorityIssuer.issue_direct_cli(
+            create_intent,
+            canonical_bytes=json.dumps(
+                {"action": "sidecar-create", "title": title, "notes": payload},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            params=params,
+            scope=scope,
+            lease=create_lease,
+            observed_revision="create",
+        )
+
+        def _readback_sidecar(
+            target_uid: str,
+            _out: Any,
+            *,
+            bypass_cache: bool = True,  # noqa: ARG001
+        ) -> Any:
+            kc_api.sync_down(params)
+            rb = _enterprise_sidecar_record(params, "", title=title)
+            if (
+                rb is None
+                or rb[0] != target_uid
+                or rb[1].get("title") != title
+                or not _enterprise_sidecar_notes_match(rb[1], expected_doc)
+            ):
+                raise CapabilityError(reason=f"{entity_label} create readback verification failed")
+            return params
+
+        execute_sealed_operation(
+            create_authority,
+            scope=scope,
+            params=params,
+            lease=create_lease,
+            readback=_readback_sidecar,
+            observed_revision="create",
+            uid_ref=title,
+            resource_type="general",
+        )
+        return True
+    except ManifestError:
         return False
 
 
@@ -663,6 +845,206 @@ def _apply_enterprise_ownership_markers(
     return provisional
 
 
+_SCIM_STRUCTURAL_BLOCK_MAP: dict[str, tuple[str, str]] = {
+    "scim_node": ("nodes", "node_id"),
+    "scim_role": ("roles", "role_id"),
+    "scim_team": ("teams", "team_uid"),
+    "scim_user": ("users", "enterprise_user_id"),
+}
+
+
+def _persist_scim_structural_binding(
+    params: Any,
+    *,
+    manifest_name: str,
+    resource_type: str,
+    uid_ref: str,
+    native_id: str,
+    parent_id: str,
+    display_name: str,
+) -> None:
+    """Persist durable SCIM structural native-ID binding in the enterprise sidecar (C328)."""
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._write_leases import params_tenant_context
+
+    mapping = _SCIM_STRUCTURAL_BLOCK_MAP.get(resource_type)
+    if mapping is None:
+        raise CapabilityError(
+            reason=f"Unsupported SCIM structural resource_type for sidecar binding: {resource_type!r}",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+        )
+    block, _id_field = mapping
+    clean_native_id = str(native_id or "").strip()
+    clean_uid_ref = str(uid_ref or "").strip()
+    clean_manifest = (manifest_name or "").strip() or "keeper-enterprise"
+    clean_parent_id = str(parent_id or "").strip()
+    if not clean_native_id or not clean_uid_ref:
+        raise CapabilityError(
+            reason=(
+                f"SCIM {resource_type} sidecar binding requires exact native_id and uid_ref "
+                f"(got native_id={clean_native_id!r}, uid_ref={clean_uid_ref!r}) (C328)"
+            ),
+            uid_ref=clean_uid_ref,
+            resource_type=resource_type,
+        )
+
+    tenant_id, mc_context_id = params_tenant_context(params)
+    eid = _enterprise_sidecar_enterprise_id(params)
+    try:
+        managed = _load_enterprise_ownership_index(params, clean_manifest)
+    except CapabilityError as exc:
+        raise CapabilityError.from_command(
+            family="keeper-scim.v1",
+            reason=(
+                f"SCIM {resource_type} sidecar binding failed after creating native ID "
+                f"[{block}:{clean_native_id}]: {exc.reason}; partial effect remains (C328)"
+            ),
+            uid_ref=clean_uid_ref,
+            resource_type=resource_type,
+            next_action=(
+                f"inspect live enterprise {block} native ID {clean_native_id} and admin-vault "
+                "sidecar before re-planning"
+            ),
+        ) from exc
+
+    block_map = managed.setdefault(block, {})
+    marker = encode_marker(
+        uid_ref=clean_uid_ref,
+        manifest=clean_manifest,
+        resource_type=resource_type,
+        last_applied_at="",
+    )
+    block_map[clean_native_id] = {
+        "uid_ref": clean_uid_ref,
+        "keeper_uid": clean_native_id,
+        "native_id": clean_native_id,
+        "parent_id": clean_parent_id,
+        "resource_type": resource_type,
+        "tenant_id": tenant_id,
+        "mc_context_id": mc_context_id,
+        "enterprise_id": eid,
+        "manifest": clean_manifest,
+        "name": str(display_name or "").strip(),
+        "marker": marker,
+    }
+    if not _save_enterprise_ownership_index(params, clean_manifest, managed):
+        raise CapabilityError.from_command(
+            family="keeper-scim.v1",
+            reason=(
+                f"SCIM {resource_type} sidecar binding persistence was not verified; partial or "
+                f"uncertain effect for native IDs [{block}:{clean_native_id}]; inspect vault before "
+                "re-planning (C328)"
+            ),
+            uid_ref=clean_uid_ref,
+            resource_type=resource_type,
+            next_action=(
+                f"inspect live enterprise {block} native ID {clean_native_id} and admin-vault "
+                "sidecar before re-planning"
+            ),
+        )
+
+
+def _attach_scim_structural_bindings(
+    snapshot: dict[str, list[dict[str, Any]]],
+    params: Any,
+    manifest_name: str,
+) -> dict[str, list[dict[str, Any]]]:
+    """Attach verified sidecar ``uid_ref`` bindings to live SCIM structural rows (C328).
+
+    Only binds when the sidecar is single/owned/unshared, top-level ``enterprise_id``
+    and ``manifest`` match, entry immutable tuple ``(tenant_id, mc_context_id,
+    manifest, resource_type, uid_ref)`` matches, and the live row's exact native ID
+    matches. Corrupt/missing/mismatched bindings leave rows unbound (``CONFLICT``).
+    """
+    import json
+
+    from keeper_manifest.providers._write_leases import params_tenant_context
+
+    record_cache = getattr(params, "record_cache", None)
+    if not isinstance(record_cache, Mapping):
+        return snapshot
+    clean_manifest = (manifest_name or "").strip() or "keeper-enterprise"
+    selected = _enterprise_sidecar_record(params, clean_manifest)
+    if selected is None:
+        return snapshot
+    notes = selected[1].get("notes")
+    if not isinstance(notes, str) or not notes.strip():
+        return snapshot
+    try:
+        parsed = json.loads(notes)
+    except (ValueError, TypeError):
+        return snapshot
+    if not isinstance(parsed, Mapping):
+        return snapshot
+
+    tenant_id, mc_context_id = params_tenant_context(params)
+    eid = _enterprise_sidecar_enterprise_id(params)
+    doc_eid = parsed.get("enterprise_id")
+    doc_manifest = parsed.get("manifest")
+    if doc_eid is not None and str(doc_eid).strip() != eid:
+        return snapshot
+    if doc_manifest is not None and str(doc_manifest).strip() != clean_manifest:
+        return snapshot
+    managed = parsed.get("managed")
+    if not isinstance(managed, Mapping):
+        return snapshot
+
+    rt_by_block = {
+        block: (rt, id_field) for rt, (block, id_field) in _SCIM_STRUCTURAL_BLOCK_MAP.items()
+    }
+    for block, (expected_rt, id_field) in rt_by_block.items():
+        raw_entries = managed.get(block)
+        if not isinstance(raw_entries, Mapping):
+            continue
+        by_native_id: dict[str, tuple[str, str]] = {}
+        uid_ref_counts: dict[str, int] = {}
+        for key, entry in raw_entries.items():
+            if not isinstance(entry, Mapping):
+                continue
+            key_str = str(key or "").strip()
+            entry_native = str(entry.get("native_id") or "").strip()
+            entry_kuid = str(entry.get("keeper_uid") or "").strip()
+            entry_uref = str(entry.get("uid_ref") or "").strip()
+            entry_rt = str(entry.get("resource_type") or "").strip()
+            entry_tenant = str(entry.get("tenant_id") or "").strip()
+            entry_mc = str(entry.get("mc_context_id") or "").strip()
+            entry_eid = str(entry.get("enterprise_id") or "").strip()
+            entry_manifest = str(entry.get("manifest") or "").strip()
+            if (
+                not key_str
+                or not entry_uref
+                or entry_native != key_str
+                or entry_kuid != key_str
+                or entry_rt != expected_rt
+                or entry_tenant != tenant_id
+                or entry_mc != mc_context_id
+                or entry_eid != eid
+                or entry_manifest != clean_manifest
+            ):
+                continue
+            entry_parent = str(entry.get("parent_id") or "").strip()
+            by_native_id[key_str] = (entry_uref, entry_parent)
+            uid_ref_counts[entry_uref] = uid_ref_counts.get(entry_uref, 0) + 1
+        for row in snapshot.get(block) or []:
+            if not isinstance(row, dict) or row.get("uid_ref"):
+                continue
+            live_id = str(row.get(id_field) or "").strip()
+            if not live_id:
+                continue
+            bound = by_native_id.get(live_id)
+            if bound is None:
+                continue
+            bound_uref, bound_parent = bound
+            if uid_ref_counts.get(bound_uref) != 1:
+                continue
+            row["uid_ref"] = bound_uref
+            if bound_parent:
+                row["_sidecar_parent_id"] = bound_parent
+    return snapshot
+
+
 def _sync_enterprise_ownership_sidecar_index(
     plan: Any,
     ctx: Any,
@@ -690,7 +1072,7 @@ def _sync_enterprise_ownership_sidecar_index(
         return
     try:
         params = ctx.active_params()
-    except Exception:  # noqa: BLE001
+    except (CapabilityError, AttributeError):
         return
     manifest_name = plan.manifest_name or "keeper-enterprise"
     managed = _load_enterprise_ownership_index(params, manifest_name)
@@ -764,8 +1146,24 @@ def _sync_enterprise_ownership_sidecar_index(
         }
 
     if not _save_enterprise_ownership_index(params, manifest_name, managed):
+        affected_ids: list[str] = []
+        for change in mutated:
+            block, _id_field = rt_to_block[change.resource_type]
+            cid = str(change.keeper_uid or "").strip()
+            if not cid and change.kind is ChangeKind.CREATE:
+                matches_out = [
+                    o
+                    for o in outcomes
+                    if o.uid_ref == change.uid_ref and o.action == change.kind.value
+                ]
+                if len(matches_out) == 1 and matches_out[0].keeper_uid:
+                    cid = str(matches_out[0].keeper_uid).strip()
+            if cid:
+                affected_ids.append(f"{block}:{cid}")
+        id_detail = ", ".join(affected_ids) if affected_ids else "unknown"
         raise CapabilityError(
-            "Enterprise sidecar persistence was not verified; inspect vault before re-planning"
+            "Enterprise sidecar persistence was not verified; partial or uncertain effect "
+            f"for native IDs [{id_detail}]; inspect vault before re-planning"
         )
 
 
@@ -859,7 +1257,7 @@ def _discover_device_approval_state(params: Any, api_mod: Any) -> dict[str, Any]
                     "notification_uid": nc_uid,
                     "summary": nc_row.get("summary", ""),
                 }
-    except Exception:  # noqa: BLE001
+    except (ImportError, AttributeError, TypeError, ValueError, CapabilityError):
         pass
     return live
 

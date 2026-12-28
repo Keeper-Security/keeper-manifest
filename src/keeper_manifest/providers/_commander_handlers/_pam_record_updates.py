@@ -10,19 +10,22 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import secrets
-import shutil
-import tempfile
 from collections.abc import Iterable, Iterator, Mapping
-from pathlib import Path
 from typing import Any
 
 from pydantic import SecretStr
 
+from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, decode_marker
+from keeper_manifest.providers._write_leases import (
+    acquire_write_lease,
+    consume_write_lease,
+    params_tenant_context,
+    require_verified_owner_flag,
+)
 
 # Plain record fields only. Credentials are never sent on an update. Connection,
 # rotation, attachment and SaaS settings have their own apply steps.
@@ -129,22 +132,28 @@ def assert_update_targets_owned(
     vault: Any,
 ) -> None:
     """Sync, then prove again that this manifest and this account own every target."""
+    from keeper_manifest.core.boundaries.identity import select_unique_by_key
+
     api.sync_down(params)
     owners = getattr(params, "record_owner_cache", None)
+    tenant_id, mc_context_id = params_tenant_context(params)
     for change, row in rows:
         uid = row["uid"]
         record = vault.KeeperRecord.load(params, uid)
-        marker = next(
-            (
-                decode_marker(field.value[0])
-                for field in getattr(record, "custom", None) or []
-                if field.label == MARKER_FIELD_LABEL and field.value
-            ),
-            None,
+        marker_field = select_unique_by_key(
+            getattr(record, "custom", None) or [],
+            key=lambda field: field.label,
+            target=MARKER_FIELD_LABEL,
+            entity_label="ownership marker field",
         )
+        marker = (
+            decode_marker(marker_field.value[0])
+            if marker_field is not None and marker_field.value
+            else None
+        )
+        owner_ok = require_verified_owner_flag(owners, uid)
         owned = (
-            isinstance(owners, Mapping)
-            and getattr(owners.get(uid), "owner", None) is True
+            owner_ok
             and marker is not None
             and marker.get("manifest") == manifest_name
             and marker.get("uid_ref") == change.uid_ref
@@ -156,6 +165,30 @@ def assert_update_targets_owned(
                 resource_type=change.resource_type,
                 next_action="re-run plan; the record or its ownership marker changed",
             )
+        revision = str(
+            getattr(record, "revision", None) or (marker or {}).get("last_applied_at") or "verified"
+        )
+        _verified, lease = acquire_write_lease(
+            [{"uid": uid, "title": change.title}],
+            id_key=lambda item: str(item["uid"]),
+            name_key=lambda item: str(item["title"]),
+            action="update",
+            tenant_id=tenant_id,
+            mc_context_id=mc_context_id,
+            resource_type=change.resource_type,
+            observed_revision=revision,
+            owner_proof=owner_ok,
+            target_id=uid,
+            entity_label=change.resource_type,
+        )
+        consume_write_lease(
+            lease,
+            target_id=uid,
+            action="update",
+            tenant_id=tenant_id,
+            mc_context_id=mc_context_id,
+            observed_revision=revision,
+        )
 
 
 def run_pam_project_update(
@@ -165,11 +198,12 @@ def run_pam_project_update(
     pam_data: dict[str, list[dict[str, Any]]] = {"resources": [], "users": []}
     for change, row in rows:
         pam_data["users" if change.resource_type == "pamUser" else "resources"].append(row)
-    secure_dir = Path(tempfile.mkdtemp(prefix=".km-pam-"))
-    try:
-        path = secure_dir / "update.json"
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-            json.dump({"pam_data": pam_data}, handle)
+    with km_fs.private_temp_root(prefix=".km-pam-") as tmp_root:
+        path = km_fs.write_text_atomic(
+            tmp_root,
+            "update.json",
+            json.dumps({"pam_data": pam_data}),
+            mode=0o600,
+            label="pam project update payload",
+        )
         run_cmd(["pam", "project", "update", "--config", config_uid, "--file", str(path)])
-    finally:
-        shutil.rmtree(secure_dir, ignore_errors=True)

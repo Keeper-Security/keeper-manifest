@@ -37,7 +37,7 @@ from keeper_manifest.providers.commander_cli import (
 )
 
 if TYPE_CHECKING:
-    from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
+    from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
 
 
 def _runtime() -> Any:
@@ -609,7 +609,15 @@ class _EnterpriseApplyMixin:
             if isinstance(getattr(_params, "enterprise", None), dict):
                 try:
                     keeper_api_module().query_enterprise(_params)
-                except Exception:  # noqa: BLE001 - best-effort snapshot refresh after node create
+                except PermissionError:
+                    raise
+                except (
+                    CapabilityError,
+                    AttributeError,
+                    TypeError,
+                    ValueError,
+                    OSError,
+                ):
                     pass
             return res
 

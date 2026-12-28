@@ -36,7 +36,7 @@ def _is_canonical_uss_uid(value: Any) -> bool:
         return False
     try:
         raw = base64.urlsafe_b64decode((value + "==").encode("ascii"))
-    except Exception:  # noqa: BLE001
+    except (ValueError, TypeError):
         return False
     return len(raw) == 16
 

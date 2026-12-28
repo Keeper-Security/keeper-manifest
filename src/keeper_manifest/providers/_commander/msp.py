@@ -21,7 +21,9 @@ _MSP_UNLIMITED_SEATS = 1_000_000_000
 def _msp_plan_slug_from_product_id(product_id: Any) -> str:
     """Map Commander ``product_id`` (int slug id or string slug) to MSP plan code."""
     try:
-        from keepercommander import constants
+        from keeper_manifest.providers._commander_facade import import_commander_module
+
+        constants = import_commander_module("keepercommander.constants")
     except ImportError:
         return str(product_id) if product_id is not None else ""
     if product_id is None:
@@ -61,7 +63,9 @@ def _msp_file_plan_slug(file_plan_type: Any) -> str | None:
     if file_plan_type is None or file_plan_type == "":
         return None
     try:
-        from keepercommander import constants
+        from keeper_manifest.providers._commander_facade import import_commander_module
+
+        constants = import_commander_module("keepercommander.constants")
     except ImportError:
         return str(file_plan_type)
     fpt = str(file_plan_type)
@@ -294,11 +298,15 @@ def _msp_guard_update_name_collision(
 def _msp_addons_by_name(addons: Any) -> dict[str, Mapping[str, Any]]:
     if not isinstance(addons, list):
         return {}
-    return {
-        str(addon["name"]).casefold(): addon
-        for addon in addons
-        if isinstance(addon, Mapping) and addon.get("name") is not None
-    }
+    from keeper_manifest.core.boundaries.identity import index_unique_by_key  # noqa: PLC0415
+
+    return index_unique_by_key(
+        (addon for addon in addons if isinstance(addon, Mapping) and addon.get("name") is not None),
+        key=lambda addon: str(addon["name"]),
+        entity_label="MSP addon",
+        hint="deduplicate addon names before applying managed-company updates",
+        casefold=True,
+    )
 
 
 def _msp_update_command_kwargs(

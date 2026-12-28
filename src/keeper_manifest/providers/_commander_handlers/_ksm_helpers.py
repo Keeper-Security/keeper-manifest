@@ -10,12 +10,25 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, ManifestError
+from keeper_manifest.core.indexing import insert_unique
 from keeper_manifest.providers._commander.ksm import (
     _ksm_change_bool,
     _ksm_change_name,
 )
 from keeper_manifest.providers._commander_facade import keeper_utils_module
+from keeper_manifest.providers._gateway import (
+    IntentAuthorityIssuer,
+    KsmClientMutateIntent,
+    KsmClientReadbackSnapshot,
+    execute_sealed_operation,
+    startup_scope_from_params,
+)
+from keeper_manifest.providers._gateway._contracts_ksm import (
+    _extract_ksm_clients_strict,
+    _verify_ksm_app_owned,
+)
+from keeper_manifest.providers._write_leases import acquire_write_lease
 from keeper_manifest.providers.commander_cli import (
     _KSM_APP_RESOURCE_TYPE,
     _ref_leaf,
@@ -531,6 +544,19 @@ def _ksm_load_sidecar_markers(params: Any, manifest_name: str | None) -> dict[st
     return {}
 
 
+def _ksm_sidecar_notes_match(data: Mapping[str, Any], expected_doc: Mapping[str, Any]) -> bool:
+    import json
+
+    notes = data.get("notes")
+    if not isinstance(notes, str) or not notes.strip():
+        return False
+    try:
+        parsed = json.loads(notes)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(parsed, Mapping) and parsed == expected_doc
+
+
 def _ksm_save_sidecar_markers(
     params: Any,
     manifest_name: str | None,
@@ -541,48 +567,209 @@ def _ksm_save_sidecar_markers(
     import json
 
     title = _ksm_sidecar_title(manifest_name)
-    payload = json.dumps(
-        {
-            "kind": "km_sidecar_index",
-            "family": "keeper-ksm.v1",
-            "manifest": str(manifest_name or "keeper-ksm"),
-            "apps": {str(k): dict(v) for k, v in markers.items()},
-        },
-        sort_keys=True,
-    )
+    expected_doc: dict[str, Any] = {
+        "kind": "km_sidecar_index",
+        "family": "keeper-ksm.v1",
+        "manifest": str(manifest_name or "keeper-ksm"),
+        "apps": {str(k): dict(v) for k, v in markers.items()},
+    }
+    payload = json.dumps(expected_doc, sort_keys=True)
     try:
-        from keepercommander import record_management, vault  # type: ignore[import-not-found]
-    except Exception:  # noqa: BLE001
+        from keeper_manifest.providers._commander_facade import (
+            keeper_api_module,
+            keeper_record_management_module,
+            keeper_vault_module,
+        )
+
+        record_management = keeper_record_management_module()
+        vault = keeper_vault_module()
+    except (ImportError, AttributeError, CapabilityError):
+        return False
+
+    api = commander_api
+    if api is None or not hasattr(api, "sync_down"):
+        try:
+            api = keeper_api_module()
+        except Exception:  # noqa: BLE001
+            api = None
+    sync_down = getattr(api, "sync_down", None) if api is not None else None
+    if not callable(sync_down):
+        return False
+
+    try:
+        sync_down(params)
+    except PermissionError:
+        raise
+    except (CapabilityError, AttributeError, TypeError, OSError):
         return False
 
     selected = _ksm_select_owned_sidecar(params, manifest_name)
     existing_uid: str | None = selected[0] if selected is not None else None
 
     try:
-        if (
-            existing_uid
-            and hasattr(vault, "KeeperRecord")
-            and hasattr(record_management, "update_record")
-        ):
-            rec_obj = vault.KeeperRecord.load(params, existing_uid)
-            if rec_obj is not None:
-                rec_obj.notes = payload
-                record_management.update_record(params, rec_obj)
-                if commander_api is not None and hasattr(commander_api, "sync_down"):
-                    commander_api.sync_down(params)
-                return True
-        if hasattr(vault, "TypedRecord") and hasattr(record_management, "add_record_to_folder"):
-            note_rec = vault.TypedRecord()
-            note_rec.type_name = "general"
-            note_rec.title = title
-            note_rec.notes = payload
-            record_management.add_record_to_folder(params, note_rec)
-            if commander_api is not None and hasattr(commander_api, "sync_down"):
-                commander_api.sync_down(params)
+        from keeper_manifest.providers._gateway.authority import IntentAuthorityIssuer
+        from keeper_manifest.providers._gateway.executor import execute_sealed_operation
+        from keeper_manifest.providers._gateway.operations import (
+            VaultRecordCreateIntent,
+            VaultRecordUpdateIntent,
+        )
+        from keeper_manifest.providers._gateway.scope import startup_scope_from_params
+        from keeper_manifest.providers._write_leases import (
+            acquire_create_lease,
+            acquire_write_lease,
+        )
+
+        scope = startup_scope_from_params(params)
+        if existing_uid is not None:
+            if not (hasattr(vault, "KeeperRecord") and hasattr(record_management, "update_record")):
+                return False
+            rec_cache = getattr(params, "record_cache", None)
+            cached_entry = rec_cache.get(existing_uid) if isinstance(rec_cache, Mapping) else None
+            raw_rev = cached_entry.get("revision") if isinstance(cached_entry, Mapping) else None
+            observed_rev = (
+                str(raw_rev).strip()
+                if raw_rev is not None and not isinstance(raw_rev, bool) and str(raw_rev).strip()
+                else "verified-owner-preflight"
+            )
+            _verified, write_lease = acquire_write_lease(
+                [{"uid": existing_uid, "title": title}],
+                id_key=lambda item: str(item["uid"]),
+                name_key=lambda item: str(item["title"]),
+                action="update",
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type="general",
+                observed_revision=observed_rev,
+                owner_proof=True,
+                target_id=existing_uid,
+                entity_label="KSM ownership sidecar",
+            )
+            update_intent = VaultRecordUpdateIntent(
+                target_uid=existing_uid,
+                update_mode="record_object",
+                expected_record_type="general",
+                expected_title=title,
+                expected_notes=payload,
+                notes_compare_json=True,
+                require_unshared=True,
+            )
+            update_authority = IntentAuthorityIssuer.issue_direct_cli(
+                update_intent,
+                canonical_bytes=json.dumps(
+                    {
+                        "action": "ksm-sidecar-update",
+                        "target_uid": existing_uid,
+                        "title": title,
+                        "notes": payload,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                params=params,
+                scope=scope,
+                lease=write_lease,
+                observed_revision=observed_rev,
+            )
+
+            def _readback_ksm_sidecar_update(
+                target_uid: str,
+                _out: Any,
+                *,
+                bypass_cache: bool = True,  # noqa: ARG001
+            ) -> Any:
+                sync_down(params)
+                rb = _ksm_select_owned_sidecar(params, manifest_name)
+                if rb is None or rb[0] != target_uid:
+                    raise CapabilityError(
+                        reason="KSM ownership sidecar update readback verification failed"
+                    )
+                return params
+
+            execute_sealed_operation(
+                update_authority,
+                scope=scope,
+                params=params,
+                lease=write_lease,
+                readback=_readback_ksm_sidecar_update,
+                observed_revision=observed_rev,
+                uid_ref=title,
+                resource_type="general",
+            )
             return True
-    except Exception:  # noqa: BLE001
+
+        if not (
+            hasattr(vault, "TypedRecord") and hasattr(record_management, "add_record_to_folder")
+        ):
+            return False
+
+        before_cache = getattr(params, "record_cache", None)
+        before_uids = (
+            frozenset(str(k) for k in before_cache)
+            if isinstance(before_cache, Mapping)
+            else frozenset()
+        )
+        create_lease = acquire_create_lease(
+            tenant_id=scope.tenant_id,
+            mc_context_id=scope.mc_context_id,
+            resource_type="general",
+            uid_ref=title,
+            owner_proof=True,
+        )
+        create_intent = VaultRecordCreateIntent(
+            folder_uid="",
+            allow_root=True,
+            record_type="general",
+            title=title,
+            notes=payload,
+            use_add_record_to_folder=True,
+            preexisting_uids=before_uids,
+            uid_ref=title,
+        )
+        create_authority = IntentAuthorityIssuer.issue_direct_cli(
+            create_intent,
+            canonical_bytes=json.dumps(
+                {"action": "ksm-sidecar-create", "title": title, "notes": payload},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            params=params,
+            scope=scope,
+            lease=create_lease,
+            observed_revision="create",
+        )
+
+        def _readback_ksm_sidecar(
+            target_uid: str,
+            _out: Any,
+            *,
+            bypass_cache: bool = True,  # noqa: ARG001
+        ) -> Any:
+            sync_down(params)
+            rb = _ksm_select_owned_sidecar(params, manifest_name)
+            if (
+                rb is None
+                or rb[0] != target_uid
+                or rb[1].get("title") != title
+                or not _ksm_sidecar_notes_match(rb[1], expected_doc)
+            ):
+                raise CapabilityError(
+                    reason="KSM ownership sidecar create readback verification failed"
+                )
+            return params
+
+        execute_sealed_operation(
+            create_authority,
+            scope=scope,
+            params=params,
+            lease=create_lease,
+            readback=_readback_ksm_sidecar,
+            observed_revision="create",
+            uid_ref=title,
+            resource_type="general",
+        )
+        return True
+    except ManifestError:
         return False
-    return False
 
 
 def _ksm_app_create_details(
@@ -626,8 +813,9 @@ def _ksm_extract_share_rows_from_app_infos(
     rows: list[dict[str, Any]] = []
     for app_info in app_infos or []:
         for share in getattr(app_info, "shares", None) or []:
-            share_type = getattr(share, "shareType", None)
-            if str(share_type) not in {"0", "SHARE_TYPE_RECORD"}:
+            share_type = str(getattr(share, "shareType", None))
+            is_folder = share_type in {"1", "SHARE_TYPE_FOLDER"}
+            if not is_folder and share_type not in {"0", "SHARE_TYPE_RECORD"}:
                 continue
             secret_uid_raw = getattr(share, "secretUid", None)
             if isinstance(secret_uid_raw, bytes):
@@ -636,9 +824,14 @@ def _ksm_extract_share_rows_from_app_infos(
                 secret_uid = str(secret_uid_raw or "")
             if not secret_uid:
                 continue
+            secret_ref = (
+                {"shared_folder_uid_ref": f"keeper-vault:shared_folders:{secret_uid}"}
+                if is_folder
+                else {"record_uid_ref": vault_record_ref_for_uid(secret_uid)}
+            )
             rows.append(
                 {
-                    "record_uid_ref": vault_record_ref_for_uid(secret_uid),
+                    **secret_ref,
                     "app_uid_ref": f"keeper-ksm:apps:{app_uid_ref}",
                     "editable": bool(getattr(share, "editable", False)),
                     "keeper_uid": f"{app_uid}|{secret_uid}",
@@ -748,66 +941,88 @@ def _ksm_run_remove_clients(
                 "<client_id> --force"
             ),
         )
-    ksm_command.remove_client(params, app_uid, [validated_id], force=force)
     if hasattr(commander_api, "sync_down"):
         commander_api.sync_down(params)
+    _verify_ksm_app_owned(
+        params,
+        ksm_command,
+        app_uid,
+        label="keeper-ksm.v1",
+        require_command_identity=True,
+    )
+    get_info = getattr(ksm_command, "get_app_info", None)
+    before_ids: tuple[str, ...] = ()
+    if callable(get_info):
+        before_raw = get_info(params, app_uid)
+        before_map = _extract_ksm_clients_strict(before_raw, app_uid, label="keeper-ksm.v1")
+        if isinstance(before_map, Mapping):
+            before_ids = tuple(before_map.keys())
+    scope = startup_scope_from_params(params)
+    records = getattr(params, "record_cache", None)
+    record = records.get(app_uid) if isinstance(records, Mapping) else None
+    rev = record.get("revision") if isinstance(record, Mapping) else None
+    observed_rev = (
+        str(rev).strip()
+        if rev is not None and not isinstance(rev, bool) and str(rev).strip()
+        else "verified-native-ksm-app-owner"
+    )
+    intent = KsmClientMutateIntent(
+        action="remove",
+        target_uid=app_uid,
+        client_ids=(validated_id,),
+        before_client_ids=before_ids,
+        force=bool(force),
+    )
+    _verified, write_lease = acquire_write_lease(
+        [{"uid": app_uid, "title": app_uid}],
+        id_key=lambda item: str(item["uid"]),
+        name_key=lambda item: str(item["title"]),
+        action="delete",
+        tenant_id=scope.tenant_id,
+        mc_context_id=scope.mc_context_id,
+        resource_type="ksm_client",
+        observed_revision=observed_rev,
+        owner_proof=True,
+        target_id=app_uid,
+        entity_label="KSM application client",
+    )
+    authority = IntentAuthorityIssuer.issue_direct_cli(
+        intent,
+        canonical_bytes=(
+            '{"action":"remove","target_uid":"'
+            + intent.target_uid
+            + '","client_count":'
+            + str(len(intent.client_ids))
+            + "}"
+        ).encode("utf-8"),
+        params=params,
+        scope=scope,
+        lease=write_lease,
+        observed_revision=observed_rev,
+    )
 
-
-def _ksm_invoke_in_process_mutation(
-    *,
-    command: str,
-    method_name: str,
-    missing_next_action: str,
-    unavailable_next_action: str,
-    failure_prefix: str,
-    failure_next_action: str,
-    api_getter: Any,
-    ksm_cmd_getter: Any,
-    params_getter: Any,
-    session_refresh: Any,
-    call_fn: Any,
-    sync_before: bool = False,
-) -> Any:
-    try:
-        commander_api = api_getter()
-        ksm_command = ksm_cmd_getter()
-    except CapabilityError as exc:
-        raise CapabilityError.from_command(
-            family="keeper-ksm.v1",
-            command=command,
-            exc=exc,
-            reason=f"Commander KSMCommand is unavailable: {exc}",
-            next_action=unavailable_next_action,
-        ) from exc
-
-    def run_once() -> Any:
-        params = params_getter()
-        if not hasattr(ksm_command, method_name):
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command=command,
-                reason=f"Commander KSMCommand has no {method_name} API",
-                next_action=missing_next_action,
-            )
-        if sync_before and hasattr(commander_api, "sync_down"):
-            commander_api.sync_down(params)
-        res = call_fn(ksm_command, params)
+    def _readback_ksm_clients(
+        target_uid: str,
+        _write_out: Any,
+        *,
+        bypass_cache: bool = True,  # noqa: ARG001
+    ) -> KsmClientReadbackSnapshot:
         if hasattr(commander_api, "sync_down"):
             commander_api.sync_down(params)
-        return res
+        info_fn = getattr(ksm_command, "get_app_info", None)
+        app_info = info_fn(params, target_uid) if callable(info_fn) else None
+        return KsmClientReadbackSnapshot(params=params, ksm_command=ksm_command, app_info=app_info)
 
-    try:
-        return session_refresh(run_once)
-    except CapabilityError:
-        raise
-    except Exception as exc:
-        raise CapabilityError.from_command(
-            family="keeper-ksm.v1",
-            command=command,
-            exc=exc,
-            reason=f"{failure_prefix}: {type(exc).__name__}: {exc}",
-            next_action=failure_next_action,
-        ) from exc
+    execute_sealed_operation(
+        authority,
+        scope=scope,
+        params=params,
+        lease=write_lease,
+        command_cls=ksm_command,
+        observed_revision=observed_rev,
+        readback=_readback_ksm_clients,
+        resource_type="ksm_client",
+    )
 
 
 def _build_ksm_desired_indexes(source: Any) -> dict[str, Any]:
@@ -826,7 +1041,19 @@ def _build_ksm_desired_indexes(source: Any) -> dict[str, Any]:
         uid_ref = str(item.get("uid_ref") or "").strip()
         name = str(item.get("name") or "").strip()
         if uid_ref and name:
-            apps_by_name[name.casefold()] = uid_ref
+            norm_name = name.casefold()
+            insert_unique(
+                apps_by_name,
+                norm_name,
+                uid_ref,
+                error_factory=lambda key, first, second: CapabilityError(
+                    reason=(
+                        f"duplicate KSM application name {key!r} maps to multiple uid_refs: "
+                        f"{first!r} and {second!r}"
+                    ),
+                    next_action="rename or deduplicate KSM applications before planning",
+                ),
+            )
     for item in raw.get("clients") or []:
         if not isinstance(item, Mapping):
             continue
@@ -834,7 +1061,19 @@ def _build_ksm_desired_indexes(source: Any) -> dict[str, Any]:
         app_uid_ref = str(item.get("app_uid_ref") or "").strip()
         name = str(item.get("name") or item.get("client_name") or "").strip()
         if uid_ref and app_uid_ref and name:
-            desired_clients[(app_uid_ref, name.casefold())] = dict(item)
+            insert_unique(
+                desired_clients,
+                (app_uid_ref, name.casefold()),
+                dict(item),
+                error_factory=lambda key, first, second: CapabilityError(
+                    reason=(
+                        f"duplicate KSM client key (app_uid_ref={key[0]!r}, name={key[1]!r}) "
+                        f"maps to multiple uid_refs: {first.get('uid_ref')!r} and "
+                        f"{second.get('uid_ref')!r}"
+                    ),
+                    next_action="rename or deduplicate KSM clients within the app",
+                ),
+            )
     return {"apps_by_name": apps_by_name, "clients": desired_clients}
 
 

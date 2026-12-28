@@ -18,6 +18,11 @@ from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import Request
 
+from keeper_manifest.core.boundaries.net import (
+    require_safe_url,
+    safe_urlopen,
+    validate_outbound_url,
+)
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
@@ -28,7 +33,6 @@ from keeper_manifest.core.outcome_helpers import (
 )
 from keeper_manifest.core.path_guard import confined_path
 from keeper_manifest.core.planner import Plan
-from keeper_manifest.core.url_guard import require_safe_url, validate_outbound_url
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
 )
@@ -327,9 +331,9 @@ def _resolve_sso_metadata_path(
                 allow_private_targets=False,
             )
             request = Request(safe_url, headers={"User-Agent": "keeper-manifest"})
-            from keeper_manifest.core.url_guard import safe_urlopen
-
-            with safe_urlopen(request, timeout=20) as response:
+            with safe_urlopen(
+                request, timeout=20, max_response_bytes=5 * 1024 * 1024 + 1
+            ) as response:
                 data = response.read(5 * 1024 * 1024 + 1)
             if len(data) > 5 * 1024 * 1024:
                 raise CapabilityError.from_command(

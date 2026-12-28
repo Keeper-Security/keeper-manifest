@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import sys
 from types import ModuleType
 from typing import Any, Protocol, cast
@@ -13,21 +14,64 @@ _INSTALL_COMMANDER = "pip install 'keepercommander>=18.0.0,<19'"
 
 class CommanderCommand(Protocol):
     def execute(self, params: Any, **kwargs: Any) -> Any: ...
+    def get_parser(self) -> Any: ...
+
+
+class KSMCommandProtocol(CommanderCommand, Protocol):
+    @staticmethod
+    def add_app_share(*args: Any, **kwargs: Any) -> Any: ...
+    @staticmethod
+    def update_app_share(*args: Any, **kwargs: Any) -> Any: ...
+    @staticmethod
+    def remove_share(*args: Any, **kwargs: Any) -> Any: ...
+    @staticmethod
+    def print_all_apps_records(*args: Any, **kwargs: Any) -> Any: ...
+
+
+def import_commander_module(module_name: str) -> ModuleType:
+    """Import *module_name* without wrapping ``ImportError`` (for fallback probes)."""
+    module = importlib.import_module(module_name)
+    if module is None:
+        raise ModuleNotFoundError(f"No module named {module_name!r}", name=module_name)
+    # No isinstance(ModuleType) check on purpose: tests legitimately install
+    # SimpleNamespace fakes in sys.modules, and attribute access is all the
+    # callers need.
+    return cast("ModuleType", module)
+
+
+def import_commander_attr(module_name: str, attr_name: str) -> Any:
+    """Resolve ``from <module_name> import <attr_name>`` without wrapping exceptions."""
+    module = import_commander_module(module_name)
+    if hasattr(module, attr_name):
+        return getattr(module, attr_name)
+    sub_name = f"{module_name}.{attr_name}"
+    if sub_name in sys.modules and sys.modules[sub_name] is None:
+        raise ModuleNotFoundError(
+            f"import of {sub_name} halted; None in sys.modules", name=sub_name
+        )
+    try:
+        return import_commander_module(sub_name)
+    except ImportError as exc:
+        import importlib.util  # noqa: PLC0415
+
+        spec = None
+        try:
+            spec = importlib.util.find_spec(sub_name)
+        except (ImportError, ValueError):
+            spec = None
+        if spec is not None or not (isinstance(exc, ModuleNotFoundError) and exc.name == sub_name):
+            raise
+        raise AttributeError(f"module {module_name!r} has no attribute {attr_name!r}") from exc
 
 
 def commander_module(module_name: str) -> ModuleType:
     try:
-        __import__(module_name)
-        module = sys.modules[module_name]
+        return import_commander_module(module_name)
     except ImportError as exc:
         raise CapabilityError(
             reason=f"{module_name} unavailable: {type(exc).__name__}: {exc}",
             next_action=_INSTALL_COMMANDER,
         ) from exc
-    # No isinstance(ModuleType) check on purpose: tests legitimately install
-    # SimpleNamespace fakes in sys.modules, and attribute access is all the
-    # callers need.
-    return cast("ModuleType", module)
 
 
 def commander_attr(module_name: str, attr_name: str) -> Any:
@@ -92,9 +136,9 @@ def record_remove_command_class() -> type[CommanderCommand]:
         )
 
 
-def ksm_command_class() -> type[CommanderCommand]:
+def ksm_command_class() -> type[KSMCommandProtocol]:
     return cast(
-        "type[CommanderCommand]", commander_attr("keepercommander.commands.ksm", "KSMCommand")
+        "type[KSMCommandProtocol]", commander_attr("keepercommander.commands.ksm", "KSMCommand")
     )
 
 

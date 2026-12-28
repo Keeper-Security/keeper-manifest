@@ -41,6 +41,9 @@ from keeper_manifest.providers._commander.saas import (
     _plugins_removed,
     _saas_plugin_entry_as_dict,
 )
+from keeper_manifest.providers._gateway.vault_argv_schema import (
+    VAULT_VERB_SPECS,
+)
 from keeper_manifest.providers.pam_workflow_argv import build_pam_workflow_apply_argvs
 
 
@@ -51,8 +54,28 @@ def _ensure_pam_connection_ai_available() -> None:
 def build_pam_user_saas_plugin_set_entries(
     manifest: Mapping[str, Any],
     live_records: list[LiveRecord],
+    plan: Plan | None = None,
 ) -> list[tuple[str, str, list[str]]]:
-    """Build pamUser SaaS plugin argv rows as ``(uid_ref, user_keeper_uid, argv)`` tuples."""
+    """Build pamUser SaaS plugin argv rows as ``(uid_ref, user_keeper_uid, argv)`` tuples.
+
+    When *plan* is provided, only emit entries for ``pamUser`` rows covered by an
+    actionable ``CREATE`` or ``UPDATE`` change (matching
+    :func:`build_pam_user_saas_plugin_remove_argvs`).
+    """
+
+    actionable_uid_refs: set[str] | None = None
+    actionable_keeper_uids: set[str] | None = None
+    if plan is not None:
+        actionable_uid_refs = set()
+        actionable_keeper_uids = set()
+        for change in plan.ordered():
+            if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE):
+                continue
+            if change.resource_type == "pamUser":
+                if change.uid_ref:
+                    actionable_uid_refs.add(str(change.uid_ref))
+                if change.keeper_uid:
+                    actionable_keeper_uids.add(str(change.keeper_uid))
 
     entries: list[tuple[str, str, list[str]]] = []
     for resource in manifest.get("resources") or []:
@@ -69,6 +92,12 @@ def build_pam_user_saas_plugin_set_entries(
                 continue
             user_uid = live_user.keeper_uid
             uid_ref_val = str((live_user.marker or {}).get("uid_ref") or user.get("uid_ref") or "")
+            if actionable_uid_refs is not None and actionable_keeper_uids is not None:
+                if (
+                    uid_ref_val not in actionable_uid_refs
+                    and user_uid not in actionable_keeper_uids
+                ):
+                    continue
             for entry in plugins:
                 pdata = _saas_plugin_entry_as_dict(entry)
                 plugin_name = str(pdata.get("plugin_name") or "").strip()
@@ -213,6 +242,9 @@ def _resolve_post_import_tuning_argvs(
     plan: Plan,
     live_records: list[LiveRecord],
     changes: list[Change],
+    manifest_name: str | None = None,
+    pre_existing_uids: frozenset[str] = frozenset(),
+    created_uids_by_ref: Mapping[str, str] | None = None,
 ) -> dict[str, list[list[str]]]:
     """Resolve and build post-import tuning argv for changed resources.
 
@@ -223,7 +255,13 @@ def _resolve_post_import_tuning_argvs(
     if not source:
         return {}
     resources = _manifest_resources_by_ref(source)
-    refs = _RotationRefResolver(plan=plan, live_records=live_records)
+    refs = _RotationRefResolver(
+        plan=plan,
+        live_records=live_records,
+        manifest_name=manifest_name or plan.manifest_name or None,
+        pre_existing_uids=pre_existing_uids,
+        created_uids_by_ref=created_uids_by_ref,
+    )
     argvs_by_ref: dict[str, list[list[str]]] = {}
 
     for change in changes:
@@ -238,18 +276,33 @@ def _resolve_post_import_tuning_argvs(
                 title=change.title,
                 resource_type=change.resource_type,
                 role="post-import tuning record",
+                is_create=(change.kind is ChangeKind.CREATE),
             )
             resolved_refs = _resolve_post_import_tuning_refs(source, resource, refs)
             if change.kind is ChangeKind.CREATE:
-                live_match = next(
-                    (
-                        rec
-                        for rec in live_records
-                        if (rec.marker or {}).get("uid_ref") == change.uid_ref
-                        or (rec.resource_type == change.resource_type and rec.title == change.title)
-                    ),
-                    None,
+                from keeper_manifest.core.boundaries.identity import (
+                    select_unique_by_key,  # noqa: PLC0415
                 )
+
+                live_match = select_unique_by_key(
+                    live_records,
+                    key=lambda rec: str((rec.marker or {}).get("uid_ref") or ""),
+                    target=str(change.uid_ref or ""),
+                    entity_label="post-import tuning record uid_ref",
+                    hint="deduplicate live ownership markers before apply",
+                )
+                if live_match is None:
+                    live_match = select_unique_by_key(
+                        (rec for rec in live_records if rec.resource_type == change.resource_type),
+                        key=lambda rec: str(rec.title or ""),
+                        target=str(change.title or ""),
+                        entity_label="post-import tuning record title",
+                        hint="pin an explicit uid_ref to disambiguate duplicate titles",
+                    )
+                if live_match is not None and live_match.keeper_uid != record_uid:
+                    raise ValueError(
+                        f"post-import tuning record match mismatch for '{change.uid_ref}'"
+                    )
                 if not _needs_post_import_tuning_on_create(resource, live_match):
                     continue
             argvs = build_post_import_tuning_argvs(
@@ -571,6 +624,11 @@ def build_pam_rotation_edit_argvs(
     *,
     plan: Plan | None = None,
     live_records: list[LiveRecord] | None = None,
+    manifest_name: str | None = None,
+    pre_existing_uids: frozenset[str] = frozenset(),
+    created_uids_by_ref: Mapping[str, str] | None = None,
+    require_owned: bool = False,
+    only_planned_changes: bool = False,
 ) -> list[list[str]]:
     """Build Commander argv for nested ``pamUser`` rotation settings.
 
@@ -581,7 +639,17 @@ def build_pam_rotation_edit_argvs(
     source = _manifest_dict(manifest)
     _reject_top_level_user_rotation(source)
 
-    refs = _RotationRefResolver(plan=plan, live_records=live_records or [])
+    effective_manifest_name = manifest_name or (plan.manifest_name if plan is not None else None)
+    refs = _RotationRefResolver(
+        plan=plan,
+        live_records=live_records or [],
+        manifest_name=effective_manifest_name,
+        pre_existing_uids=pre_existing_uids,
+        created_uids_by_ref=created_uids_by_ref,
+        require_owned=require_owned,
+    )
+    if only_planned_changes and plan is None:
+        raise ValueError("plan is required when only_planned_changes=True")
     argvs: list[list[str]] = []
     for resource in source.get("resources") or []:
         if not isinstance(resource, Mapping):
@@ -593,6 +661,20 @@ def build_pam_rotation_edit_argvs(
             and user.get("type") == "pamUser"
             and user.get("rotation_settings") is not None
         ]
+        if only_planned_changes:
+            planned_users: list[Mapping[str, Any]] = []
+            for user in rotating_users:
+                user_change = refs.plan_change(
+                    uid_ref=_non_empty_str(user.get("uid_ref")),
+                    title=_non_empty_str(user.get("title")),
+                    resource_type="pamUser",
+                )
+                if user_change is not None and user_change.kind in (
+                    ChangeKind.CREATE,
+                    ChangeKind.UPDATE,
+                ):
+                    planned_users.append(user)
+            rotating_users = planned_users
         if not rotating_users:
             continue
 
@@ -642,7 +724,20 @@ def build_pam_rotation_edit_argvs(
 
 
 class _RotationRefResolver:
-    def __init__(self, *, plan: Plan | None, live_records: list[LiveRecord]) -> None:
+    def __init__(
+        self,
+        *,
+        plan: Plan | None,
+        live_records: list[LiveRecord],
+        manifest_name: str | None = None,
+        pre_existing_uids: frozenset[str] = frozenset(),
+        created_uids_by_ref: Mapping[str, str] | None = None,
+        require_owned: bool = False,
+    ) -> None:
+        self._manifest_name = _non_empty_str(manifest_name)
+        self._pre_existing_uids = frozenset(pre_existing_uids)
+        self._created_uids_by_ref: dict[str, str] = dict(created_uids_by_ref or {})
+        self._require_owned = require_owned
         self._plan_by_ref: dict[str, Change] = {}
         self._plan_by_title: dict[tuple[str, str], Change] = {}
         if plan is not None:
@@ -660,6 +755,64 @@ class _RotationRefResolver:
             if marker_ref:
                 self._live_by_ref.setdefault(marker_ref, []).append(live)
 
+    def plan_change(
+        self,
+        *,
+        uid_ref: str | None,
+        title: str | None,
+        resource_type: str,
+    ) -> Change | None:
+        if uid_ref and uid_ref in self._plan_by_ref:
+            return self._plan_by_ref[uid_ref]
+        if title:
+            return self._plan_by_title.get((resource_type, title))
+        return None
+
+    def _assert_live_record_allowed(
+        self,
+        rec: LiveRecord,
+        *,
+        uid_ref: str | None,
+        role: str,
+        is_create: bool = False,
+    ) -> None:
+        if rec.owned is not True:
+            raise ValueError(
+                f"refusing live {role} '{rec.keeper_uid}': native ownership is unverified "
+                f"(owned={rec.owned!r})"
+            )
+        marker = rec.marker or {}
+        marker_ref = _non_empty_str(marker.get("uid_ref"))
+        marker_manifest = _non_empty_str(marker.get("manifest"))
+        if uid_ref and marker_ref and marker_ref != uid_ref:
+            raise ValueError(
+                f"refusing foreign-marker live {role} '{rec.keeper_uid}' "
+                f"(marker uid_ref '{marker_ref}' != '{uid_ref}')"
+            )
+        if self._manifest_name and marker_manifest and marker_manifest != self._manifest_name:
+            raise ValueError(
+                f"refusing foreign-manifest live {role} '{rec.keeper_uid}' "
+                f"(marker manifest '{marker_manifest}' != '{self._manifest_name}')"
+            )
+        if is_create:
+            if uid_ref and uid_ref in self._created_uids_by_ref:
+                if rec.keeper_uid != self._created_uids_by_ref[uid_ref]:
+                    raise ValueError(
+                        f"refusing live {role} '{rec.keeper_uid}' for CREATE '{uid_ref}': "
+                        "does not match newly created UID"
+                    )
+            elif rec.keeper_uid in self._pre_existing_uids:
+                own_marker = bool(
+                    uid_ref
+                    and marker_ref == uid_ref
+                    and (not self._manifest_name or marker_manifest == self._manifest_name)
+                )
+                if not own_marker:
+                    raise ValueError(
+                        f"refusing pre-existing live {role} '{rec.keeper_uid}' for CREATE "
+                        f"'{uid_ref or rec.title}': import/extend skipped creation"
+                    )
+
     def resolve(
         self,
         *,
@@ -667,22 +820,37 @@ class _RotationRefResolver:
         title: str | None,
         resource_type: str,
         role: str,
+        is_create: bool | None = None,
     ) -> str:
+        effective_is_create = is_create
+        if effective_is_create is None:
+            matched_change = self.plan_change(
+                uid_ref=uid_ref,
+                title=title,
+                resource_type=resource_type,
+            )
+            effective_is_create = bool(
+                matched_change is not None and matched_change.kind is ChangeKind.CREATE
+            )
         if uid_ref:
-            uid = self._resolve_live_ref(uid_ref, role)
+            uid = self._resolve_live_ref(uid_ref, role, is_create=effective_is_create)
             if uid:
                 return uid
-            change = self._plan_by_ref.get(uid_ref)
-            if change and change.keeper_uid:
-                return change.keeper_uid
+            if not self._require_owned:
+                change = self._plan_by_ref.get(uid_ref)
+                if change and change.keeper_uid:
+                    return change.keeper_uid
 
         if title:
-            uid = self._resolve_live_title(resource_type, title, role)
+            uid = self._resolve_live_title(
+                resource_type, title, role, uid_ref=uid_ref, is_create=effective_is_create
+            )
             if uid:
                 return uid
-            change = self._plan_by_title.get((resource_type, title))
-            if change and change.keeper_uid:
-                return change.keeper_uid
+            if not self._require_owned:
+                change = self._plan_by_title.get((resource_type, title))
+                if change and change.keeper_uid:
+                    return change.keeper_uid
 
         ident = f"uid_ref='{uid_ref}'" if uid_ref else f"title='{title}'"
         raise ValueError(
@@ -690,16 +858,29 @@ class _RotationRefResolver:
             "run import/apply first, then pass discovered live records with Keeper UIDs"
         )
 
-    def _resolve_live_ref(self, uid_ref: str, role: str) -> str | None:
+    def _resolve_live_ref(self, uid_ref: str, role: str, *, is_create: bool = False) -> str | None:
         matches = self._live_by_ref.get(uid_ref, [])
         if len(matches) > 1:
             raise ValueError(
                 f"duplicate live {role} match for uid_ref '{uid_ref}': "
                 f"{[item.keeper_uid for item in matches]}"
             )
-        return matches[0].keeper_uid if matches else None
+        if not matches:
+            return None
+        self._assert_live_record_allowed(
+            matches[0], uid_ref=uid_ref, role=role, is_create=is_create
+        )
+        return matches[0].keeper_uid
 
-    def _resolve_live_title(self, resource_type: str, title: str, role: str) -> str | None:
+    def _resolve_live_title(
+        self,
+        resource_type: str,
+        title: str,
+        role: str,
+        *,
+        uid_ref: str | None = None,
+        is_create: bool = False,
+    ) -> str | None:
         matches = _live_matches_by_identity(
             live_by_key=self._live_by_title,
             live_by_title=self._live_by_any_title,
@@ -711,7 +892,12 @@ class _RotationRefResolver:
                 f"duplicate live {role} match for title '{title}' ({resource_type}): "
                 f"{[item.keeper_uid for item in matches]}"
             )
-        return matches[0].keeper_uid if matches else None
+        if not matches:
+            return None
+        self._assert_live_record_allowed(
+            matches[0], uid_ref=uid_ref, role=role, is_create=is_create
+        )
+        return matches[0].keeper_uid
 
 
 # ── COMMANDER ARGUMENT BUILDERS ───────────────────────────────────────────────
@@ -912,6 +1098,7 @@ def _build_pam_rotation_edit_args(
         args.append("--schedule-only")
     if force:
         args.append("--force")
+    VAULT_VERB_SPECS["pam-rotation-edit"].parse_targets(args)
     return args
 
 
