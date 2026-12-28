@@ -12,9 +12,9 @@ from collections.abc import Iterable
 
 import networkx as nx
 
+from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
 from keeper_manifest.core.errors import RefError
 from keeper_manifest.core.graph import execution_order
-from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
 
 _REF_RE = re.compile(
     r"^keeper-enterprise:(?P<block>nodes|users|roles|teams):(?P<uid_ref>[A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$"

@@ -490,13 +490,22 @@ def _enforcement_index_from_live(live: Mapping[str, Any]) -> dict[str, dict[str,
 def _live_row_indexes(
     live_rows: list[dict[str, Any]],
 ) -> tuple[dict[str, dict[str, Any]], dict[tuple[str, str], dict[str, Any]]]:
-    by_uid_ref = {
-        str(row["uid_ref"]): row for row in live_rows if row.get("uid_ref") not in (None, "")
-    }
-    by_title = {
-        (_row_resource_type(row), str(row.get("name") or row.get("title") or "")): row
-        for row in live_rows
-    }
+    by_uid_ref: dict[str, dict[str, Any]] = {}
+    by_title: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in live_rows:
+        uid_ref = row.get("uid_ref")
+        if uid_ref not in (None, ""):
+            uid_key = str(uid_ref)
+            if uid_key in by_uid_ref:
+                raise ValueError(f"duplicate live policy uid_ref: {uid_key!r}")
+            by_uid_ref[uid_key] = row
+        title_key = (_row_resource_type(row), str(row.get("name") or row.get("title") or ""))
+        if title_key[1]:
+            if title_key in by_title:
+                raise ValueError(
+                    f"duplicate live policy title for {title_key[0]!r}: {title_key[1]!r}"
+                )
+            by_title[title_key] = row
     return by_uid_ref, by_title
 
 

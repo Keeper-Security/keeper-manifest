@@ -5,17 +5,31 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from keeper_manifest.core.canonical_ref import canonical_key_leaf, split_known_prefix
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.vault.models_keeper_drive import KeeperDriveManifestV1
 
 
 def _sort_folders_parent_first(folders: list[Any]) -> list[Any]:
     """Return *folders* ordered topologically so every parent precedes its children."""
-    by_ref: dict[str, Any] = {}
+    by_exact: dict[str, Any] = {}
+    by_leaf: dict[str, Any] = {}
+    ambiguous_leaves: set[str] = set()
     for folder in folders:
-        by_ref[str(folder.uid_ref)] = folder
-        leaf = _ref_uid(str(folder.uid_ref))
-        by_ref.setdefault(leaf, folder)
+        raw_ref = str(folder.uid_ref)
+        bare = _strip_drive_prefix(raw_ref, "folders")
+        by_exact[raw_ref] = folder
+        by_exact[bare] = folder
+        by_exact[f"keeper-drive:folders:{bare}"] = folder
+        leaf = canonical_key_leaf(bare)
+        if leaf in ambiguous_leaves:
+            continue
+        existing = by_leaf.get(leaf)
+        if existing is not None and existing is not folder:
+            by_leaf.pop(leaf, None)
+            ambiguous_leaves.add(leaf)
+        else:
+            by_leaf[leaf] = folder
 
     ordered: list[Any] = []
     state: dict[int, int] = {}  # 0=unvisited, 1=visiting, 2=done
@@ -33,7 +47,12 @@ def _sort_folders_parent_first(folders: list[Any]) -> list[Any]:
         parent_ref = getattr(folder, "parent_folder_uid_ref", None)
         if parent_ref:
             parent_str = str(parent_ref)
-            parent = by_ref.get(parent_str) or by_ref.get(_ref_uid(parent_str))
+            bare_parent = _strip_drive_prefix(parent_str, "folders")
+            parent = by_exact.get(parent_str) or by_exact.get(bare_parent)
+            if parent is None and ":" not in bare_parent:
+                if bare_parent in ambiguous_leaves:
+                    raise ValueError(f"ambiguous keeper-drive parent_folder_uid_ref {parent_str!r}")
+                parent = by_leaf.get(bare_parent)
             if parent is not None:
                 _visit(parent)
         state[fid] = 2
@@ -73,7 +92,9 @@ def compute_keeper_drive_diff(
 
     for folder in _sort_folders_parent_first(list(manifest.folders)):
         payload = folder.model_dump(mode="python", exclude_none=True)
-        row = _find_live_drive_row(live_folders, uid_ref=folder.uid_ref, name=folder.name)
+        row = _find_live_drive_row(
+            live_folders, uid_ref=folder.uid_ref, name=folder.name, kind="folders"
+        )
         before = _folder_before(row, payload) if row is not None else {}
         kind = ChangeKind.CREATE if row is None else _kind_for_static_drive_row(before, payload)
         changes.append(
@@ -92,7 +113,7 @@ def compute_keeper_drive_diff(
 
     for file in manifest.files:
         payload = file.model_dump(mode="python", exclude_none=True)
-        row = _find_live_drive_row(live_files, uid_ref=file.uid_ref, name=file.name)
+        row = _find_live_drive_row(live_files, uid_ref=file.uid_ref, name=file.name, kind="files")
         before = _file_before(row, payload) if row is not None else {}
         kind = (
             ChangeKind.CREATE
@@ -161,20 +182,40 @@ def _find_live_drive_row(
     *,
     uid_ref: str,
     name: str,
+    kind: str | None = None,
 ) -> Mapping[str, Any] | None:
-    candidates = {uid_ref, _ref_uid(uid_ref)}
-    for row in rows:
-        if str(row.get("uid_ref") or "") in candidates:
-            return row
+    bare_target = _strip_drive_prefix(uid_ref, kind)
+    exact_candidates = {uid_ref, bare_target}
+    if kind:
+        exact_candidates.add(f"keeper-drive:{kind}:{bare_target}")
+    exact_matches = [
+        row
+        for row in rows
+        if (
+            str(row.get("uid_ref") or "") in exact_candidates
+            or (
+                row.get("uid_ref")
+                and _strip_drive_prefix(str(row.get("uid_ref") or ""), kind) == bare_target
+            )
+        )
+    ]
+    if len(exact_matches) > 1:
+        raise ValueError(
+            f"ambiguous live Keeper Drive uid_ref {uid_ref!r}: "
+            f"found {len(exact_matches)} matching rows"
+        )
+    if exact_matches:
+        return exact_matches[0]
     folded = str(name).casefold()
-    matches = [
+    all_name_matches = [
         row for row in rows if str(row.get("name") or row.get("title") or "").casefold() == folded
     ]
-    if len(matches) > 1:
+    if len(all_name_matches) > 1:
         raise ValueError(
-            f"ambiguous live Keeper Drive name {name!r}: found {len(matches)} matching rows"
+            f"ambiguous live Keeper Drive name {name!r}: found {len(all_name_matches)} matching rows"
         )
-    return matches[0] if matches else None
+    unattributed = [row for row in all_name_matches if not str(row.get("uid_ref") or "").strip()]
+    return unattributed[0] if unattributed else None
 
 
 def _find_live_share_row(
@@ -184,17 +225,37 @@ def _find_live_share_row(
     file_uid_ref: str,
     grantee: str,
 ) -> Mapping[str, Any] | None:
-    for row in rows:
-        if str(row.get("uid_ref") or "") == uid_ref:
-            return row
-    file_leaf = _ref_uid(file_uid_ref)
+    bare_share = _strip_drive_prefix(uid_ref, "shares")
+    exact_matches = [
+        row
+        for row in rows
+        if (
+            str(row.get("uid_ref") or "") == uid_ref
+            or (
+                row.get("uid_ref")
+                and _strip_drive_prefix(str(row.get("uid_ref") or ""), "shares") == bare_share
+            )
+        )
+    ]
+    if len(exact_matches) > 1:
+        raise ValueError(
+            f"ambiguous live Keeper Drive share uid_ref {uid_ref!r}: "
+            f"found {len(exact_matches)} matching rows"
+        )
+    if exact_matches:
+        return exact_matches[0]
+    file_key = _strip_drive_prefix(file_uid_ref, "files")
     grantee_key = str(grantee).casefold()
     matches = [
         row
         for row in rows
         if (
-            (_ref_uid(str(row.get("file_uid_ref") or "")) if row.get("file_uid_ref") else "")
-            == file_leaf
+            (
+                _strip_drive_prefix(str(row.get("file_uid_ref") or ""), "files")
+                if row.get("file_uid_ref")
+                else ""
+            )
+            == file_key
             and str(row.get("grantee") or row.get("accessor_name") or "").casefold() == grantee_key
         )
     ]
@@ -258,8 +319,20 @@ def _keeper_uid(row: Mapping[str, Any] | None) -> str | None:
     return str(uid) if uid else None
 
 
-def _ref_uid(ref: str) -> str:
-    return str(ref).rsplit(":", 1)[-1]
+_DRIVE_REF_PREFIXES = (
+    "keeper-drive:folders:",
+    "keeper-drive:files:",
+    "keeper-drive:shares:",
+)
+
+
+def _strip_drive_prefix(ref: str, kind: str | None = None) -> str:
+    raw = str(ref)
+    if kind:
+        prefix, remainder = split_known_prefix(raw, known_prefixes=(f"keeper-drive:{kind}:",))
+        return remainder if prefix else raw
+    prefix, remainder = split_known_prefix(raw, known_prefixes=_DRIVE_REF_PREFIXES)
+    return remainder if prefix else raw
 
 
 __all__ = ["compute_keeper_drive_diff"]

@@ -49,7 +49,8 @@ from keeper_manifest.core.domains.vault._diff_helpers import (
 from keeper_manifest.core.domains.vault._diff_helpers import (
     _marker_value as _marker_value,
 )
-from keeper_manifest.core.interfaces import LiveRecord
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.interfaces import LiveRecord, TrashObservation
 from keeper_manifest.core.metadata import (
     MANAGER_NAME,
     MARKER_VERSION,
@@ -180,9 +181,10 @@ def _compute_record_types_changes(
     manifest: VaultManifestV1,
     live_record_type_defs: list[dict[str, Any]],
     *,
-    manifest_name: str = "vault",
+    manifest_name: str | None = None,
     allow_delete: bool = False,
 ) -> list[Change]:
+    manifest_name = _require_vault_manifest_name(manifest_name, manifest)
     desired_by_key = _index_record_types(manifest.record_types, source="manifest")
     live_by_key = _index_record_types(live_record_type_defs, source="live")
 
@@ -427,9 +429,10 @@ def _compute_attachment_changes(
     manifest: VaultManifestV1,
     live_attachments: list[dict[str, Any]],
     *,
-    manifest_name: str = "vault",
+    manifest_name: str | None = None,
     allow_delete: bool = False,
 ) -> list[Change]:
+    manifest_name = _require_vault_manifest_name(manifest_name, manifest)
     desired_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     for raw in manifest.attachments:
         payload = dict(raw)
@@ -637,10 +640,11 @@ def _compute_keeper_fill_changes(
     manifest: VaultManifestV1,
     live_keeper_fill: dict[str, Any] | None,
     *,
-    manifest_name: str = "vault",
+    manifest_name: str | None = None,
     allow_delete: bool = False,
 ) -> list[Change]:
     """Diff the singular tenant KeeperFill sibling block."""
+    manifest_name = _require_vault_manifest_name(manifest_name, manifest)
     desired = manifest.keeper_fill
     desired_defined = _defined_keeper_fill(desired)
     live_defined = _defined_keeper_fill(live_keeper_fill)
@@ -832,30 +836,58 @@ def _compute_keeper_fill_changes(
     return changes
 
 
+def _require_vault_manifest_name(manifest_name: str | None, manifest: Any) -> str:
+    if isinstance(manifest_name, str) and manifest_name.strip():
+        return manifest_name.strip()
+    from_manifest = getattr(manifest, "name", None)
+    if isinstance(from_manifest, str) and from_manifest.strip():
+        return from_manifest.strip()
+    raise ValueError(
+        "explicit manifest_name is required for keeper-vault.v1 "
+        "(unnamed manifests must not share a default owner name)"
+    )
+
+
 def compute_vault_diff(
     manifest: VaultManifestV1,
     live_records: list[LiveRecord],
     *,
-    manifest_name: str = "vault",
+    manifest_name: str | None = None,
     allow_delete: bool = False,
     adopt: bool = False,
     live_record_type_defs: list[dict[str, Any]] | None = None,
     live_attachments: list[dict[str, Any]] | None = None,
     live_keeper_fill: dict[str, Any] | None = None,
+    trashed_records: list[dict[str, Any]] | None = None,
+    trash_observation: TrashObservation | None = None,
 ) -> list[Change]:
     """Classify vault manifest records vs provider ``LiveRecord`` rows.
 
     Same semantics as :func:`keeper_manifest.core.diff.compute_diff` for the
     overlapping concerns (foreign marker, adoption, orphans).
     """
+    manifest_name = _require_vault_manifest_name(manifest_name, manifest)
+    if manifest.shared_folders:
+        raise CapabilityError(
+            reason="keeper-vault.v1 shared_folders is a Phase 7 feature not yet implemented",
+            next_action=(
+                "shared_folders support is planned for Phase 7; "
+                "organize folders manually via Commander CLI"
+            ),
+        )
     live_records = _normalise_live_vault_record_types(live_records)
-    _raise_live_record_collisions(live_records)
+    _raise_live_record_collisions(
+        live_records,
+        named_uids=frozenset(rec.keeper_uid for rec in manifest.records if rec.keeper_uid),
+    )
     changes, matched = _classify_desired_records(
         _desired_vault_records(manifest),
         live_records,
         manifest_name=manifest_name,
         adopt=adopt,
         vault_login_diff=True,
+        trashed_records=trashed_records,
+        trash_observation=trash_observation,
     )
 
     changes.extend(

@@ -12,6 +12,7 @@ from keeper_manifest.core.metadata import (
     MARKER_VERSION,
     encode_marker,
     is_accepted_manager,
+    is_primary_marker_label,
 )
 
 _DEFAULT_WRAPPER_KEYS: frozenset[str] = frozenset(
@@ -52,11 +53,18 @@ def _extract_live_marker(
         marker = _marker_value(custom.get(MARKER_FIELD_LABEL))
         if marker:
             return marker
+        for key, value in custom.items():
+            if is_primary_marker_label(key):
+                marker = _marker_value(value)
+                if marker:
+                    return marker
     elif isinstance(custom, list):
         for entry in custom:
             if not isinstance(entry, Mapping):
                 continue
-            if entry.get("label") != MARKER_FIELD_LABEL and entry.get("name") != MARKER_FIELD_LABEL:
+            if not is_primary_marker_label(entry.get("label")) and not is_primary_marker_label(
+                entry.get("name")
+            ):
                 continue
             marker = _marker_value(entry.get("value"))
             if marker:

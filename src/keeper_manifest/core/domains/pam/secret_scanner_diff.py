@@ -2,71 +2,75 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import (
-    Change,
-    classify_live_item_change,
-    extract_live_collection,
-    owned_artifact_orphan_changes,
+from keeper_manifest.core._diff_kernel import (
+    CollectionDiffSpec,
+    FamilyDiffSpec,
+    make_family_diff,
 )
 from keeper_manifest.core.domains.pam.models_secret_scanner import SecretScannerBridgeManifestV1
 
 
-def compute_secret_scanner_diff(
-    manifest: SecretScannerBridgeManifestV1,
-    live: Mapping[str, Any] | None = None,
-    *,
-    manifest_name: str | None = None,
-    allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
-) -> list[Change]:
-    """Emit diff rows for every declared secret scanner bridge resource."""
-    live_index = extract_live_collection(
-        live,
-        ("repos", "mappings"),
+def _bridge_settings(manifest: SecretScannerBridgeManifestV1) -> dict[str, Any]:
+    settings: dict[str, Any] = {
+        "source": str(manifest.source),
+        "require_liveness_verified": bool(manifest.require_liveness_verified),
+        "dry_run_mode": bool(manifest.dry_run_mode),
+        "webhook": manifest.webhook.model_dump(mode="python", exclude_none=True),
+    }
+    if manifest.findings_file is not None:
+        settings["findings_file"] = manifest.findings_file
+    if manifest.ai_triage_min_confidence is not None:
+        settings["ai_triage_min_confidence"] = manifest.ai_triage_min_confidence
+    return settings
+
+
+def _repo_payload(repo: Any, manifest: SecretScannerBridgeManifestV1) -> dict[str, Any]:
+    payload = _bridge_settings(manifest)
+    payload["repo"] = str(repo)
+    return payload
+
+
+def _mapping_payload(mapping: Any, manifest: SecretScannerBridgeManifestV1) -> dict[str, Any]:
+    payload = mapping.model_dump(mode="python", exclude_none=True)
+    payload.update(_bridge_settings(manifest))
+    return payload
+
+
+_SPEC = FamilyDiffSpec(
+    live_keys=("repos", "mappings"),
+    live_unsupported_error=(
         "secret-scanner-bridge.v1 live readback requires a Keeper scanner-to-rotation "
-        "bridge API - pass live=None",
-    )
-
-    name = manifest_name or manifest.name
-    changes: list[Change] = []
-
-    for idx, repo in enumerate(manifest.repos):
-        uid_ref = f"{name}.repos.{idx}"
-        title = str(repo)
-        changes.append(
-            classify_live_item_change(
-                uid_ref=uid_ref,
-                resource_type="secret_scanner_repo",
-                title=title,
-                payload={"repo": title},
-                manifest_name=name,
-                live_index=live_index,
+        "bridge API - pass live=None"
+    ),
+    include_orphans=True,
+    collections=(
+        CollectionDiffSpec(
+            attr="repos",
+            resource_type="secret_scanner_repo",
+            uid_ref_fn=lambda _item, name, idx: f"{name}.repos.{idx}",
+            title_fn=lambda repo, _name, _idx, _uid_ref: str(repo),
+            payload_fn=_repo_payload,
+        ),
+        CollectionDiffSpec(
+            attr="mappings",
+            resource_type="secret_scanner_mapping",
+            uid_ref_fn=lambda _item, name, idx: f"{name}.mappings.{idx}",
+            title_fn=lambda mapping, _name, _idx, uid_ref: str(
+                getattr(mapping, "name", getattr(mapping, "repo", uid_ref))
             ),
-        )
+            payload_fn=_mapping_payload,
+        ),
+    ),
+)
 
-    for idx, mapping in enumerate(manifest.mappings):
-        uid_ref = f"{name}.mappings.{idx}"
-        payload = mapping.model_dump(mode="python", exclude_none=True)
-        title = str(getattr(mapping, "name", getattr(mapping, "repo", uid_ref)))
-        changes.append(
-            classify_live_item_change(
-                uid_ref=uid_ref,
-                resource_type="secret_scanner_mapping",
-                title=title,
-                payload=payload,
-                manifest_name=name,
-                live_index=live_index,
-            ),
-        )
-
-    changes.extend(
-        owned_artifact_orphan_changes(
-            changes, live_index, manifest_name=name, allow_delete=allow_delete
-        )
-    )
-    return changes
-
+compute_secret_scanner_diff = make_family_diff(
+    _SPEC,
+    SecretScannerBridgeManifestV1,
+    name="compute_secret_scanner_diff",
+    doc="Emit diff rows for every declared secret scanner bridge resource.",
+    module=__name__,
+)
 
 __all__ = ["compute_secret_scanner_diff"]

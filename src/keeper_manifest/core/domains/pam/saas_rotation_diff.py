@@ -53,22 +53,67 @@ def compute_saas_rotation_diff(
     changes: list[Change] = []
     rows = _live_rows(live)
     by_uid: dict[str, tuple[str, dict[str, Any]]] = {}
+    dup_uids: set[str] = set()
     by_name_provider: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+    dup_name_provider: set[tuple[str, str]] = set()
     for key, row in rows:
         uid = _row_uid(key, row)
-        by_uid.setdefault(uid, (uid, row))
+        if uid in by_uid:
+            dup_uids.add(uid)
+        else:
+            by_uid[uid] = (uid, row)
         row_name = str(row.get("name") or row.get("title") or "")
         provider = str(row.get("provider") or row.get("plugin") or row.get("plugin_name") or "")
         if row_name and provider:
-            by_name_provider.setdefault((row_name, provider), (uid, row))
+            np_key = (row_name, provider)
+            if np_key in by_name_provider:
+                dup_name_provider.add(np_key)
+            else:
+                by_name_provider[np_key] = (uid, row)
 
     rotation_live_uid: dict[str, str] = {}
 
     for rotation in manifest.rotations:
         payload = rotation.model_dump(mode="python", exclude_none=True)
-        live_match = by_uid.get(rotation.uid_ref) or by_name_provider.get(
-            (rotation.name, rotation.provider)
-        )
+        np_key = (rotation.name, rotation.provider)
+        if rotation.uid_ref in dup_uids:
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=rotation.uid_ref,
+                    resource_type="saas_rotation_config",
+                    title=str(rotation.name),
+                    before={},
+                    after=payload,
+                    reason=(
+                        "ambiguous live SaaS rotation match: multiple live rows share "
+                        f"uid {rotation.uid_ref!r}"
+                    ),
+                    manifest_name=name,
+                ),
+            )
+            continue
+        if rotation.uid_ref in by_uid:
+            live_match: tuple[str, dict[str, Any]] | None = by_uid[rotation.uid_ref]
+        elif np_key in dup_name_provider:
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=rotation.uid_ref,
+                    resource_type="saas_rotation_config",
+                    title=str(rotation.name),
+                    before={},
+                    after=payload,
+                    reason=(
+                        "ambiguous live SaaS rotation match: multiple live rows share "
+                        f"name/provider {np_key!r}"
+                    ),
+                    manifest_name=name,
+                ),
+            )
+            continue
+        else:
+            live_match = by_name_provider.get(np_key)
         if live_match is not None:
             keeper_uid, live_row = live_match
             kind, before = _matching_kind(

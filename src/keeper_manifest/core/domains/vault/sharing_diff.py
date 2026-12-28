@@ -44,6 +44,7 @@ from keeper_manifest.core.domains.vault.sharing_diff_helpers import (
     owner_share_conflict_reason,
     shared_folder_owner_email_map,
 )
+from keeper_manifest.core.errors import CollisionError
 from keeper_manifest.core.sharing_models import SharingManifestV1
 
 _SHARING_FOLDER_RESOURCE = "sharing_folder"
@@ -226,11 +227,24 @@ def _index_manifest_folders(manifest: SharingManifestV1) -> dict[str, dict[str, 
     return by_uid_ref
 
 
+def _require_sharing_manifest_name(manifest_name: str | None, manifest: Any) -> str:
+    if isinstance(manifest_name, str) and manifest_name.strip():
+        return manifest_name.strip()
+    from_manifest = getattr(manifest, "name", None)
+    if isinstance(from_manifest, str) and from_manifest.strip():
+        return from_manifest.strip()
+    raise ValueError(
+        "explicit manifest_name is required for keeper-vault-sharing.v1 "
+        "(unnamed manifests must not share a default owner name)"
+    )
+
+
 def _index_live_folders(
     live_folders: list[dict[str, Any]],
-) -> tuple[dict[str, _LiveFolder], dict[str, _LiveFolder], list[_LiveFolder]]:
+) -> tuple[dict[str, _LiveFolder], dict[str, _LiveFolder], list[_LiveFolder], set[str]]:
     by_uid_ref: dict[str, _LiveFolder] = {}
     by_path: dict[str, _LiveFolder] = {}
+    ambiguous_unmanaged_paths: set[str] = set()
     marker_uid_refs: set[str] = set()
     indexed: list[_LiveFolder] = []
     for index, live_folder in enumerate(live_folders):
@@ -239,7 +253,7 @@ def _index_live_folders(
         marker_uid_ref = _folder_uid_ref({}, marker)
         if marker_uid_ref:
             if marker_uid_ref in marker_uid_refs:
-                raise ValueError(f"duplicate live folder uid_ref marker: {marker_uid_ref}")
+                raise CollisionError(f"duplicate live folder uid_ref marker: {marker_uid_ref}")
             marker_uid_refs.add(marker_uid_ref)
         uid_ref = _folder_uid_ref(payload, marker)
         path = _folder_path(payload)
@@ -258,10 +272,24 @@ def _index_live_folders(
                 raise ValueError(f"duplicate live folder uid_ref: {uid_ref}")
             by_uid_ref[uid_ref] = row
         if path:
-            if path in by_path:
+            if path in ambiguous_unmanaged_paths:
+                if row.marker is not None or row.uid_ref:
+                    raise ValueError(f"duplicate live folder path: {path}")
+                continue
+            existing = by_path.get(path)
+            if existing is not None:
+                if (
+                    existing.marker is None
+                    and not existing.uid_ref
+                    and row.marker is None
+                    and not row.uid_ref
+                ):
+                    by_path.pop(path, None)
+                    ambiguous_unmanaged_paths.add(path)
+                    continue
                 raise ValueError(f"duplicate live folder path: {path}")
             by_path[path] = row
-    return by_uid_ref, by_path, indexed
+    return by_uid_ref, by_path, indexed, ambiguous_unmanaged_paths
 
 
 def _folder_diff_fields(live_payload: dict[str, Any], desired_payload: dict[str, Any]) -> list[str]:
@@ -276,11 +304,13 @@ def _compute_folders_changes(
     manifest: SharingManifestV1,
     live_folders: list[dict[str, Any]],
     *,
-    manifest_name: str = "vault-sharing",
+    manifest_name: str | None = None,
     allow_delete: bool = False,
 ) -> list[Change]:
+    resolved_manifest_name = _require_sharing_manifest_name(manifest_name, manifest)
+    manifest_name = resolved_manifest_name
     desired_by_uid_ref = _index_manifest_folders(manifest)
-    live_by_uid_ref, live_by_path, indexed_live = _index_live_folders(live_folders)
+    live_by_uid_ref, live_by_path, indexed_live, ambiguous_paths = _index_live_folders(live_folders)
 
     changes: list[Change] = []
     matched: set[int] = set()
@@ -289,6 +319,21 @@ def _compute_folders_changes(
         path = _folder_path(desired_payload)
         live = live_by_uid_ref.get(uid_ref) or (live_by_path.get(path) if path else None)
         title = _folder_title(desired_payload, uid_ref)
+        if live is None and path and path in ambiguous_paths:
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=uid_ref,
+                    resource_type=_SHARING_FOLDER_RESOURCE,
+                    title=title,
+                    reason=(
+                        f"multiple unmanaged live folders share path '{path}'; "
+                        "resolve duplicates or pin folder UID explicitly"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         if live is None:
             changes.append(
                 Change(
@@ -557,9 +602,15 @@ def _index_manifest_shared_folders(manifest: SharingManifestV1) -> dict[str, dic
 
 def _index_live_shared_folders(
     live_shared_folders: list[dict[str, Any]],
-) -> tuple[dict[str, _LiveSharedFolder], dict[str, _LiveSharedFolder], list[_LiveSharedFolder]]:
+) -> tuple[
+    dict[str, _LiveSharedFolder],
+    dict[str, _LiveSharedFolder],
+    list[_LiveSharedFolder],
+    set[str],
+]:
     by_uid_ref: dict[str, _LiveSharedFolder] = {}
     by_name: dict[str, _LiveSharedFolder] = {}
+    ambiguous_unmanaged_names: set[str] = set()
     marker_uid_refs: set[str] = set()
     indexed: list[_LiveSharedFolder] = []
     for index, live_shared_folder in enumerate(live_shared_folders):
@@ -582,7 +633,9 @@ def _index_live_shared_folders(
         marker_uid_ref = _folder_uid_ref({}, marker)
         if marker_uid_ref:
             if marker_uid_ref in marker_uid_refs:
-                raise ValueError(f"duplicate live shared_folder uid_ref marker: {marker_uid_ref}")
+                raise CollisionError(
+                    f"duplicate live shared_folder uid_ref marker: {marker_uid_ref}"
+                )
             marker_uid_refs.add(marker_uid_ref)
         uid_ref = _folder_uid_ref(payload, marker)
         name = _shared_folder_name(payload)
@@ -601,21 +654,39 @@ def _index_live_shared_folders(
                 raise ValueError(f"duplicate live shared_folder uid_ref: {uid_ref}")
             by_uid_ref[uid_ref] = row
         if name:
-            if name in by_name:
+            if name in ambiguous_unmanaged_names:
+                if row.marker is not None or row.uid_ref:
+                    raise ValueError(f"duplicate live shared_folder name: {name}")
+                continue
+            existing = by_name.get(name)
+            if existing is not None:
+                if (
+                    existing.marker is None
+                    and not existing.uid_ref
+                    and row.marker is None
+                    and not row.uid_ref
+                ):
+                    by_name.pop(name, None)
+                    ambiguous_unmanaged_names.add(name)
+                    continue
                 raise ValueError(f"duplicate live shared_folder name: {name}")
             by_name[name] = row
-    return by_uid_ref, by_name, indexed
+    return by_uid_ref, by_name, indexed, ambiguous_unmanaged_names
 
 
 def _compute_shared_folders_changes(
     manifest: SharingManifestV1,
     live_shared_folders: list[dict[str, Any]],
     *,
-    manifest_name: str = "vault-sharing",
+    manifest_name: str | None = None,
     allow_delete: bool = False,
 ) -> list[Change]:
+    resolved_manifest_name = _require_sharing_manifest_name(manifest_name, manifest)
+    manifest_name = resolved_manifest_name
     desired_by_uid_ref = _index_manifest_shared_folders(manifest)
-    live_by_uid_ref, live_by_name, indexed_live = _index_live_shared_folders(live_shared_folders)
+    live_by_uid_ref, live_by_name, indexed_live, ambiguous_names = _index_live_shared_folders(
+        live_shared_folders
+    )
 
     changes: list[Change] = []
     matched: set[int] = set()
@@ -624,6 +695,21 @@ def _compute_shared_folders_changes(
         name = _shared_folder_name(desired_payload)
         live = live_by_uid_ref.get(uid_ref) or (live_by_name.get(name) if name else None)
         title = _shared_folder_title(desired_payload, uid_ref)
+        if live is None and name and name in ambiguous_names:
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=uid_ref,
+                    resource_type=_SHARED_FOLDER_RESOURCE,
+                    title=title,
+                    reason=(
+                        f"multiple unmanaged live shared folders share name '{name}'; "
+                        "resolve duplicates or pin shared_folder UID explicitly"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         if live is None:
             changes.append(
                 Change(
@@ -879,10 +965,11 @@ def _compute_record_shares_changes(
     manifest: SharingManifestV1,
     live_record_shares: list[dict[str, Any]],
     *,
-    manifest_name: str = "vault-sharing",
+    manifest_name: str | None = None,
     allow_delete: bool = False,
     record_owner_emails: dict[str, str] | None = None,
 ) -> list[Change]:
+    manifest_name = _require_sharing_manifest_name(manifest_name, manifest)
     desired_by_key, _ = _index_manifest_record_shares(manifest)
     live_by_key, live_by_uid_ref, indexed_live = _index_live_record_shares(live_record_shares)
 
@@ -1183,10 +1270,11 @@ def _compute_share_folders_changes(
     manifest: SharingManifestV1,
     live_share_folders: list[dict[str, Any]],
     *,
-    manifest_name: str = "vault-sharing",
+    manifest_name: str | None = None,
     allow_delete: bool = False,
     shared_folder_owner_emails: dict[str, str] | None = None,
 ) -> list[Change]:
+    manifest_name = _require_sharing_manifest_name(manifest_name, manifest)
     desired_by_key = _index_manifest_share_folders(manifest)
     live_by_key, indexed_live = _index_live_share_folders(live_share_folders)
 
@@ -1336,7 +1424,7 @@ def compute_sharing_diff(
     manifest: SharingManifestV1,
     live_folders: list[dict[str, Any]] | None = None,
     *,
-    manifest_name: str = "vault-sharing",
+    manifest_name: str | None = None,
     allow_delete: bool = False,
     live_shared_folders: list[dict[str, Any]] | None = None,
     live_share_records: list[dict[str, Any]] | None = None,
@@ -1349,6 +1437,7 @@ def compute_sharing_diff(
     Provider sibling blocks are opt-in: each live block is diffed only when the
     corresponding ``live_*`` argument is supplied.
     """
+    manifest_name = _require_sharing_manifest_name(manifest_name, manifest)
 
     changes: list[Change] = []
     sf_owner_map = shared_folder_owner_email_map(live_shared_folders)

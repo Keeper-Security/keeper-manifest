@@ -14,6 +14,8 @@ class SpiffeMatchMode(StrEnum):
 
 
 class SpiffeResourceBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     uid_ref: str = Field(..., description="Keeper Manifest uid_ref of the Keeper PAM resource")
     role: str = Field("read", description="Access role granted on match: read | admin | custom")
     ttl_seconds: int = Field(
@@ -25,6 +27,8 @@ class SpiffeResourceBinding(BaseModel):
 
 
 class SpiffeIdentityRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     spiffe_id: str = Field(
         ...,
         description="SPIFFE ID or pattern, e.g. spiffe://acme.com/ns/prod/sa/ci-runner",

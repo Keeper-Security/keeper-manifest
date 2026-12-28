@@ -20,16 +20,47 @@ def _row_uid(key: str, row: Mapping[str, Any]) -> str:
 
 def _index_live_rows(
     live: Mapping[str, Any] | None,
-) -> tuple[dict[str, tuple[str, dict[str, Any]]], dict[str, tuple[str, dict[str, Any]]]]:
+) -> tuple[
+    dict[str, tuple[str, dict[str, Any]]],
+    set[str],
+    dict[str, tuple[str, dict[str, Any]]],
+    set[str],
+]:
     by_uid: dict[str, tuple[str, dict[str, Any]]] = {}
+    dup_uids: set[str] = set()
     by_title: dict[str, tuple[str, dict[str, Any]]] = {}
+    dup_titles: set[str] = set()
     for key, row in _live_rows(live):
         uid = _row_uid(key, row)
-        by_uid.setdefault(uid, (uid, row))
+        if uid in by_uid:
+            dup_uids.add(uid)
+        else:
+            by_uid[uid] = (uid, row)
         title = row.get("name") or row.get("title")
         if title not in (None, ""):
-            by_title.setdefault(str(title), (uid, row))
-    return by_uid, by_title
+            title_key = str(title)
+            if title_key in by_title:
+                dup_titles.add(title_key)
+            else:
+                by_title[title_key] = (uid, row)
+    return by_uid, dup_uids, by_title, dup_titles
+
+
+def _resolve_live_match(
+    uid_ref: str,
+    title: str,
+    by_uid: Mapping[str, tuple[str, dict[str, Any]]],
+    dup_uids: set[str],
+    by_title: Mapping[str, tuple[str, dict[str, Any]]],
+    dup_titles: set[str],
+) -> tuple[tuple[str, dict[str, Any]] | None, str | None]:
+    if uid_ref in dup_uids:
+        return None, f"ambiguous live tunnel match: multiple live rows share uid {uid_ref!r}"
+    if uid_ref in by_uid:
+        return by_uid[uid_ref], None
+    if title in dup_titles:
+        return None, f"ambiguous live tunnel match: multiple live rows share title {title!r}"
+    return by_title.get(title), None
 
 
 def _classify_live_row(
@@ -54,7 +85,7 @@ def compute_tunnel_diff(
     """Classify desired tunnel resources against optional live readback."""
     name = manifest_name or "keeper-tunnel"
     changes: list[Change] = []
-    by_uid, by_title = _index_live_rows(live)
+    by_uid, dup_uids, by_title, dup_titles = _index_live_rows(live)
 
     for idx, tunnel in enumerate(manifest.tunnels):
         payload = tunnel.model_dump(mode="python", exclude_none=True)
@@ -62,7 +93,23 @@ def compute_tunnel_diff(
         uid_ref = str(uid_ref_value) if uid_ref_value is not None else f"{name}.tunnels.{idx}"
         title_value = getattr(tunnel, "name", None)
         title = str(title_value) if title_value is not None else uid_ref
-        live_match = by_uid.get(uid_ref) or by_title.get(title)
+        live_match, conflict_reason = _resolve_live_match(
+            uid_ref, title, by_uid, dup_uids, by_title, dup_titles
+        )
+        if conflict_reason is not None:
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=uid_ref,
+                    resource_type="tunnel_config",
+                    title=title,
+                    before={},
+                    after=payload,
+                    reason=conflict_reason,
+                    manifest_name=name,
+                ),
+            )
+            continue
         if live_match is not None:
             keeper_uid, live_row = live_match
             kind, before = _classify_live_row(
@@ -104,7 +151,23 @@ def compute_tunnel_diff(
         )
         title_value = getattr(binding, "name", None)
         title = str(title_value) if title_value is not None else uid_ref
-        live_match = by_uid.get(uid_ref) or by_title.get(title)
+        live_match, conflict_reason = _resolve_live_match(
+            uid_ref, title, by_uid, dup_uids, by_title, dup_titles
+        )
+        if conflict_reason is not None:
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=uid_ref,
+                    resource_type="tunnel_gateway_binding",
+                    title=title,
+                    before={},
+                    after=payload,
+                    reason=conflict_reason,
+                    manifest_name=name,
+                ),
+            )
+            continue
         if live_match is not None:
             keeper_uid, live_row = live_match
             kind, before = _classify_live_row(
@@ -144,7 +207,23 @@ def compute_tunnel_diff(
         uid_ref = str(uid_ref_value) if uid_ref_value is not None else f"{name}.host_mappings.{idx}"
         title_value = getattr(mapping, "name", None)
         title = str(title_value) if title_value is not None else uid_ref
-        live_match = by_uid.get(uid_ref) or by_title.get(title)
+        live_match, conflict_reason = _resolve_live_match(
+            uid_ref, title, by_uid, dup_uids, by_title, dup_titles
+        )
+        if conflict_reason is not None:
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=uid_ref,
+                    resource_type="tunnel_host_mapping",
+                    title=title,
+                    before={},
+                    after=payload,
+                    reason=conflict_reason,
+                    manifest_name=name,
+                ),
+            )
+            continue
         if live_match is not None:
             keeper_uid, live_row = live_match
             kind, before = _classify_live_row(
