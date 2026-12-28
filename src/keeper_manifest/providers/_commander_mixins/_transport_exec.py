@@ -31,6 +31,17 @@ from keeper_manifest.providers._commander_cli_helpers import (
     _pam_shared_folder_owner_uids,
     _parse_pam_project_args,
 )
+from keeper_manifest.providers._commander_facade import (
+    commander_attr,
+    keeper_api_module,
+    keeper_vault_module,
+    ksm_command_class,
+    pam_gateway_list_command_class,
+    pam_project_extend_command_class,
+    pam_project_import_command_class,
+    pam_project_kcm_cleanup_command_class,
+    pam_project_kcm_import_command_class,
+)
 from keeper_manifest.providers._commander_mixins.transport_service_mode import (
     _ServiceModeTransportMixin,
 )
@@ -48,6 +59,7 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
     """Mixin providing in-process execution handlers for Commander commands."""
 
     if TYPE_CHECKING:
+        _stub_vault_sync_entry: tuple[Any, Any, float] | None
 
         def _get_keeper_params(self) -> Any: ...
         def _with_keeper_session_refresh(self, operation: Any) -> Any: ...
@@ -81,7 +93,9 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
         handler.addFilter(capture_error)
         root_logger.handlers = [handler]
         try:
-            from keepercommander.commands.discoveryrotation import PAMConfigurationNewCommand
+            PAMConfigurationNewCommand = commander_attr(
+                "keepercommander.commands.discoveryrotation", "PAMConfigurationNewCommand"
+            )
 
             def run_once() -> str:
                 command = PAMConfigurationNewCommand()
@@ -93,7 +107,7 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
 
                     _kc_api: Any = _sys.modules.get("keepercommander.api")
                     if _kc_api is None or not hasattr(_kc_api, "sync_down"):
-                        from keepercommander import api as _kc_api  # noqa: PLC0415
+                        _kc_api = keeper_api_module()  # noqa: PLC0415
                     _kc_api.sync_down(params)
                 with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
                     kwargs = vars(command.get_parser().parse_args(args[3:]))
@@ -227,8 +241,8 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
             nonlocal stdout, stderr
             import logging
 
-            from keepercommander import api
-            from keepercommander.commands.ksm import KSMCommand
+            api = keeper_api_module()
+            KSMCommand = ksm_command_class()
 
             params = self._get_keeper_params()
             buf_out = io.StringIO()
@@ -282,8 +296,8 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
 
         def run_once() -> str:
             nonlocal stdout, stderr
-            from keepercommander import api
-            from keepercommander.commands.ksm import KSMCommand
+            api = keeper_api_module()
+            KSMCommand = ksm_command_class()
 
             params = self._get_keeper_params()
             buf_out = io.StringIO()
@@ -333,7 +347,7 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
             root_logger.addHandler(err_log_handler)
             result: Any = None
             try:
-                from keepercommander import api
+                api = keeper_api_module()
 
                 api.sync_down(params)
                 # PAMGatewayListCommand reads enterprise-managed gateway
@@ -343,24 +357,26 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
                 # existing lookups to fail with "gateway not found".
                 try:
                     api.query_enterprise(params)
-                except Exception:  # noqa: BLE001 - intentional broad catch: best-effort enterprise warmup
+                except PermissionError:
+                    raise
+                except (CapabilityError, AttributeError, TypeError, OSError):
                     pass
                 with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
                     if args[:3] == ["pam", "gateway", "list"]:
-                        from keepercommander.commands.discoveryrotation import (
-                            PAMGatewayListCommand,
-                        )
+                        PAMGatewayListCommand = pam_gateway_list_command_class()
 
                         result = PAMGatewayListCommand().execute(params, format="json")
                     elif args[:3] == ["pam", "config", "list"]:
-                        from keepercommander.commands.discoveryrotation import (
-                            PAMConfigurationListCommand,
+                        PAMConfigurationListCommand = commander_attr(
+                            "keepercommander.commands.discoveryrotation",
+                            "PAMConfigurationListCommand",
                         )
 
                         result = PAMConfigurationListCommand().execute(params, format="json")
                     else:
-                        from keepercommander.commands.discoveryrotation import (
-                            PAMListRecordRotationCommand,
+                        PAMListRecordRotationCommand = commander_attr(
+                            "keepercommander.commands.discoveryrotation",
+                            "PAMListRecordRotationCommand",
                         )
 
                         cmd = PAMListRecordRotationCommand()
@@ -392,7 +408,7 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
 
         def run_once() -> str:
             nonlocal stdout, stderr
-            from keepercommander import api
+            api = keeper_api_module()
 
             params = self._get_keeper_params()
             command = _make_pam_gateway_command_instance(subcmd)
@@ -443,8 +459,10 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
 
         def run_once() -> str:
             nonlocal stdout, stderr
-            from keepercommander import api
-            from keepercommander.commands.tunnel_and_connections import PAMConnectionEditCommand
+            api = keeper_api_module()
+            PAMConnectionEditCommand = commander_attr(
+                "keepercommander.commands.tunnel_and_connections", "PAMConnectionEditCommand"
+            )
 
             params = self._get_keeper_params()
             cmd = PAMConnectionEditCommand()
@@ -492,8 +510,10 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
 
         def run_once() -> str:
             nonlocal stdout, stderr
-            from keepercommander import api
-            from keepercommander.commands.tunnel_and_connections import PAMRbiEditCommand
+            api = keeper_api_module()
+            PAMRbiEditCommand = commander_attr(
+                "keepercommander.commands.tunnel_and_connections", "PAMRbiEditCommand"
+            )
 
             params = self._get_keeper_params()
             cmd = PAMRbiEditCommand()
@@ -544,7 +564,7 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
         def _verify_pam_project_attempt(params: Any) -> None:
             """Reprove folder ownership and exact config UID on the actual session."""
             assert parsed is not None
-            from keepercommander import api  # noqa: PLC0415
+            api = keeper_api_module()  # noqa: PLC0415
 
             api.sync_down(params)
             if subcmd == "extend":
@@ -578,9 +598,9 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
                             "the active session; refusing name-only lookup"
                         )
                     )
-                from keepercommander import vault  # noqa: PLC0415
-                from keepercommander.commands.pam_import.record_loader import (  # noqa: PLC0415
-                    load_pam_record,
+                vault = keeper_vault_module()  # noqa: PLC0415
+                load_pam_record = commander_attr(
+                    "keepercommander.commands.pam_import.record_loader", "load_pam_record"
                 )
 
                 cfg_rec = load_pam_record(params, config_uid)
@@ -651,9 +671,7 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
             try:
                 with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
                     if subcmd == "import":
-                        from keepercommander.commands.pam_import.edit import (
-                            PAMProjectImportCommand,
-                        )
+                        PAMProjectImportCommand = pam_project_import_command_class()
 
                         assert parsed is not None
                         cmd = PAMProjectImportCommand()
@@ -664,9 +682,7 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
                             dry_run=parsed.get("dry_run", False),
                         )
                     elif subcmd == "extend":
-                        from keepercommander.commands.pam_import.extend import (
-                            PAMProjectExtendCommand,
-                        )
+                        PAMProjectExtendCommand = pam_project_extend_command_class()
 
                         assert parsed is not None
                         cmd = PAMProjectExtendCommand()
@@ -681,8 +697,9 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
                             extend_kwargs["users_folder"] = parsed["users_folder"]
                         cmd.execute(params, **extend_kwargs)
                     elif subcmd == "update":
-                        from keepercommander.commands.pam_import.update import (
-                            PAMProjectUpdateCommand,
+                        PAMProjectUpdateCommand = commander_attr(
+                            "keepercommander.commands.pam_import.update",
+                            "PAMProjectUpdateCommand",
                         )
 
                         assert parsed is not None
@@ -709,15 +726,11 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
                                 next_action="upgrade with pip install -U 'keepercommander>=18.0.9,<19'",
                             )
                         if subcmd == "kcm-import":
-                            from keepercommander.commands.pam_import.kcm_import import (
-                                PAMProjectKCMImportCommand,
-                            )
+                            PAMProjectKCMImportCommand = pam_project_kcm_import_command_class()
 
                             cmd = PAMProjectKCMImportCommand()
                         else:
-                            from keepercommander.commands.pam_import.kcm_import import (
-                                PAMProjectKCMCleanupCommand,
-                            )
+                            PAMProjectKCMCleanupCommand = pam_project_kcm_cleanup_command_class()
 
                             cmd = PAMProjectKCMCleanupCommand()
                         parsed_kcm = vars(cmd.get_parser().parse_args(args[3:]))
@@ -763,9 +776,10 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
             root_logger = logging.getLogger()
             root_logger.addHandler(err_log_handler)
             try:
-                from keepercommander import api
-                from keepercommander.commands.discoveryrotation import (
-                    PAMCreateRecordRotationCommand,
+                api = keeper_api_module()
+                PAMCreateRecordRotationCommand = commander_attr(
+                    "keepercommander.commands.discoveryrotation",
+                    "PAMCreateRecordRotationCommand",
                 )
 
                 cmd = PAMCreateRecordRotationCommand()
@@ -858,7 +872,7 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
             return False
 
         self._stub_vault_sync_entry = None
-        from keepercommander import api  # noqa: PLC0415
+        api = keeper_api_module()  # noqa: PLC0415
 
         if hasattr(api, "sync_down"):
             api.sync_down(params)
@@ -890,8 +904,9 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
             root_logger = logging.getLogger()
             root_logger.addHandler(err_log_handler)
             try:
-                from keepercommander.commands.folder import (
-                    FolderListCommand,
+                FolderListCommand = commander_attr(
+                    "keepercommander.commands.folder",
+                    "FolderListCommand",
                 )
 
                 cmd = FolderListCommand()
@@ -937,9 +952,10 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
             root_logger = logging.getLogger()
             root_logger.addHandler(err_log_handler)
             try:
-                from keepercommander import api
-                from keepercommander.commands.record import (
-                    RecordGetUidCommand,
+                api = keeper_api_module()
+                RecordGetUidCommand = commander_attr(
+                    "keepercommander.commands.record",
+                    "RecordGetUidCommand",
                 )
 
                 cmd = RecordGetUidCommand()
@@ -974,11 +990,11 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
                                 return None
                             return orig_get_shares(call_params, uid_items, *s_args, **s_kwargs)
 
-                        api.get_record_shares = _skip_hydrated_single_share
+                        setattr(api, "get_record_shares", _skip_hydrated_single_share)
                         try:
                             result = cmd.execute(params, **parsed)
                         finally:
-                            api.get_record_shares = orig_get_shares
+                            setattr(api, "get_record_shares", orig_get_shares)
                     elif teams_unhydrated and callable(orig_get_shares):
 
                         def _paced_single_share(
@@ -992,11 +1008,11 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
                                 call_params, list(record_uids), *s_args, **s_kwargs
                             )
 
-                        api.get_record_shares = _paced_single_share
+                        setattr(api, "get_record_shares", _paced_single_share)
                         try:
                             result = cmd.execute(params, **parsed)
                         finally:
-                            api.get_record_shares = orig_get_shares
+                            setattr(api, "get_record_shares", orig_get_shares)
                     else:
                         result = cmd.execute(params, **parsed)
                     if teams_unhydrated and getattr(params, "available_team_cache", None) is None:

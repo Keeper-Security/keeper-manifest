@@ -25,6 +25,7 @@ from keeper_manifest.providers._commander.workflow import (
 from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
     _run_commander_verb,
 )
+from keeper_manifest.providers._gateway.executor import parse_json_object_output
 from keeper_manifest.providers.commander_cli import _ref_leaf, _source_dict
 
 _WORKFLOW_GATE_RESOURCE_TYPES = {
@@ -758,30 +759,16 @@ def _read_verified_workflow_gate_state(
             failure_label=f"workflow-gate.v1 {stage_label} readback",
             next_action=_UPGRADE_KEEPERCOMMANDER,
         )
-    raw_out = buf_read.getvalue().strip()
-    if not raw_out:
-        raise CapabilityError(
-            reason=(
-                f"workflow-gate.v1 {stage_label} verification failed: "
-                f"WorkflowReadCommand returned empty JSON output for {record_uid!r}"
-            ),
-            uid_ref=change.uid_ref,
-            resource_type=change.resource_type,
-            next_action="verify Keeper Commander workflow read permissions and retry",
-        )
-    try:
-        parsed = json.loads(raw_out)
-    except ValueError as exc:
-        raise CapabilityError(
-            reason=(
-                f"workflow-gate.v1 {stage_label} verification failed: "
-                f"unparseable WorkflowReadCommand JSON output for {record_uid!r}"
-            ),
-            uid_ref=change.uid_ref,
-            resource_type=change.resource_type,
-            next_action="verify Keeper Commander workflow read output format and retry",
-        ) from exc
-    if not isinstance(parsed, Mapping) or parsed.get("status") == "no_workflow":
+    parsed = parse_json_object_output(
+        buf_read.getvalue(),
+        label=(
+            f"workflow-gate.v1 {stage_label} verification WorkflowReadCommand for {record_uid!r}"
+        ),
+        uid_ref=change.uid_ref,
+        resource_type=change.resource_type,
+        next_action="verify Keeper Commander workflow read permissions and output format",
+    )
+    if parsed.get("status") == "no_workflow":
         raise CapabilityError(
             reason=(
                 f"workflow-gate.v1 {stage_label} verification failed: "
@@ -834,14 +821,18 @@ def _enrich_connection_profile_from_dag(
 ) -> None:
     """Enrich discovered connection profile rows from PAM TunnelDAG DATA edges when available."""
     try:
-        from keepercommander.commands.pam.pam_dto import GatewayAction  # noqa: PLC0415
-        from keepercommander.commands.tunnel.port_forward.tunnel_helpers import (  # noqa: PLC0415
-            get_keeper_tokens,
+        from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+            import_commander_attr,
+            tunnel_dag_class,
+            tunnel_get_keeper_tokens,
         )
-        from keepercommander.commands.tunnel.port_forward.TunnelGraph import (  # noqa: PLC0415
-            TunnelDAG,
+
+        GatewayAction = import_commander_attr(
+            "keepercommander.commands.pam.pam_dto", "GatewayAction"
         )
-    except Exception:  # noqa: BLE001
+        get_keeper_tokens = tunnel_get_keeper_tokens()
+        TunnelDAG = tunnel_dag_class()
+    except (ImportError, AttributeError, CapabilityError):
         return
     try:
         params = provider._get_keeper_params()
@@ -850,7 +841,7 @@ def _enrich_connection_profile_from_dag(
         encrypted_session_token, encrypted_transmission_key, transmission_key = get_keeper_tokens(
             params
         )
-    except Exception:  # noqa: BLE001
+    except (AttributeError, TypeError, ValueError, CapabilityError):
         return
 
     data = _source_dict(manifest_source)
@@ -920,7 +911,7 @@ def _enrich_connection_profile_from_dag(
                     launch = tdag.get_launch_credentials(rec_uid)
                     if len(launch) <= 1:
                         row["launch_user_uid_ref"] = str(launch[0]) if launch else ""
-        except Exception:  # noqa: BLE001
+        except (AttributeError, TypeError, ValueError):
             continue
 
 

@@ -10,10 +10,11 @@ callables so class- or instance-level monkeypatches on
 from __future__ import annotations
 
 import re
-from base64 import urlsafe_b64encode
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, Literal
 
+from keeper_manifest.core.canonical_ref import canonical_key_leaf, split_known_prefix
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
@@ -21,6 +22,23 @@ from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome,
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import redact_command_output
 from keeper_manifest.core.safe_text import safe_text
+from keeper_manifest.providers._gateway import (
+    DriveObjectMutateIntent,
+    DriveObjectReadbackSnapshot,
+    DriveShareMutateIntent,
+    DriveShareReadbackSnapshot,
+    IntentAuthorityIssuer,
+    execute_sealed_operation,
+    startup_scope_from_params,
+)
+from keeper_manifest.providers._gateway._contracts_drive import (
+    DriveShareAction,
+    _drive_canonical_bytes,
+    _drive_object_lease_target,
+    _share_result_message,
+    _share_result_success,
+)
+from keeper_manifest.providers._write_leases import acquire_write_lease
 
 # ---------------------------------------------------------------------------
 # Module-level constants
@@ -85,14 +103,94 @@ def _permission_from_access_role(role_type: Any) -> str:
     return _ROLE_TYPE_TO_PERMISSION.get(value, "read")
 
 
-def _resolve_uid_from_run_cache(uid_to_keeper_uid: Mapping[str, str], uid_ref: str) -> str | None:
+_DRIVE_REF_PREFIXES = (
+    "keeper-drive:folders:",
+    "keeper-drive:files:",
+    "keeper-drive:shares:",
+)
+
+
+def _drive_ref_kind(resource_type: str) -> str | None:
+    if resource_type == _FOLDER_TYPE:
+        return "folders"
+    if resource_type == _FILE_TYPE:
+        return "files"
+    if resource_type == _SHARE_TYPE:
+        return "shares"
+    return None
+
+
+def _strip_drive_prefix(ref: str, kind: str | None = None) -> str:
+    raw = str(ref)
+    if kind:
+        prefix, remainder = split_known_prefix(raw, known_prefixes=(f"keeper-drive:{kind}:",))
+        return remainder if prefix else raw
+    prefix, remainder = split_known_prefix(raw, known_prefixes=_DRIVE_REF_PREFIXES)
+    return remainder if prefix else raw
+
+
+def _resolve_uid_from_run_cache(
+    uid_to_keeper_uid: Mapping[str, str],
+    uid_ref: str,
+    *,
+    kind: str | None = None,
+) -> str | None:
     if not uid_ref:
         return None
-    candidates = [uid_ref, uid_ref.rsplit(":", 1)[-1]]
-    for candidate in candidates:
+    norm = str(uid_ref).strip()
+    if not norm:
+        return None
+    inferred_kind = kind
+    if inferred_kind is None:
+        for prefix_kind in ("folders", "files", "shares"):
+            if norm.startswith(f"keeper-drive:{prefix_kind}:"):
+                inferred_kind = prefix_kind
+                break
+    if inferred_kind is not None:
+        expected_prefix = f"keeper-drive:{inferred_kind}:"
+        if norm.startswith("keeper-drive:") and not norm.startswith(expected_prefix):
+            return None
+        bare = _strip_drive_prefix(norm, inferred_kind)
+        namespaced = _namespaced_ref(inferred_kind, bare)
+        uid = uid_to_keeper_uid.get(namespaced)
+        if uid:
+            return uid
+        if ":" not in bare:
+            matched_uids: set[str] = set()
+            for key, value in uid_to_keeper_uid.items():
+                if not value or not key.startswith(expected_prefix):
+                    continue
+                key_bare = key[len(expected_prefix) :]
+                if canonical_key_leaf(key_bare) == bare:
+                    matched_uids.add(value)
+            if len(matched_uids) == 1:
+                return next(iter(matched_uids))
+        return None
+    bare = _strip_drive_prefix(norm, None)
+    for candidate in (norm, bare):
         uid = uid_to_keeper_uid.get(candidate)
         if uid:
             return uid
+    if not norm.startswith("keeper-drive:"):
+        exact_kind_matches: set[str] = set()
+        for prefix_kind in ("folders", "files", "shares"):
+            uid = uid_to_keeper_uid.get(_namespaced_ref(prefix_kind, bare))
+            if uid:
+                exact_kind_matches.add(uid)
+        if len(exact_kind_matches) == 1:
+            return next(iter(exact_kind_matches))
+        if len(exact_kind_matches) > 1:
+            return None
+    if ":" not in bare:
+        matched_uids = set()
+        for key, value in uid_to_keeper_uid.items():
+            if not value:
+                continue
+            key_bare = _strip_drive_prefix(key, None)
+            if canonical_key_leaf(key_bare) == bare:
+                matched_uids.add(value)
+        if len(matched_uids) == 1:
+            return next(iter(matched_uids))
     return None
 
 
@@ -104,18 +202,45 @@ def _remember_created_uid(
 ) -> None:
     if not uid_ref or not keeper_uid:
         return
-    uid_to_keeper_uid[uid_ref] = keeper_uid
-    leaf = uid_ref.rsplit(":", 1)[-1]
-    uid_to_keeper_uid[leaf] = keeper_uid
-    if resource_type == _FOLDER_TYPE:
-        uid_to_keeper_uid[_namespaced_ref("folders", uid_ref)] = keeper_uid
-    elif resource_type == _FILE_TYPE:
-        uid_to_keeper_uid[_namespaced_ref("files", uid_ref)] = keeper_uid
+    raw_ref = str(uid_ref).strip()
+    kind = _drive_ref_kind(resource_type)
+    bare = _strip_drive_prefix(raw_ref, kind)
+    if kind is not None:
+        expected_prefix = f"keeper-drive:{kind}:"
+        if raw_ref.startswith("keeper-drive:") and not raw_ref.startswith(expected_prefix):
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="resolve_drive_uid_ref",
+                reason=(
+                    f"keeper-drive.v1 uid_ref {raw_ref!r} does not match resource kind {kind!r}"
+                ),
+                uid_ref=raw_ref,
+                resource_type=resource_type,
+                next_action="use a uid_ref matching the resource kind",
+            )
+        keys = [_namespaced_ref(kind, bare)]
+    else:
+        keys = [raw_ref, bare]
+    for key in dict.fromkeys(k for k in keys if k):
+        existing = uid_to_keeper_uid.get(key)
+        if existing is not None and existing != keeper_uid:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="resolve_drive_uid_ref",
+                reason=(
+                    f"keeper-drive.v1 uid_ref {key!r} maps to conflicting native UIDs in run cache"
+                ),
+                uid_ref=raw_ref,
+                resource_type=resource_type,
+                next_action="ensure each Keeper Drive resource has a unique full uid_ref",
+            )
+        uid_to_keeper_uid[key] = keeper_uid
 
 
 def _namespaced_ref(kind: str, uid_ref: str) -> str:
     prefix = f"keeper-drive:{kind}:"
-    return uid_ref if uid_ref.startswith(prefix) else f"{prefix}{uid_ref.rsplit(':', 1)[-1]}"
+    raw = str(uid_ref)
+    return raw if raw.startswith(prefix) else f"{prefix}{raw}"
 
 
 def _resolve_keeper_drive_record_uid(kd_module: Any, params: Any, *identifiers: str) -> str | None:
@@ -247,6 +372,11 @@ def _verify_drive_record_owned(
         rec_meta = nsf_records.get(record_uid)
         if isinstance(rec_meta, Mapping) and rec_meta.get("user_account_uid") == account_uid:
             return
+    nsf_record_data = getattr(params, "nested_share_record_data", None)
+    if isinstance(nsf_record_data, Mapping) and account_uid:
+        rec_data = nsf_record_data.get(record_uid)
+        if isinstance(rec_data, Mapping) and rec_data.get("user_account_uid") == account_uid:
+            return
     raise CapabilityError.from_command(
         family=_KEEPER_DRIVE_FAMILY,
         command=command,
@@ -307,86 +437,963 @@ def _identifier_candidates(*identifiers: str) -> list[str]:
     for raw in identifiers:
         if not raw:
             continue
-        for candidate in (str(raw), str(raw).rsplit(":", 1)[-1]):
+        raw_str = str(raw)
+        for candidate in (raw_str, _strip_drive_prefix(raw_str)):
             if candidate and candidate not in out:
                 out.append(candidate)
     return out
 
 
-def _share_result_success(result: Any) -> bool:
-    if isinstance(result, Mapping) and "success" in result:
-        return result.get("success") is True
-    return False
-
-
-def _assert_remove_confirmed(
-    result: Any,
+def _read_record_accesses_exact(
+    kd_module: Any,
+    params: Any,
+    record_uid: str,
     *,
     command: str,
-    target_uid: str,
     uid_ref: str,
     resource_type: str,
-    label: str,
-) -> None:
-    if not isinstance(result, Mapping) or result.get("confirmed") is not True:
+) -> list[dict[str, Any]]:
+    getter = getattr(kd_module, "get_record_accesses_v3", None)
+    if not callable(getter):
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="get_record_accesses_v3",
+            reason=(
+                f"keeper-drive.v1 {command} post-write verification requires "
+                "get_record_accesses_v3; state is uncertain (do not auto-retry)"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="inspect Keeper Drive record access state manually before retrying",
+        )
+    try:
+        result = getter(params, [record_uid])
+    except Exception as exc:
+        safe_exc = safe_text(redact_command_output(None, str(exc)), mode="plain")
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="get_record_accesses_v3",
+            reason=(
+                f"keeper-drive.v1 {command} post-write readback failed "
+                f"({type(exc).__name__}: {safe_exc}); state is uncertain (do not auto-retry)"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="inspect Keeper Drive record access state manually before retrying",
+        ) from None
+    if not isinstance(result, Mapping):
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="get_record_accesses_v3",
+            reason=(
+                f"keeper-drive.v1 {command} post-write readback returned invalid payload; "
+                "state is uncertain (do not auto-retry)"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="inspect Keeper Drive record access state manually before retrying",
+        )
+    forbidden = result.get("forbidden_records")
+    if isinstance(forbidden, list) and record_uid in forbidden:
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="get_record_accesses_v3",
+            reason=(
+                f"keeper-drive.v1 {command} post-write readback reported {record_uid!r} as "
+                "forbidden; state is uncertain (do not auto-retry)"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="inspect Keeper Drive record access state manually before retrying",
+        )
+    rows = result.get("record_accesses")
+    if not isinstance(rows, list):
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="get_record_accesses_v3",
+            reason=(
+                f"keeper-drive.v1 {command} post-write readback missing record_accesses list; "
+                "state is uncertain (do not auto-retry)"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="inspect Keeper Drive record access state manually before retrying",
+        )
+    validated: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="get_record_accesses_v3",
+                reason=(
+                    f"keeper-drive.v1 {command} post-write readback contained malformed access "
+                    "entry; state is uncertain (do not auto-retry)"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="inspect Keeper Drive record access state manually before retrying",
+            )
+        validated.append(dict(row))
+    return validated
+
+
+_DRIVE_SHARE_COMMAND_TO_ACTION: dict[str, DriveShareAction] = {
+    "share_record_v3": "grant",
+    "update_record_share_v3": "update",
+    "unshare_record_v3": "revoke",
+}
+
+
+def _drive_observed_revision(params: Any, target_uid: str, *, kind: str) -> str:
+    if kind == "folder":
+        folders = getattr(params, "nested_share_folders", None)
+        entry = folders.get(target_uid) if isinstance(folders, Mapping) else None
+        if isinstance(entry, Mapping):
+            rev = entry.get("revision")
+            if rev is not None and not isinstance(rev, bool) and str(rev).strip():
+                return str(rev).strip()
+        return f"drive-folder:{target_uid}"
+    records = getattr(params, "nested_share_records", None)
+    entry = records.get(target_uid) if isinstance(records, Mapping) else None
+    if isinstance(entry, Mapping):
+        rev = entry.get("revision")
+        if rev is not None and not isinstance(rev, bool) and str(rev).strip():
+            return str(rev).strip()
+    rec_cache = getattr(params, "record_cache", None)
+    cache_entry = rec_cache.get(target_uid) if isinstance(rec_cache, Mapping) else None
+    if isinstance(cache_entry, Mapping):
+        rev = cache_entry.get("revision")
+        if rev is not None and not isinstance(rev, bool) and str(rev).strip():
+            return str(rev).strip()
+    return f"drive-record:{target_uid}"
+
+
+def _read_record_accesses_exact_payload(
+    kd_module: Any,
+    params: Any,
+    record_uid: str,
+    *,
+    command: str,
+    uid_ref: str,
+    resource_type: str,
+) -> dict[str, Any]:
+    rows = _read_record_accesses_exact(
+        kd_module,
+        params,
+        record_uid,
+        command=command,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+    )
+    return {"record_accesses": rows, "forbidden_records": []}
+
+
+def _execute_verified_share_mutation(
+    kd_module: Any,
+    params: Any,
+    *,
+    command: str,
+    action_label: str,
+    file_uid: str,
+    grantee: str,
+    expected_role_type: int | None,
+    expect_present: bool,
+    allow_pending: bool,
+    uid_ref: str,
+    resource_type: str,
+    failure_next_action: str,
+) -> Any:
+    _ = (action_label, expect_present, failure_next_action)
+    action = _DRIVE_SHARE_COMMAND_TO_ACTION.get(command)
+    if action is None:
         raise CapabilityError.from_command(
             family=_KEEPER_DRIVE_FAMILY,
             command=command,
-            reason=f"keeper-drive.v1 {label} delete for {target_uid!r} was not confirmed by Commander",
+            reason=f"keeper-drive.v1 unsupported share mutation command {command!r}",
             uid_ref=uid_ref,
             resource_type=resource_type,
-            next_action=f"inspect Keeper Drive {label} removal preview status before retrying",
+            next_action="use a supported Keeper Drive v3 share helper",
         )
-    if "preview_results" in result:
-        previews = result["preview_results"]
-        if not isinstance(previews, list) or not previews:
+    scope = startup_scope_from_params(params)
+    observed_rev = _drive_observed_revision(params, file_uid, kind="record")
+    intent = DriveShareMutateIntent(
+        action=action,
+        target_uid=file_uid,
+        grantee=grantee,
+        expected_role_type=None if action == "revoke" else expected_role_type,
+        allow_pending=False if action == "revoke" else allow_pending,
+        uid_ref=uid_ref or None,
+        resource_type=resource_type,
+    )
+    lease_action: Literal["update", "delete"] = "delete" if action == "revoke" else "update"
+    _verified, write_lease = acquire_write_lease(
+        [{"uid": file_uid, "title": file_uid}],
+        id_key=lambda item: str(item["uid"]),
+        name_key=lambda item: str(item["title"]),
+        action=lease_action,
+        tenant_id=scope.tenant_id,
+        mc_context_id=scope.mc_context_id,
+        resource_type=resource_type,
+        observed_revision=observed_rev,
+        owner_proof=True,
+        target_id=file_uid,
+        entity_label="keeper_drive_share",
+    )
+    authority = IntentAuthorityIssuer.issue_direct_cli(
+        intent,
+        canonical_bytes=_drive_canonical_bytes(intent),
+        scope=scope,
+        params=params,
+        lease=write_lease,
+        observed_revision=observed_rev,
+    )
+    verified = execute_sealed_operation(
+        authority,
+        scope=scope,
+        params=params,
+        lease=write_lease,
+        command_cls=kd_module,
+        observed_revision=observed_rev,
+        readback=lambda tid, _out, **_kw: DriveShareReadbackSnapshot(
+            params=params,
+            payload=_read_record_accesses_exact_payload(
+                kd_module,
+                params,
+                str(tid),
+                command=command,
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+            ),
+        ),
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+    )
+    return verified.write_output
+
+
+def _sync_drive_readback(
+    commander_api: Any,
+    params: Any,
+    *,
+    uid_ref: str,
+    resource_type: str,
+    label: str,
+    next_action: str,
+) -> Any:
+    try:
+        commander_api.sync_down(params)
+    except Exception as exc:
+        safe_exc = safe_text(redact_command_output(None, str(exc)), mode="plain")
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="sync_down",
+            reason=f"keeper-drive.v1 {label} sync failed: {type(exc).__name__}: {safe_exc}",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action=next_action,
+        ) from None
+    return params
+
+
+# Keeper Drive v3 assigns a server-specific 16-byte integer root sentinel
+# (12 leading zero bytes, matching Commander's ROOT_FOLDER_UID shape and
+# ``is_nested_share_folder_tree_root``) when creating a top-level folder with
+# ``parent_uid=None``. Never treat arbitrary missing parents as root; require
+# both the canonical sentinel shape (absent from all folder caches) and
+# key-hierarchy proof that the folder key is wrapped under the authenticated
+# user's own key (``ENCRYPTED_BY_USER_KEY = 0``, ``parent_uid == account_uid``)
+# with no parent-folder key entry.
+_FOLDER_KEY_ENCRYPTED_BY_USER = 0
+_FOLDER_KEY_ENCRYPTED_BY_PARENT = 1
+_ROOT_SENTINEL_ZERO_PREFIX_BYTES = 12
+
+
+def _is_verified_root_folder_sentinel(
+    params: Any,
+    folder_uid: str,
+    actual_parent: str,
+) -> bool:
+    """Return True only when *actual_parent* is a verified Keeper Drive root sentinel."""
+    if not _is_canonical_drive_uid(actual_parent):
+        return False
+    try:
+        raw_parent = urlsafe_b64decode(actual_parent + "==")
+    except (ValueError, TypeError):
+        return False
+    if (
+        len(raw_parent) != 16
+        or urlsafe_b64encode(raw_parent).rstrip(b"=").decode() != actual_parent
+        or raw_parent[:_ROOT_SENTINEL_ZERO_PREFIX_BYTES]
+        != b"\x00" * _ROOT_SENTINEL_ZERO_PREFIX_BYTES
+        or raw_parent == b"\x00" * 16
+    ):
+        return False
+    for cache_attr in (
+        "nested_share_folders",
+        "folder_cache",
+        "subfolder_cache",
+        "shared_folder_cache",
+    ):
+        cache = getattr(params, cache_attr, None)
+        if isinstance(cache, Mapping) and actual_parent in cache:
+            return False
+    folder_keys_cache = getattr(params, "nested_share_folder_keys", None)
+    if not isinstance(folder_keys_cache, Mapping) or actual_parent in folder_keys_cache:
+        return False
+    account = getattr(params, "account_uid_bytes", None)
+    if not isinstance(account, bytes) or not account:
+        return False
+    account_uid = urlsafe_b64encode(account).rstrip(b"=").decode()
+    folder_keys = folder_keys_cache.get(folder_uid)
+    if not isinstance(folder_keys, (list, tuple)) or not folder_keys:
+        return False
+    has_user_key = False
+    for fk in folder_keys:
+        if not isinstance(fk, Mapping):
+            return False
+        key_type = fk.get("key_type")
+        if not isinstance(key_type, int) or isinstance(key_type, bool):
+            return False
+        fk_parent = fk.get("parent_uid")
+        if key_type == _FOLDER_KEY_ENCRYPTED_BY_PARENT or fk_parent == actual_parent:
+            return False
+        if key_type == _FOLDER_KEY_ENCRYPTED_BY_USER:
+            if fk_parent != account_uid:
+                return False
+            has_user_key = True
+    return has_user_key
+
+
+def _preflight_plan_drive_refs(plan: Plan) -> tuple[set[str], set[str]]:
+    """Validate full canonical drive refs before any write and return referenced NOOP keys."""
+    planned_changes = list(plan.ordered())
+    folder_keys: set[str] = set()
+    file_keys: set[str] = set()
+    share_keys: set[str] = set()
+    noop_folder_keys: set[str] = set()
+    noop_file_keys: set[str] = set()
+    folder_leaf_to_keys: dict[str, set[str]] = {}
+    file_leaf_to_keys: dict[str, set[str]] = {}
+
+    for planned_change in planned_changes:
+        rt = planned_change.resource_type
+        raw_ref = str(planned_change.uid_ref or "").strip()
+        if not raw_ref:
+            continue
+        expected_kind = _drive_ref_kind(rt)
+        if expected_kind is not None and raw_ref.startswith("keeper-drive:"):
+            if not raw_ref.startswith(f"keeper-drive:{expected_kind}:"):
+                raise CapabilityError.from_command(
+                    family=_KEEPER_DRIVE_FAMILY,
+                    command="preflight_refs",
+                    reason=(
+                        f"keeper-drive.v1 uid_ref {raw_ref!r} does not match resource kind "
+                        f"{expected_kind!r}"
+                    ),
+                    uid_ref=raw_ref,
+                    resource_type=rt,
+                    next_action="use a uid_ref matching the resource kind",
+                )
+        if rt == _FOLDER_TYPE:
+            bare = _strip_drive_prefix(raw_ref, "folders")
+            if bare in folder_keys:
+                raise CapabilityError.from_command(
+                    family=_KEEPER_DRIVE_FAMILY,
+                    command="preflight_refs",
+                    reason=f"keeper-drive.v1 duplicate canonical folder uid_ref {bare!r} in plan",
+                    uid_ref=raw_ref,
+                    resource_type=rt,
+                    next_action="ensure each folder has a unique full uid_ref",
+                )
+            folder_keys.add(bare)
+            folder_leaf_to_keys.setdefault(canonical_key_leaf(bare), set()).add(bare)
+            if planned_change.kind is ChangeKind.NOOP:
+                noop_folder_keys.add(bare)
+        elif rt == _FILE_TYPE:
+            bare = _strip_drive_prefix(raw_ref, "files")
+            if bare in file_keys:
+                raise CapabilityError.from_command(
+                    family=_KEEPER_DRIVE_FAMILY,
+                    command="preflight_refs",
+                    reason=f"keeper-drive.v1 duplicate canonical file uid_ref {bare!r} in plan",
+                    uid_ref=raw_ref,
+                    resource_type=rt,
+                    next_action="ensure each file has a unique full uid_ref",
+                )
+            file_keys.add(bare)
+            file_leaf_to_keys.setdefault(canonical_key_leaf(bare), set()).add(bare)
+            if planned_change.kind is ChangeKind.NOOP:
+                noop_file_keys.add(bare)
+        elif rt == _SHARE_TYPE:
+            bare = _strip_drive_prefix(raw_ref, "shares")
+            if bare in share_keys:
+                raise CapabilityError.from_command(
+                    family=_KEEPER_DRIVE_FAMILY,
+                    command="preflight_refs",
+                    reason=f"keeper-drive.v1 duplicate canonical share uid_ref {bare!r} in plan",
+                    uid_ref=raw_ref,
+                    resource_type=rt,
+                    next_action="ensure each share has a unique full uid_ref",
+                )
+            share_keys.add(bare)
+
+    referenced_noop_folders: set[str] = set()
+    referenced_noop_files: set[str] = set()
+
+    def _check_ref(
+        raw_ref: Any,
+        *,
+        kind: str,
+        keys: set[str],
+        leaf_map: dict[str, set[str]],
+        noop_keys: set[str],
+        referenced_noop: set[str],
+        track_noop: bool,
+        owner_change: Any,
+    ) -> None:
+        if not isinstance(raw_ref, str) or not raw_ref.strip():
+            return
+        bare = _strip_drive_prefix(raw_ref.strip(), kind)
+        if bare in keys:
+            if track_noop and bare in noop_keys:
+                referenced_noop.add(bare)
+            return
+        if ":" not in bare:
+            matches = leaf_map.get(bare, set())
+            if len(matches) > 1:
+                raise CapabilityError.from_command(
+                    family=_KEEPER_DRIVE_FAMILY,
+                    command="preflight_refs",
+                    reason=(
+                        f"keeper-drive.v1 ambiguous short {kind} ref {raw_ref.strip()!r} "
+                        f"matches {sorted(matches)}"
+                    ),
+                    uid_ref=owner_change.uid_ref or "",
+                    resource_type=owner_change.resource_type,
+                    next_action="use the full colon-qualified uid_ref to disambiguate",
+                )
+            if len(matches) == 1 and track_noop:
+                only_key = next(iter(matches))
+                if only_key in noop_keys:
+                    referenced_noop.add(only_key)
+
+    for planned_change in planned_changes:
+        rt = planned_change.resource_type
+        is_mutating = planned_change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+        src_payload = (
+            (planned_change.before or planned_change.after or {})
+            if planned_change.kind is ChangeKind.DELETE
+            else (planned_change.after or planned_change.before or {})
+        )
+        if rt == _FOLDER_TYPE:
+            _check_ref(
+                src_payload.get("parent_folder_uid_ref"),
+                kind="folders",
+                keys=folder_keys,
+                leaf_map=folder_leaf_to_keys,
+                noop_keys=noop_folder_keys,
+                referenced_noop=referenced_noop_folders,
+                track_noop=is_mutating,
+                owner_change=planned_change,
+            )
+        elif rt == _FILE_TYPE:
+            _check_ref(
+                src_payload.get("folder_uid_ref"),
+                kind="folders",
+                keys=folder_keys,
+                leaf_map=folder_leaf_to_keys,
+                noop_keys=noop_folder_keys,
+                referenced_noop=referenced_noop_folders,
+                track_noop=is_mutating,
+                owner_change=planned_change,
+            )
+        elif rt == _SHARE_TYPE:
+            _check_ref(
+                src_payload.get("file_uid_ref"),
+                kind="files",
+                keys=file_keys,
+                leaf_map=file_leaf_to_keys,
+                noop_keys=noop_file_keys,
+                referenced_noop=referenced_noop_files,
+                track_noop=is_mutating,
+                owner_change=planned_change,
+            )
+
+    # Propagate transitive NOOP dependencies (e.g., referenced NOOP file -> its NOOP folder,
+    # referenced NOOP folder -> its NOOP parent folder) so the pre-write barrier verifies parents
+    # before children.
+    while True:
+        prev_counts = (len(referenced_noop_folders), len(referenced_noop_files))
+        for planned_change in planned_changes:
+            if planned_change.kind is not ChangeKind.NOOP:
+                continue
+            rt = planned_change.resource_type
+            raw_ref = str(planned_change.uid_ref or "").strip()
+            if not raw_ref:
+                continue
+            src_payload = planned_change.after or planned_change.before or {}
+            if rt == _FOLDER_TYPE:
+                bare = _strip_drive_prefix(raw_ref, "folders")
+                if bare in referenced_noop_folders:
+                    _check_ref(
+                        src_payload.get("parent_folder_uid_ref"),
+                        kind="folders",
+                        keys=folder_keys,
+                        leaf_map=folder_leaf_to_keys,
+                        noop_keys=noop_folder_keys,
+                        referenced_noop=referenced_noop_folders,
+                        track_noop=True,
+                        owner_change=planned_change,
+                    )
+            elif rt == _FILE_TYPE:
+                bare = _strip_drive_prefix(raw_ref, "files")
+                if bare in referenced_noop_files:
+                    _check_ref(
+                        src_payload.get("folder_uid_ref"),
+                        kind="folders",
+                        keys=folder_keys,
+                        leaf_map=folder_leaf_to_keys,
+                        noop_keys=noop_folder_keys,
+                        referenced_noop=referenced_noop_folders,
+                        track_noop=True,
+                        owner_change=planned_change,
+                    )
+        if (len(referenced_noop_folders), len(referenced_noop_files)) == prev_counts:
+            break
+
+    return referenced_noop_folders, referenced_noop_files
+
+
+def _verify_drive_noop_folder_readback(
+    commander_api: Any,
+    params: Any,
+    folder_uid: str,
+    *,
+    expected_name: str,
+    expected_parent_uid: str | None,
+    command: str,
+    uid_ref: str,
+    resource_type: str,
+) -> None:
+    """Verify a referenced NOOP folder against fresh Keeper Drive state before dependent writes (C415)."""
+    _sync_drive_readback(
+        commander_api,
+        params,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        label="NOOP folder precheck",
+        next_action="inspect live Keeper Drive folder state by exact UID before retrying",
+    )
+    records = getattr(params, "nested_share_records", None)
+    if isinstance(records, Mapping) and folder_uid in records:
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=(
+                f"keeper-drive.v1 NOOP folder {folder_uid!r} resolved as a record instead of a folder"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="re-plan from live Keeper Drive state before creating dependent resources",
+        )
+    folders = getattr(params, "nested_share_folders", None)
+    folder_entry = folders.get(folder_uid) if isinstance(folders, Mapping) else None
+    if not isinstance(folder_entry, Mapping):
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=f"keeper-drive.v1 NOOP folder {folder_uid!r} not observed after sync_down",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="re-plan from live Keeper Drive state before creating dependent resources",
+        )
+    _verify_drive_folder_owned(
+        params,
+        folder_uid,
+        command=command,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+    )
+    memberships = getattr(params, "nested_share_folder_records", None)
+    if not isinstance(memberships, Mapping):
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=(
+                f"keeper-drive.v1 NOOP folder {folder_uid!r} membership readback unavailable "
+                "(missing nested_share_folder_records cache)"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="re-plan from live Keeper Drive state before creating dependent resources",
+        )
+    actual_name = folder_entry.get("name")
+    if expected_name and (not isinstance(actual_name, str) or actual_name != expected_name):
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=(
+                f"keeper-drive.v1 NOOP folder {folder_uid!r} name did not match expected value"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="re-plan from live Keeper Drive state before creating dependent resources",
+        )
+    raw_parent = folder_entry.get("parent_uid")
+    actual_parent = str(raw_parent).strip() if raw_parent else None
+    if expected_parent_uid is not None:
+        if actual_parent != expected_parent_uid:
             raise CapabilityError.from_command(
                 family=_KEEPER_DRIVE_FAMILY,
                 command=command,
                 reason=(
-                    f"keeper-drive.v1 {label} delete for {target_uid!r} returned empty "
-                    "or invalid preview_results"
+                    f"keeper-drive.v1 NOOP folder {folder_uid!r} parent did not match expected value"
                 ),
                 uid_ref=uid_ref,
                 resource_type=resource_type,
-                next_action=f"inspect Keeper Drive {label} removal preview status before retrying",
+                next_action="re-plan from live Keeper Drive state before creating dependent resources",
             )
-        for entry in previews:
-            status = entry.get("status") if isinstance(entry, Mapping) else None
-            if status != "REMOVE_STATUS_SUCCESS":
-                safe_status = safe_text(
-                    redact_command_output(None, str(status or "unknown")),
-                    mode="plain",
-                )
+    elif actual_parent is not None and not _is_verified_root_folder_sentinel(
+        params, folder_uid, actual_parent
+    ):
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=(
+                f"keeper-drive.v1 NOOP folder {folder_uid!r} parent did not match top-level root"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="re-plan from live Keeper Drive state before creating dependent resources",
+        )
+
+
+def _verify_drive_noop_file_readback(
+    commander_api: Any,
+    params: Any,
+    file_uid: str,
+    *,
+    expected_name: str,
+    expected_folder_uid: str | None = None,
+    command: str,
+    uid_ref: str,
+    resource_type: str,
+) -> None:
+    """Verify a referenced NOOP file against fresh Keeper Drive state before dependent writes (C415)."""
+    _sync_drive_readback(
+        commander_api,
+        params,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        label="NOOP file precheck",
+        next_action="inspect live Keeper Drive file state by exact UID before retrying",
+    )
+    folders = getattr(params, "nested_share_folders", None)
+    if isinstance(folders, Mapping) and file_uid in folders:
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=f"keeper-drive.v1 NOOP file {file_uid!r} resolved as a folder instead of a record",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="re-plan from live Keeper Drive state before sharing",
+        )
+    records = getattr(params, "nested_share_records", None)
+    if not isinstance(records, Mapping) or not isinstance(records.get(file_uid), Mapping):
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=f"keeper-drive.v1 NOOP file {file_uid!r} not observed after sync_down",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="re-plan from live Keeper Drive state before sharing",
+        )
+    _verify_drive_record_owned(
+        params,
+        file_uid,
+        command=command,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+    )
+    memberships = getattr(params, "nested_share_folder_records", None)
+    locations = (
+        [
+            str(fuid)
+            for fuid, rec_uids in memberships.items()
+            if isinstance(rec_uids, (set, frozenset, list, tuple)) and file_uid in rec_uids
+        ]
+        if isinstance(memberships, Mapping)
+        else []
+    )
+    if not isinstance(memberships, Mapping) or not locations:
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=(
+                f"keeper-drive.v1 NOOP file {file_uid!r} membership readback unavailable or missing"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="re-plan from live Keeper Drive state before sharing",
+        )
+    if expected_folder_uid is not None and locations != [expected_folder_uid]:
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=(
+                f"keeper-drive.v1 NOOP file {file_uid!r} folder membership "
+                f"{locations!r} did not match expected {[expected_folder_uid]!r}"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="re-plan from live Keeper Drive state before sharing",
+        )
+    if expected_name:
+        data_map = getattr(params, "nested_share_record_data", None)
+        if not isinstance(data_map, Mapping):
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command=command,
+                reason=(
+                    f"keeper-drive.v1 NOOP file {file_uid!r} title readback unavailable "
+                    "(missing nested_share_record_data cache)"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="re-plan from live Keeper Drive state before sharing",
+            )
+        data_entry = data_map.get(file_uid)
+        data_json = data_entry.get("data_json") if isinstance(data_entry, Mapping) else None
+        if not isinstance(data_json, Mapping):
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command=command,
+                reason=(
+                    f"keeper-drive.v1 NOOP file {file_uid!r} title readback unavailable "
+                    "(missing record data_json)"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="re-plan from live Keeper Drive state before sharing",
+            )
+        actual_title = data_json.get("title")
+        if not isinstance(actual_title, str) or actual_title != expected_name:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command=command,
+                reason=(
+                    f"keeper-drive.v1 NOOP file {file_uid!r} title did not match expected value"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="re-plan from live Keeper Drive state before sharing",
+            )
+
+
+def _collect_plan_folder_uids(
+    plan: Plan,
+    uid_to_keeper_uid: Mapping[str, str],
+) -> tuple[dict[str, str], set[str]]:
+    """Map unambiguous full folder refs from the plan and run cache to canonical Keeper UIDs."""
+    folder_uids: dict[str, str] = {}
+    ambiguous: set[str] = set()
+
+    def _record(key: str, uid: str) -> None:
+        if not key or not _is_canonical_drive_uid(uid):
+            return
+        if key in ambiguous:
+            return
+        existing = folder_uids.get(key)
+        if existing is not None and existing != uid:
+            folder_uids.pop(key, None)
+            ambiguous.add(key)
+            return
+        folder_uids[key] = uid
+
+    for ref_key, uid in uid_to_keeper_uid.items():
+        if ref_key.startswith("keeper-drive:folders:"):
+            norm_uid = str(uid).strip()
+            bare = _strip_drive_prefix(ref_key, "folders")
+            _record(ref_key, norm_uid)
+            _record(bare, norm_uid)
+
+    for planned_change in plan.ordered():
+        if planned_change.resource_type != _FOLDER_TYPE:
+            continue
+        planned_uid = str(planned_change.keeper_uid or "").strip()
+        planned_ref = str(planned_change.uid_ref or "").strip()
+        if not planned_ref or not _is_canonical_drive_uid(planned_uid):
+            continue
+        bare = _strip_drive_prefix(planned_ref, "folders")
+        _record(planned_ref, planned_uid)
+        _record(bare, planned_uid)
+        _record(_namespaced_ref("folders", bare), planned_uid)
+
+    return folder_uids, ambiguous
+
+
+def _resolve_drive_file_delete_folder_uid(
+    params: Any,
+    file_uid: str,
+    *,
+    del_payload: Mapping[str, Any],
+    plan_folder_uids: Mapping[str, str],
+    ambiguous_folder_refs: set[str],
+    command: str,
+    uid_ref: str,
+    resource_type: str,
+) -> str:
+    """Resolve the single verified parent folder UID for a Keeper Drive file DELETE (C413)."""
+    memberships = getattr(params, "nested_share_folder_records", None)
+    if not isinstance(memberships, Mapping):
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=(
+                f"keeper-drive.v1 file delete parent lookup unavailable for {file_uid!r} "
+                "(missing nested_share_folder_records cache)"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="inspect live Keeper Drive folder membership by exact UID before retrying",
+        )
+
+    parents: list[str] = []
+    seen_parents: set[str] = set()
+    for raw_fuid, rec_uids in memberships.items():
+        if not isinstance(rec_uids, (set, frozenset, list, tuple)) or file_uid not in rec_uids:
+            continue
+        if not isinstance(raw_fuid, str) or not _is_canonical_drive_uid(raw_fuid.strip()):
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command=command,
+                reason=(
+                    f"keeper-drive.v1 file delete parent UID for {file_uid!r} is not a "
+                    "canonical 22-character Keeper folder UID"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="inspect live Keeper Drive folder membership by exact UID before retrying",
+            )
+        norm_fuid = raw_fuid.strip()
+        if norm_fuid not in seen_parents:
+            seen_parents.add(norm_fuid)
+            parents.append(norm_fuid)
+
+    if len(parents) != 1:
+        detail = (
+            "no parent folder membership found"
+            if not parents
+            else f"ambiguous multiple parent folder memberships ({len(parents)})"
+        )
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command=command,
+            reason=f"keeper-drive.v1 file delete cannot resolve unique parent for {file_uid!r}: {detail}",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="re-plan after confirming the file belongs to a single Keeper Drive folder",
+        )
+
+    resolved_folder_uid = parents[0]
+
+    for explicit_key in ("folder_uid", "parent_folder_uid"):
+        raw_expected = del_payload.get(explicit_key)
+        if raw_expected is None or raw_expected == "":
+            continue
+        if not isinstance(raw_expected, str) or not _is_canonical_drive_uid(raw_expected.strip()):
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command=command,
+                reason=(
+                    f"keeper-drive.v1 file delete planned {explicit_key} is not a "
+                    "canonical 22-character Keeper folder UID"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="re-plan from live Keeper Drive state before deleting",
+            )
+        if raw_expected.strip() != resolved_folder_uid:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command=command,
+                reason=(
+                    f"keeper-drive.v1 file delete live parent folder for {file_uid!r} "
+                    f"did not match planned {explicit_key}"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="re-plan from live Keeper Drive state before deleting",
+            )
+
+    raw_ref = del_payload.get("folder_uid_ref")
+    if isinstance(raw_ref, str) and raw_ref.strip():
+        norm_ref = raw_ref.strip()
+        bare = _strip_drive_prefix(norm_ref, "folders")
+        candidates = (norm_ref, _namespaced_ref("folders", bare), bare)
+        if any(cand in ambiguous_folder_refs for cand in candidates):
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command=command,
+                reason=(
+                    f"keeper-drive.v1 file delete planned folder_uid_ref {norm_ref!r} "
+                    "resolves ambiguously in plan"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="re-plan from live Keeper Drive state before deleting",
+            )
+        planned_uid = next(
+            (plan_folder_uids[cand] for cand in candidates if cand in plan_folder_uids),
+            None,
+        )
+        if planned_uid is None and ":" not in bare:
+            leaf_matches = {
+                uid
+                for key, uid in plan_folder_uids.items()
+                if canonical_key_leaf(_strip_drive_prefix(key, "folders")) == bare
+            }
+            if len(leaf_matches) > 1:
                 raise CapabilityError.from_command(
                     family=_KEEPER_DRIVE_FAMILY,
                     command=command,
                     reason=(
-                        f"keeper-drive.v1 {label} delete for {target_uid!r} failed "
-                        f"with status {safe_status!r}"
+                        f"keeper-drive.v1 file delete planned folder_uid_ref {norm_ref!r} "
+                        "resolves ambiguously in plan"
                     ),
                     uid_ref=uid_ref,
                     resource_type=resource_type,
-                    next_action=(
-                        f"verify ownership and Keeper Drive permissions before retrying {label} delete"
-                    ),
+                    next_action="use the full colon-qualified folder_uid_ref to disambiguate",
                 )
+            if len(leaf_matches) == 1:
+                planned_uid = next(iter(leaf_matches))
+        if planned_uid is not None:
+            if planned_uid != resolved_folder_uid:
+                raise CapabilityError.from_command(
+                    family=_KEEPER_DRIVE_FAMILY,
+                    command=command,
+                    reason=(
+                        f"keeper-drive.v1 file delete live parent folder for {file_uid!r} "
+                        "did not match planned folder_uid_ref"
+                    ),
+                    uid_ref=uid_ref,
+                    resource_type=resource_type,
+                    next_action="re-plan from live Keeper Drive state before deleting",
+                )
+        elif _is_canonical_drive_uid(bare) and bare != resolved_folder_uid:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command=command,
+                reason=(
+                    f"keeper-drive.v1 file delete live parent folder for {file_uid!r} "
+                    "did not match planned native folder_uid_ref"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="re-plan from live Keeper Drive state before deleting",
+            )
 
-
-def _share_result_message(result: Any) -> str:
-    if isinstance(result, Mapping):
-        if result.get("message"):
-            return str(result["message"])
-        statuses = result.get("results")
-        if isinstance(statuses, list) and statuses:
-            messages = [
-                str(item.get("message"))
-                for item in statuses
-                if isinstance(item, Mapping) and item.get("message")
-            ]
-            if messages:
-                return "; ".join(messages)
-    return "Commander returned unsuccessful share status"
+    return resolved_folder_uid
 
 
 def _share_result_summary(result: Any) -> dict[str, Any]:
@@ -472,20 +1479,14 @@ def _sync_after_folder_create(
     uid_ref: str,
     resource_type: str,
 ) -> None:
-    try:
-        commander_api.sync_down(params)
-    except Exception as exc:
-        safe_exc = safe_text(redact_command_output(None, str(exc)), mode="plain")
-        raise CapabilityError.from_command(
-            family=_KEEPER_DRIVE_FAMILY,
-            command="sync_down",
-            reason=(
-                f"keeper-drive.v1 sync after folder create failed: {type(exc).__name__}: {safe_exc}"
-            ),
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            next_action="run Commander sync-down before creating Keeper Drive file records",
-        ) from None
+    _sync_drive_readback(
+        commander_api,
+        params,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        label="sync after folder create",
+        next_action="run Commander sync-down before creating Keeper Drive file records",
+    )
 
 
 def _is_folder_key_missing_error(exc: Exception) -> bool:
@@ -580,23 +1581,29 @@ class KeeperDriveHandler:
                 cmd += ["--folder", str(folder_uid)]
             cmd += ["--", *uids]
             return self._run_cmd(cmd)
-        try:
-            from keepercommander.commands.nested_share_folder import (  # noqa: PLC0415
-                NestedShareConvertCommand,
-            )
-        except ImportError:
+        from keeper_manifest.providers._commander_facade import (
+            import_commander_attr,  # noqa: PLC0415
+        )
+
+        NestedShareConvertCommand = None
+        for _mod_name in (
+            "keepercommander.commands.nested_share_folder",
+            "keepercommander.commands.nested_share_folder.conversion.conversion_commands",
+            "keepercommander.commands.nested_share_folder.conversion_commands",
+        ):
             try:
-                from keepercommander.commands.nested_share_folder.conversion.conversion_commands import (  # noqa: PLC0415
-                    NestedShareConvertCommand,
+                NestedShareConvertCommand = import_commander_attr(
+                    _mod_name, "NestedShareConvertCommand"
                 )
+                break
             except ImportError:
-                from keepercommander.commands.nested_share_folder.conversion_commands import (  # noqa: PLC0415
-                    NestedShareConvertCommand,
-                )
+                if _mod_name.endswith(".conversion_commands") and ".conversion." not in _mod_name:
+                    raise
 
         kwargs: dict[str, Any] = {"records": uids, "force": True}
         if folder_uid:
             kwargs["folder_uid"] = str(folder_uid)
+        assert NestedShareConvertCommand is not None
         return NestedShareConvertCommand().execute(params, **kwargs)
 
     def nsf_convert(
@@ -732,19 +1739,24 @@ class KeeperDriveHandler:
                 cmd.append(f"--folder={dest_uid}")
             cmd.extend(["--", source_val] if source_val.startswith("-") else [source_val])
             return self._run_cmd(cmd)
-        try:
-            from keepercommander.commands.nested_share_folder import (  # noqa: PLC0415
-                NestedShareFolderConvertCommand,
-            )
-        except ImportError:
+        from keeper_manifest.providers._commander_facade import (
+            import_commander_attr,  # noqa: PLC0415
+        )
+
+        NestedShareFolderConvertCommand = None
+        for _mod_name in (
+            "keepercommander.commands.nested_share_folder",
+            "keepercommander.commands.nested_share_folder.conversion.conversion_commands",
+            "keepercommander.commands.nested_share_folder.conversion.folder_conversion",
+        ):
             try:
-                from keepercommander.commands.nested_share_folder.conversion.conversion_commands import (  # noqa: PLC0415
-                    NestedShareFolderConvertCommand,
+                NestedShareFolderConvertCommand = import_commander_attr(
+                    _mod_name, "NestedShareFolderConvertCommand"
                 )
+                break
             except ImportError:
-                from keepercommander.commands.nested_share_folder.conversion.folder_conversion import (  # noqa: PLC0415
-                    NestedShareFolderConvertCommand,
-                )
+                if _mod_name.endswith(".folder_conversion"):
+                    raise
 
         params = self._get_keeper_params()
         kwargs: dict[str, Any] = {
@@ -755,6 +1767,7 @@ class KeeperDriveHandler:
         }
         if dest_uid:
             kwargs["folder_uid"] = dest_uid
+        assert NestedShareFolderConvertCommand is not None
         return NestedShareFolderConvertCommand().execute(params, **kwargs)
 
     def nsf_convert_folder(
@@ -790,8 +1803,12 @@ class KeeperDriveHandler:
         Returns one :class:`ApplyOutcome` per change row.
         """
         try:
-            import keepercommander.nested_share_folder as _kd  # noqa: PLC0415
-            from keepercommander import api as _commander_api  # noqa: PLC0415
+            from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+                import_commander_module,
+            )
+
+            _kd = import_commander_module("keepercommander.nested_share_folder")
+            _commander_api = import_commander_module("keepercommander.api")
         except ImportError as exc:
             raise CapabilityError.from_command(
                 family=_KEEPER_DRIVE_FAMILY,
@@ -802,13 +1819,140 @@ class KeeperDriveHandler:
 
         params = self._get_keeper_params()
 
-        # uid_ref → actual Keeper UID for folders created in this plan run.
-        # Used to resolve parent_folder_uid_ref before creating child folders.
+        # Preflight all canonical drive refs and discover NOOP resources referenced
+        # by dependent CREATE/UPDATE changes before issuing any mutation (C414/C415).
+        ordered_changes = list(plan.ordered())
+        referenced_noop_folders, referenced_noop_files = _preflight_plan_drive_refs(plan)
+
+        # uid_ref → actual Keeper UID for folders/files verified or created in this plan run.
         uid_to_keeper_uid: dict[str, str] = {}
+
+        # Pre-write NOOP verification barrier (C415): verify and bind ALL referenced
+        # NOOP folders and files in plan.ordered() order (folders before files) BEFORE
+        # the mutation loop starts so zero earlier writes execute on failure.
+        for noop_change in ordered_changes:
+            if noop_change.kind is not ChangeKind.NOOP or noop_change.resource_type != _FOLDER_TYPE:
+                continue
+            bare_ref = _strip_drive_prefix(str(noop_change.uid_ref or ""), "folders")
+            if bare_ref not in referenced_noop_folders:
+                continue
+            bound_uid = str(noop_change.keeper_uid or "").strip()
+            if dry_run:
+                if _is_canonical_drive_uid(bound_uid):
+                    _remember_created_uid(
+                        uid_to_keeper_uid, _FOLDER_TYPE, noop_change.uid_ref, bound_uid
+                    )
+                continue
+            if not _is_canonical_drive_uid(bound_uid):
+                raise CapabilityError.from_command(
+                    family=_KEEPER_DRIVE_FAMILY,
+                    command="verify_noop_folder",
+                    reason=(
+                        f"keeper-drive.v1 NOOP folder {noop_change.uid_ref!r} lacks a "
+                        "canonical 22-character keeper_uid required by dependent creates"
+                    ),
+                    uid_ref=noop_change.uid_ref or "",
+                    resource_type=noop_change.resource_type,
+                    next_action="re-plan from live Keeper Drive state before applying",
+                )
+            noop_payload = noop_change.after or {}
+            expected_name = str(
+                noop_payload.get("name") or (noop_change.before or {}).get("name") or ""
+            )
+            parent_ref = noop_payload.get("parent_folder_uid_ref") or (
+                noop_change.before or {}
+            ).get("parent_folder_uid_ref")
+            expected_parent: str | None = None
+            if isinstance(parent_ref, str) and parent_ref.strip():
+                resolved_parent = _resolve_uid_from_run_cache(
+                    uid_to_keeper_uid, parent_ref.strip(), kind="folders"
+                )
+                if resolved_parent is None:
+                    bare_parent = _strip_drive_prefix(parent_ref.strip(), "folders")
+                    if _is_canonical_drive_uid(bare_parent):
+                        resolved_parent = bare_parent
+                if resolved_parent is None:
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command="verify_noop_folder",
+                        reason=(
+                            f"keeper-drive.v1 NOOP folder {noop_change.uid_ref!r} "
+                            f"parent_folder_uid_ref {parent_ref!r} could not be resolved"
+                        ),
+                        uid_ref=noop_change.uid_ref or "",
+                        resource_type=noop_change.resource_type,
+                        next_action="re-plan from live Keeper Drive state before applying",
+                    )
+                expected_parent = resolved_parent
+            _verify_drive_noop_folder_readback(
+                _commander_api,
+                params,
+                bound_uid,
+                expected_name=expected_name,
+                expected_parent_uid=expected_parent,
+                command="verify_noop_folder",
+                uid_ref=noop_change.uid_ref or "",
+                resource_type=noop_change.resource_type,
+            )
+            _remember_created_uid(uid_to_keeper_uid, _FOLDER_TYPE, noop_change.uid_ref, bound_uid)
+
+        for noop_change in ordered_changes:
+            if noop_change.kind is not ChangeKind.NOOP or noop_change.resource_type != _FILE_TYPE:
+                continue
+            bare_ref = _strip_drive_prefix(str(noop_change.uid_ref or ""), "files")
+            if bare_ref not in referenced_noop_files:
+                continue
+            bound_uid = str(noop_change.keeper_uid or "").strip()
+            if dry_run:
+                if _is_canonical_drive_uid(bound_uid):
+                    _remember_created_uid(
+                        uid_to_keeper_uid, _FILE_TYPE, noop_change.uid_ref, bound_uid
+                    )
+                continue
+            if not _is_canonical_drive_uid(bound_uid):
+                raise CapabilityError.from_command(
+                    family=_KEEPER_DRIVE_FAMILY,
+                    command="verify_noop_file",
+                    reason=(
+                        f"keeper-drive.v1 NOOP file {noop_change.uid_ref!r} lacks a "
+                        "canonical 22-character keeper_uid required by dependent shares"
+                    ),
+                    uid_ref=noop_change.uid_ref or "",
+                    resource_type=noop_change.resource_type,
+                    next_action="re-plan from live Keeper Drive state before applying",
+                )
+            noop_payload = noop_change.after or {}
+            expected_name = str(
+                noop_payload.get("name") or (noop_change.before or {}).get("name") or ""
+            )
+            folder_ref = noop_payload.get("folder_uid_ref") or (noop_change.before or {}).get(
+                "folder_uid_ref"
+            )
+            expected_folder_uid: str | None = None
+            if isinstance(folder_ref, str) and folder_ref.strip():
+                resolved_folder = _resolve_uid_from_run_cache(
+                    uid_to_keeper_uid, folder_ref.strip(), kind="folders"
+                )
+                if resolved_folder is None:
+                    bare_folder = _strip_drive_prefix(folder_ref.strip(), "folders")
+                    if _is_canonical_drive_uid(bare_folder):
+                        resolved_folder = bare_folder
+                expected_folder_uid = resolved_folder
+            _verify_drive_noop_file_readback(
+                _commander_api,
+                params,
+                bound_uid,
+                expected_name=expected_name,
+                expected_folder_uid=expected_folder_uid,
+                command="verify_noop_file",
+                uid_ref=noop_change.uid_ref or "",
+                resource_type=noop_change.resource_type,
+            )
+            _remember_created_uid(uid_to_keeper_uid, _FILE_TYPE, noop_change.uid_ref, bound_uid)
 
         outcomes: list[ApplyOutcome] = []
 
-        for change in plan.ordered():
+        for change in ordered_changes:
             rt = change.resource_type
             payload = change.after or {}
 
@@ -823,10 +1967,12 @@ class KeeperDriveHandler:
                 continue
 
             if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
+                bound_uid = str(change.keeper_uid or "").strip()
                 outcomes.append(
                     noop_outcome(
                         change,
                         {"skipped": change.kind.value},
+                        keeper_uid=bound_uid,
                     )
                 )
                 continue
@@ -846,7 +1992,7 @@ class KeeperDriveHandler:
                     file_ref = str(del_payload.get("file_uid_ref") or "")
                     grantee = str(del_payload.get("grantee") or "")
                     file_uid = change.keeper_uid or _resolve_uid_from_run_cache(
-                        uid_to_keeper_uid, file_ref
+                        uid_to_keeper_uid, file_ref, kind="files"
                     )
                     if dry_run:
                         outcomes.append(
@@ -892,35 +2038,20 @@ class KeeperDriveHandler:
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
                     )
-                    try:
-                        result = unshare_fn(
-                            params,
-                            record_uid=file_uid,
-                            recipient_email=grantee,
-                        )
-                    except Exception as exc:
-                        safe_exc = redact_command_output(None, str(exc))
-                        raise CapabilityError.from_command(
-                            family=_KEEPER_DRIVE_FAMILY,
-                            command="unshare_record_v3",
-                            reason=f"keeper-drive.v1 share delete failed: {type(exc).__name__}: {safe_exc}",
-                            uid_ref=change.uid_ref or "",
-                            resource_type=rt,
-                            next_action="verify the share exists in Keeper Drive",
-                        ) from None
-                    if not _share_result_success(result):
-                        safe_msg = safe_text(
-                            redact_command_output(None, _share_result_message(result)),
-                            mode="plain",
-                        )
-                        raise CapabilityError.from_command(
-                            family=_KEEPER_DRIVE_FAMILY,
-                            command="unshare_record_v3",
-                            reason=f"keeper-drive.v1 share delete failed: {safe_msg}",
-                            uid_ref=change.uid_ref or "",
-                            resource_type=rt,
-                            next_action="inspect Commander Keeper Drive share status for the grantee",
-                        )
+                    result = _execute_verified_share_mutation(
+                        _kd,
+                        params,
+                        command="unshare_record_v3",
+                        action_label="delete",
+                        file_uid=file_uid,
+                        grantee=grantee,
+                        expected_role_type=None,
+                        expect_present=False,
+                        allow_pending=False,
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        failure_next_action="verify the share exists in Keeper Drive",
+                    )
                     outcomes.append(
                         outcome(
                             change,
@@ -939,7 +2070,10 @@ class KeeperDriveHandler:
                 if rt == _FILE_TYPE:
                     file_name = str(del_payload.get("name") or change.uid_ref or "")
                     file_uid = str(change.keeper_uid or "").strip() or (
-                        _resolve_uid_from_run_cache(uid_to_keeper_uid, change.uid_ref or "") or ""
+                        _resolve_uid_from_run_cache(
+                            uid_to_keeper_uid, change.uid_ref or "", kind="files"
+                        )
+                        or ""
                     )
                     if dry_run:
                         outcomes.append(
@@ -969,6 +2103,23 @@ class KeeperDriveHandler:
                             resource_type=rt,
                             next_action="upgrade keepercommander to a version with Keeper Drive remove helpers",
                         )
+                    if not _is_canonical_drive_uid(file_uid):
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="remove_record_v3",
+                            reason="keeper-drive.v1 remove_record_v3 requires a canonical 22-character Keeper record UID",
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="re-plan from live state so keeper_uid holds a canonical 22-character UID",
+                        )
+                    _sync_drive_readback(
+                        _commander_api,
+                        params,
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        label="file delete parent precheck",
+                        next_action="inspect live Keeper Drive file state by exact UID before retrying",
+                    )
                     _verify_drive_record_owned(
                         params,
                         file_uid,
@@ -976,28 +2127,73 @@ class KeeperDriveHandler:
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
                     )
-                    try:
-                        del_rec_res = remove_rec_fn(
-                            params,
-                            [{"record_uid": file_uid, "operation_type": "owner-trash"}],
-                        )
-                    except Exception as exc:
-                        safe_exc = redact_command_output(None, str(exc))
-                        raise CapabilityError.from_command(
-                            family=_KEEPER_DRIVE_FAMILY,
-                            command="remove_record_v3",
-                            reason=f"keeper-drive.v1 file delete failed: {type(exc).__name__}: {safe_exc}",
-                            uid_ref=change.uid_ref or "",
-                            resource_type=rt,
-                            next_action="verify Commander session has KeeperDrive delete access",
-                        ) from None
-                    _assert_remove_confirmed(
-                        del_rec_res,
+                    plan_folder_uids, ambiguous_folder_refs = _collect_plan_folder_uids(
+                        plan, uid_to_keeper_uid
+                    )
+                    delete_folder_uid = _resolve_drive_file_delete_folder_uid(
+                        params,
+                        file_uid,
+                        del_payload=del_payload,
+                        plan_folder_uids=plan_folder_uids,
+                        ambiguous_folder_refs=ambiguous_folder_refs,
                         command="remove_record_v3",
-                        target_uid=file_uid,
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
-                        label="file",
+                    )
+
+                    scope = startup_scope_from_params(params)
+                    observed_rev = _drive_observed_revision(params, file_uid, kind="record")
+                    rm_file_intent = DriveObjectMutateIntent(
+                        action="remove_file",
+                        target_uid=file_uid,
+                        name=file_name or None,
+                        folder_uid=delete_folder_uid,
+                        uid_ref=change.uid_ref or None,
+                        resource_type=rt,
+                    )
+                    _verified, write_lease = acquire_write_lease(
+                        [{"uid": file_uid, "title": file_name or file_uid}],
+                        id_key=lambda item: str(item["uid"]),
+                        name_key=lambda item: str(item["title"]),
+                        action="delete",
+                        tenant_id=scope.tenant_id,
+                        mc_context_id=scope.mc_context_id,
+                        resource_type=rt,
+                        observed_revision=observed_rev,
+                        owner_proof=True,
+                        target_id=file_uid,
+                        entity_label="keeper_drive_file",
+                    )
+                    authority = IntentAuthorityIssuer.issue_direct_cli(
+                        rm_file_intent,
+                        canonical_bytes=_drive_canonical_bytes(rm_file_intent),
+                        scope=scope,
+                        params=params,
+                        lease=write_lease,
+                        observed_revision=observed_rev,
+                    )
+                    execute_sealed_operation(
+                        authority,
+                        scope=scope,
+                        params=params,
+                        lease=write_lease,
+                        command_cls=_kd,
+                        observed_revision=observed_rev,
+                        readback=lambda tid, _out, **_kw: DriveObjectReadbackSnapshot(
+                            params=_sync_drive_readback(
+                                _commander_api,
+                                params,
+                                uid_ref=change.uid_ref or "",
+                                resource_type=rt,
+                                label="file delete readback",
+                                next_action=(
+                                    "inspect live Keeper Drive file state by exact UID before retrying"
+                                ),
+                            ),
+                            target_uid=str(tid),
+                        ),
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
                     )
                     outcomes.append(
                         outcome(
@@ -1016,7 +2212,10 @@ class KeeperDriveHandler:
                 if rt == _FOLDER_TYPE:
                     folder_name = str(del_payload.get("name") or change.uid_ref or "")
                     del_folder_uid = str(change.keeper_uid or "").strip() or (
-                        _resolve_uid_from_run_cache(uid_to_keeper_uid, change.uid_ref or "") or ""
+                        _resolve_uid_from_run_cache(
+                            uid_to_keeper_uid, change.uid_ref or "", kind="folders"
+                        )
+                        or ""
                     )
                     if dry_run:
                         outcomes.append(
@@ -1053,28 +2252,59 @@ class KeeperDriveHandler:
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
                     )
-                    try:
-                        del_fld_res = remove_fld_fn(
-                            params,
-                            [{"folder_uid": del_folder_uid, "operation_type": "folder-trash"}],
-                        )
-                    except Exception as exc:
-                        safe_exc = redact_command_output(None, str(exc))
-                        raise CapabilityError.from_command(
-                            family=_KEEPER_DRIVE_FAMILY,
-                            command="remove_folder_v3",
-                            reason=f"keeper-drive.v1 folder delete failed: {type(exc).__name__}: {safe_exc}",
-                            uid_ref=change.uid_ref or "",
-                            resource_type=rt,
-                            next_action="verify Commander session has KeeperDrive delete access",
-                        ) from None
-                    _assert_remove_confirmed(
-                        del_fld_res,
-                        command="remove_folder_v3",
+
+                    scope = startup_scope_from_params(params)
+                    observed_rev = _drive_observed_revision(params, del_folder_uid, kind="folder")
+                    rm_folder_intent = DriveObjectMutateIntent(
+                        action="remove_folder",
                         target_uid=del_folder_uid,
+                        name=folder_name or None,
+                        uid_ref=change.uid_ref or None,
+                        resource_type=rt,
+                    )
+                    _verified, write_lease = acquire_write_lease(
+                        [{"uid": del_folder_uid, "title": folder_name or del_folder_uid}],
+                        id_key=lambda item: str(item["uid"]),
+                        name_key=lambda item: str(item["title"]),
+                        action="delete",
+                        tenant_id=scope.tenant_id,
+                        mc_context_id=scope.mc_context_id,
+                        resource_type=rt,
+                        observed_revision=observed_rev,
+                        owner_proof=True,
+                        target_id=del_folder_uid,
+                        entity_label="keeper_drive_folder",
+                    )
+                    authority = IntentAuthorityIssuer.issue_direct_cli(
+                        rm_folder_intent,
+                        canonical_bytes=_drive_canonical_bytes(rm_folder_intent),
+                        scope=scope,
+                        params=params,
+                        lease=write_lease,
+                        observed_revision=observed_rev,
+                    )
+                    execute_sealed_operation(
+                        authority,
+                        scope=scope,
+                        params=params,
+                        lease=write_lease,
+                        command_cls=_kd,
+                        observed_revision=observed_rev,
+                        readback=lambda tid, _out, **_kw: DriveObjectReadbackSnapshot(
+                            params=_sync_drive_readback(
+                                _commander_api,
+                                params,
+                                uid_ref=change.uid_ref or "",
+                                resource_type=rt,
+                                label="folder delete readback",
+                                next_action=(
+                                    "inspect live Keeper Drive folder state by exact UID before retrying"
+                                ),
+                            ),
+                            target_uid=str(tid),
+                        ),
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
-                        label="folder",
                     )
                     outcomes.append(
                         outcome(
@@ -1104,7 +2334,7 @@ class KeeperDriveHandler:
                 grantee = str(payload.get("grantee") or "")
                 permission = str(payload.get("permission") or "read")
                 role_name, role_type = _permission_to_commander_role(_kd, permission)
-                file_uid = _resolve_uid_from_run_cache(uid_to_keeper_uid, file_ref)
+                file_uid = _resolve_uid_from_run_cache(uid_to_keeper_uid, file_ref, kind="files")
 
                 if dry_run:
                     outcomes.append(
@@ -1175,37 +2405,20 @@ class KeeperDriveHandler:
                         next_action="set shares[].grantee to a Keeper user email",
                     )
 
-                try:
-                    result = command(
-                        params,
-                        record_uid=file_uid,
-                        recipient_email=grantee,
-                        access_role_type=role_type,
-                    )
-                except Exception as exc:
-                    safe_exc = safe_text(redact_command_output(None, str(exc)), mode="plain")
-                    raise CapabilityError.from_command(
-                        family=_KEEPER_DRIVE_FAMILY,
-                        command=command_name,
-                        reason=f"keeper-drive.v1 share apply failed: {type(exc).__name__}: {safe_exc}",
-                        uid_ref=change.uid_ref or "",
-                        resource_type=rt,
-                        next_action="verify the grantee exists and Keeper Drive sharing is enabled",
-                    ) from None
-
-                if not _share_result_success(result):
-                    safe_msg = safe_text(
-                        redact_command_output(None, _share_result_message(result)),
-                        mode="plain",
-                    )
-                    raise CapabilityError.from_command(
-                        family=_KEEPER_DRIVE_FAMILY,
-                        command=command_name,
-                        reason=f"keeper-drive.v1 share apply failed: {safe_msg}",
-                        uid_ref=change.uid_ref or "",
-                        resource_type=rt,
-                        next_action="inspect Commander Keeper Drive share status for the grantee",
-                    )
+                result = _execute_verified_share_mutation(
+                    _kd,
+                    params,
+                    command=command_name,
+                    action_label="apply",
+                    file_uid=file_uid,
+                    grantee=grantee,
+                    expected_role_type=role_type,
+                    expect_present=True,
+                    allow_pending=True,
+                    uid_ref=change.uid_ref or "",
+                    resource_type=rt,
+                    failure_next_action="verify the grantee exists and Keeper Drive sharing is enabled",
+                )
 
                 outcomes.append(
                     outcome(
@@ -1229,14 +2442,14 @@ class KeeperDriveHandler:
                 parent_ref = payload.get("parent_folder_uid_ref")
                 parent_uid: str | None = None
                 if parent_ref:
-                    # Resolve using both the full ref and the leaf uid
-                    # (manifests may use either "keeper-drive:folders:X" or "X").
-                    parent_uid = uid_to_keeper_uid.get(str(parent_ref))
+                    parent_ref_str = str(parent_ref).strip()
+                    parent_uid = _resolve_uid_from_run_cache(
+                        uid_to_keeper_uid, parent_ref_str, kind="folders"
+                    )
                     if parent_uid is None:
-                        leaf = str(parent_ref).rsplit(":", 1)[-1]
-                        parent_uid = uid_to_keeper_uid.get(leaf)
-                    if parent_uid is None and _is_canonical_drive_uid(str(parent_ref)):
-                        parent_uid = str(parent_ref)
+                        bare_parent = _strip_drive_prefix(parent_ref_str, "folders")
+                        if _is_canonical_drive_uid(bare_parent):
+                            parent_uid = bare_parent
                     if parent_uid is None:
                         raise CapabilityError.from_command(
                             family=_KEEPER_DRIVE_FAMILY,
@@ -1266,42 +2479,59 @@ class KeeperDriveHandler:
                     )
                     continue
 
-                try:
-                    result = _kd.create_folder_v3(
+                scope = startup_scope_from_params(params)
+                create_folder_intent = DriveObjectMutateIntent(
+                    action="create_folder",
+                    name=folder_name,
+                    folder_uid=parent_uid,
+                    uid_ref=change.uid_ref or None,
+                    resource_type=rt,
+                )
+                lease_target = _drive_object_lease_target(create_folder_intent)
+                _verified, write_lease = acquire_write_lease(
+                    [{"uid": lease_target, "title": folder_name}],
+                    id_key=lambda item: str(item["uid"]),
+                    name_key=lambda item: str(item["title"]),
+                    action="update",
+                    tenant_id=scope.tenant_id,
+                    mc_context_id=scope.mc_context_id,
+                    resource_type=rt,
+                    observed_revision="new",
+                    owner_proof=True,
+                    target_id=lease_target,
+                    entity_label="keeper_drive_folder",
+                )
+                authority = IntentAuthorityIssuer.issue_direct_cli(
+                    create_folder_intent,
+                    canonical_bytes=_drive_canonical_bytes(create_folder_intent),
+                    scope=scope,
+                    params=params,
+                    lease=write_lease,
+                    observed_revision="new",
+                )
+
+                def _readback_create_folder(tid: Any, _out: Any, **_kw: Any) -> Any:
+                    _sync_after_folder_create(
+                        _commander_api,
                         params,
-                        folder_name=folder_name,
-                        parent_uid=parent_uid,
-                    )
-                except Exception as exc:
-                    safe_exc = safe_text(redact_command_output(None, str(exc)), mode="plain")
-                    raise CapabilityError.from_command(
-                        family=_KEEPER_DRIVE_FAMILY,
-                        command="create_folder_v3",
-                        reason=f"keeper-drive.v1 folder create failed: {type(exc).__name__}: {safe_exc}",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
-                        next_action="verify Commander session has KeeperDrive write access",
-                    ) from None
+                    )
+                    return DriveObjectReadbackSnapshot(params=params, target_uid=str(tid))
 
-                # The result object carries the new folder UID.
-                new_uid: str = ""
-                if result is not None:
-                    if isinstance(result, str):
-                        new_uid = result
-                    elif hasattr(result, "folder_uid"):
-                        new_uid = str(result.folder_uid)
-                    elif hasattr(result, "uid"):
-                        new_uid = str(result.uid)
-                    elif isinstance(result, dict):
-                        new_uid = str(result.get("folder_uid") or result.get("uid") or "")
-
-                _remember_created_uid(uid_to_keeper_uid, _FOLDER_TYPE, change.uid_ref, new_uid)
-                _sync_after_folder_create(
-                    _commander_api,
-                    params,
+                verified_folder = execute_sealed_operation(
+                    authority,
+                    scope=scope,
+                    params=params,
+                    lease=write_lease,
+                    command_cls=_kd,
+                    observed_revision="new",
+                    readback=_readback_create_folder,
                     uid_ref=change.uid_ref or "",
                     resource_type=rt,
                 )
+                new_uid = str(verified_folder.target_id)
+                _remember_created_uid(uid_to_keeper_uid, _FOLDER_TYPE, change.uid_ref, new_uid)
 
                 outcomes.append(
                     outcome(
@@ -1322,12 +2552,14 @@ class KeeperDriveHandler:
                 folder_ref = payload.get("folder_uid_ref")
                 folder_uid: str | None = None
                 if folder_ref:
-                    folder_uid = uid_to_keeper_uid.get(str(folder_ref))
+                    folder_ref_str = str(folder_ref).strip()
+                    folder_uid = _resolve_uid_from_run_cache(
+                        uid_to_keeper_uid, folder_ref_str, kind="folders"
+                    )
                     if folder_uid is None:
-                        leaf = str(folder_ref).rsplit(":", 1)[-1]
-                        folder_uid = uid_to_keeper_uid.get(leaf)
-                    if folder_uid is None and _is_canonical_drive_uid(str(folder_ref)):
-                        folder_uid = str(folder_ref)
+                        bare_folder = _strip_drive_prefix(folder_ref_str, "folders")
+                        if _is_canonical_drive_uid(bare_folder):
+                            folder_uid = bare_folder
                     if folder_uid is None:
                         raise CapabilityError.from_command(
                             family=_KEEPER_DRIVE_FAMILY,
@@ -1357,41 +2589,60 @@ class KeeperDriveHandler:
                     )
                     continue
 
-                try:
-                    result = _kd.create_record_v3(
-                        params,
-                        title=file_name,
-                        record_type="file",
-                        folder_uid=folder_uid,
-                    )
-                except Exception as exc:
-                    safe_exc = redact_command_output(None, str(exc))
-                    raise CapabilityError.from_command(
-                        family=_KEEPER_DRIVE_FAMILY,
-                        command="create_record_v3",
-                        reason=(
-                            f"keeper-drive.v1 file record create failed: "
-                            f"{type(exc).__name__}: {safe_exc}"
+                scope = startup_scope_from_params(params)
+                create_file_intent = DriveObjectMutateIntent(
+                    action="create_file",
+                    name=file_name,
+                    folder_uid=folder_uid,
+                    uid_ref=change.uid_ref or None,
+                    resource_type=rt,
+                )
+                lease_target = _drive_object_lease_target(create_file_intent)
+                _verified, write_lease = acquire_write_lease(
+                    [{"uid": lease_target, "title": file_name}],
+                    id_key=lambda item: str(item["uid"]),
+                    name_key=lambda item: str(item["title"]),
+                    action="update",
+                    tenant_id=scope.tenant_id,
+                    mc_context_id=scope.mc_context_id,
+                    resource_type=rt,
+                    observed_revision="new",
+                    owner_proof=True,
+                    target_id=lease_target,
+                    entity_label="keeper_drive_file",
+                )
+                authority = IntentAuthorityIssuer.issue_direct_cli(
+                    create_file_intent,
+                    canonical_bytes=_drive_canonical_bytes(create_file_intent),
+                    scope=scope,
+                    params=params,
+                    lease=write_lease,
+                    observed_revision="new",
+                )
+                verified_record = execute_sealed_operation(
+                    authority,
+                    scope=scope,
+                    params=params,
+                    lease=write_lease,
+                    command_cls=_kd,
+                    observed_revision="new",
+                    readback=lambda tid, _out, **_kw: DriveObjectReadbackSnapshot(
+                        params=_sync_drive_readback(
+                            _commander_api,
+                            params,
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            label="sync after file create",
+                            next_action=(
+                                "inspect live Keeper Drive file state by exact UID before retrying"
+                            ),
                         ),
-                        uid_ref=change.uid_ref or "",
-                        resource_type=rt,
-                        next_action=(
-                            "run Commander sync-down so the destination Keeper Drive folder key "
-                            "is available; refusing to fall back to vault root"
-                        ),
-                    ) from None
-
-                new_uid = ""
-                if result is not None:
-                    if isinstance(result, str):
-                        new_uid = result
-                    elif hasattr(result, "record_uid"):
-                        new_uid = str(result.record_uid)
-                    elif hasattr(result, "uid"):
-                        new_uid = str(result.uid)
-                    elif isinstance(result, dict):
-                        new_uid = str(result.get("record_uid") or result.get("uid") or "")
-
+                        target_uid=str(tid),
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=rt,
+                )
+                new_uid = str(verified_record.target_id)
                 _remember_created_uid(uid_to_keeper_uid, _FILE_TYPE, change.uid_ref, new_uid)
 
                 outcomes.append(
@@ -1427,8 +2678,12 @@ class KeeperDriveHandler:
         Missing rows are omitted, causing the diff to keep CREATE rows.
         """
         try:
-            import keepercommander.nested_share_folder as _kd  # noqa: PLC0415
-            from keepercommander import api as _api  # noqa: PLC0415
+            from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+                import_commander_module,
+            )
+
+            _kd = import_commander_module("keepercommander.nested_share_folder")
+            _api = import_commander_module("keepercommander.api")
         except ImportError as exc:
             raise CapabilityError.from_command(
                 family=_KEEPER_DRIVE_FAMILY,
@@ -1528,6 +2783,9 @@ class KeeperDriveHandler:
                 }
             )
 
+        file_refs = {
+            row["keeper_uid"]: _namespaced_ref("files", row["uid_ref"]) for row in live_files
+        }
         shares = _manifest_items(manifest_source, "shares")
         if shares:
             access_by_record = _record_accesses_by_uid(_kd, params, record_uids)
@@ -1535,7 +2793,7 @@ class KeeperDriveHandler:
                 uid_ref = _item_value(share, "uid_ref")
                 file_ref = _item_value(share, "file_uid_ref")
                 grantee = _item_value(share, "grantee")
-                record_uid = _resolve_uid_from_run_cache(uid_to_keeper_uid, file_ref)
+                record_uid = _resolve_uid_from_run_cache(uid_to_keeper_uid, file_ref, kind="files")
                 if not record_uid:
                     continue
                 access_row = _matching_record_access(access_by_record.get(record_uid, []), grantee)
@@ -1545,7 +2803,7 @@ class KeeperDriveHandler:
                     {
                         "uid_ref": uid_ref,
                         "keeper_uid": record_uid,
-                        "file_uid_ref": file_ref,
+                        "file_uid_ref": file_refs.get(record_uid, file_ref),
                         "grantee": grantee,
                         "permission": _permission_from_access_role(
                             access_row.get("access_role_type")

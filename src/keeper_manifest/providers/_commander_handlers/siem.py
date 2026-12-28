@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from contextlib import redirect_stderr, redirect_stdout
 from typing import Any
 
+from keeper_manifest.core.boundaries.identity import index_unique_by_key
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.integrations.models_siem import normalise_native_alert_id
 from keeper_manifest.core.errors import CapabilityError
@@ -20,6 +21,7 @@ from keeper_manifest.core.outcome_helpers import (
 )
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import redact_command_output
+from keeper_manifest.providers._commander_facade import import_commander_module
 
 _AUDIT_ALERTS_MODULE = "keepercommander.commands.audit_alerts"
 _NEXT_ACTION = "verify Commander session has enterprise audit-alert write permission"
@@ -321,7 +323,17 @@ class SiemHandler:
                 next_action="verify Commander login and enterprise audit-alert permissions",
                 exc=exc,
             ) from exc
-        return {str(row.get("name", "")): row for row in rows if row.get("name")}
+        return index_unique_by_key(
+            rows,
+            key=lambda row: str(row.get("name") or ""),
+            entity_label="SIEM audit alert",
+            hint="deduplicate alert names in Keeper before running apply",
+            error_factory=lambda msg: CapabilityError.from_command(
+                family="keeper-siem.v1",
+                reason=msg,
+                next_action="deduplicate alert names in Keeper before running apply",
+            ),
+        )
 
 
 def _plan_changes(plan: Plan) -> list[Change]:
@@ -362,7 +374,7 @@ def _ensure_enterprise_loaded(params: Any) -> None:
     if getattr(params, "enterprise", None) is not None:
         return
     try:
-        api = importlib.import_module("keepercommander.api")
+        api = import_commander_module("keepercommander.api")
         _run_siem_command("query_enterprise", lambda: api.query_enterprise(params))
     except Exception as exc:  # noqa: BLE001
         raise CapabilityError.from_command(

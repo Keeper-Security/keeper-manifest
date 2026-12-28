@@ -210,7 +210,11 @@ class GatewayHaHandler:
         get_all_gateways: Callable[[Any], Any] | None = None
         gh_module: Any = None
         try:
-            from keepercommander.commands.pam import gateway_helper  # noqa: PLC0415
+            from keeper_manifest.providers._commander_facade import (
+                import_commander_attr,  # noqa: PLC0415
+            )
+
+            gateway_helper = import_commander_attr("keepercommander.commands.pam", "gateway_helper")
 
             gh_module = gateway_helper
             candidate = getattr(gateway_helper, "get_all_gateways", None)
@@ -525,7 +529,13 @@ class GatewayHaHandler:
                 def _run(cmd_cls: Any = command_cls, call_kwargs: Any = call_kwargs) -> Any:
                     helper_module: Any = None
                     try:
-                        from keepercommander.commands.pam import gateway_helper  # noqa: PLC0415
+                        from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+                            import_commander_attr,
+                        )
+
+                        gateway_helper = import_commander_attr(
+                            "keepercommander.commands.pam", "gateway_helper"
+                        )
 
                         helper_module = gateway_helper
                     except (ImportError, AttributeError):
@@ -810,12 +820,16 @@ class GatewayHaHandler:
         global _GATEWAY_HELPER_CACHE_OWNER  # noqa: PLW0603
         _GATEWAY_HELPER_CACHE_OWNER = None
         try:
-            from keepercommander.commands.pam import gateway_helper  # noqa: PLC0415
+            from keeper_manifest.providers._commander_facade import (
+                import_commander_attr,  # noqa: PLC0415
+            )
+
+            gateway_helper = import_commander_attr("keepercommander.commands.pam", "gateway_helper")
 
             inv = getattr(gateway_helper, "invalidate_gateway_cache", None)
             if callable(inv):
                 inv()
-        except Exception:  # noqa: BLE001
+        except (ImportError, AttributeError, TypeError):
             pass
 
         if self._invalidate_gateway_cache is not None:

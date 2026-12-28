@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.outcome_helpers import (
     noop_outcome as _noop_outcome,
@@ -29,7 +29,7 @@ from keeper_manifest.core.outcome_helpers import (
 )
 
 try:
-    from keeper_manifest.core.models_policy import (
+    from keeper_manifest.core.domains.policy.models_policy import (
         AUDIT_POLICY,
         commander_enforcement_flags_for_policy,
         policy_role_identifier,
@@ -368,16 +368,21 @@ class WorkflowEpmHandler(_WorkflowEpmDiscoverMixin):
 
         # Ensure params.record_cache is populated before Commander resolves record UIDs
         def _synced_get_params() -> Any:
-            from keepercommander import api as _km_api  # noqa: PLC0415
-
+            from keeper_manifest.providers._commander_facade import (
+                keeper_api_module,  # noqa: PLC0415
+            )
             from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
                 _coalesced_sync_down,
             )
 
+            _km_api = keeper_api_module()
+
             params = self._get_keeper_params()
             try:
                 _coalesced_sync_down(params, api_mod=_km_api)
-            except Exception:  # noqa: BLE001 - intentional broad catch: test/mocked Commander warmup fallback
+            except (PermissionError, OwnershipError):
+                raise
+            except (CapabilityError, AttributeError, TypeError, OSError):
                 pass  # Mock params in unit tests won't support sync_down; non-fatal
             return params
 
