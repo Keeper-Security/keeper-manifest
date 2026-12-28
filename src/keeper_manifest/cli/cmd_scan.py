@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
 
 import click
 
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.errors import (
     CapabilityError,
     ManifestError,
@@ -18,7 +18,7 @@ from keeper_manifest.core.errors import (
 from keeper_manifest.core.manifest import load_declarative_manifest
 
 try:
-    from keeper_manifest.core.models_ai_agent import AI_AGENT_FAMILY, AiAgentManifest
+    from keeper_manifest.core.domains.ai.models_ai_agent import AI_AGENT_FAMILY, AiAgentManifest
 except ImportError:
     AI_AGENT_FAMILY = "keeper-ai-agent.v1"  # type: ignore[assignment]
 
@@ -27,7 +27,7 @@ except ImportError:
 
 
 try:
-    from keeper_manifest.core.models_nhi import NHI_FAMILY, NhiAgentManifest
+    from keeper_manifest.core.domains.ai.models_nhi import NHI_FAMILY, NhiAgentManifest
 except ImportError:
     NHI_FAMILY = "keeper-nhi-agent.v1"  # type: ignore[assignment]
 
@@ -151,7 +151,7 @@ def nhi_drift_cmd(manifests: Path, live: bool, output_format: str) -> None:
                 "provider before enabling live unmanaged-NHI detection"
             ),
         )
-        click.echo(str(exc), err=True)
+        km_output.emit_err(str(exc))
         sys.exit(EXIT_CAPABILITY)
 
     root = manifests.expanduser().resolve()
@@ -159,8 +159,8 @@ def nhi_drift_cmd(manifests: Path, live: bool, output_format: str) -> None:
     n_declared = len(rows)
 
     if output_format == "json":
-        click.echo(json.dumps(_nhi_drift_payload(rows, x_nhi, y_ai), indent=2))
+        km_output.emit_json(_nhi_drift_payload(rows, x_nhi, y_ai), indent=2)
         return
 
     for line in _nhi_drift_text_lines(n_declared, x_nhi, y_ai):
-        click.echo(line)
+        km_output.emit_terminal(line)

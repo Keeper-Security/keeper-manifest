@@ -10,18 +10,17 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-import click
-
 from keeper_manifest._obs import get_logger, log_event
 from keeper_manifest.core import CapabilityError, Change, ChangeKind, redact
+from keeper_manifest.core.boundaries.net import (
+    format_url_origin,
+    safe_urlopen,
+    validate_outbound_url,
+)
 from keeper_manifest.core.plan_explainer import explain as explain_plan_change
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.safe_text import safe_text
 from keeper_manifest.core.uid_continuity import plan_recreate_warnings
-from keeper_manifest.core.url_guard import (
-    safe_urlopen,
-    validate_outbound_url,
-)
 
 _LOG = get_logger(__name__)
 
@@ -216,25 +215,24 @@ def _validate_notify_webhook_url(url: str) -> None:
 
 
 def _safe_webhook_display_url(url: str) -> str:
-    import urllib.parse  # noqa: PLC0415
+    return safe_text(redact(format_url_origin(url)), mode="plain")
 
-    parsed = urllib.parse.urlsplit(url)
-    host = parsed.hostname or ""
-    if parsed.port is not None:
-        host = f"{host}:{parsed.port}"
-    display = urllib.parse.urlunsplit((parsed.scheme, host, parsed.path, "", ""))
-    return safe_text(redact(display), mode="plain")
+
+def _scrub_webhook_error(text: str, *, webhook_url: str, display_url: str) -> str:
+    scrubbed = text.replace(webhook_url, display_url) if webhook_url else text
+    return safe_text(redact(scrubbed), mode="plain")
 
 
 def _maybe_notify_webhook(plan_dict: dict[str, Any], url: str) -> None:
     """POST *plan_dict* as JSON to *url*. Log a stderr warning on errors."""
+    display_url = _safe_webhook_display_url(url)
     try:
         _validate_notify_webhook_url(url)
     except CapabilityError as exc:
-        click.echo(
-            f"WARNING: drift webhook URL rejected: {safe_text(redact(str(exc)), mode='plain')}",
-            err=True,
-        )
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        detail = _scrub_webhook_error(str(exc), webhook_url=url, display_url=display_url)
+        km_output.emit_err(f"WARNING: drift webhook URL rejected: {detail}")
         return
     try:
         km_version = metadata.version("keeper-manifest")
@@ -251,15 +249,18 @@ def _maybe_notify_webhook(plan_dict: dict[str, Any], url: str) -> None:
         },
         method="POST",
     )
-    display_url = _safe_webhook_display_url(url)
     try:
         # URL is validated by _validate_notify_webhook_url before request construction.
-        with safe_urlopen(req, timeout=10, allow_localhost=True):
+        with safe_urlopen(req, timeout=10, allow_http=True, allow_localhost=True):
             pass
         log_event(_LOG, "drift_webhook.sent", url=display_url)
     except urllib.error.URLError as exc:
-        reason = safe_text(redact(str(exc.reason)), mode="plain")
-        click.echo(f"WARNING: drift webhook POST to {display_url!r} failed: {reason}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        reason = _scrub_webhook_error(str(exc.reason), webhook_url=url, display_url=display_url)
+        km_output.emit_err(f"WARNING: drift webhook POST to {display_url!r} failed: {reason}")
     except Exception as exc:  # noqa: BLE001 - webhook warning path
-        detail = safe_text(redact(str(exc)), mode="plain")
-        click.echo(f"WARNING: drift webhook POST to {display_url!r} failed: {detail}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        detail = _scrub_webhook_error(str(exc), webhook_url=url, display_url=display_url)
+        km_output.emit_err(f"WARNING: drift webhook POST to {display_url!r} failed: {detail}")

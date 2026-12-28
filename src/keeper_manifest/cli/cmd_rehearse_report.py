@@ -41,6 +41,7 @@ Drift report schema (proposed, subject to R2 alignment with Bob):
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import xml.etree.ElementTree as ET  # nosec B405 - JUnit XML is only *generated* here (Element/SubElement/tostring); this module never parses untrusted XML
 from pathlib import Path
@@ -48,6 +49,21 @@ from typing import Any
 
 import click
 from rich.console import Console
+
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.path_guard import (
+    FORBIDDEN_REPO_WRITE_FILENAMES,
+    FORBIDDEN_REPO_WRITE_SEGMENTS,
+    atomic_write_text,
+    is_symlink_or_junction,
+    normalize_path_name,
+    reject_symlink_ancestors,
+    validate_repo_write_target,
+)
+from keeper_manifest.core.resource_limits import ResourceLimitError, read_json_file_limited
+
+_MAX_INVENTORY_BYTES = 20 * 1024 * 1024
+_MAX_INVENTORY_DEPTH = 64
 
 
 @click.command("rehearse-report")
@@ -326,45 +342,20 @@ def _warning_lines(*texts: str) -> list[str]:
     return warnings
 
 
-def _build_preview_report(run_dir: Path) -> dict[str, Any]:
-    """Build a non-mutating preview report from legacy migration run-dir artifacts."""
-
-    rows: list[dict[str, str]] = []
-    errors: list[str] = []
-    manifest_csv = run_dir / "manifest.csv"
-    if manifest_csv.exists():
-        try:
-            from keeper_manifest.cli.cmd_adopt import _parse_manifest_csv
-
-            rows = _parse_manifest_csv(manifest_csv)
-        except Exception as exc:  # noqa: BLE001 - preview report captures artifact errors
-            errors.append(f"manifest.csv: {type(exc).__name__}")
-    else:
-        errors.append("manifest.csv: missing")
-
-    paired = [
-        row
-        for row in rows
-        if str(row.get("status", "")).lower() == "paired" and row.get("target_uid")
-    ]
-    return _build_drift_report(
-        run_dir=run_dir,
-        import_outcomes=[{"status": "adopted"} for _row in paired],
-        plan_summary={"creates": 0, "updates": 0, "deletes": 0},
-        contract_version=_read_contract_version(run_dir),
-        warnings=[],
-        errors=errors,
-        import_exit_code=0 if not errors else 1,
-    )
-
-
 def _read_contract_version(run_dir: Path) -> str:
     inventory = run_dir / "inventory.json"
     if not inventory.exists():
         return "1.0"
     try:
-        payload = json.loads(inventory.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        payload = read_json_file_limited(
+            inventory,
+            max_bytes=_MAX_INVENTORY_BYTES,
+            max_depth=_MAX_INVENTORY_DEPTH,
+            label="inventory.json",
+            byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+        )
+    except (OSError, ResourceLimitError, UnicodeDecodeError):
         return "1.0"
     if not isinstance(payload, dict):
         return "1.0"
@@ -373,9 +364,57 @@ def _read_contract_version(run_dir: Path) -> str:
 
 def _emit_report(rendered: str, output: str) -> None:
     if output:
-        Path(output).write_text(rendered, encoding="utf-8")
+        dest = Path(output)
+        raw_out = os.fspath(dest)
+        if not raw_out or raw_out.startswith("-"):
+            raise click.ClickException(f"refusing to write report to unsafe path: {dest}")
+        cwd = Path.cwd()
+        cwd_abs = cwd.absolute()
+        cwd_res = cwd.resolve()
+        root_for_write: Path | None = None
+        try:
+            if not dest.is_absolute():
+                validate_repo_write_target(dest, label="rehearse-report output")
+                reject_symlink_ancestors(dest, cwd, label="rehearse-report output")
+                root_for_write = cwd
+            else:
+                dest_abs = dest.absolute()
+                resolved_dest = dest.resolve(strict=False)
+                if dest_abs.is_relative_to(cwd_abs) or resolved_dest.is_relative_to(cwd_res):
+                    rel = (
+                        dest_abs.relative_to(cwd_abs)
+                        if dest_abs.is_relative_to(cwd_abs)
+                        else resolved_dest.relative_to(cwd_res)
+                    )
+                    validate_repo_write_target(rel, label="rehearse-report output")
+                    reject_symlink_ancestors(dest, cwd, label="rehearse-report output")
+                    root_for_write = cwd
+                else:
+                    for part in (*dest.parts, *resolved_dest.parts):
+                        if normalize_path_name(part) in {
+                            normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_SEGMENTS
+                        }:
+                            raise ValueError(
+                                f"rehearse-report output targets forbidden directory {part!r}: {dest}"
+                            )
+                    if normalize_path_name(dest.name) in {
+                        normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_FILENAMES
+                    }:
+                        raise ValueError(
+                            f"rehearse-report output targets forbidden filename {dest.name!r}: {dest}"
+                        )
+            if is_symlink_or_junction(dest) or is_symlink_or_junction(dest.parent):
+                raise ValueError(f"refusing to write report to symlink path: {dest}")
+            if dest.exists() and not dest.is_file():
+                raise ValueError(f"refusing to write report to non-regular path: {dest}")
+            atomic_write_text(dest, rendered, mode=0o600, root=root_for_write)
+        except (OSError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
         return
-    click.echo(rendered, nl=False)
+    if rendered.lstrip().startswith("{"):
+        km_output.emit_json_text(rendered, nl=rendered.endswith("\n"))
+    else:
+        km_output.emit_terminal_raw(rendered, nl=False)
 
 
 def _keeper_manifest_version() -> str:

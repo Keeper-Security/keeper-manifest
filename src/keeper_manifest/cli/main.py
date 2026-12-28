@@ -8,8 +8,37 @@ imports live in focused sibling modules so this file remains a thin shim.
 
 from __future__ import annotations
 
-from keeper_manifest.cli._main_runtime import *  # noqa: F403
-from keeper_manifest.core.planner import PreparedPlan
+import os
+import sys
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+import click
+from click.core import ParameterSource
+
+from keeper_manifest._obs import configure_json_logging, get_logger, log_event, set_correlation_id
+from keeper_manifest.cli import _main_runtime
+from keeper_manifest.cli.command_registration import (
+    LazyCommandGroup,
+    load_lazy_symbol,
+    register_commands,
+)
+from keeper_manifest.cli.renderer import RichRenderer
+
+if TYPE_CHECKING:
+    from keeper_manifest.cli._envelope import EnvelopePlanEntry as _EnvelopePlanEntry
+    from keeper_manifest.cli.apply_envelope import ContextOverride
+    from keeper_manifest.cli.plan_context import PlanLoadBundle
+    from keeper_manifest.core.diff import Change
+    from keeper_manifest.core.domains.spec.models_keeper_manifest_spec import (
+        KeeperManifestSpecManifestV1,
+    )
+    from keeper_manifest.core.interfaces import LiveRecord
+    from keeper_manifest.core.models_apply_envelope import ApplyEnvelopeManifestV1
+    from keeper_manifest.core.planner import Plan, PreparedPlan
+    from keeper_manifest.core.sharing_models import SharingManifestV1
 
 _LOG = get_logger(__name__)
 
@@ -36,6 +65,10 @@ class ApplyOptions:
     reconcile_journal: bool = False
     as_json: bool = False
     allow_terraform_execution: bool = False
+    plan_file: Path | None = None
+    expected_plan_sha256: str | None = None
+    max_deletes: int | None = None
+    allow_empty_delete: bool = False
 
 
 # Exit 2 is intentionally overloaded: validate=schema invalid, plan/diff=changes present.
@@ -115,12 +148,6 @@ def _resolve_credential_refs_in_memory(manifest_path: Path) -> dict[str, Any] | 
     return resolve_credential_refs_in_memory(sys.modules[__name__], manifest_path)
 
 
-def _plan_summary(plan: Plan) -> dict[str, int]:
-    from keeper_manifest.cli._envelope import plan_summary
-
-    return plan_summary(plan)
-
-
 def _reset_envelope_provider_cache(ctx: click.Context) -> None:
     from keeper_manifest.cli._envelope import reset_envelope_provider_cache
 
@@ -170,54 +197,69 @@ def _build_envelope_plans(
     )
 
 
-if not hasattr(MockProvider, "adopt_managed_companies"):
-    setattr(MockProvider, "adopt_managed_companies", _mock_adopt_managed_companies)
-if not hasattr(CommanderCliProvider, "adopt_managed_companies"):
-    setattr(CommanderCliProvider, "adopt_managed_companies", _commander_adopt_managed_companies)
+_PLAN_CONTEXT_EXPORTS: frozenset[str] = frozenset(
+    {
+        "PlanLoadBundle",
+        "_discover_optional_plan_state",
+        "_epm_policy_live_rules_from_snapshot",
+        "_vault_live_inputs",
+    }
+)
 
-
-PlanLoadBundle = _plan_context.PlanLoadBundle
-_discover_optional_plan_state = _plan_context._discover_optional_plan_state
-_epm_policy_live_rules_from_snapshot = _plan_context._epm_policy_live_rules_from_snapshot
-_vault_live_inputs = _plan_context._vault_live_inputs
-
-
-_ORIG_MAIN_PROVIDERS: dict[str, Any] = {
-    "MockProvider": MockProvider,
-    "KsmMockProvider": KsmMockProvider,
-    "CommanderCliProvider": CommanderCliProvider,
-    "CommanderServiceProvider": CommanderServiceProvider,
-}
+_PROVIDER_NAMES: tuple[str, ...] = (
+    "MockProvider",
+    "KsmMockProvider",
+    "CommanderCliProvider",
+    "CommanderServiceProvider",
+)
+_ORIG_MAIN_PROVIDERS: dict[str, Any] = {}
 _SYNCED_FROM_MAIN: dict[str, Any] = {}
 
 
+def _ensure_provider_patched(name: str, cls: Any) -> Any:
+    if name == "MockProvider" and not hasattr(cls, "adopt_managed_companies"):
+        setattr(cls, "adopt_managed_companies", _main_runtime._mock_adopt_managed_companies)
+    return cls
+
+
 def _sync_plan_context_provider_globals() -> None:
+    from keeper_manifest.cli import plan_context as _pc
+
     main_mod = sys.modules[__name__]
-    for name, orig_cls in _ORIG_MAIN_PROVIDERS.items():
+    for name in _PROVIDER_NAMES:
+        if name not in _ORIG_MAIN_PROVIDERS:
+            orig_cls = _ensure_provider_patched(name, getattr(_main_runtime, name))
+            _ORIG_MAIN_PROVIDERS[name] = orig_cls
+            if name not in vars(main_mod):
+                vars(main_mod)[name] = orig_cls
+        orig_cls = _ORIG_MAIN_PROVIDERS[name]
         current_main_cls = getattr(main_mod, name)
         if current_main_cls is not orig_cls:
-            setattr(_plan_context, name, current_main_cls)
+            setattr(_pc, name, current_main_cls)
             _SYNCED_FROM_MAIN[name] = current_main_cls
-        elif (
-            name in _SYNCED_FROM_MAIN
-            and getattr(_plan_context, name, None) is _SYNCED_FROM_MAIN[name]
-        ):
-            setattr(_plan_context, name, orig_cls)
+        elif name in _SYNCED_FROM_MAIN and getattr(_pc, name, None) is _SYNCED_FROM_MAIN[name]:
+            setattr(_pc, name, orig_cls)
             del _SYNCED_FROM_MAIN[name]
 
 
 def _make_provider(*args: Any, **kwargs: Any) -> Any:
+    from keeper_manifest.cli import plan_context as _pc
+
     _sync_plan_context_provider_globals()
-    return _plan_context._make_provider(*args, **kwargs)
+    return _pc._make_provider(*args, **kwargs)
 
 
 def _serialise_first_manifest(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    return _plan_context._serialise_first_manifest(*args, **kwargs)
+    from keeper_manifest.cli import plan_context as _pc
+
+    return _pc._serialise_first_manifest(*args, **kwargs)
 
 
 def _load_plan_context(ctx: click.Context, manifest_path: Path) -> PlanLoadBundle:
+    from keeper_manifest.cli import plan_context as _pc
+
     _sync_plan_context_provider_globals()
-    return _plan_context._load_plan_context(
+    return _pc._load_plan_context(
         ctx,
         manifest_path,
         make_provider=_make_provider,
@@ -246,7 +288,7 @@ def _activate_ksm_login_helper(record_uid: str, *, ctx: click.Context | None = N
         ctx.call_on_close(_restore)
 
 
-@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.group(cls=LazyCommandGroup, context_settings={"help_option_names": ["-h", "--help"]})
 @click.version_option(package_name="keeper-manifest")
 @click.option(
     "--provider",
@@ -369,7 +411,15 @@ def _apply_manifest(manifest_path: Path, provider: str, options: ApplyOptions) -
             return EXIT_OK
         finally:
             if cleanup is not None:
-                cleanup.unlink(missing_ok=True)
+                from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+                try:
+                    with km_fs.WorkspaceRoot(
+                        cleanup.parent, label="merged manifest cleanup"
+                    ) as cleanup_root:
+                        km_fs.unlink_if_exists(cleanup_root, cleanup.name, label="merged manifest")
+                except FileNotFoundError:
+                    pass
             _clear_merged_manifest_context(ctx)
 
 
@@ -425,7 +475,7 @@ def _build_plan(ctx: click.Context, manifest_path: Path, *, allow_delete: bool) 
     from keeper_manifest.cli._plan.build import build_plan as _build_plan_impl
 
     return cast(
-        Plan,
+        "Plan",
         _build_plan_impl(
             sys.modules[__name__],
             ctx,
@@ -525,6 +575,7 @@ def _build_sharing_changes(
     manifest: SharingManifestV1,
     *,
     allow_delete: bool,
+    manifest_name: str | None = None,
 ) -> list[Change]:
     from keeper_manifest.cli._sharing import build_sharing_changes
 
@@ -533,6 +584,7 @@ def _build_sharing_changes(
         provider,
         manifest,
         allow_delete=allow_delete,
+        manifest_name=manifest_name,
     )
 
 
@@ -542,8 +594,63 @@ def _sharing_live_rows_by_type(live: list[LiveRecord]) -> dict[str, list[dict[st
     return sharing_live_rows_by_type(live)
 
 
-_REGISTERED_COMMAND_SYMBOLS = register_commands(main)
-globals().update(_REGISTERED_COMMAND_SYMBOLS)
+_REGISTERED_COMMAND_SPECS = register_commands(main)
+
+_LOCAL_PUBLIC_EXPORTS: tuple[str, ...] = (
+    "ApplyOptions",
+    "EXIT_CAPABILITY",
+    "EXIT_CHANGES",
+    "EXIT_CONFLICT",
+    "EXIT_GENERIC",
+    "EXIT_OK",
+    "EXIT_REF",
+    "EXIT_SCHEMA",
+    "PlanLoadBundle",
+    "PreparedPlan",
+    "build_plan",
+    "cli",
+    "dispatch_main",
+    "main",
+)
+
+__all__ = sorted(
+    set(_LOCAL_PUBLIC_EXPORTS) | {n for n in _main_runtime.__all__ if not n.startswith("_")}
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "PreparedPlan":
+        from keeper_manifest.core.planner import PreparedPlan as _PreparedPlan
+
+        globals()[name] = _PreparedPlan
+        return _PreparedPlan
+    if name in _REGISTERED_COMMAND_SPECS:
+        value = load_lazy_symbol(name)
+        globals()[name] = value
+        return value
+    if name in _PLAN_CONTEXT_EXPORTS:
+        from keeper_manifest.cli import plan_context as _pc
+
+        value = getattr(_pc, name)
+        globals()[name] = value
+        return value
+    if name in _main_runtime._LAZY_IMPORTS:
+        value = getattr(_main_runtime, name)
+        if name in _PROVIDER_NAMES:
+            value = _ensure_provider_patched(name, value)
+            _ORIG_MAIN_PROVIDERS.setdefault(name, value)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(
+        set(globals())
+        | set(_REGISTERED_COMMAND_SPECS)
+        | set(_PLAN_CONTEXT_EXPORTS)
+        | set(_main_runtime._LAZY_IMPORTS)
+    )
 
 
 # Click group alias for test compatibility

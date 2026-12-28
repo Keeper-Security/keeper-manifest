@@ -16,16 +16,29 @@ Exit codes:
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import click
 import yaml
 
 import keeper_manifest
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.metadata import MARKER_VERSION, is_accepted_manager
+from keeper_manifest.core.path_guard import (
+    FORBIDDEN_REPO_WRITE_FILENAMES,
+    FORBIDDEN_REPO_WRITE_SEGMENTS,
+    atomic_write_text,
+    expand_macos_root_alias,
+    is_symlink_or_junction,
+    normalize_path_name,
+    reject_symlink_ancestors,
+    validate_repo_write_target,
+)
 from keeper_manifest.core.sbom import build_cyclonedx_bom, build_spdx_document
 
 _RESOURCE_TYPES = ("machine", "database", "directory", "remote_browser")
@@ -282,15 +295,67 @@ def snapshot_cmd(
         serialized = _serialize(bundle, normalized_format)
 
     if output:
+        dest = Path(output)
+        raw_out = os.fspath(dest)
+        if not raw_out or raw_out.startswith("-"):
+            km_output.emit_err(f"Error writing snapshot: unsafe output path {output!r}")
+            sys.exit(1)
+        cwd = Path.cwd()
+        cwd_abs = cwd.absolute()
+        cwd_res = cwd.resolve()
+        root_for_write: Path | None = None
         try:
-            with open(output, "w", encoding="utf-8") as fh:
-                fh.write(serialized)
-            click.echo(f"Snapshot written to: {output}")
-        except OSError as exc:
-            click.echo(f"Error writing snapshot: {exc}", err=True)
+            if not dest.is_absolute():
+                validate_repo_write_target(dest, label="snapshot output")
+                reject_symlink_ancestors(dest, cwd, label="snapshot output")
+                root_for_write = cwd
+            else:
+                dest_abs = dest.absolute()
+                dest_alias = expand_macos_root_alias(dest_abs)
+                resolved_dest = dest.resolve(strict=False)
+                if (
+                    dest_abs.is_relative_to(cwd_abs)
+                    or dest_alias.is_relative_to(cwd_res)
+                    or resolved_dest.is_relative_to(cwd_res)
+                ):
+                    rel = (
+                        dest_abs.relative_to(cwd_abs)
+                        if dest_abs.is_relative_to(cwd_abs)
+                        else (
+                            dest_alias.relative_to(cwd_res)
+                            if dest_alias.is_relative_to(cwd_res)
+                            else resolved_dest.relative_to(cwd_res)
+                        )
+                    )
+                    validate_repo_write_target(rel, label="snapshot output")
+                    reject_symlink_ancestors(dest, cwd, label="snapshot output")
+                    root_for_write = cwd
+                else:
+                    for part in (*dest.parts, *resolved_dest.parts):
+                        if normalize_path_name(part) in {
+                            normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_SEGMENTS
+                        }:
+                            raise ValueError(
+                                f"snapshot output targets forbidden directory {part!r}: {dest}"
+                            )
+                    if normalize_path_name(dest.name) in {
+                        normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_FILENAMES
+                    }:
+                        raise ValueError(
+                            f"snapshot output targets forbidden filename {dest.name!r}: {dest}"
+                        )
+            if is_symlink_or_junction(dest) or is_symlink_or_junction(dest.parent):
+                raise ValueError(f"refusing to write snapshot to symlink path: {dest}")
+            atomic_write_text(dest, serialized, mode=0o600, root=root_for_write)
+            km_output.emit_terminal(f"Snapshot written to: {output}")
+        except (OSError, ValueError) as exc:
+            km_output.emit_err(f"Error writing snapshot: {exc}")
             sys.exit(1)
     else:
-        click.echo(serialized)
+        if normalized_format in {"sarif", "spdx", "cyclonedx", "json"}:
+            km_output.emit_json_text(serialized)
+        else:
+            km_output.emit_terminal_raw(serialized)
 
     total_unmanaged = sum(len(v) for v in unmanaged.values())
     sys.exit(2 if total_unmanaged > 0 else 0)

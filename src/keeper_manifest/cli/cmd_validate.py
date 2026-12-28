@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
+from typing import Any
+
+import click
 
 from keeper_manifest.cli._validate_stages import (
     _ONLINE_SUPPORTED_NON_PAM_FAMILIES,
@@ -34,6 +38,7 @@ from keeper_manifest.cli._validate_stages import (
     _VaultOnlineSummary,
 )
 from keeper_manifest.cli.main import *  # noqa: F403
+from keeper_manifest.core.schema import PAM_FAMILY
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
 _warn_credential_leakage = cli_main._warn_credential_leakage

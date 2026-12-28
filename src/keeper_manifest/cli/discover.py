@@ -4,29 +4,35 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
 import click
 from rich.console import Console
-from rich.table import Table
 
 from keeper_manifest.cli._provider_warnings import warn_if_mock_provider_skips_discovery
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.manifest import dump_manifest, load_manifest_string
 from keeper_manifest.core.metadata import decode_marker, is_accepted_manager
 from keeper_manifest.core.normalize import canonicalize, from_pam_import_json
-from keeper_manifest.core.path_guard import is_symlink_or_junction, is_windows_unsafe_path_name
+from keeper_manifest.core.path_guard import (
+    FORBIDDEN_REPO_WRITE_FILENAMES,
+    FORBIDDEN_REPO_WRITE_SEGMENTS,
+    atomic_write_text,
+    is_symlink_or_junction,
+    normalize_path_name,
+    reject_symlink_ancestors,
+    validate_repo_write_target,
+)
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     positive_int_env,
     read_json_file_limited,
 )
-from keeper_manifest.core.safe_text import safe_rich_text, safe_text
+from keeper_manifest.core.safe_text import safe_text
 from keeper_manifest.providers._commander_cli_helpers import _extract_marker_field
 
 _EXIT_CAPABILITY = 5
@@ -124,46 +130,52 @@ def _sanitized_live_pam_row(rec: Any, *, marker_field_label: str) -> dict[str, A
 
 
 def _write_discover_output(output: Path, rendered: str) -> None:
-    """Write discovered manifest atomically with 0600 permissions, refusing symlinks."""
-    if os.name == "nt":
-        unsafe_reason = is_windows_unsafe_path_name(output)
-        if unsafe_reason is not None:
-            raise click.ClickException(f"refusing to write discover output: {unsafe_reason}")
-    if is_symlink_or_junction(output):
+    """Write discovered manifest atomically with 0600 permissions, refusing symlinks and unsafe targets."""
+    raw = os.fspath(output)
+    if not raw or raw.startswith("-"):
         raise click.ClickException(
-            f"refusing to write discover output to symlink or junction: {safe_text(output, mode='plain')}"
+            f"refusing to write discover output to unsafe path: {safe_text(output, mode='plain')}"
         )
+    cwd = Path.cwd()
+    cwd_abs = cwd.absolute()
+    cwd_res = cwd.resolve()
+    root_for_write: Path | None = None
     try:
-        st = os.lstat(output)
-    except FileNotFoundError:
-        st = None
-    except OSError as exc:
-        raise click.ClickException(
-            f"discover output path inaccessible: {safe_text(output, mode='plain')}: {exc}"
-        ) from exc
-    if st is not None and (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)):
-        raise click.ClickException(
-            f"refusing to write discover output to non-regular path: {safe_text(output, mode='plain')}"
-        )
-    output.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".tmp", dir=output.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        if hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(rendered)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if not hasattr(os, "fchmod"):
-            os.chmod(tmp_path, 0o600)
-        if is_symlink_or_junction(output):
-            raise click.ClickException(
-                f"refusing to write discover output to symlink or junction: {safe_text(output, mode='plain')}"
-            )
-        os.replace(tmp_path, output)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+        if not output.is_absolute():
+            validate_repo_write_target(output, label="discover output")
+            reject_symlink_ancestors(output, cwd, label="discover output")
+            root_for_write = cwd
+        else:
+            out_abs = output.absolute()
+            resolved_out = output.resolve(strict=False)
+            if out_abs.is_relative_to(cwd_abs) or resolved_out.is_relative_to(cwd_res):
+                rel = (
+                    out_abs.relative_to(cwd_abs)
+                    if out_abs.is_relative_to(cwd_abs)
+                    else resolved_out.relative_to(cwd_res)
+                )
+                validate_repo_write_target(rel, label="discover output")
+                reject_symlink_ancestors(output, cwd, label="discover output")
+                root_for_write = cwd
+            else:
+                for part in (*output.parts, *resolved_out.parts):
+                    if normalize_path_name(part) in {
+                        normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_SEGMENTS
+                    }:
+                        raise ValueError(
+                            f"discover output targets forbidden directory {part!r}: {output}"
+                        )
+                if normalize_path_name(output.name) in {
+                    normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_FILENAMES
+                }:
+                    raise ValueError(
+                        f"discover output targets forbidden filename {output.name!r}: {output}"
+                    )
+        if is_symlink_or_junction(output) or is_symlink_or_junction(output.parent):
+            raise ValueError(f"refusing to write discover output to symlink or junction: {output}")
+        atomic_write_text(output, rendered, mode=0o600, root=root_for_write)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(safe_text(str(exc), mode="plain")) from exc
 
 
 def _is_keeper_manifest_managed_row(row: dict[str, Any]) -> bool:
@@ -320,15 +332,14 @@ def discover_cmd(
             prov = CommanderCliProvider(folder_uid=obj.get("folder_uid"))
             live_records = prov.discover()
         except CapabilityError as exc:
-            click.echo(
+            km_output.emit_err(
                 f"capability error: {redact(str(exc))} "
                 "(or export offline: keeper pam project export --project-uid <UID> --output project.json; "
-                "then keeper-manifest discover --input project.json -o manifest.yaml)",
-                err=True,
+                "then keeper-manifest discover --input project.json -o manifest.yaml)"
             )
             sys.exit(_EXIT_CAPABILITY)
         except Exception as exc:  # noqa: BLE001
-            click.echo(f"discover: live Commander query failed: {redact(str(exc))}", err=True)
+            km_output.emit_err(f"discover: live Commander query failed: {redact(str(exc))}")
             sys.exit(_EXIT_CAPABILITY)
 
         live_resources: list[dict[str, Any]] = []
@@ -372,7 +383,7 @@ def discover_cmd(
                 depth_limit_name="KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH",
             )
         except (OSError, json.JSONDecodeError, ResourceLimitError) as exc:
-            click.echo(f"discover: failed to read JSON: {exc}", err=True)
+            km_output.emit_err(f"discover: failed to read JSON: {exc}")
             sys.exit(_EXIT_GENERIC)
 
     if not isinstance(data, dict):
@@ -393,26 +404,24 @@ def discover_cmd(
 
         rendered = dump_manifest(manifest, fmt="yaml")
     except Exception as exc:  # noqa: BLE001 - intentional broad catch: discover CLI error boundary
-        click.echo(f"discover: {exc}", err=True)
+        km_output.emit_err(f"discover: {exc}")
         sys.exit(_EXIT_GENERIC)
 
     if as_json:
-        click.echo(json.dumps(redact(manifest_dict), indent=2))
+        km_output.emit_json(manifest_dict, indent=2)
         if output is not None:
             _write_discover_output(output, rendered)
         return
 
     console = Console()
-    table = Table(title="Discovered (unmanaged) resources")
-    table.add_column("uid_ref")
-    table.add_column("type")
-    table.add_column("title")
-    if not rows:
-        table.add_row(" - ", " - ", "(none)")
-    for uid_ref, rtype, title in rows:
-        table.add_row(safe_rich_text(uid_ref), safe_rich_text(rtype), safe_rich_text(title))
-    console.print(table)
+    table_rows = [[" - ", " - ", "(none)"]] if not rows else [[u, t, ti] for u, t, ti in rows]
+    km_output.emit_rich_table(
+        "Discovered (unmanaged) resources",
+        ["uid_ref", "type", "title"],
+        table_rows,
+        console=console,
+    )
 
     assert output is not None
     _write_discover_output(output, rendered)
-    click.echo(f"wrote {safe_text(output, mode='plain')}")
+    km_output.emit_terminal(f"wrote {safe_text(output, mode='plain')}")

@@ -11,6 +11,7 @@ from typing import Any
 import click
 
 from keeper_manifest.cli._report import runner as keeper_runner
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.safe_text import safe_text
@@ -42,11 +43,11 @@ def rotation_coverage_cmd(output_format: str, threshold: int | None) -> None:
         sys.exit(EXIT_GENERIC)
 
     if output_format == "json":
-        click.echo(
-            json.dumps({"summary": summary, "rows": rows, "uncovered": _uncovered(rows)}, indent=2)
+        km_output.emit_json(
+            {"summary": summary, "rows": rows, "uncovered": _uncovered(rows)}, indent=2
         )
     elif output_format == "html":
-        click.echo(_render_html(summary, rows))
+        km_output.emit_terminal_raw(_render_html(summary, rows))
     else:
         _render_text(summary, rows)
 
@@ -98,14 +99,15 @@ def coverage_summary(rows: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def _render_text(summary: dict[str, int], rows: list[dict[str, Any]]) -> None:
-    click.echo(
+
+    km_output.emit_terminal(
         f"{summary['covered']}/{summary['total']} PAM resources have rotation enabled "
         f"({summary['coverage_percent']}%)"
     )
     if rows:
         click.echo("resource | gateway | rotation_enabled | last_rotation | schedule")
     for row in rows:
-        click.echo(
+        km_output.emit_terminal(
             f"{safe_text(row['resource'], mode='plain')} | "
             f"{safe_text(row['gateway'], mode='plain')} | "
             f"{row['rotation_enabled']} | "

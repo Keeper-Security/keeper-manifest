@@ -5,14 +5,40 @@ from __future__ import annotations
 import io
 
 from rich.console import Console
-from rich.table import Table
-from rich.text import Text
 
-from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.safe_text import safe_rich_text, safe_text, safe_value
+
+_SIDECAR_RESOURCE_TYPES = frozenset(
+    {"pam_rotation_script", "pam_resource_attachment", "pam_folder_permission"}
+)
+
+
+def _format_plan_note(change: Change) -> str:
+    base_reason = str(redact(change.reason)) if change.reason else ""
+    if change.resource_type not in _SIDECAR_RESOURCE_TYPES:
+        return base_reason
+    after = redact(change.after) if isinstance(change.after, dict) else {}
+    parts: list[str] = []
+    sha256 = after.get("source_sha256")
+    if isinstance(sha256, str) and sha256.strip():
+        parts.append(f"sha256={sha256.strip()[:12]}")
+    retention = after.get("retention")
+    if isinstance(retention, str) and retention.strip():
+        parts.append(f"retention={retention.strip()}")
+    archive_uid = after.get("script_archive_record_uid")
+    if isinstance(archive_uid, str) and archive_uid.strip():
+        uid_str = archive_uid.strip()
+        if f"script_archive_record_uid={uid_str}" not in base_reason:
+            parts.append(f"script_archive_record_uid={uid_str}")
+    if base_reason:
+        parts.append(base_reason)
+    return " | ".join(parts)
+
 
 _STYLES = {
     ChangeKind.CREATE: "green",
@@ -35,38 +61,55 @@ class RichRenderer:
 
     def render_plan(self, plan: Plan) -> str:
         console = _console()
-        table = Table(title=f"Plan: {safe_rich_text(redact(plan.manifest_name))}")
-        table.add_column("Action")
-        table.add_column("Type")
-        table.add_column("uid_ref")
-        table.add_column("Title")
-        table.add_column("Keeper UID")
-        table.add_column("Note")
-
+        rows: list[list[str]] = []
         for change in plan.ordered():
-            style = _STYLES[change.kind]
-            table.add_row(
-                Text(safe_text(change.kind.value, mode="terminal"), style=style),
-                Text(safe_text(redact(change.resource_type), mode="terminal")),
-                Text(safe_text(redact(change.uid_ref), mode="terminal")) if change.uid_ref else "-",
-                Text(safe_text(redact(change.title), mode="terminal")),
-                Text(safe_text(redact(change.keeper_uid), mode="terminal"))
-                if change.keeper_uid
-                else "-",
-                Text(safe_text(redact(change.reason), mode="terminal")) if change.reason else "",
+            rows.append(
+                [
+                    str(change.kind.value),
+                    str(redact(change.resource_type)),
+                    str(redact(change.uid_ref)) if change.uid_ref else "-",
+                    str(redact(change.title)),
+                    str(redact(change.keeper_uid)) if change.keeper_uid else "-",
+                    _format_plan_note(change),
+                ]
             )
-        console.print(table)
-        console.print(
-            f"[green]+{len(plan.creates)}[/] create, "
-            f"[yellow]~{len(plan.updates)}[/] update, "
-            f"[red]-{len(plan.deletes)}[/] delete, "
-            f"[bold red]!{len(plan.conflicts)}[/] conflict, "
-            f"[dim]·{len(plan.noops)}[/] noop"
+        km_output.emit_rich_table(
+            f"Plan: {redact(plan.manifest_name)}",
+            ["Action", "Type", "uid_ref", "Title", "Keeper UID", "Note"],
+            rows,
+            console=console,
+        )
+        km_output.emit_rich_segments(
+            [
+                (f"+{len(plan.creates)}", "green"),
+                (" create, ", None),
+                (f"~{len(plan.updates)}", "yellow"),
+                (" update, ", None),
+                (f"-{len(plan.deletes)}", "red"),
+                (" delete, ", None),
+                (f"!{len(plan.conflicts)}", "bold red"),
+                (" conflict, ", None),
+                (f"·{len(plan.noops)}", "dim"),
+                (" noop", None),
+            ],
+            console=console,
         )
         from keeper_manifest.core.uid_continuity import plan_recreate_warnings
 
         for warning in plan_recreate_warnings(plan):
-            console.print(f"[yellow]warning:[/] {safe_rich_text(redact(warning['message']))}")
+            km_output.emit_rich_segments(
+                [("warning: ", "yellow"), (str(redact(warning["message"])), None)],
+                console=console,
+            )
+        for change in plan.conflicts:
+            if change.resource_type in _SIDECAR_RESOURCE_TYPES:
+                label = str(redact(change.uid_ref or change.title))
+                note = _format_plan_note(change)
+                msg = f"{label}: {note}" if note else label
+                km_output.emit_rich_segments(
+                    [("conflict: ", "bold red"), (msg, None)],
+                    console=console,
+                )
         return _flush(console)
 
     def render_diff(self, plan: Plan) -> str:
@@ -96,26 +139,27 @@ class RichRenderer:
 
     def render_outcomes(self, outcomes: list[ApplyOutcome]) -> str:
         console = _console()
-        table = Table(title="Apply results")
-        table.add_column("Action")
-        table.add_column("uid_ref")
-        table.add_column("Keeper UID")
-        table.add_column("Details")
+        rows: list[list[str]] = []
         for outcome in outcomes:
             redacted_details = redact(outcome.details)
             details_text = ", ".join(
                 f"{safe_text(k, mode='terminal')}={safe_text(v, mode='terminal')}"
                 for k, v in redacted_details.items()
             )
-            table.add_row(
-                Text(safe_text(redact(outcome.action), mode="terminal")),
-                Text(safe_text(redact(outcome.uid_ref), mode="terminal")),
-                Text(safe_text(redact(outcome.keeper_uid), mode="terminal"))
-                if outcome.keeper_uid
-                else "-",
-                Text(details_text),
+            rows.append(
+                [
+                    str(redact(outcome.action)),
+                    str(redact(outcome.uid_ref)),
+                    str(redact(outcome.keeper_uid)) if outcome.keeper_uid else "-",
+                    details_text,
+                ]
             )
-        console.print(table)
+        km_output.emit_rich_table(
+            "Apply results",
+            ["Action", "uid_ref", "Keeper UID", "Details"],
+            rows,
+            console=console,
+        )
         return _flush(console)
 
 

@@ -8,9 +8,7 @@ import sys
 from pathlib import Path
 
 import click
-import yaml
 from rich.console import Console
-from rich.table import Table
 
 from keeper_manifest.core import redact
 from keeper_manifest.core.refusal import (
@@ -18,6 +16,14 @@ from keeper_manifest.core.refusal import (
     RefusalRunner,
     refuse_missing_class,
 )
+from keeper_manifest.core.resource_limits import (
+    ResourceLimitError,
+    positive_int_env,
+    read_yaml_file_limited,
+)
+
+_DEFAULT_MAX_REFUSAL_MANIFEST_BYTES = 20 * 1024 * 1024
+_DEFAULT_MAX_REFUSAL_MANIFEST_DEPTH = 64
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -42,11 +48,30 @@ def refusal_check(
     exit_zero: bool,
 ) -> None:
     """Run refusal policy checks on a manifest."""
-    raw = Path(path).read_text(encoding="utf-8")
     try:
-        doc = yaml.safe_load(raw) or {}
-    except yaml.YAMLError as exc:
-        click.echo(f"manifest YAML parse failed: {redact(str(exc))}", err=True)
+        max_bytes = positive_int_env(
+            "KEEPER_MANIFEST_REFUSAL_MAX_MANIFEST_BYTES",
+            _DEFAULT_MAX_REFUSAL_MANIFEST_BYTES,
+        )
+        max_depth = positive_int_env(
+            "KEEPER_MANIFEST_REFUSAL_MAX_MANIFEST_DEPTH",
+            _DEFAULT_MAX_REFUSAL_MANIFEST_DEPTH,
+        )
+        doc = (
+            read_yaml_file_limited(
+                Path(path),
+                max_bytes=max_bytes,
+                max_depth=max_depth,
+                label=path,
+                byte_limit_name="KEEPER_MANIFEST_REFUSAL_MAX_MANIFEST_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_REFUSAL_MAX_MANIFEST_DEPTH",
+            )
+            or {}
+        )
+    except ResourceLimitError as exc:
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"manifest YAML parse failed: {redact(str(exc))}")
         sys.exit(EXIT_SCHEMA)
     if not isinstance(doc, dict):
         click.echo("manifest must parse to a mapping", err=True)
@@ -64,7 +89,9 @@ def refusal_check(
     violations = runner.check(doc)
 
     if emit_json:
-        click.echo(json.dumps([dataclasses.asdict(v) for v in violations]))
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_terminal_raw(json.dumps([dataclasses.asdict(v) for v in violations]))
         if exit_zero:
             sys.exit(EXIT_OK)
         has_error = any(v.severity == "error" for v in violations)
@@ -75,27 +102,22 @@ def refusal_check(
             sys.exit(EXIT_GENERIC)
         sys.exit(EXIT_OK)
 
+    from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
     console = Console()
     if not violations:
-        console.print("[green]No refusal violations[/green]")
+        km_output.emit_rich_line("No refusal violations", style="green", console=console)
         sys.exit(EXIT_OK)
 
-    table = Table(show_header=True, header_style="bold")
-    table.add_column("Severity")
-    table.add_column("uid_ref")
-    table.add_column("Predicate")
-    table.add_column("Reason")
-
-    severity_color = {"error": "red", "warning": "yellow", "info": "blue"}
-    for violation in violations:
-        color = severity_color.get(violation.severity, "white")
-        table.add_row(
-            f"[{color}]{violation.severity}[/{color}]",
-            violation.uid_ref,
-            violation.predicate,
-            violation.reason,
-        )
-    console.print(table)
+    rows = [[v.severity, v.uid_ref, v.predicate, v.reason] for v in violations]
+    km_output.emit_rich_table(
+        None,
+        ["Severity", "uid_ref", "Predicate", "Reason"],
+        rows,
+        console=console,
+        show_header=True,
+        header_style="bold",
+    )
 
     if exit_zero:
         sys.exit(EXIT_OK)

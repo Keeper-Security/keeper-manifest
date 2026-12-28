@@ -14,6 +14,7 @@ from typing import Any
 import click
 import yaml
 
+from keeper_manifest.core.boundaries.output import emit_terminal
 from keeper_manifest.core.errors import ManifestError
 from keeper_manifest.core.resource_limits import ResourceLimitError, json_loads_limited
 from keeper_manifest.core.schema import validate_manifest
@@ -154,7 +155,7 @@ def from_1password_cmd(
         write_1password_migration(items, output_dir, allow_plaintext=allow_plaintext_output)
     except (ValueError, ManifestError, OSError) as exc:
         raise click.ClickException(scrub_migration_text(str(exc))) from exc
-    click.echo(f"wrote {output_dir}")
+    emit_terminal(f"wrote {output_dir}")
 
 
 def _load_1pux_json(path: Path) -> dict[str, Any]:
@@ -182,7 +183,7 @@ def _load_1pux_json(path: Path) -> dict[str, Any]:
         if member.file_size == 0:
             raise click.ClickException(".1pux export.data must not be empty")
         try:
-            with archive.open(member) as handle:
+            with zipfile.ZipFile.open(archive, member) as handle:
                 payload = json_loads_limited(
                     handle.read(_MAX_ARCHIVE_MEMBER_BYTES + 1),
                     max_bytes=_MAX_ARCHIVE_MEMBER_BYTES,

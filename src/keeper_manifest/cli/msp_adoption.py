@@ -4,18 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from keeper_manifest.core import CapabilityError, Change, ChangeKind
+from keeper_manifest.core import Change, ChangeKind
+from keeper_manifest.core.boundaries.identity import index_unique_by_key
+from keeper_manifest.core.errors import OwnershipError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
 
-_MSP_COMMANDER_UNSUPPORTED_REASON = (
-    "MSP import and adoption are not implemented on commander provider "
-    "(no declarative ownership marker writer for managed companies; see docs/MSP_FAMILY_DESIGN.md)"
-)
-_ENTERPRISE_IMPORT_UNSUPPORTED_REASON = (
-    "keeper-enterprise.v1 import is supported for the mock provider only "
-    "(Commander enterprise ownership marker writes are not implemented)"
-)
 _MSP_MANAGED_COMPANY_RESOURCE = "managed_company"
 _ENTERPRISE_COLLECTIONS = ("nodes", "users", "roles", "teams", "enforcements", "aliases")
 
@@ -38,7 +32,17 @@ def _mock_adopt_managed_companies(self: Any, plan: Plan) -> list[ApplyOutcome]:
             "next_action: build an MSP-only adoption plan"
         )
 
-    current = {str(row["name"]).casefold(): dict(row) for row in self.discover_managed_companies()}
+    current = {
+        k: dict(v)
+        for k, v in index_unique_by_key(
+            self.discover_managed_companies(),
+            key=lambda row: str(row.get("name") or ""),
+            entity_label="managed company",
+            hint="deduplicate managed company names before apply",
+            casefold=True,
+            error_factory=lambda msg: OwnershipError(reason=msg),
+        ).items()
+    }
     outcomes: list[ApplyOutcome] = []
     changed = False
     for change in _msp_plan_changes(plan):
@@ -96,20 +100,6 @@ def _mock_adopt_managed_companies(self: Any, plan: Plan) -> list[ApplyOutcome]:
     if changed:
         self.seed_managed_companies(list(current.values()))
     return outcomes
-
-
-def _commander_adopt_managed_companies(
-    self: Any,
-    plan: Plan,
-) -> list[ApplyOutcome]:
-    raise CapabilityError(
-        reason=_MSP_COMMANDER_UNSUPPORTED_REASON,
-        next_action=(
-            "use --provider mock for offline round-trips, or wait for Commander to expose "
-            "a declarative ownership-marker writer for managed companies; "
-            "see docs/MSP_FAMILY_DESIGN.md"
-        ),
-    )
 
 
 def _msp_change_name(change: Change) -> str:
