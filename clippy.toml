@@ -1,0 +1,32 @@
+# Exact-path disallowed API lints for keeper-manifest-rs.
+# NOTE: Clippy does NOT expand wildcard paths like "std::fs::*" (verified against
+# Rust 1.93: wildcards silently pass with exit 0). Every entry MUST be an exact
+# canonical method or type path. This lint complements scripts/rust_boundary_gate.py
+# (full Cargo resolve graph + local-path crate CLIPPY_CONF_DIR enforcement).
+
+disallowed-methods = [
+    { path = "std::fs::write", reason = "route filesystem mutations through km-core::boundaries::fs" },
+    { path = "std::fs::read", reason = "route filesystem reads through km-core::boundaries::fs or km-schema confined readers" },
+    { path = "std::fs::read_to_string", reason = "route filesystem reads through km-core::boundaries::fs or km-schema confined readers" },
+    { path = "std::fs::remove_file", reason = "route filesystem deletes through km-core::boundaries::fs" },
+    { path = "std::fs::remove_dir", reason = "route filesystem deletes through km-core::boundaries::fs" },
+    { path = "std::fs::remove_dir_all", reason = "route filesystem deletes through km-core::boundaries::fs" },
+    { path = "std::fs::create_dir", reason = "route directory creation through km-core::boundaries::fs" },
+    { path = "std::fs::create_dir_all", reason = "route directory creation through km-core::boundaries::fs" },
+    { path = "std::fs::rename", reason = "route renames through km-core::boundaries::fs" },
+    { path = "std::fs::copy", reason = "route copies through km-core::boundaries::fs" },
+    { path = "std::fs::hard_link", reason = "route link operations through km-core::boundaries::fs" },
+    { path = "std::fs::symlink_metadata", reason = "route metadata checks through km-core::boundaries::fs or km-schema confined helpers" },
+    { path = "std::fs::OpenOptions::open", reason = "route file opens through km-core::boundaries::fs or km-schema O_NOFOLLOW helpers" },
+    { path = "std::os::unix::fs::symlink", reason = "symlink creation is banned outside reviewed boundary helpers" },
+    { path = "std::os::windows::fs::symlink_file", reason = "symlink creation is banned outside reviewed boundary helpers", allow-invalid = true },
+    { path = "std::os::windows::fs::symlink_dir", reason = "symlink creation is banned outside reviewed boundary helpers", allow-invalid = true },
+    { path = "std::process::Command::new", reason = "route subprocess execution through km-core::boundaries::exec" },
+    { path = "tokio::fs::write", reason = "route filesystem mutations through km-core::boundaries::fs" },
+    { path = "tokio::process::Command::new", reason = "route subprocess execution through km-core::boundaries::exec" },
+]
+
+disallowed-types = [
+    { path = "std::process::Command", reason = "route subprocess execution through km-core::boundaries::exec" },
+    { path = "tokio::process::Command", reason = "route subprocess execution through km-core::boundaries::exec" },
+]

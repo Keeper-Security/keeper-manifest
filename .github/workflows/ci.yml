@@ -43,14 +43,22 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         run: |
           rustup toolchain install 1.93 --component clippy --component rustfmt
           rustup default 1.93
+      - name: Rust boundary gate unit & control tests
+        run: python3 scripts/test_rust_boundary_gate.py
+      - name: Rust boundary gate (full Cargo resolve graph + local-path CLIPPY_CONF_DIR)
+        run: python3 scripts/rust_boundary_gate.py --root .
+      - name: Cargo clippy (workspace, exact-path disallowed APIs, locked)
+        run: cargo +1.93 clippy --workspace --all-targets --locked -- -D warnings
       - name: Cargo test (workspace, locked)
         run: cargo test --workspace --locked
-      - name: Cargo clippy (workspace, locked)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Cargo check km-provider (--no-default-features)
+        run: cargo check -p km-provider --no-default-features
 
   sast:
     name: sast (bandit)
@@ -60,6 +68,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
@@ -68,6 +78,8 @@ jobs:
       # coverage was advertised and never enforced. Fail the build on any finding;
       # triaged classes are listed in [tool.bandit].skips with justifications, and
       # individual false positives carry an explained `# nosec BXXX`.
+      - name: Workflow security & build-gate harness
+        run: python3 tests/ci/test_workflow_security_harness.py
       - name: Bandit static analysis
         run: |
           uvx --with "bandit[toml]==1.9.4" bandit -c pyproject.toml -r \
@@ -81,12 +93,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
           python-version: "3.12"
       - run: uv sync --extra dev
-      - run: uv run uv run python scripts/coverage/capability_audit.py --fail-on-drift
+      - run: uv run python scripts/coverage/capability_audit.py --fail-on-drift
 
   test:
     name: test (py${{ matrix.python }})
@@ -98,6 +112,8 @@ jobs:
         python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
@@ -121,6 +137,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
@@ -140,6 +158,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
@@ -172,6 +192,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Plain stdlib json.tool via the runner's preinstalled python3 - no
       # dependency install, so no uv/cache setup needed for this job.
       # Do not run ruff format over the schemas dir; it can introduce JSONC
@@ -209,6 +231,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Read Commander pin
         id: pin
         run: |
@@ -260,7 +284,19 @@ jobs:
   build:
     name: build (sdist + wheel, ${{ matrix.dist.name }})
     runs-on: ubuntu-latest
-    needs: [capability-audit, test, drift-check, examples-validate, examples, schema-validate]
+    needs: [rust, sast, capability-audit, test, drift-check, examples-validate, examples, schema-validate]
+    if: >-
+      always() && !cancelled() &&
+      needs.rust.result == 'success' &&
+      needs.sast.result == 'success' &&
+      needs.capability-audit.result == 'success' &&
+      needs.test.result == 'success' &&
+      needs.examples-validate.result == 'success' &&
+      needs.examples.result == 'success' &&
+      needs.schema-validate.result == 'success' &&
+      (needs.drift-check.result == 'success' ||
+       (needs.drift-check.result == 'skipped' && github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name != github.repository))
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -274,6 +310,8 @@ jobs:
             dir: src/keeper-manifest-drift-watch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
@@ -281,8 +319,10 @@ jobs:
       # `uv build` needs no pre-installed build/twine packages or venv sync.
       # It always writes to ./dist relative to the invoking cwd (repo root),
       # regardless of --directory, so dist/* is the right glob for every
-      # matrix entry, not ${{ matrix.dist.dir }}/dist/*.
-      - run: uv build --directory ${{ matrix.dist.dir }}
+      # matrix entry, not <dir>/dist/*.
+      - env:
+          DIST_DIR: ${{ matrix.dist.dir }}
+        run: uv build --directory "$DIST_DIR"
       - run: uv run --with twine uv run python scripts/coverage/release_artifact_audit.py dist/*
         if: matrix.dist.dir == '.'
       - run: uv run --with twine twine check dist/*

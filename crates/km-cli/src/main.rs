@@ -129,6 +129,14 @@ enum Commands {
         #[arg(long)]
         allow_delete: bool,
 
+        /// Fail closed (exit 4) when planned deletes exceed this count.
+        #[arg(long = "max-deletes")]
+        max_deletes: Option<usize>,
+
+        /// Confirm deleting 100% of owned resources when the manifest is empty and --allow-delete is set.
+        #[arg(long)]
+        allow_empty_delete: bool,
+
         /// Include human-readable explanation on each planned change.
         #[arg(long)]
         explain: bool,
@@ -160,6 +168,10 @@ enum Commands {
         /// Rehearse mock apply + re-plan convergence in memory and fail if non-zero drift remains.
         #[arg(long)]
         rehearse_convergence: bool,
+
+        /// Write a canonical saved-plan JSON artifact (with `plan_sha256`) for `apply --plan --expected-plan-sha256`.
+        #[arg(long = "out")]
+        plan_out: Option<PathBuf>,
     },
 
     /// Show a field-level diff (secrets redacted).
@@ -170,6 +182,14 @@ enum Commands {
         /// Allow deleting managed resources omitted from the manifest.
         #[arg(long)]
         allow_delete: bool,
+
+        /// Fail closed (exit 4) when planned deletes exceed this count.
+        #[arg(long = "max-deletes")]
+        max_deletes: Option<usize>,
+
+        /// Confirm deleting 100% of owned resources when the manifest is empty and --allow-delete is set.
+        #[arg(long)]
+        allow_empty_delete: bool,
 
         /// Emit diff as JSON.
         #[arg(long = "json")]
@@ -196,6 +216,14 @@ enum Commands {
         /// Allow deleting managed resources omitted from the manifest.
         #[arg(long)]
         allow_delete: bool,
+
+        /// Fail closed (exit 4) when planned deletes exceed this count.
+        #[arg(long = "max-deletes")]
+        max_deletes: Option<usize>,
+
+        /// Confirm deleting 100% of owned resources when the manifest is empty and --allow-delete is set.
+        #[arg(long)]
+        allow_empty_delete: bool,
 
         /// Skip interactive confirmation prompt.
         #[arg(long, visible_alias = "yes")]
@@ -228,6 +256,14 @@ enum Commands {
         /// Emit machine-readable JSON output.
         #[arg(long = "json")]
         as_json: bool,
+
+        /// Saved plan JSON artifact produced by `plan --out <path>` (required with `--expected-plan-sha256` for live `--auto-approve`).
+        #[arg(long = "plan")]
+        plan_file: Option<PathBuf>,
+
+        /// Approved 64-character hex SHA-256 digest of the canonical saved plan payload (required for live `--auto-approve`).
+        #[arg(long = "expected-plan-sha256")]
+        expected_plan_sha256: Option<String>,
     },
 
     /// Continuously or once-off detect PAM/Vault drift and emit SSRF-safe alerts.
@@ -362,6 +398,8 @@ async fn run_cli_with_options(cli: Cli, implicit_mock: bool) -> u8 {
                     manifest_path,
                     include_paths,
                     allow_delete,
+                    max_deletes,
+                    allow_empty_delete,
                     explain,
                     as_json,
                     output_format,
@@ -370,11 +408,14 @@ async fn run_cli_with_options(cli: Cli, implicit_mock: bool) -> u8 {
                     notify_webhook,
                     dry_run,
                     rehearse_convergence,
+                    plan_out,
                 } => {
                     cmd_plan(
                         manifest_path,
                         &include_paths,
                         allow_delete,
+                        max_deletes,
+                        allow_empty_delete,
                         explain,
                         as_json,
                         output_format.as_deref(),
@@ -383,6 +424,7 @@ async fn run_cli_with_options(cli: Cli, implicit_mock: bool) -> u8 {
                         notify_webhook.as_deref(),
                         dry_run,
                         rehearse_convergence,
+                        plan_out.as_deref(),
                         provider_mode,
                         &kpr_cfg,
                     )
@@ -391,6 +433,8 @@ async fn run_cli_with_options(cli: Cli, implicit_mock: bool) -> u8 {
                 Commands::Diff {
                     manifest_path,
                     allow_delete,
+                    max_deletes,
+                    allow_empty_delete,
                     as_json,
                     context_overrides,
                     state_from,
@@ -398,6 +442,8 @@ async fn run_cli_with_options(cli: Cli, implicit_mock: bool) -> u8 {
                     cmd_diff(
                         &manifest_path,
                         allow_delete,
+                        max_deletes,
+                        allow_empty_delete,
                         as_json,
                         state_from.as_deref(),
                         &context_overrides,
@@ -410,6 +456,8 @@ async fn run_cli_with_options(cli: Cli, implicit_mock: bool) -> u8 {
                     manifest_path,
                     include_paths,
                     allow_delete,
+                    max_deletes,
+                    allow_empty_delete,
                     auto_approve,
                     dry_run,
                     allow_plaintext_credentials,
@@ -418,6 +466,8 @@ async fn run_cli_with_options(cli: Cli, implicit_mock: bool) -> u8 {
                     ack_sealed,
                     rehearse_convergence,
                     as_json,
+                    plan_file,
+                    expected_plan_sha256,
                 } => {
                     if implicit_mock && provider_mode == ProviderMode::Mock {
                         eprintln!(
@@ -428,6 +478,8 @@ async fn run_cli_with_options(cli: Cli, implicit_mock: bool) -> u8 {
                         manifest_path,
                         &include_paths,
                         allow_delete,
+                        max_deletes,
+                        allow_empty_delete,
                         auto_approve,
                         dry_run,
                         allow_plaintext_credentials,
@@ -436,6 +488,8 @@ async fn run_cli_with_options(cli: Cli, implicit_mock: bool) -> u8 {
                         &context_overrides,
                         rehearse_convergence,
                         as_json,
+                        plan_file.as_deref(),
+                        expected_plan_sha256.as_deref(),
                         provider_mode,
                         &kpr_cfg,
                     )
@@ -512,15 +566,6 @@ fn prepare_loaded_source(
             next_action: None,
         });
     };
-
-    for p in &all_paths {
-        if !p.exists() {
-            return Err(KmError::Schema {
-                reason: format!("Path '{}' does not exist.", p.display()),
-                next_action: None,
-            });
-        }
-    }
 
     let base_path = all_paths[0].clone();
     let manifest_name = base_path
@@ -623,8 +668,7 @@ async fn cmd_validate(
         return emit_km_error_maybe_json(&err, as_json);
     }
 
-    let resolved_path = std::fs::canonicalize(&src.base_path)
-        .unwrap_or_else(|_| src.base_path.clone())
+    let resolved_path = km_core::boundaries::fs::display_canonical_path(&src.base_path)
         .to_string_lossy()
         .into_owned();
 
@@ -687,10 +731,15 @@ async fn cmd_validate(
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
+            let trash_obs = kpr.observe_vault_trash().await;
+            if let km_core::TrashObservation::Unavailable(ref reason) = trash_obs {
+                eprintln!("warning: could not inspect Keeper Trash for conflicts: {reason}");
+            }
             let mut changes = match compute_vault_diff(&vm, &live, &eff_name, false, false) {
                 Ok(c) => c,
                 Err(e) => return emit_km_error_maybe_json(&e, as_json),
             };
+            km_core::apply_vault_trash_conflicts(&vm, &trash_obs, &mut changes);
             changes.extend(compute_vault_attachment_changes(
                 &vm,
                 &live,
@@ -911,6 +960,9 @@ enum TypedSubject {
 struct BuiltPlanBundle {
     family: String,
     plan: Plan,
+    /// Pre-credential semantic plan computed against the exact same live snapshot
+    /// when `cmd_apply` resolves credential references (`*_ksm_ref` / `*_env_ref`).
+    approval_plan: Option<Plan>,
     subject: TypedSubject,
     mock_provider: Option<MockProvider>,
     kpr_provider: Option<KprProvider>,
@@ -1011,6 +1063,7 @@ async fn seed_mock_from_state_manifest(
     Ok(mock)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn build_plan_bundle(
     src: &mut LoadedSource,
     allow_delete: bool,
@@ -1019,6 +1072,7 @@ async fn build_plan_bundle(
     provider_mode: ProviderMode,
     kpr_cfg: &KprConnectConfig,
     allow_lock_warn_env_override: bool,
+    pre_cred_doc: Option<&Value>,
 ) -> Result<BuiltPlanBundle, KmError> {
     if provider_mode == ProviderMode::ServiceUnsupported {
         return Err(KmError::capability(
@@ -1030,6 +1084,19 @@ async fn build_plan_bundle(
     let ctx_map = parse_context_overrides(context_overrides)?;
     let family = validate_and_canonicalize(&mut src.raw_doc)?;
     let eff_name = effective_doc_manifest_name(&src.raw_doc, &family, &src.manifest_name);
+    if let Some(pre_doc) = pre_cred_doc {
+        let pre_family = validate_manifest_document(pre_doc)?;
+        if pre_family != family {
+            return Err(KmError::capability(
+                format!(
+                    "pre-credential manifest family '{pre_family}' drifted from resolved family '{family}'"
+                ),
+                None,
+            ));
+        }
+    }
+    let pre_eff_name = pre_cred_doc
+        .map(|pre_doc| effective_doc_manifest_name(pre_doc, &family, &src.manifest_name));
 
     if provider_mode == ProviderMode::LiveKpr {
         check_live_family_supported(&family)?;
@@ -1061,7 +1128,7 @@ async fn build_plan_bundle(
         .and_then(Value::as_array)
         .is_some_and(|a| !a.is_empty());
 
-    let (plan_manifest_name, mut changes, order, subject, kpr_opt) = match family.as_str() {
+    let (plan_manifest_name, mut changes, order, subject, kpr_opt, pre_plan_tuple) = match family.as_str() {
         VAULT_FAMILY if !(provider_mode == ProviderMode::Mock && has_vault_sf) => {
             let vm = VaultManifestV1::from_document(&src.raw_doc)?;
             let order = vault_record_apply_order(&vm)?;
@@ -1079,13 +1146,38 @@ async fn build_plan_bundle(
                         Some(workdir),
                         allow_delete,
                     ));
-                    (eff_name, ch, order, TypedSubject::Vault(vm), None)
+                    let pre_tuple = if let (Some(pre_doc), Some(p_name)) =
+                        (pre_cred_doc, pre_eff_name.as_deref())
+                    {
+                        let pre_vm = VaultManifestV1::from_document(pre_doc)?;
+                        let p_order = vault_record_apply_order(&pre_vm)?;
+                        let mut p_ch =
+                            compute_vault_diff(&pre_vm, &live, p_name, allow_delete, false)?;
+                        p_ch.extend(compute_vault_attachment_changes(
+                            &pre_vm,
+                            &live,
+                            p_name,
+                            Some(workdir),
+                            allow_delete,
+                        ));
+                        Some((p_name.to_string(), p_ch, p_order))
+                    } else {
+                        None
+                    };
+                    (eff_name, ch, order, TypedSubject::Vault(vm), None, pre_tuple)
                 }
                 ProviderMode::LiveKpr => {
                     let kpr = KprProvider::connect(kpr_cfg).await?;
                     let live = kpr.discover_vault_records().await?;
+                    let trash_obs = kpr.observe_vault_trash().await;
+                    if let km_core::TrashObservation::Unavailable(ref reason) = trash_obs {
+                        eprintln!(
+                            "warning: could not inspect Keeper Trash for conflicts: {reason}"
+                        );
+                    }
                     let mut ch =
                         compute_vault_diff(&vm, &live, &eff_name, allow_delete, false)?;
+                    km_core::apply_vault_trash_conflicts(&vm, &trash_obs, &mut ch);
                     ch.extend(compute_vault_attachment_changes(
                         &vm,
                         &live,
@@ -1103,7 +1195,36 @@ async fn build_plan_bundle(
                         conflict.reason = Some(gap);
                         ch.insert(0, conflict);
                     }
-                    (eff_name, ch, order, TypedSubject::Vault(vm), Some(kpr))
+                    let pre_tuple = if let (Some(pre_doc), Some(p_name)) =
+                        (pre_cred_doc, pre_eff_name.as_deref())
+                    {
+                        let pre_vm = VaultManifestV1::from_document(pre_doc)?;
+                        let p_order = vault_record_apply_order(&pre_vm)?;
+                        let mut p_ch =
+                            compute_vault_diff(&pre_vm, &live, p_name, allow_delete, false)?;
+                        km_core::apply_vault_trash_conflicts(&pre_vm, &trash_obs, &mut p_ch);
+                        p_ch.extend(compute_vault_attachment_changes(
+                            &pre_vm,
+                            &live,
+                            p_name,
+                            Some(workdir),
+                            allow_delete,
+                        ));
+                        for gap in kpr.unsupported_vault_capabilities(&pre_vm) {
+                            let mut conflict = Change::new(
+                                ChangeKind::Conflict,
+                                None,
+                                "capability",
+                                "unsupported-by-provider",
+                            );
+                            conflict.reason = Some(gap);
+                            p_ch.insert(0, conflict);
+                        }
+                        Some((p_name.to_string(), p_ch, p_order))
+                    } else {
+                        None
+                    };
+                    (eff_name, ch, order, TypedSubject::Vault(vm), Some(kpr), pre_tuple)
                 }
                 ProviderMode::ServiceUnsupported => unreachable!(),
             }
@@ -1118,7 +1239,17 @@ async fn build_plan_bundle(
                     let live_state =
                         serde_json::to_value(mock.discover_ksm_state()).unwrap_or_default();
                     let ch = compute_ksm_diff(&km, &live_state, &eff_name, allow_delete);
-                    (eff_name, ch, order, TypedSubject::Ksm, None)
+                    let pre_tuple = if let (Some(pre_doc), Some(p_name)) =
+                        (pre_cred_doc, pre_eff_name.as_deref())
+                    {
+                        let pre_km = KsmManifestV1::from_document(pre_doc)?;
+                        let p_order = ksm_apply_order(&pre_km)?;
+                        let p_ch = compute_ksm_diff(&pre_km, &live_state, p_name, allow_delete);
+                        Some((p_name.to_string(), p_ch, p_order))
+                    } else {
+                        None
+                    };
+                    (eff_name, ch, order, TypedSubject::Ksm, None, pre_tuple)
                 }
                 ProviderMode::LiveKpr => {
                     let base_kpr = KprProvider::connect(kpr_cfg).await?;
@@ -1132,7 +1263,17 @@ async fn build_plan_bundle(
                         .await?;
                     let live_state = serde_json::to_value(live_map).unwrap_or_default();
                     let ch = compute_ksm_diff(&km, &live_state, &eff_name, allow_delete);
-                    (eff_name, ch, order, TypedSubject::Ksm, Some(effective_kpr))
+                    let pre_tuple = if let (Some(pre_doc), Some(p_name)) =
+                        (pre_cred_doc, pre_eff_name.as_deref())
+                    {
+                        let pre_km = KsmManifestV1::from_document(pre_doc)?;
+                        let p_order = ksm_apply_order(&pre_km)?;
+                        let p_ch = compute_ksm_diff(&pre_km, &live_state, p_name, allow_delete);
+                        Some((p_name.to_string(), p_ch, p_order))
+                    } else {
+                        None
+                    };
+                    (eff_name, ch, order, TypedSubject::Ksm, Some(effective_kpr), pre_tuple)
                 }
                 ProviderMode::ServiceUnsupported => unreachable!(),
             }
@@ -1175,6 +1316,19 @@ async fn build_plan_bundle(
                         allow_delete,
                         false,
                     )?;
+                    let pre_tuple = if let Some(pre_doc) = pre_cred_doc {
+                        let pre_agg = compute_any_family_plan(
+                            &family,
+                            pre_doc,
+                            &live_state,
+                            &src.manifest_name,
+                            allow_delete,
+                            false,
+                        )?;
+                        Some((pre_agg.manifest_name, pre_agg.changes, pre_agg.order))
+                    } else {
+                        None
+                    };
                     (
                         agg.manifest_name,
                         agg.changes,
@@ -1186,6 +1340,7 @@ async fn build_plan_bundle(
                             deferred_mc_contexts: BTreeSet::new(),
                         },
                         None,
+                        pre_tuple,
                     )
                 }
                 ProviderMode::LiveKpr => {
@@ -1312,6 +1467,19 @@ async fn build_plan_bundle(
                         allow_delete,
                         true,
                     )?;
+                    let pre_tuple = if let Some(pre_doc) = pre_cred_doc {
+                        let pre_agg = compute_any_family_plan(
+                            &family,
+                            pre_doc,
+                            &live_state,
+                            &src.manifest_name,
+                            allow_delete,
+                            true,
+                        )?;
+                        Some((pre_agg.manifest_name, pre_agg.changes, pre_agg.order))
+                    } else {
+                        None
+                    };
                     (
                         agg.manifest_name,
                         agg.changes,
@@ -1323,6 +1491,7 @@ async fn build_plan_bundle(
                             deferred_mc_contexts,
                         },
                         None,
+                        pre_tuple,
                     )
                 }
                 ProviderMode::ServiceUnsupported => unreachable!(),
@@ -1342,6 +1511,19 @@ async fn build_plan_bundle(
                     allow_delete,
                     false,
                 )?;
+                let pre_tuple = if let Some(pre_doc) = pre_cred_doc {
+                    let pre_p = compute_any_family_plan(
+                        other_family,
+                        pre_doc,
+                        &live_state,
+                        &src.manifest_name,
+                        allow_delete,
+                        false,
+                    )?;
+                    Some((pre_p.manifest_name, pre_p.changes, pre_p.order))
+                } else {
+                    None
+                };
                 (
                     p.manifest_name,
                     p.changes,
@@ -1351,6 +1533,7 @@ async fn build_plan_bundle(
                         standalone_local_live: false,
                     },
                     None,
+                    pre_tuple,
                 )
             }
             ProviderMode::LiveKpr => {
@@ -1393,6 +1576,19 @@ async fn build_plan_bundle(
                     allow_delete,
                     true,
                 )?;
+                let pre_tuple = if let Some(pre_doc) = pre_cred_doc {
+                    let pre_p = compute_any_family_plan(
+                        other_family,
+                        pre_doc,
+                        &live_state,
+                        &src.manifest_name,
+                        allow_delete,
+                        true,
+                    )?;
+                    Some((pre_p.manifest_name, pre_p.changes, pre_p.order))
+                } else {
+                    None
+                };
                 (
                     p.manifest_name,
                     p.changes,
@@ -1402,6 +1598,7 @@ async fn build_plan_bundle(
                         standalone_local_live,
                     },
                     kpr_inst,
+                    pre_tuple,
                 )
             }
             ProviderMode::ServiceUnsupported => unreachable!(),
@@ -1416,6 +1613,18 @@ async fn build_plan_bundle(
 
     let mut plan = Plan::new(plan_manifest_name, changes, order);
     plan.allow_delete = allow_delete;
+
+    let approval_plan = pre_plan_tuple.map(|(p_name, mut p_changes, p_order)| {
+        for c in &mut p_changes {
+            if c.manifest_name.is_none() {
+                c.manifest_name = Some(p_name.clone());
+            }
+        }
+        let mut pp = Plan::new(p_name, p_changes, p_order);
+        pp.allow_delete = allow_delete;
+        pp.terraform_workspace_digest = plan.terraform_workspace_digest.clone();
+        pp
+    });
 
     if !src.lock_intents.is_empty() {
         let warnings = check_plan_against_locks(
@@ -1432,6 +1641,7 @@ async fn build_plan_bundle(
     Ok(BuiltPlanBundle {
         family,
         plan,
+        approval_plan,
         subject,
         mock_provider: mock_opt,
         kpr_provider: kpr_opt,
@@ -1474,11 +1684,97 @@ fn exit_code_from_plan(plan: &Plan) -> u8 {
 // `plan` & `diff` Commands
 // ============================================================================
 
+fn is_empty_resource_manifest(doc: &Value) -> bool {
+    const RESOURCE_ARRAY_KEYS: &[&str] = &[
+        "records",
+        "folders",
+        "shared_folders",
+        "share_records",
+        "share_folders",
+        "apps",
+        "users",
+        "roles",
+        "teams",
+        "nodes",
+        "policies",
+        "items",
+        "configurations",
+        "gateways",
+        "rotations",
+        "resources",
+        "secrets",
+        "bindings",
+        "rules",
+        "entries",
+        "targets",
+        "members",
+        "grants",
+        "webhooks",
+        "alerts",
+        "reports",
+        "clients",
+        "files",
+        "directories",
+        "managed_companies",
+    ];
+    let Some(obj) = doc.as_object() else {
+        return false;
+    };
+    !RESOURCE_ARRAY_KEYS
+        .iter()
+        .any(|k| obj.get(*k).and_then(Value::as_array).is_some_and(|a| !a.is_empty()))
+}
+
+fn apply_delete_safety_guards(
+    plan: &mut Plan,
+    doc: &Value,
+    max_deletes: Option<usize>,
+    allow_empty_delete: bool,
+) {
+    let delete_count = plan.deletes().len();
+    if delete_count == 0 {
+        return;
+    }
+    let owned_count = plan
+        .changes
+        .iter()
+        .filter(|c| matches!(c.kind, ChangeKind::Noop | ChangeKind::Update | ChangeKind::Delete))
+        .count();
+    if is_empty_resource_manifest(doc) && !allow_empty_delete && delete_count == owned_count {
+        let mut ch = Change::new(
+            ChangeKind::Conflict,
+            None,
+            "safety_guard",
+            "empty-manifest-mass-delete",
+        );
+        ch.reason = Some(format!(
+            "refusing to delete all {delete_count} managed resource(s) on an empty manifest; pass --allow-empty-delete to confirm"
+        ));
+        plan.changes.insert(0, ch);
+    }
+    if let Some(limit) = max_deletes {
+        if delete_count > limit {
+            let mut ch = Change::new(
+                ChangeKind::Conflict,
+                None,
+                "safety_guard",
+                "max-deletes-exceeded",
+            );
+            ch.reason = Some(format!(
+                "planned {delete_count} delete(s) exceed --max-deletes={limit}"
+            ));
+            plan.changes.insert(0, ch);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn cmd_plan(
     manifest_path: Option<PathBuf>,
     include_paths: &[PathBuf],
     allow_delete: bool,
+    max_deletes: Option<usize>,
+    allow_empty_delete: bool,
     explain: bool,
     as_json: bool,
     output_format: Option<&str>,
@@ -1487,6 +1783,7 @@ async fn cmd_plan(
     notify_webhook: Option<&str>,
     dry_run: bool,
     rehearse_convergence: bool,
+    plan_out: Option<&Path>,
     provider_mode: ProviderMode,
     kpr_cfg: &KprConnectConfig,
 ) -> u8 {
@@ -1527,7 +1824,7 @@ async fn cmd_plan(
         as_json || output_format.is_some(),
     );
 
-    let bundle = match build_plan_bundle(
+    let mut bundle = match build_plan_bundle(
         &mut src,
         allow_delete,
         state_from,
@@ -1535,12 +1832,14 @@ async fn cmd_plan(
         provider_mode,
         kpr_cfg,
         true,
+        None,
     )
     .await
     {
         Ok(b) => b,
         Err(e) => return emit_km_error_maybe_json(&e, is_json_fmt),
     };
+    apply_delete_safety_guards(&mut bundle.plan, &src.raw_doc, max_deletes, allow_empty_delete);
 
     match (&bundle.subject, resolved_fmt.as_str()) {
         (
@@ -1603,6 +1902,16 @@ async fn cmd_plan(
         }
     }
 
+    if let Some(out_path) = plan_out {
+        let (_artifact, sha) = build_saved_plan_artifact(&bundle.family, &src.raw_doc, &bundle.plan);
+        if let Err(e) = write_saved_plan_artifact(out_path, &bundle.family, &src.raw_doc, &bundle.plan) {
+            return emit_km_error_maybe_json(&e, is_json_fmt);
+        }
+        if !is_json_fmt {
+            eprintln!("saved plan to {} (plan_sha256={sha})", out_path.display());
+        }
+    }
+
     if rehearse_convergence && bundle.plan.conflicts().is_empty() {
         let mut mock_copy = bundle
             .mock_provider
@@ -1654,9 +1963,12 @@ async fn cmd_plan(
     exit_code
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn cmd_diff(
     manifest_path: &Path,
     allow_delete: bool,
+    max_deletes: Option<usize>,
+    allow_empty_delete: bool,
     as_json: bool,
     state_from: Option<&Path>,
     context_overrides: &[String],
@@ -1668,7 +1980,7 @@ async fn cmd_diff(
         Err(e) => return emit_km_error_maybe_json(&e, as_json),
     };
 
-    let bundle = match build_plan_bundle(
+    let mut bundle = match build_plan_bundle(
         &mut src,
         allow_delete,
         state_from,
@@ -1676,12 +1988,14 @@ async fn cmd_diff(
         provider_mode,
         kpr_cfg,
         true,
+        None,
     )
     .await
     {
         Ok(b) => b,
         Err(e) => return emit_km_error_maybe_json(&e, as_json),
     };
+    apply_delete_safety_guards(&mut bundle.plan, &src.raw_doc, max_deletes, allow_empty_delete);
 
     if as_json {
         if let TypedSubject::Envelope { ref live_state, .. } = bundle.subject {
@@ -1851,11 +2165,306 @@ async fn check_and_resolve_apply_credentials(
     Ok(())
 }
 
+const MAX_SAVED_PLAN_BYTES: u64 = 16 * 1024 * 1024;
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn build_saved_plan_artifact(family: &str, manifest_doc: &Value, plan: &Plan) -> (Value, String) {
+    let mut plan_val = plan.to_json_value(false);
+    let manifest_sha256 = km_core::governance::canonical_sha256(manifest_doc);
+    if let Some(obj) = plan_val.as_object_mut() {
+        obj.insert("schema".to_string(), Value::String(family.to_string()));
+        obj.insert("allow_delete".to_string(), Value::Bool(plan.allow_delete));
+        obj.insert("manifest_sha256".to_string(), Value::String(manifest_sha256));
+        obj.insert(
+            "terraform_workspace_digest".to_string(),
+            plan.terraform_workspace_digest
+                .as_deref()
+                .map(|s| Value::String(s.to_string()))
+                .unwrap_or(Value::Null),
+        );
+    }
+    let sha = km_core::governance::canonical_sha256(&plan_val);
+    if let Some(obj) = plan_val.as_object_mut() {
+        obj.insert("plan_sha256".to_string(), Value::String(sha.clone()));
+    }
+    (plan_val, sha)
+}
+
+fn write_saved_plan_artifact(
+    out_path: &Path,
+    family: &str,
+    manifest_doc: &Value,
+    plan: &Plan,
+) -> Result<String, KmError> {
+    let (artifact, sha) = build_saved_plan_artifact(family, manifest_doc, plan);
+    let encoded = serde_json::to_vec_pretty(&artifact)
+        .map_err(|e| KmError::capability(format!("failed serializing saved plan: {e}"), None))?;
+    km_core::boundaries::fs::write_atomic_file_0600(
+        out_path,
+        &encoded,
+        km_core::boundaries::fs::AtomicWriteOptions::default(),
+        "saved plan",
+    )?;
+    Ok(sha)
+}
+
+/// Fast pre-flight validation of `--plan` / `--expected-plan-sha256` / live `--auto-approve`
+/// requirements before connecting to a live provider.
+fn check_auto_approve_plan_flags(
+    plan_file: Option<&Path>,
+    expected_plan_sha256: Option<&str>,
+    auto_approve: bool,
+    dry_run: bool,
+    provider_mode: ProviderMode,
+) -> Result<(), KmError> {
+    let clean_sha = expected_plan_sha256
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if plan_file.is_some() && clean_sha.is_none() {
+        return Err(KmError::capability(
+            "--plan requires external --expected-plan-sha256 <64-hex>",
+            Some("pass the approved 64-hex SHA-256 digest via --expected-plan-sha256".to_string()),
+        ));
+    }
+    if plan_file.is_none() && clean_sha.is_some() {
+        return Err(KmError::capability(
+            "--expected-plan-sha256 requires --plan <path>",
+            Some("pass the saved plan file via --plan <path>".to_string()),
+        ));
+    }
+    if let Some(sha) = clean_sha {
+        if !is_valid_sha256_hex(sha) {
+            return Err(KmError::capability(
+                "--expected-plan-sha256 must be a 64-character hexadecimal SHA-256 digest",
+                Some("pass the exact 64-hex plan_sha256 emitted by `plan --out <path>`".to_string()),
+            ));
+        }
+    }
+    if auto_approve
+        && !dry_run
+        && provider_mode != ProviderMode::Mock
+        && (plan_file.is_none() || clean_sha.is_none())
+    {
+        return Err(KmError::capability(
+            "live --auto-approve requires --plan <path> and --expected-plan-sha256 <64-hex>",
+            Some(
+                "run `keeper-manifest plan --out plan.json`, review it, then re-run with --plan plan.json --expected-plan-sha256 <64-hex> or use interactive confirmation"
+                    .to_string(),
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn load_and_verify_saved_plan_file(path: &Path, expected_lower: &str) -> Result<Value, KmError> {
+    let meta = km_core::boundaries::fs::stat_nofollow(path).map_err(|e| {
+        KmError::capability(
+            format!(
+                "cannot stat saved plan '{}': {}",
+                path.display(),
+                redact_str(&e.to_string())
+            ),
+            None,
+        )
+    })?;
+    if km_core::boundaries::fs::is_symlink_or_reparse(&meta) || !meta.is_file() {
+        return Err(KmError::capability(
+            format!(
+                "refusing saved plan '{}' because it is a symlink or non-regular file",
+                path.display()
+            ),
+            None,
+        ));
+    }
+    if meta.len() > MAX_SAVED_PLAN_BYTES {
+        return Err(KmError::capability(
+            format!("refusing oversized saved plan '{}' ({} bytes)", path.display(), meta.len()),
+            None,
+        ));
+    }
+    let raw = read_manifest_text_safe(path)?;
+    km_schema::check_json_nesting_depth(&raw, km_schema::DEFAULT_MAX_PARSE_DEPTH).map_err(|e| {
+        KmError::capability(
+            format!("saved plan '{}' rejected: {e}", path.display()),
+            None,
+        )
+    })?;
+    let mut saved_val: Value = serde_json::from_str(&raw).map_err(|e| {
+        KmError::capability(
+            format!(
+                "saved plan '{}' is not valid JSON: {}",
+                path.display(),
+                redact_str(&e.to_string())
+            ),
+            None,
+        )
+    })?;
+    let saved_obj = saved_val.as_object_mut().ok_or_else(|| {
+        KmError::capability("saved plan must be a JSON object", None)
+    })?;
+    let embedded_sha = saved_obj
+        .remove("plan_sha256")
+        .and_then(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()));
+
+    let file_sha = km_core::governance::canonical_sha256(&saved_val);
+    if file_sha != expected_lower {
+        return Err(KmError::capability(
+            format!(
+                "saved plan SHA-256 mismatch: expected {expected_lower}, got {file_sha}"
+            ),
+            Some("regenerate the plan and pass its exact external --expected-plan-sha256".to_string()),
+        ));
+    }
+    if let Some(emb) = embedded_sha.as_deref() {
+        if emb != expected_lower {
+            return Err(KmError::capability(
+                format!(
+                    "saved plan embedded plan_sha256 mismatch: expected {expected_lower}, embedded {emb}"
+                ),
+                Some("regenerate the plan artifact before applying".to_string()),
+            ));
+        }
+    }
+    Ok(saved_val)
+}
+
+/// Fast local pre-flight check against the saved plan file and pre-credential manifest digest
+/// so tampered or mismatched saved plans fail closed before resolving any secrets from KSM.
+/// Returns the verified parsed saved plan JSON so callers avoid reading the file twice.
+fn preflight_saved_plan_binding(
+    plan_file: Option<&Path>,
+    expected_plan_sha256: Option<&str>,
+    pre_cred_doc: &Value,
+) -> Result<Option<Value>, KmError> {
+    let Some(path) = plan_file else {
+        return Ok(None);
+    };
+    let expected_lower = expected_plan_sha256
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let saved_val = load_and_verify_saved_plan_file(path, &expected_lower)?;
+    let expected_manifest_sha = km_core::governance::canonical_sha256(pre_cred_doc);
+    if saved_val.get("manifest_sha256").and_then(Value::as_str) != Some(expected_manifest_sha.as_str())
+    {
+        return Err(KmError::capability(
+            "saved plan manifest_sha256 drifted from the target manifest",
+            Some("re-run `plan --out <path>` and approve the new plan digest before applying".to_string()),
+        ));
+    }
+    Ok(Some(saved_val))
+}
+
+/// Verify saved plan integrity and exact binding against the current manifest, computed plan,
+/// and `Plan::terraform_workspace_digest` (C327).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn verify_saved_plan_binding(
+    plan_file: Option<&Path>,
+    expected_plan_sha256: Option<&str>,
+    auto_approve: bool,
+    dry_run: bool,
+    provider_mode: ProviderMode,
+    family: &str,
+    manifest_doc: &Value,
+    current_plan: &Plan,
+) -> Result<(), KmError> {
+    verify_saved_plan_binding_with_cached(
+        None,
+        plan_file,
+        expected_plan_sha256,
+        auto_approve,
+        dry_run,
+        provider_mode,
+        family,
+        manifest_doc,
+        current_plan,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_saved_plan_binding_with_cached(
+    cached_saved_val: Option<&Value>,
+    plan_file: Option<&Path>,
+    expected_plan_sha256: Option<&str>,
+    auto_approve: bool,
+    dry_run: bool,
+    provider_mode: ProviderMode,
+    family: &str,
+    manifest_doc: &Value,
+    current_plan: &Plan,
+) -> Result<(), KmError> {
+    check_auto_approve_plan_flags(
+        plan_file,
+        expected_plan_sha256,
+        auto_approve,
+        dry_run,
+        provider_mode,
+    )?;
+    let Some(path) = plan_file else {
+        return Ok(());
+    };
+    let expected_lower = expected_plan_sha256
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let owned_val;
+    let saved_val: &Value = match cached_saved_val {
+        Some(v) => v,
+        None => {
+            owned_val = load_and_verify_saved_plan_file(path, &expected_lower)?;
+            &owned_val
+        }
+    };
+
+    let (current_val, current_sha) = build_saved_plan_artifact(family, manifest_doc, current_plan);
+    if saved_val.get("terraform_workspace_digest") != current_val.get("terraform_workspace_digest")
+    {
+        return Err(KmError::capability(
+            "saved plan terraform_workspace_digest drifted from the current Terraform workspace",
+            Some("re-run `plan --out <path>` and approve the new plan digest before applying".to_string()),
+        ));
+    }
+    if saved_val.get("manifest_sha256") != current_val.get("manifest_sha256") {
+        return Err(KmError::capability(
+            "saved plan manifest_sha256 drifted from the target manifest",
+            Some("re-run `plan --out <path>` and approve the new plan digest before applying".to_string()),
+        ));
+    }
+    if saved_val.get("schema") != current_val.get("schema") {
+        return Err(KmError::capability(
+            "saved plan schema drifted from the target manifest",
+            Some("re-run `plan --out <path>` and approve the new plan digest before applying".to_string()),
+        ));
+    }
+    if saved_val.get("manifest_name") != current_val.get("manifest_name") {
+        return Err(KmError::capability(
+            "saved plan manifest_name drifted from the target manifest",
+            Some("re-run `plan --out <path>` and approve the new plan digest before applying".to_string()),
+        ));
+    }
+    if current_sha != expected_lower {
+        return Err(KmError::capability(
+            format!(
+                "computed plan drifted from approved saved plan (expected {expected_lower}, current {current_sha})"
+            ),
+            Some("re-run `plan --out <path>` and approve the new plan digest before applying".to_string()),
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn cmd_apply(
     manifest_path: Option<PathBuf>,
     include_paths: &[PathBuf],
     allow_delete: bool,
+    max_deletes: Option<usize>,
+    allow_empty_delete: bool,
     auto_approve: bool,
     dry_run: bool,
     allow_plaintext_credentials: bool,
@@ -1864,6 +2473,8 @@ async fn cmd_apply(
     context_overrides: &[String],
     rehearse_convergence: bool,
     as_json: bool,
+    plan_file: Option<&Path>,
+    expected_plan_sha256: Option<&str>,
     provider_mode: ProviderMode,
     kpr_cfg: &KprConnectConfig,
 ) -> u8 {
@@ -1875,8 +2486,43 @@ async fn cmd_apply(
         return emit_km_error_maybe_json(&err, as_json);
     }
 
+    if let Err(e) = check_auto_approve_plan_flags(
+        plan_file,
+        expected_plan_sha256,
+        auto_approve,
+        dry_run,
+        provider_mode,
+    ) {
+        return emit_km_error_maybe_json(&e, as_json);
+    }
+
     let mut src = match prepare_loaded_source(manifest_path, include_paths) {
         Ok(s) => s,
+        Err(e) => return emit_km_error_maybe_json(&e, as_json),
+    };
+    let pre_cred_doc = match canonicalize_document(&src.raw_doc) {
+        Ok(doc) => doc,
+        Err(e) => return emit_km_error_maybe_json(&e, as_json),
+    };
+    let had_cred_refs = if pre_cred_doc
+        .get("schema")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim() == APPLY_ENVELOPE_FAMILY)
+    {
+        pre_cred_doc
+            .get("contexts")
+            .and_then(Value::as_array)
+            .is_some_and(|ctxs| {
+                ctxs.iter()
+                    .filter_map(|c| c.get("manifest"))
+                    .any(has_credential_refs)
+            })
+    } else {
+        has_credential_refs(&pre_cred_doc)
+    };
+
+    let cached_saved_plan = match preflight_saved_plan_binding(plan_file, expected_plan_sha256, &pre_cred_doc) {
+        Ok(v) => v,
         Err(e) => return emit_km_error_maybe_json(&e, as_json),
     };
 
@@ -1956,12 +2602,14 @@ async fn cmd_apply(
         provider_mode,
         kpr_cfg,
         false, // `apply` never downgrades `enforce` locks via KEEPER_MANIFEST_LOCK_PLAN_WARN_ONLY
+        had_cred_refs.then_some(&pre_cred_doc),
     )
     .await
     {
         Ok(b) => b,
         Err(e) => return emit_km_error_maybe_json(&e, as_json),
     };
+    apply_delete_safety_guards(&mut bundle.plan, &src.raw_doc, max_deletes, allow_empty_delete);
 
     if !as_json {
         if let TypedSubject::Envelope { ref sub_plans, .. } = bundle.subject {
@@ -2046,6 +2694,21 @@ async fn cmd_apply(
             );
         }
         return EXIT_CONFLICT;
+    }
+
+    let approval_plan = bundle.approval_plan.as_ref().unwrap_or(&bundle.plan);
+    if let Err(e) = verify_saved_plan_binding_with_cached(
+        cached_saved_plan.as_ref(),
+        plan_file,
+        expected_plan_sha256,
+        auto_approve,
+        dry_run,
+        provider_mode,
+        &bundle.family,
+        &pre_cred_doc,
+        approval_plan,
+    ) {
+        return emit_km_error_maybe_json(&e, as_json);
     }
 
     if !auto_approve && !confirm_interactive("Proceed?") {
@@ -2343,6 +3006,7 @@ async fn cmd_apply(
                     provider_mode,
                     kpr_cfg,
                     false,
+                    None,
                 )
                 .await
                 {
@@ -2458,7 +3122,10 @@ fn resolve_plan_format(as_json: bool, output_format: Option<&str>) -> Result<Str
 
 fn render_plan_table(plan: &Plan) -> String {
     let mut out = String::new();
-    out.push_str(&format!("Plan: {}\n", redact_str(&plan.manifest_name)));
+    out.push_str(&format!(
+        "Plan: {}\n",
+        km_core::strip_ansi_and_bidi(&redact_str(&plan.manifest_name))
+    ));
     out.push_str(&format!(
         "{:<10} {:<20} {:<24} {:<24} {:<24} {}\n",
         "Action", "Type", "uid_ref", "Title", "Keeper UID", "Note"
@@ -2467,20 +3134,24 @@ fn render_plan_table(plan: &Plan) -> String {
         let uref = c
             .uid_ref
             .as_deref()
-            .map(redact_str)
+            .map(|s| km_core::strip_ansi_and_bidi(&redact_str(s)))
             .unwrap_or_else(|| "-".to_string());
         let kuid = c
             .keeper_uid
             .as_deref()
-            .map(redact_str)
+            .map(|s| km_core::strip_ansi_and_bidi(&redact_str(s)))
             .unwrap_or_else(|| "-".to_string());
-        let note = c.reason.as_deref().map(redact_str).unwrap_or_default();
+        let note = c
+            .reason
+            .as_deref()
+            .map(|s| km_core::strip_ansi_and_bidi(&redact_str(s)))
+            .unwrap_or_default();
         out.push_str(&format!(
             "{:<10} {:<20} {:<24} {:<24} {:<24} {}\n",
             c.kind.as_str(),
-            redact_str(&c.resource_type),
+            km_core::strip_ansi_and_bidi(&redact_str(&c.resource_type)),
             uref,
-            redact_str(&c.title),
+            km_core::strip_ansi_and_bidi(&redact_str(&c.title)),
             kuid,
             note
         ));
@@ -2511,7 +3182,10 @@ fn render_plan_table(plan: &Plan) -> String {
 
 fn render_diff_text(plan: &Plan) -> String {
     let mut out = String::new();
-    out.push_str(&format!("Diff for {}\n", redact_str(&plan.manifest_name)));
+    out.push_str(&format!(
+        "Diff for {}\n",
+        km_core::strip_ansi_and_bidi(&redact_str(&plan.manifest_name))
+    ));
     let mut skipped_unmanaged = 0usize;
     for c in &plan.changes {
         if c.kind == ChangeKind::Noop {
@@ -2524,25 +3198,25 @@ fn render_diff_text(plan: &Plan) -> String {
         out.push_str(&format!(
             "--- {} · {} · {} ---\n",
             c.kind.as_str(),
-            redact_str(&c.resource_type),
-            redact_str(&c.title)
+            km_core::strip_ansi_and_bidi(&redact_str(&c.resource_type)),
+            km_core::strip_ansi_and_bidi(&redact_str(&c.title))
         ));
         if !c.before.is_empty() {
             let red = redact_value(&Value::Object(c.before.clone()));
             out.push_str(&format!(
                 "before:\n{}\n",
-                serde_json::to_string_pretty(&red).unwrap_or_default()
+                km_core::strip_ansi_and_bidi(&serde_json::to_string_pretty(&red).unwrap_or_default())
             ));
         }
         if !c.after.is_empty() {
             let red = redact_value(&Value::Object(c.after.clone()));
             out.push_str(&format!(
                 "after:\n{}\n",
-                serde_json::to_string_pretty(&red).unwrap_or_default()
+                km_core::strip_ansi_and_bidi(&serde_json::to_string_pretty(&red).unwrap_or_default())
             ));
         }
         if let Some(ref r) = c.reason {
-            out.push_str(&format!("{}\n", redact_str(r)));
+            out.push_str(&format!("{}\n", km_core::strip_ansi_and_bidi(&redact_str(r))));
         }
     }
     if skipped_unmanaged > 0 {
@@ -2592,9 +3266,9 @@ fn render_outcomes_table(outcomes: &[ApplyOutcome]) -> String {
         out.push_str(&format!(
             "{:<10} {:<26} {:<24} {}\n",
             o.action,
-            redact_str(&o.uid_ref),
-            kuid,
-            detail_str
+            km_core::strip_ansi_and_bidi(&redact_str(&o.uid_ref)),
+            km_core::strip_ansi_and_bidi(&kuid),
+            km_core::strip_ansi_and_bidi(&detail_str)
         ));
     }
     if skipped_unmanaged > 0 {
@@ -2687,7 +3361,22 @@ fn markdown_change_details(c: &Change) -> String {
 }
 
 fn md_escape(s: &str) -> String {
-    s.replace('\n', " ").replace('|', "\\|")
+    let clean = km_core::strip_ansi_and_bidi(s);
+    let mut out = String::with_capacity(clean.len());
+    for c in clean.chars() {
+        match c {
+            '\n' | '\r' => out.push(' '),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '|' => out.push_str("\\|"),
+            '`' => out.push('\''),
+            '[' => out.push_str("\\["),
+            ']' => out.push_str("\\]"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 pub(crate) fn confirm_interactive(prompt: &str) -> bool {
@@ -2739,6 +3428,7 @@ fn emit_km_error_prefixed_maybe_json(prefix: &str, err: &KmError, as_json: bool)
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use clap::CommandFactory;
@@ -2773,6 +3463,8 @@ mod tests {
             Some(spec_v1.clone()),
             &[],
             false,
+            None,
+            false,
             false,
             true,
             None,
@@ -2781,6 +3473,7 @@ mod tests {
             None,
             false,
             true,
+            None,
             ProviderMode::Mock,
             &cfg,
         )
@@ -2792,6 +3485,8 @@ mod tests {
             Some(spec_v2.clone()),
             &[],
             true,
+            None,
+            false,
             true,
             true,
             None,
@@ -2800,6 +3495,7 @@ mod tests {
             None,
             false,
             true,
+            None,
             ProviderMode::Mock,
             &cfg,
         )
@@ -2836,6 +3532,8 @@ contexts:
             Some(env_path.clone()),
             &[],
             false,
+            None,
+            false,
             true,
             true,
             None,
@@ -2844,6 +3542,7 @@ contexts:
             None,
             false,
             true,
+            None,
             ProviderMode::Mock,
             &cfg,
         )
@@ -2855,6 +3554,8 @@ contexts:
             Some(env_path.clone()),
             &[],
             false,
+            None,
+            false,
             false,
             false,
             None,
@@ -2863,6 +3564,7 @@ contexts:
             None,
             false,
             false,
+            None,
             ProviderMode::Mock,
             &cfg,
         )
@@ -2874,6 +3576,8 @@ contexts:
             Some(env_path.clone()),
             &[],
             false,
+            None,
+            false,
             true,
             false,
             false,
@@ -2882,6 +3586,8 @@ contexts:
             &[],
             true,
             false,
+            None,
+            None,
             ProviderMode::Mock,
             &cfg,
         )
@@ -2913,5 +3619,673 @@ contexts:
         ])
         .expect("parse drift-watch");
         assert_eq!(run_cli(cli_dw).await, EXIT_CHANGES_OR_SCHEMA);
+    }
+
+    #[test]
+    fn c327_saved_plan_fingerprint_binding_for_live_auto_approve() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plan_path = dir.path().join("plan.json");
+        let doc = json!({
+            "schema": "keeper-vault.v1",
+            "name": "acme-vault",
+            "records": [{"uid_ref": "r1", "title": "App"}]
+        });
+        let drifted_doc = json!({
+            "schema": "keeper-vault.v1",
+            "name": "acme-vault",
+            "records": [{"uid_ref": "r1", "title": "App-CHANGED"}]
+        });
+        let mut plan = Plan::new("acme-vault", vec![], vec![]);
+        plan.terraform_workspace_digest = Some("aaa111".to_string());
+        let sha = write_saved_plan_artifact(&plan_path, "keeper-vault.v1", &doc, &plan)
+            .expect("write saved plan");
+        assert_eq!(sha.len(), 64);
+
+        // 1. Bare live --auto-approve refused.
+        assert!(verify_saved_plan_binding(
+            None,
+            None,
+            true,
+            false,
+            ProviderMode::LiveKpr,
+            "keeper-vault.v1",
+            &doc,
+            &plan,
+        )
+        .is_err());
+
+        // 2. --plan without --expected-plan-sha256 refused; --expected-plan-sha256 without --plan refused.
+        assert!(check_auto_approve_plan_flags(
+            Some(&plan_path),
+            None,
+            true,
+            false,
+            ProviderMode::LiveKpr
+        )
+        .is_err());
+        assert!(check_auto_approve_plan_flags(
+            None,
+            Some(&sha),
+            true,
+            false,
+            ProviderMode::LiveKpr
+        )
+        .is_err());
+
+        // 3. Wrong SHA refused.
+        let wrong_sha = "0".repeat(64);
+        assert!(verify_saved_plan_binding(
+            Some(&plan_path),
+            Some(&wrong_sha),
+            true,
+            false,
+            ProviderMode::LiveKpr,
+            "keeper-vault.v1",
+            &doc,
+            &plan,
+        )
+        .is_err());
+
+        // 4. Matching SHA + manifest + terraform_workspace_digest accepted.
+        assert!(verify_saved_plan_binding(
+            Some(&plan_path),
+            Some(&sha),
+            true,
+            false,
+            ProviderMode::LiveKpr,
+            "keeper-vault.v1",
+            &doc,
+            &plan,
+        )
+        .is_ok());
+
+        // 5. Drifted manifest refused.
+        assert!(verify_saved_plan_binding(
+            Some(&plan_path),
+            Some(&sha),
+            true,
+            false,
+            ProviderMode::LiveKpr,
+            "keeper-vault.v1",
+            &drifted_doc,
+            &plan,
+        )
+        .is_err());
+
+        // 6. Drifted Plan::terraform_workspace_digest refused.
+        let mut drifted_plan = plan.clone();
+        drifted_plan.terraform_workspace_digest = Some("bbb222".to_string());
+        assert!(verify_saved_plan_binding(
+            Some(&plan_path),
+            Some(&sha),
+            true,
+            false,
+            ProviderMode::LiveKpr,
+            "keeper-vault.v1",
+            &doc,
+            &drifted_plan,
+        )
+        .is_err());
+
+        // 7. Mock/offline and live --dry-run remain usable without --plan.
+        assert!(verify_saved_plan_binding(
+            None,
+            None,
+            true,
+            false,
+            ProviderMode::Mock,
+            "keeper-vault.v1",
+            &doc,
+            &plan,
+        )
+        .is_ok());
+        assert!(verify_saved_plan_binding(
+            None,
+            None,
+            true,
+            true,
+            ProviderMode::LiveKpr,
+            "keeper-vault.v1",
+            &doc,
+            &plan,
+        )
+        .is_ok());
+
+        // 8. Symlinked saved plan refused on Unix.
+        #[cfg(unix)]
+        {
+            let link_path = dir.path().join("plan-link.json");
+            std::os::unix::fs::symlink(&plan_path, &link_path).unwrap();
+            assert!(verify_saved_plan_binding(
+                Some(&link_path),
+                Some(&sha),
+                true,
+                false,
+                ProviderMode::LiveKpr,
+                "keeper-vault.v1",
+                &doc,
+                &plan,
+            )
+            .is_err());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn c368_saved_plan_alias_round_trip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest_path = dir.path().join("alias_pam.yaml");
+        let plan_path = dir.path().join("plan.json");
+
+        // Uses accepted aliases: `hostname` -> `host`, `gateway_uid` -> `gateway_uid_ref`,
+        // and `pam_config_uid_ref` -> `pam_configuration_uid_ref`.
+        let alias_yaml = "\
+version: \"1\"
+name: c368-alias-test
+shared_folders:
+  resources:
+    uid_ref: sf-res
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+gateways:
+  - uid_ref: gw-1
+    name: \"Example Gateway\"
+    mode: reference_existing
+pam_configurations:
+  - uid_ref: cfg-1
+    environment: local
+    title: \"Local PAM Config\"
+    gateway_uid: gw-1
+    options:
+      connections: \"on\"
+      rotation: \"off\"
+      tunneling: \"on\"
+    network_id: net-1
+    network_cidr: 10.16.9.0/28
+resources:
+  - uid_ref: host-1
+    type: pamMachine
+    title: \"host-1\"
+    pam_config_uid_ref: cfg-1
+    shared_folder: resources
+    hostname: 10.16.9.10
+    port: \"22\"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: \"on\"
+        tunneling: \"on\"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: \"22\"
+        allow_supply_user: true
+        scrollback: 5000
+        rotate_on_termination: false
+        clear_launch_user: true
+";
+        std::fs::write(&manifest_path, alias_yaml).expect("write manifest");
+
+        // Also confirm canonicalize_document preserves credential refs while mapping aliases.
+        let cred_alias_doc = json!({
+            "hostname": "10.16.9.10",
+            "password_ksm_ref": "KjdbwMcv_LYUn3DGii3rYA:password"
+        });
+        let canon_cred = canonicalize_document(&cred_alias_doc).expect("canonicalize cred doc");
+        assert_eq!(canon_cred["host"], "10.16.9.10");
+        assert!(canon_cred.get("hostname").is_none());
+        assert_eq!(
+            canon_cred["password_ksm_ref"],
+            "KjdbwMcv_LYUn3DGii3rYA:password"
+        );
+
+        // 1. `plan --out` exits 2 (changes planned) and writes a valid saved plan SHA.
+        let cli_plan = Cli::try_parse_from([
+            "keeper-manifest",
+            "--provider",
+            "mock",
+            "plan",
+            manifest_path.to_str().unwrap(),
+            "--out",
+            plan_path.to_str().unwrap(),
+            "--json",
+        ])
+        .expect("parse plan");
+        assert_eq!(run_cli(cli_plan).await, EXIT_CHANGES_OR_SCHEMA);
+
+        let saved_raw = std::fs::read_to_string(&plan_path).expect("read saved plan");
+        let saved_json: Value = serde_json::from_str(&saved_raw).expect("parse saved plan");
+        let plan_sha = saved_json["plan_sha256"]
+            .as_str()
+            .expect("plan_sha256 present")
+            .to_string();
+        assert_eq!(plan_sha.len(), 64);
+
+        // 2. Approved `apply --plan --expected-plan-sha256 --auto-approve` succeeds (exit 0).
+        let cli_apply = Cli::try_parse_from([
+            "keeper-manifest",
+            "--provider",
+            "mock",
+            "apply",
+            manifest_path.to_str().unwrap(),
+            "--plan",
+            plan_path.to_str().unwrap(),
+            "--expected-plan-sha256",
+            &plan_sha,
+            "--auto-approve",
+        ])
+        .expect("parse apply");
+        assert_eq!(run_cli(cli_apply).await, EXIT_OK);
+
+        // 3. Drifted manifest must still be rejected with exit 5.
+        let drifted_yaml = alias_yaml.replace("10.16.9.10", "10.16.9.99");
+        std::fs::write(&manifest_path, drifted_yaml).expect("write drifted manifest");
+        let cli_drifted = Cli::try_parse_from([
+            "keeper-manifest",
+            "--provider",
+            "mock",
+            "apply",
+            manifest_path.to_str().unwrap(),
+            "--plan",
+            plan_path.to_str().unwrap(),
+            "--expected-plan-sha256",
+            &plan_sha,
+            "--auto-approve",
+        ])
+        .expect("parse drifted apply");
+        assert_eq!(run_cli(cli_drifted).await, EXIT_CAPABILITY);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn c372_saved_plan_password_ksm_ref_round_trip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest_path = dir.path().join("cred_pam.yaml");
+        let plan_path = dir.path().join("plan.json");
+
+        let ksm_ref = "KjdbwMcv_LYUn3DGii3rYA:password";
+        let manifest_yaml = format!(
+            "\
+version: \"1\"
+name: c372-password-ksm-ref-test
+shared_folders:
+  resources:
+    uid_ref: sf-res
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+gateways:
+  - uid_ref: gw-1
+    name: \"Example Gateway\"
+    mode: reference_existing
+pam_configurations:
+  - uid_ref: cfg-1
+    environment: local
+    title: \"Local PAM Config\"
+    gateway_uid_ref: gw-1
+    options:
+      connections: \"on\"
+      rotation: \"off\"
+      tunneling: \"on\"
+    network_id: net-1
+    network_cidr: 10.16.9.0/28
+resources:
+  - uid_ref: host-1
+    type: pamMachine
+    title: \"host-1\"
+    pam_configuration_uid_ref: cfg-1
+    shared_folder: resources
+    host: 10.16.9.10
+    port: \"22\"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: \"on\"
+        tunneling: \"on\"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: \"22\"
+        allow_supply_user: true
+        scrollback: 5000
+        rotate_on_termination: false
+        clear_launch_user: true
+    users:
+      - uid_ref: user-1
+        type: pamUser
+        title: \"svc-app\"
+        login: \"svc-app\"
+        password_ksm_ref: \"{ksm_ref}\"
+"
+        );
+        std::fs::write(&manifest_path, &manifest_yaml).expect("write manifest");
+
+        // 1. `plan --out` exits 2 (changes planned) and writes pre-credential plan without secret bytes.
+        let cli_plan = Cli::try_parse_from([
+            "keeper-manifest",
+            "--provider",
+            "mock",
+            "plan",
+            manifest_path.to_str().unwrap(),
+            "--out",
+            plan_path.to_str().unwrap(),
+            "--json",
+        ])
+        .expect("parse plan");
+        assert_eq!(run_cli(cli_plan).await, EXIT_CHANGES_OR_SCHEMA);
+
+        let saved_raw = std::fs::read_to_string(&plan_path).expect("read saved plan");
+        assert!(
+            saved_raw.contains(ksm_ref),
+            "saved plan must bind credential reference identity"
+        );
+        assert!(
+            !saved_raw.contains("mock-ksm-resolved"),
+            "saved plan must never contain resolved secret bytes"
+        );
+        assert!(
+            !saved_raw.contains("\"password\":"),
+            "saved plan must keep password_ksm_ref unresolved"
+        );
+
+        let saved_json: Value = serde_json::from_str(&saved_raw).expect("parse saved plan");
+        let plan_sha = saved_json["plan_sha256"]
+            .as_str()
+            .expect("plan_sha256 present")
+            .to_string();
+        assert_eq!(plan_sha.len(), 64);
+
+        // 2. Approved `apply --plan --expected-plan-sha256 --auto-approve` succeeds (exit 0).
+        let cli_apply = Cli::try_parse_from([
+            "keeper-manifest",
+            "--provider",
+            "mock",
+            "apply",
+            manifest_path.to_str().unwrap(),
+            "--plan",
+            plan_path.to_str().unwrap(),
+            "--expected-plan-sha256",
+            &plan_sha,
+            "--auto-approve",
+        ])
+        .expect("parse apply");
+        assert_eq!(run_cli(cli_apply).await, EXIT_OK);
+
+        // 3. Changing `password_ksm_ref` must be rejected with exit 5.
+        let drifted_ref_yaml =
+            manifest_yaml.replace(ksm_ref, "AbCdEfGhIjKlMnOpQrStUv:password");
+        std::fs::write(&manifest_path, &drifted_ref_yaml).expect("write drifted ref manifest");
+        let cli_drifted_ref = Cli::try_parse_from([
+            "keeper-manifest",
+            "--provider",
+            "mock",
+            "apply",
+            manifest_path.to_str().unwrap(),
+            "--plan",
+            plan_path.to_str().unwrap(),
+            "--expected-plan-sha256",
+            &plan_sha,
+            "--auto-approve",
+        ])
+        .expect("parse drifted ref apply");
+        assert_eq!(run_cli(cli_drifted_ref).await, EXIT_CAPABILITY);
+
+        // 4. Changing another manifest field (`host`) must also be rejected with exit 5.
+        let drifted_host_yaml = manifest_yaml.replace("10.16.9.10", "10.16.9.99");
+        std::fs::write(&manifest_path, &drifted_host_yaml).expect("write drifted host manifest");
+        let cli_drifted_host = Cli::try_parse_from([
+            "keeper-manifest",
+            "--provider",
+            "mock",
+            "apply",
+            manifest_path.to_str().unwrap(),
+            "--plan",
+            plan_path.to_str().unwrap(),
+            "--expected-plan-sha256",
+            &plan_sha,
+            "--auto-approve",
+        ])
+        .expect("parse drifted host apply");
+        assert_eq!(run_cli(cli_drifted_host).await, EXIT_CAPABILITY);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn c372_controlled_resolver_keeps_secret_out_of_saved_plan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest_path = dir.path().join("cred_fixture.yaml");
+        let plan_path = dir.path().join("plan.json");
+
+        let ksm_ref = "KjdbwMcv_LYUn3DGii3rYA:password";
+        let synthetic_secret = "C372_SYNTHETIC_SECRET_DO_NOT_LEAK_9f8e7d6c";
+        let manifest_yaml = format!(
+            "\
+version: \"1\"
+name: c372-resolver-fixture
+shared_folders:
+  resources:
+    uid_ref: sf-res
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+gateways:
+  - uid_ref: gw-1
+    name: \"Example Gateway\"
+    mode: reference_existing
+pam_configurations:
+  - uid_ref: cfg-1
+    environment: local
+    title: \"Local PAM Config\"
+    gateway_uid_ref: gw-1
+    options:
+      connections: \"on\"
+      rotation: \"off\"
+      tunneling: \"on\"
+    network_id: net-1
+    network_cidr: 10.16.9.0/28
+resources:
+  - uid_ref: host-1
+    type: pamMachine
+    title: \"host-1\"
+    pam_configuration_uid_ref: cfg-1
+    shared_folder: resources
+    host: 10.16.9.10
+    port: \"22\"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: \"on\"
+        tunneling: \"on\"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: \"22\"
+        allow_supply_user: true
+        scrollback: 5000
+        rotate_on_termination: false
+        clear_launch_user: true
+    users:
+      - uid_ref: user-1
+        type: pamUser
+        title: \"svc-app\"
+        login: \"svc-app\"
+        password_ksm_ref: \"{ksm_ref}\"
+"
+        );
+        std::fs::write(&manifest_path, &manifest_yaml).expect("write manifest");
+
+        let mut plan_src =
+            prepare_loaded_source(Some(manifest_path.clone()), &[]).expect("load manifest");
+        let pre_cred_doc = canonicalize_document(&plan_src.raw_doc).expect("canonicalize pre-cred");
+        let kpr_cfg = KprConnectConfig::default();
+
+        // 1. Saved plan computed pre-credential contains ref identity and zero secret bytes.
+        let plan_bundle = build_plan_bundle(
+            &mut plan_src,
+            false,
+            None,
+            &[],
+            ProviderMode::Mock,
+            &kpr_cfg,
+            true,
+            None,
+        )
+        .await
+        .expect("build pre-cred plan");
+        let plan_sha = write_saved_plan_artifact(
+            &plan_path,
+            &plan_bundle.family,
+            &pre_cred_doc,
+            &plan_bundle.plan,
+        )
+        .expect("write saved plan");
+        let saved_raw = std::fs::read_to_string(&plan_path).expect("read saved plan");
+        assert!(saved_raw.contains(ksm_ref));
+        assert!(!saved_raw.contains(synthetic_secret));
+
+        // 2. Apply resolves credentials via controlled resolver fixture (no live tenant).
+        let mut apply_src =
+            prepare_loaded_source(Some(manifest_path), &[]).expect("reload manifest");
+        apply_src.raw_doc = resolve_document_credential_refs(&apply_src.raw_doc, &mut |uid, ft, _| {
+            assert_eq!(uid, "KjdbwMcv_LYUn3DGii3rYA");
+            assert_eq!(ft, "password");
+            Ok(synthetic_secret.to_string())
+        })
+        .expect("resolve via controlled fixture");
+        let apply_bundle = build_plan_bundle(
+            &mut apply_src,
+            false,
+            None,
+            &[],
+            ProviderMode::Mock,
+            &kpr_cfg,
+            false,
+            Some(&pre_cred_doc),
+        )
+        .await
+        .expect("build apply bundle");
+
+        // Execution plan carries resolved secret; approval plan stays strictly pre-credential.
+        let exec_plan_raw = serde_json::to_string(&apply_bundle.plan.changes).expect("ser exec");
+        assert!(exec_plan_raw.contains(synthetic_secret));
+        let approval_plan = apply_bundle
+            .approval_plan
+            .as_ref()
+            .expect("approval_plan present");
+        let approval_plan_raw = serde_json::to_string(&approval_plan.changes).expect("ser appr");
+        assert!(approval_plan_raw.contains(ksm_ref));
+        assert!(!approval_plan_raw.contains(synthetic_secret));
+
+        // 3. Binding succeeds against approval_plan and rejects raw resolved plan.
+        assert!(verify_saved_plan_binding(
+            Some(&plan_path),
+            Some(&plan_sha),
+            true,
+            false,
+            ProviderMode::Mock,
+            &apply_bundle.family,
+            &pre_cred_doc,
+            approval_plan,
+        )
+        .is_ok());
+        assert!(verify_saved_plan_binding(
+            Some(&plan_path),
+            Some(&plan_sha),
+            true,
+            false,
+            ProviderMode::Mock,
+            &apply_bundle.family,
+            &pre_cred_doc,
+            &apply_bundle.plan,
+        )
+        .is_err());
+
+        // 4. Changing password_ksm_ref in pre_cred_doc must fail binding.
+        let mut drifted_ref_doc = pre_cred_doc.clone();
+        drifted_ref_doc["resources"][0]["users"][0]["password_ksm_ref"] =
+            json!("AbCdEfGhIjKlMnOpQrStUv:password");
+        assert!(verify_saved_plan_binding(
+            Some(&plan_path),
+            Some(&plan_sha),
+            true,
+            false,
+            ProviderMode::Mock,
+            &apply_bundle.family,
+            &drifted_ref_doc,
+            approval_plan,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn delete_safety_guards_block_empty_manifest_wipe_and_max_deletes() {
+        let empty_doc = json!({ "schema": "keeper-vault.v1", "records": [] });
+        let mut del_changes = vec![
+            Change::new(ChangeKind::Delete, Some("r1".into()), "login", "a"),
+            Change::new(ChangeKind::Delete, Some("r2".into()), "login", "b"),
+        ];
+        let mut plan = Plan::new("m", del_changes.clone(), vec![]);
+        apply_delete_safety_guards(&mut plan, &empty_doc, None, false);
+        assert_eq!(plan.exit_code(), 4);
+        assert!(plan.conflicts()[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("--allow-empty-delete"));
+
+        // Explicit --allow-empty-delete allows empty manifest wipe when no max_deletes cap hit.
+        let mut plan_ok = Plan::new("m", del_changes.clone(), vec![]);
+        apply_delete_safety_guards(&mut plan_ok, &empty_doc, None, true);
+        assert!(plan_ok.conflicts().is_empty());
+
+        // --max-deletes=1 refuses 2 deletes even on non-empty manifest or with --allow-empty-delete.
+        del_changes.push(Change::new(ChangeKind::Noop, Some("r3".into()), "login", "c"));
+        let non_empty_doc = json!({ "schema": "keeper-vault.v1", "records": [{ "uid_ref": "r3" }] });
+        let mut plan_cap = Plan::new("m", del_changes, vec![]);
+        apply_delete_safety_guards(&mut plan_cap, &non_empty_doc, Some(1), false);
+        assert_eq!(plan_cap.exit_code(), 4);
+        assert!(plan_cap.conflicts()[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("--max-deletes=1"));
+    }
+
+    #[test]
+    fn trash_unavailable_exits_conflict_and_allows_zero_create_plan() {
+        let vm = VaultManifestV1::from_document(&json!({
+            "schema": "keeper-vault.v1",
+            "name": "cli-trash-failclosed",
+            "records": [{ "uid_ref": "r1", "type": "login", "title": "App" }]
+        }))
+        .expect("valid manifest");
+        let obs = km_core::TrashObservation::Unavailable(
+            "trash query failed token=SYNTH_CLI_SECRET".to_string(),
+        );
+
+        let mut create_changes =
+            compute_vault_diff(&vm, &[], "cli-trash-failclosed", false, false).expect("diff");
+        km_core::apply_vault_trash_conflicts(&vm, &obs, &mut create_changes);
+        let create_plan = Plan::new("cli-trash-failclosed", create_changes, vec![]);
+        assert_eq!(create_plan.creates().len(), 0);
+        assert_eq!(create_plan.conflicts().len(), 1);
+        assert_eq!(exit_code_from_plan(&create_plan), EXIT_CONFLICT);
+        let reason = create_plan.conflicts()[0].reason.as_deref().unwrap_or("");
+        assert!(!reason.contains("SYNTH_CLI_SECRET"));
+        assert!(reason.contains("refusing to CREATE without verified Trash observation"));
+
+        // Zero-CREATE plans remain unblocked.
+        let mut update_only = vec![
+            Change::new(ChangeKind::Noop, Some("r_noop".into()), "login", "Keep"),
+            Change::new(ChangeKind::Update, Some("r_upd".into()), "login", "Upd"),
+        ];
+        km_core::apply_vault_trash_conflicts(&vm, &obs, &mut update_only);
+        let update_plan = Plan::new("cli-trash-failclosed", update_only, vec![]);
+        assert_eq!(update_plan.conflicts().len(), 0);
+        assert_eq!(exit_code_from_plan(&update_plan), EXIT_CHANGES_OR_SCHEMA);
     }
 }

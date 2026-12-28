@@ -2112,6 +2112,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "km-schema",
+ "libc",
  "rand 0.8.8",
  "regex",
  "ring",
@@ -2122,6 +2123,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "unicode-normalization",
  "url",
  "zeroize",
 ]
@@ -2134,7 +2136,7 @@ dependencies = [
  "chrono",
  "hex",
  "km-core",
- "km-provider",
+ "km-mock",
  "km-schema",
  "regex",
  "serde",
@@ -2145,6 +2147,16 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "km-mock"
+version = "0.2.0"
+dependencies = [
+ "km-core",
+ "km-schema",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2186,6 +2198,7 @@ dependencies = [
  "keeper-crypto",
  "keeper-sdk",
  "km-core",
+ "km-mock",
  "km-proto-ext",
  "km-schema",
  "p256 0.13.2",
@@ -2218,6 +2231,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "thiserror 2.0.21",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -4147,6 +4161,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "universal-hash"

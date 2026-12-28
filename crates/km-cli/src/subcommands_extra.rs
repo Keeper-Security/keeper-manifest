@@ -18,7 +18,7 @@ use km_core::governance::{
     append_audit_chain_entry, audit_refs_report, build_receipt, canonical_json_string,
     canonical_sha256, is_internal_km_sidecar, nhi_audit, orphan_detect, policy_check,
     propose_revoke, refusal_explain, rotation_coverage_report, scan_for_plaintext_secrets,
-    staleness_report, verify_audit_chain,
+    staleness_report, verify_audit_chain, verify_audit_chain_text,
 };
 use km_core::migrate_and_gen::{
     CYBERARK_DELEGATED_COMMAND, build_cyberark_import_proposal, create_manifest_bundle,
@@ -26,15 +26,15 @@ use km_core::migrate_and_gen::{
     generate_k8s_externalsecret, migrate_from_1password, migrate_from_cloud_secrets,
     migrate_from_cyberark, migrate_from_env, migrate_from_hashicorp_vault,
     migrate_from_k8s_secret, migrate_from_keeper_ss, verify_bundle_directory,
-    verify_manifest_bundle,
+    verify_bundle_directory_files, verify_manifest_bundle,
 };
 use km_core::{
     ChangeKind, CredentialRef, LiveRecord, MANAGER_NAME, MARKER_FIELD_LABEL, Plan,
     REDACTED_SENTINEL, check_plan_against_locks, compute_any_family_plan, compute_ksm_diff,
-    compute_vault_diff, encode_marker, find_plaintext_credentials, has_credential_refs,
-    ksm_apply_order, parse_credential_ref, redact_str, redact_value,
-    resolve_document_credential_refs, serialize_marker, stable_uid, utc_timestamp,
-    vault_record_apply_order,
+    compute_vault_diff, encode_marker, extract_field_label, find_plaintext_credentials,
+    has_credential_refs, is_reserved_marker_label, ksm_apply_order, parse_credential_ref,
+    redact_str, redact_value, resolve_document_credential_refs, serialize_marker, stable_uid,
+    utc_timestamp, vault_record_apply_order,
 };
 use km_provider::ksm_client::{
     discover_ksm_config_source, extract_ksm_secret_field, fetch_ksm_record_json,
@@ -347,6 +347,10 @@ pub struct HistoryArgs {
     pub as_json: bool,
     #[arg(long)]
     pub audit_log: Option<PathBuf>,
+    #[arg(long, default_value = "KEEPER_MANIFEST_AUDIT_HMAC_KEY")]
+    pub hmac_key_env: String,
+    #[arg(long)]
+    pub allow_unverified: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1358,13 +1362,13 @@ fn trim_trailing_slashes_cli(path: &Path) -> PathBuf {
 
 fn read_pubkey_file_safe(pk_path: &Path) -> Result<String, KmError> {
     let clean = trim_trailing_slashes_cli(pk_path);
-    let meta = std::fs::symlink_metadata(&clean).map_err(|e| {
+    let meta = km_core::boundaries::fs::stat_nofollow(&clean).map_err(|e| {
         KmError::manifest(format!(
             "failed reading pubkey '{}': {e}",
             pk_path.display()
         ))
     })?;
-    if meta.file_type().is_symlink() {
+    if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
         return Err(KmError::manifest(format!(
             "refusing symlinked public key path: {}",
             pk_path.display()
@@ -1380,78 +1384,130 @@ fn read_pubkey_file_safe(pk_path: &Path) -> Result<String, KmError> {
 }
 
 fn reject_symlinks_under_dir(dir: &Path) -> Result<(), KmError> {
-    let rd = std::fs::read_dir(dir).map_err(|e| {
-        KmError::manifest(format!("failed reading directory '{}': {e}", dir.display()))
-    })?;
-    for entry in rd {
-        let entry = entry.map_err(|e| {
-            KmError::manifest(format!("failed reading directory entry in '{}': {e}", dir.display()))
-        })?;
-        let p = entry.path();
-        let meta = std::fs::symlink_metadata(&p).map_err(|e| {
-            KmError::manifest(format!("failed inspecting '{}': {e}", p.display()))
-        })?;
-        if meta.file_type().is_symlink() {
-            return Err(KmError::manifest(format!(
-                "refusing symlink inside directory: {}",
-                p.display()
-            )));
-        }
-        if meta.is_dir() {
-            reject_symlinks_under_dir(&p)?;
-        }
-    }
-    Ok(())
-}
+    use km_core::boundaries::fs::{DirHandle, EntryFileType};
 
-fn collect_manifests_in_dir(root: &Path) -> Vec<(String, Value)> {
-    let mut out = Vec::new();
-    let clean_root = trim_trailing_slashes_cli(root);
-    let Ok(root_meta) = std::fs::symlink_metadata(&clean_root) else {
-        return out;
-    };
-    if root_meta.file_type().is_symlink() {
-        return out;
-    }
-    if root_meta.is_file() {
-        if let Ok(v) = load_raw_value(&clean_root) {
-            if v.get("schema").and_then(Value::as_str).is_some() {
-                out.push((clean_root.to_string_lossy().into_owned(), v));
+    fn walk(handle: &DirHandle) -> Result<(), KmError> {
+        for (name, _) in handle.read_dir_nofollow("directory")? {
+            let st = handle.stat_entry_nofollow(&name, "directory")?;
+            if st.is_symlink_or_reparse() {
+                return Err(KmError::manifest(format!(
+                    "refusing symlink inside directory: {}",
+                    handle.display_path().join(&name).display()
+                )));
+            }
+            if st.file_type == EntryFileType::Dir {
+                let sub = handle.open_subdir_nofollow(&name, "directory")?;
+                walk(&sub)?;
             }
         }
-        return out;
+        Ok(())
     }
-    let Ok(rd) = std::fs::read_dir(&clean_root) else {
-        return out;
-    };
-    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|d| d.path())).collect();
-    entries.sort();
-    for p in entries {
-        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+
+    let root = DirHandle::open_dir_nofollow(dir, "directory")?;
+    walk(&root)
+}
+
+fn collect_manifests_from_verified_entries(
+    entries: Vec<(String, Vec<u8>)>,
+) -> Result<Vec<(String, Value)>, KmError> {
+    let mut out = Vec::new();
+    for (rel, bytes) in entries {
+        let rel_path = Path::new(&rel);
+        let Some(name) = rel_path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
         if name.starts_with('.') || name.ends_with(".checkpoint.json") || name == "bundle.json" {
             continue;
         }
-        let Ok(p_meta) = std::fs::symlink_metadata(&p) else {
-            continue;
-        };
-        if p_meta.file_type().is_symlink() {
+        let ext = rel_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase());
+        if !matches!(ext.as_deref(), Some("yaml" | "yml" | "json")) {
             continue;
         }
-        if p_meta.is_dir() {
-            out.extend(collect_manifests_in_dir(&p));
-        } else if p_meta.is_file()
-            && matches!(
-                p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
-                Some("yaml" | "yml" | "json")
-            )
-        {
-            if let Ok(v) = load_raw_value(&p) {
-                if v.get("schema").and_then(Value::as_str).is_some() {
-                    out.push((p.to_string_lossy().into_owned(), v));
-                }
+        let text = String::from_utf8(bytes).map_err(|_| {
+            KmError::manifest(format!("verified bundle file '{rel}' is not valid UTF-8"))
+        })?;
+        let is_json = matches!(ext.as_deref(), Some("json"));
+        if let Ok(v) = parse_raw_manifest_text(&text, is_json) {
+            if v.get("schema").and_then(Value::as_str).is_some() {
+                out.push((rel, v));
             }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+fn collect_manifests_in_dir(root: &Path) -> Vec<(String, Value)> {
+    use km_core::boundaries::fs::{DirHandle, EntryFileType};
+
+    fn walk_handle(handle: &DirHandle, max_bytes: usize, out: &mut Vec<(String, Value)>) {
+        let Ok(mut entries) = handle.read_dir_nofollow("manifest directory") else {
+            return;
+        };
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, _) in entries {
+            if name.starts_with('.') || name.ends_with(".checkpoint.json") || name == "bundle.json"
+            {
+                continue;
+            }
+            let Ok(st) = handle.stat_entry_nofollow(&name, "manifest directory") else {
+                continue;
+            };
+            if st.is_symlink_or_reparse() {
+                continue;
+            }
+            match st.file_type {
+                EntryFileType::Dir => {
+                    if let Ok(sub) = handle.open_subdir_nofollow(&name, "manifest directory") {
+                        walk_handle(&sub, max_bytes, out);
+                    }
+                }
+                EntryFileType::File => {
+                    let ext = Path::new(&name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_ascii_lowercase());
+                    if !matches!(ext.as_deref(), Some("yaml" | "yml" | "json")) {
+                        continue;
+                    }
+                    let Ok(bytes) =
+                        handle.read_regular_nofollow_bounded(&name, max_bytes, "manifest")
+                    else {
+                        continue;
+                    };
+                    let Ok(text) = String::from_utf8(bytes) else {
+                        continue;
+                    };
+                    let is_json = matches!(ext.as_deref(), Some("json"));
+                    if let Ok(v) = parse_raw_manifest_text(&text, is_json) {
+                        if v.get("schema").and_then(Value::as_str).is_some() {
+                            out.push((
+                                handle.display_path().join(&name).to_string_lossy().into_owned(),
+                                v,
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let clean_root = trim_trailing_slashes_cli(root);
+    let Ok(max_bytes) = km_schema::max_manifest_bytes() else {
+        return out;
+    };
+    if let Ok(handle) = DirHandle::open_dir_nofollow(&clean_root, "manifest directory") {
+        walk_handle(&handle, max_bytes, &mut out);
+        return out;
+    }
+    if let Ok(v) = load_raw_value(&clean_root) {
+        if v.get("schema").and_then(Value::as_str).is_some() {
+            out.push((clean_root.to_string_lossy().into_owned(), v));
         }
     }
     out
@@ -1477,17 +1533,19 @@ async fn fetch_provider_records(
     }
 }
 
+fn write_atomic_file_nofollow_0600(target: &Path, content: &str) -> Result<(), KmError> {
+    km_core::boundaries::fs::write_atomic_file_0600(
+        target,
+        content.as_bytes(),
+        km_core::boundaries::fs::AtomicWriteOptions::default(),
+        "output file",
+    )
+}
+
 fn write_text_output(path: Option<&Path>, content: &str, dry_run: bool) -> Result<(), KmError> {
     if let Some(target) = path {
         if !dry_run {
-            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    KmError::manifest(format!("failed creating '{}': {e}", parent.display()))
-                })?;
-            }
-            std::fs::write(target, content).map_err(|e| {
-                KmError::manifest(format!("failed writing '{}': {e}", target.display()))
-            })?;
+            write_atomic_file_nofollow_0600(target, content)?;
         }
     } else {
         print!("{content}");
@@ -1506,7 +1564,7 @@ fn write_secret_text_output(
     if let Some(target) = path {
         if !dry_run {
             if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent).map_err(|e| {
+                km_core::boundaries::fs::create_dir_all_nofollow(parent).map_err(|e| {
                     KmError::manifest(format!("failed creating '{}': {e}", parent.display()))
                 })?;
             }
@@ -1525,9 +1583,12 @@ fn write_secret_text_output(
 }
 
 fn check_os_keychain_stub(path: &Path, label: &str, warnings: &mut Vec<String>) -> bool {
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Ok(raw) = km_schema::read_file_nofollow_bounded(path, 1024 * 1024, label) else {
         return false;
     };
+    if km_schema::check_json_nesting_depth(&raw, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_err() {
+        return false;
+    }
     let Ok(v) = serde_json::from_str::<Value>(&raw) else {
         return false;
     };
@@ -1654,7 +1715,14 @@ pub fn cmd_doctor(args: &DoctorArgs, provider: &str, kpr_cfg: &KprConnectConfig)
 pub async fn cmd_mcp(args: &McpArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
     match args.command {
         McpSubcommand::Serve => {
-            let mut mcp_cfg = km_mcp::McpServerConfig::from_env().with_provider(provider);
+            if !provider.trim().eq_ignore_ascii_case("mock") {
+                eprintln!(
+                    "mcp error: km-mcp is offline/mock-only; only --provider mock is supported (got '{}')",
+                    redact_str(provider.trim())
+                );
+                return EXIT_CHANGES_OR_SCHEMA;
+            }
+            let mut mcp_cfg = km_mcp::McpServerConfig::from_env().with_provider("mock");
             if kpr_cfg.kpr_config_path.is_some() {
                 mcp_cfg.kpr_config_path = kpr_cfg.kpr_config_path.clone();
             }
@@ -1821,9 +1889,21 @@ pub async fn cmd_discover(
             Ok(t) => t,
             Err(e) => return emit_err(&e),
         };
-        let parsed: Value = match serde_json::from_str(&text)
-            .or_else(|_| serde_yaml::from_str(&text))
-        {
+        let parsed: Value = match km_schema::check_json_nesting_depth(
+            &text,
+            km_schema::DEFAULT_MAX_PARSE_DEPTH,
+        )
+        .and_then(|()| {
+            serde_json::from_str(&text)
+                .map_err(|e| KmError::manifest(format!("invalid input JSON: {e}")))
+        })
+        .or_else(|_| {
+            km_schema::check_yaml_alias_budget(&text)?;
+            let v: Value = serde_yaml::from_str(&text)
+                .map_err(|e| KmError::manifest(format!("invalid input YAML: {e}")))?;
+            km_schema::check_value_nesting_depth(&v, km_schema::DEFAULT_MAX_PARSE_DEPTH)?;
+            Ok::<Value, KmError>(v)
+        }) {
             Ok(v) => v,
             Err(e) => return emit_err(&KmError::manifest(format!("invalid input JSON/YAML: {e}"))),
         };
@@ -2045,7 +2125,7 @@ pub async fn cmd_adopt(args: &AdoptArgs, provider: &str, kpr_cfg: &KprConnectCon
     };
 
     let clean_run_dir = trim_trailing_slashes_cli(&args.run_dir);
-    let run_meta = match std::fs::symlink_metadata(&clean_run_dir) {
+    let run_meta = match km_core::boundaries::fs::stat_nofollow(&clean_run_dir) {
         Ok(m) => m,
         Err(_) => {
             return emit_err(&KmError::manifest(format!(
@@ -2054,30 +2134,39 @@ pub async fn cmd_adopt(args: &AdoptArgs, provider: &str, kpr_cfg: &KprConnectCon
             )));
         }
     };
-    if run_meta.file_type().is_symlink() {
+    if km_core::boundaries::fs::is_symlink_or_reparse(&run_meta) {
         return emit_err(&KmError::manifest(format!(
             "refusing symlinked bundle directory: {}",
             args.run_dir.display()
         )));
     }
 
-    if !args.skip_sha256 {
+    let docs = if !args.skip_sha256 {
         let require_sig = !args.allow_unsigned_artifacts || args.require_output_signature;
-        if let Err(e) = verify_bundle_directory(
+        let (_, verified_files) = match verify_bundle_directory_files(
             &clean_run_dir,
             pubkey_str.as_deref(),
             require_sig,
             require_sig,
         ) {
-            return emit_err(&e);
+            Ok(v) => v,
+            Err(e) => return emit_err(&e),
+        };
+        match verified_files {
+            Some(entries) => match collect_manifests_from_verified_entries(entries) {
+                Ok(v) => v,
+                Err(e) => return emit_err(&e),
+            },
+            None => collect_manifests_in_dir(&clean_run_dir),
         }
-    } else if run_meta.is_dir() {
-        if let Err(e) = reject_symlinks_under_dir(&clean_run_dir) {
-            return emit_err(&e);
+    } else {
+        if run_meta.is_dir() {
+            if let Err(e) = reject_symlinks_under_dir(&clean_run_dir) {
+                return emit_err(&e);
+            }
         }
-    }
-
-    let docs = collect_manifests_in_dir(&clean_run_dir);
+        collect_manifests_in_dir(&clean_run_dir)
+    };
     let adopted_doc = docs
         .into_iter()
         .map(|(_, v)| v)
@@ -2499,14 +2588,73 @@ pub async fn cmd_history(
         return run_record_history_list(rec_uid, want_json, provider, kpr_cfg).await;
     }
 
+    let mut audit_verified: Option<bool> = None;
     let entries: Vec<Value> = if let Some(ref log_path) = args.audit_log {
-        if let Ok(text) = std::fs::read_to_string(log_path) {
+        let text = match km_schema::read_file_nofollow_bounded(
+            log_path,
+            16 * 1024 * 1024,
+            "audit log",
+        ) {
+            Ok(t) => t,
+            Err(e) => return emit_err(&e),
+        };
+        let maybe_key = std::env::var(&args.hmac_key_env)
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        if let Some(key) = maybe_key {
+            for (idx, line) in text.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Err(e) = km_schema::check_json_nesting_depth(
+                    trimmed,
+                    km_schema::DEFAULT_MAX_PARSE_DEPTH,
+                ) {
+                    return emit_err(&KmError::manifest(format!(
+                        "audit log line {}: {e}",
+                        idx + 1
+                    )));
+                }
+            }
+            match verify_audit_chain_text(&text, key.as_bytes()) {
+                Ok((summary, verified_entries)) => {
+                    let ok = summary["verified"]
+                        .as_bool()
+                        .or_else(|| summary["valid"].as_bool())
+                        .unwrap_or(false);
+                    if !ok {
+                        return emit_err(&KmError::manifest(
+                            "audit log HMAC chain verification failed",
+                        ));
+                    }
+                    audit_verified = Some(true);
+                    verified_entries.into_iter().map(|v| redact_value(&v)).collect()
+                }
+                Err(e) => return emit_err(&e),
+            }
+        } else if args.allow_unverified {
+            eprintln!(
+                "warning: reading '{}' without HMAC chain verification (--allow-unverified); set {} to verify integrity",
+                redact_str(&log_path.display().to_string()),
+                args.hmac_key_env
+            );
+            audit_verified = Some(false);
             text.lines()
+                .filter(|l| {
+                    km_schema::check_json_nesting_depth(l, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+                        .is_ok()
+                })
                 .filter_map(|l| serde_json::from_str::<Value>(l).ok())
                 .map(|v| redact_value(&v))
                 .collect()
         } else {
-            Vec::new()
+            return emit_err(&KmError::manifest(format!(
+                "audit log '{}' cannot be verified because '{}' is not set; set '{}' or pass --allow-unverified to inspect an unverified log",
+                redact_str(&log_path.display().to_string()),
+                args.hmac_key_env,
+                args.hmac_key_env
+            )));
         }
     } else if matches!(
         provider.trim().to_ascii_lowercase().as_str(),
@@ -2537,12 +2685,15 @@ pub async fn cmd_history(
         })
         .collect();
 
-    let report = json!({
+    let mut report = json!({
         "days": args.days,
         "manifest_filter": args.manifest,
         "event_count": filtered.len(),
         "events": filtered,
     });
+    if let Some(verified) = audit_verified {
+        report["verified"] = json!(verified);
+    }
     if args.as_json || args.output_format.eq_ignore_ascii_case("json") {
         println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
     } else {
@@ -3815,26 +3966,15 @@ fn validate_spiffe_jwks_http_url(raw: &str) -> Result<reqwest::Url, KmError> {
 
 async fn fetch_spiffe_jwks_keys(jwks_url: &str) -> Result<Vec<Value>, KmError> {
     let trimmed = jwks_url.trim();
-    if let Some(file_rest) = trimmed.strip_prefix("file://") {
-        let text = km_schema::read_file_nofollow_bounded(
-            Path::new(file_rest),
-            1024 * 1024,
-            "JWKS file",
-        )?;
-        let val: Value = serde_json::from_str(&text)
-            .map_err(|e| KmError::capability(format!("invalid JWKS JSON in file: {e}"), None))?;
-        return parse_jwks_value_keys(&val)
-            .ok_or_else(|| KmError::capability("JWKS file does not contain a 'keys' array", None));
+    if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
+        return Err(KmError::capability(
+            "JWKS URL scheme 'file://' is forbidden; use https:// or pass --offline with inline jwks in the manifest",
+            None,
+        ));
     }
-    let local_p = Path::new(trimmed);
-    if local_p.is_file() {
-        let text = km_schema::read_file_nofollow_bounded(local_p, 1024 * 1024, "JWKS file")?;
-        let val: Value = serde_json::from_str(&text)
-            .map_err(|e| KmError::capability(format!("invalid JWKS JSON in file: {e}"), None))?;
-        return parse_jwks_value_keys(&val)
-            .ok_or_else(|| KmError::capability("JWKS file does not contain a 'keys' array", None));
-    }
-
     let base_url = validate_spiffe_jwks_http_url(trimmed)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -3856,14 +3996,34 @@ async fn fetch_spiffe_jwks_keys(jwks_url: &str) -> Result<Vec<Value>, KmError> {
     let mut last_err = String::new();
     for cand in candidate_urls {
         match client.get(&cand).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(val) = resp.json::<Value>().await {
-                    if let Some(keys) = parse_jwks_value_keys(&val) {
-                        return Ok(keys);
+            Ok(mut resp) if resp.status().is_success() => {
+                const MAX_JWKS_BYTES: usize = 1024 * 1024;
+                let mut body = Vec::new();
+                let mut too_large = false;
+                while let Ok(Some(chunk)) = resp.chunk().await {
+                    if body.len().saturating_add(chunk.len()) > MAX_JWKS_BYTES {
+                        too_large = true;
+                        break;
                     }
-                    last_err = format!("response from '{cand}' lacked a 'keys' array");
+                    body.extend_from_slice(&chunk);
+                }
+                if too_large {
+                    last_err = format!("response from '{cand}' exceeded {MAX_JWKS_BYTES} byte limit");
+                } else if let Ok(text) = std::str::from_utf8(&body) {
+                    if km_schema::check_json_nesting_depth(text, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+                        .is_err()
+                    {
+                        last_err = format!("response from '{cand}' exceeded JSON nesting depth limit");
+                    } else if let Ok(val) = serde_json::from_str::<Value>(text) {
+                        if let Some(keys) = parse_jwks_value_keys(&val) {
+                            return Ok(keys);
+                        }
+                        last_err = format!("response from '{cand}' lacked a 'keys' array");
+                    } else {
+                        last_err = format!("response from '{cand}' was not valid JSON");
+                    }
                 } else {
-                    last_err = format!("response from '{cand}' was not valid JSON");
+                    last_err = format!("response from '{cand}' was not valid UTF-8");
                 }
             }
             Ok(resp) => {
@@ -4031,15 +4191,27 @@ pub async fn cmd_spiffe_verify(args: &SpiffeVerifyArgs) -> u8 {
             return EXIT_GENERIC;
         }
     };
-    let header: Value = match serde_json::from_slice::<Value>(&header_bytes) {
-        Ok(v) if v.is_object() => v,
+    let header: Value = match std::str::from_utf8(&header_bytes)
+        .ok()
+        .filter(|s| {
+            km_schema::check_json_nesting_depth(s, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_ok()
+        })
+        .and_then(|_| serde_json::from_slice::<Value>(&header_bytes).ok())
+    {
+        Some(v) if v.is_object() => v,
         _ => {
             eprintln!("error: JWT-SVID header is not a valid JSON object");
             return EXIT_GENERIC;
         }
     };
-    let claims: Value = match serde_json::from_slice::<Value>(&payload_bytes) {
-        Ok(v) if v.is_object() => v,
+    let claims: Value = match std::str::from_utf8(&payload_bytes)
+        .ok()
+        .filter(|s| {
+            km_schema::check_json_nesting_depth(s, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_ok()
+        })
+        .and_then(|_| serde_json::from_slice::<Value>(&payload_bytes).ok())
+    {
+        Some(v) if v.is_object() => v,
         _ => {
             eprintln!("error: JWT-SVID payload is not a valid JSON object");
             return EXIT_GENERIC;
@@ -4286,27 +4458,41 @@ pub fn cmd_bundle(args: &BundleArgs) -> u8 {
         eprintln!("error: missing MANIFEST_PATH (or pass `bundle keygen -o <key-path>`)");
         return EXIT_CHANGES_OR_SCHEMA;
     };
-    let bytes = match std::fs::read(manifest_path) {
+    let bytes = match km_schema::read_bytes_nofollow_bounded(
+        manifest_path,
+        16 * 1024 * 1024,
+        "bundle manifest",
+    ) {
         Ok(b) => b,
+        Err(e) => return emit_err(&e),
+    };
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(t) => t,
         Err(e) => {
-            eprintln!("error: failed reading '{}': {e}", manifest_path.display());
+            eprintln!("error: manifest '{}' is not valid UTF-8: {e}", manifest_path.display());
             return EXIT_GENERIC;
         }
     };
-    if let Ok(doc) = load_raw_value(manifest_path) {
-        let plaintext = find_plaintext_credentials(&doc);
-        if !plaintext.is_empty() {
-            return emit_err(&KmError::capability(
-                format!(
-                    "refusing to bundle manifest containing {} plaintext credential field(s)",
-                    plaintext.len()
-                ),
-                Some(
-                    "replace inline secrets with `*_ksm_ref` references before creating a bundle"
-                        .to_string(),
-                ),
-            ));
-        }
+    let is_json = manifest_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let doc = match parse_raw_manifest_text(text, is_json) {
+        Ok(d) => d,
+        Err(e) => return emit_err(&e),
+    };
+    let plaintext = find_plaintext_credentials(&doc);
+    if !plaintext.is_empty() {
+        return emit_err(&KmError::capability(
+            format!(
+                "refusing to bundle manifest containing {} plaintext credential field(s)",
+                plaintext.len()
+            ),
+            Some(
+                "replace inline secrets with `*_ksm_ref` references before creating a bundle"
+                    .to_string(),
+            ),
+        ));
     }
     let rel_name = manifest_path
         .file_name()
@@ -4344,7 +4530,7 @@ pub fn cmd_bundle(args: &BundleArgs) -> u8 {
 
     if let Some(ref out_dir) = args.output_dir {
         if !args.dry_run {
-            if let Err(e) = std::fs::create_dir_all(out_dir) {
+            if let Err(e) = km_core::boundaries::fs::create_dir_all_nofollow(out_dir) {
                 eprintln!("error: failed creating '{}': {e}", out_dir.display());
                 return EXIT_GENERIC;
             }
@@ -4377,8 +4563,8 @@ pub fn cmd_verify(args: &VerifyArgs) -> u8 {
     };
 
     let clean_run_dir = trim_trailing_slashes_cli(&args.run_dir);
-    let res = match std::fs::symlink_metadata(&clean_run_dir) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(KmError::manifest(format!(
+    let res = match km_core::boundaries::fs::stat_nofollow(&clean_run_dir) {
+        Ok(meta) if km_core::boundaries::fs::is_symlink_or_reparse(&meta) => Err(KmError::manifest(format!(
             "refusing symlinked manifest path: {}",
             args.run_dir.display()
         ))),
@@ -4532,7 +4718,12 @@ async fn evaluate_manifest_for_ci(
             let order = vault_record_apply_order(&vm)?;
             let kpr = KprProvider::connect(kpr_cfg).await?;
             let live = kpr.discover_vault_records().await?;
-            let changes = compute_vault_diff(&vm, &live, &manifest_name, allow_delete, false)?;
+            let trash_obs = kpr.observe_vault_trash().await;
+            if let km_core::TrashObservation::Unavailable(ref reason) = trash_obs {
+                eprintln!("warning: could not inspect Keeper Trash for conflicts: {reason}");
+            }
+            let mut changes = compute_vault_diff(&vm, &live, &manifest_name, allow_delete, false)?;
+            km_core::apply_vault_trash_conflicts(&vm, &trash_obs, &mut changes);
             Plan::new(manifest_name.clone(), changes, order)
         }
         (KSM_FAMILY, true) => {
@@ -4713,40 +4904,429 @@ pub async fn cmd_scan(args: &ScanArgs, provider: &str, kpr_cfg: &KprConnectConfi
     }
 }
 
-pub fn cmd_precommit(args: &PrecommitArgs) -> u8 {
-    match &args.command {
-        PrecommitSubcommand::Install { hooks_dir, remove } => {
-            let dir = hooks_dir
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(".git").join("hooks"));
-            let hook_path = dir.join("pre-commit");
-            if *remove {
-                if hook_path.exists() {
-                    if let Err(e) = std::fs::remove_file(&hook_path) {
-                        eprintln!("error: failed removing '{}': {e}", hook_path.display());
-                        return EXIT_GENERIC;
+const KEEPER_MANIFEST_HOOK_MARKER: &str = "# keeper-manifest-precommit-hook";
+const MAX_HOOK_BYTES: usize = 1024 * 1024;
+
+fn lexical_normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            Component::Normal(n) => out.push(n),
+        }
+    }
+    out
+}
+
+fn canonicalize_preserving_tail(path: &Path) -> Result<PathBuf, KmError> {
+    let norm = lexical_normalize_path(path);
+    let mut missing = Vec::new();
+    let mut probe = norm.as_path();
+    loop {
+        match km_core::boundaries::fs::stat_nofollow(probe) {
+            Ok(_) => {
+                let mut base = km_core::boundaries::fs::canonicalize_path(probe).map_err(|e| {
+                    KmError::manifest(format!(
+                        "failed resolving path '{}': {e}",
+                        probe.display()
+                    ))
+                })?;
+                for seg in missing.into_iter().rev() {
+                    base.push(seg);
+                }
+                return Ok(base);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(name) = probe.file_name() {
+                    missing.push(name.to_os_string());
+                } else {
+                    return Ok(norm);
+                }
+                match probe.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => probe = p,
+                    _ => return Ok(norm),
+                }
+            }
+            Err(e) => {
+                return Err(KmError::manifest(format!(
+                    "failed inspecting path '{}': {e}",
+                    probe.display()
+                )));
+            }
+        }
+    }
+}
+
+fn reject_symlink_ancestors_from(path: &Path, anchor: &Path, label: &str) -> Result<(), KmError> {
+    let clean_path = trim_trailing_slashes_cli(path);
+    let clean_anchor = trim_trailing_slashes_cli(anchor);
+    let norm_path = lexical_normalize_path(&clean_path);
+    let norm_anchor = lexical_normalize_path(&clean_anchor);
+    let rel = match norm_path.strip_prefix(&norm_anchor) {
+        Ok(r) => r,
+        Err(_) => {
+            return Err(KmError::manifest(format!(
+                "{label} '{}' escapes anchor '{}'",
+                path.display(),
+                anchor.display()
+            )));
+        }
+    };
+    let mut cur = norm_anchor.clone();
+    if let Ok(meta) = km_core::boundaries::fs::stat_nofollow(&cur) {
+        if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
+            return Err(KmError::manifest(format!(
+                "refusing symlinked {label} anchor: {}",
+                cur.display()
+            )));
+        }
+    }
+    for comp in rel.components() {
+        cur.push(comp);
+        match km_core::boundaries::fs::stat_nofollow(&cur) {
+            Ok(meta) => {
+                if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
+                    return Err(KmError::manifest(format!(
+                        "refusing symlink in {label} path: {}",
+                        cur.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => {
+                return Err(KmError::manifest(format!(
+                    "failed inspecting {label} path '{}': {e}",
+                    cur.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn find_repo_anchor_for_hooks(abs_path: &Path, cwd: &Path) -> Option<PathBuf> {
+    let norm_path = lexical_normalize_path(abs_path);
+    let norm_cwd = lexical_normalize_path(cwd);
+    if norm_path.starts_with(&norm_cwd) {
+        return Some(norm_cwd);
+    }
+    for parent in norm_path.ancestors().skip(1) {
+        let dot_git = parent.join(".git");
+        if km_core::boundaries::fs::stat_nofollow(&dot_git).is_ok() {
+            return Some(parent.to_path_buf());
+        }
+    }
+    None
+}
+
+fn find_verified_git_dir_for_hooks(cwd: &Path) -> Result<(PathBuf, PathBuf), KmError> {
+    for candidate_root in cwd.ancestors() {
+        let dot_git = candidate_root.join(".git");
+        let meta = match km_core::boundaries::fs::stat_nofollow(&dot_git) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(KmError::manifest(format!(
+                    "failed inspecting '{}': {e}",
+                    dot_git.display()
+                )));
+            }
+        };
+        if let Ok(root_meta) = km_core::boundaries::fs::stat_nofollow(candidate_root) {
+            if km_core::boundaries::fs::is_symlink_or_reparse(&root_meta) {
+                return Err(KmError::manifest(format!(
+                    "repository root is a symlink: {}",
+                    candidate_root.display()
+                )));
+            }
+        }
+        if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
+            return Err(KmError::manifest(format!(
+                ".git path is a symlink: {}",
+                dot_git.display()
+            )));
+        }
+        if !meta.is_dir() {
+            return Err(KmError::manifest(format!(
+                ".git path is not a directory ({}); pass --hooks-dir explicitly",
+                dot_git.display()
+            )));
+        }
+        let canon_git = km_core::boundaries::fs::canonicalize_path(&dot_git).map_err(|e| {
+            KmError::manifest(format!("failed resolving '{}': {e}", dot_git.display()))
+        })?;
+        return Ok((candidate_root.to_path_buf(), canon_git));
+    }
+    Err(KmError::manifest(
+        "not inside a git repository with a local .git directory",
+    ))
+}
+
+fn resolve_hooks_dir_safe(
+    hooks_dir: Option<&Path>,
+    cwd: &Path,
+) -> Result<(PathBuf, Option<PathBuf>), KmError> {
+    if let Some(raw_in) = hooks_dir {
+        let raw_abs = if raw_in.is_absolute() {
+            raw_in.to_path_buf()
+        } else {
+            cwd.join(raw_in)
+        };
+        let clean_raw = trim_trailing_slashes_cli(&raw_abs);
+        if let Ok(meta) = km_core::boundaries::fs::stat_nofollow(&clean_raw) {
+            if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
+                return Err(KmError::manifest(format!(
+                    "refusing symlinked hooks directory: {}",
+                    raw_in.display()
+                )));
+            }
+        }
+        if let Some(parent) = clean_raw.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Ok(meta) = km_core::boundaries::fs::stat_nofollow(parent) {
+                    if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
+                        return Err(KmError::manifest(format!(
+                            "refusing hooks directory with symlinked parent: {}",
+                            parent.display()
+                        )));
                     }
+                }
+            }
+        }
+        if let Some(anchor) = find_repo_anchor_for_hooks(&clean_raw, cwd) {
+            reject_symlink_ancestors_from(&clean_raw, &anchor, "--hooks-dir")?;
+        } else {
+            // Outside any git repo: still check nearest existing ancestor for symlinks.
+            let mut probe = clean_raw.as_path();
+            while let Some(parent) = probe.parent() {
+                if parent.as_os_str().is_empty() {
+                    break;
+                }
+                match km_core::boundaries::fs::stat_nofollow(probe) {
+                    Ok(meta) => {
+                        if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
+                            return Err(KmError::manifest(format!(
+                                "refusing symlinked hooks directory ancestor: {}",
+                                probe.display()
+                            )));
+                        }
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        probe = parent;
+                    }
+                    Err(e) => {
+                        return Err(KmError::manifest(format!(
+                            "failed inspecting '{}': {e}",
+                            probe.display()
+                        )));
+                    }
+                }
+            }
+        }
+        let resolved = canonicalize_preserving_tail(&clean_raw)?;
+        return Ok((resolved, None));
+    }
+
+    let (repo_root, canon_git_dir) = find_verified_git_dir_for_hooks(cwd)?;
+    let inv = crate::drift_watch::build_safe_git_invocation(
+        cwd,
+        &["rev-parse", "--git-path", "hooks"],
+        false,
+    )
+    .ok_or_else(|| {
+        KmError::manifest("could not invoke git safely to resolve hooks directory")
+    })?;
+    let output = inv.run().map_err(|e| {
+        KmError::manifest(format!("could not resolve .git/hooks dir safely: {e}"))
+    })?;
+    if output.status != Some(0) {
+        return Err(KmError::manifest(
+            "could not resolve .git/hooks dir - are you inside a git repository?",
+        ));
+    }
+    let raw_text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if raw_text.is_empty() || raw_text.contains(['\0', '\n', '\r']) {
+        return Err(KmError::manifest("refusing invalid git hooks path"));
+    }
+    let raw_candidate = Path::new(&raw_text);
+    let raw_abs = if raw_candidate.is_absolute() {
+        raw_candidate.to_path_buf()
+    } else {
+        cwd.join(raw_candidate)
+    };
+    let clean_raw = trim_trailing_slashes_cli(&raw_abs);
+    if let Ok(meta) = km_core::boundaries::fs::stat_nofollow(&clean_raw) {
+        if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
+            return Err(KmError::manifest(format!(
+                "refusing symlinked hooks directory: {}",
+                clean_raw.display()
+            )));
+        }
+    }
+    if let Some(parent) = clean_raw.parent() {
+        if let Ok(meta) = km_core::boundaries::fs::stat_nofollow(parent) {
+            if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
+                return Err(KmError::manifest(format!(
+                    "refusing hooks directory with symlinked parent: {}",
+                    parent.display()
+                )));
+            }
+        }
+    }
+    let resolved = canonicalize_preserving_tail(&clean_raw)?;
+    if !resolved.starts_with(&canon_git_dir) || resolved == canon_git_dir {
+        return Err(KmError::manifest(format!(
+            "refusing git hooks directory outside {}: {} (pass --hooks-dir explicitly to override)",
+            canon_git_dir.display(),
+            clean_raw.display()
+        )));
+    }
+    reject_symlink_ancestors_from(&clean_raw, &repo_root, "git hooks dir")?;
+    reject_symlink_ancestors_from(&resolved, &canon_git_dir, "git hooks dir")?;
+    Ok((resolved, Some(canon_git_dir)))
+}
+
+fn is_keeper_manifest_hook(hook_path: &Path) -> bool {
+    match km_schema::read_file_nofollow_bounded(hook_path, MAX_HOOK_BYTES, "pre-commit hook") {
+        Ok(content) => content.contains(KEEPER_MANIFEST_HOOK_MARKER),
+        Err(_) => false,
+    }
+}
+
+fn cmd_precommit_install_in(hooks_dir: Option<&Path>, remove: bool, cwd: &Path) -> u8 {
+    let (dir, required_git_dir) = match resolve_hooks_dir_safe(hooks_dir, cwd) {
+        Ok(pair) => pair,
+        Err(e) => return emit_err(&e),
+    };
+    let hook_path = dir.join("pre-commit");
+
+    match km_core::boundaries::fs::stat_nofollow(&hook_path) {
+        Ok(meta) => {
+            if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
+                eprintln!(
+                    "error: refusing symlinked pre-commit hook path '{}'",
+                    hook_path.display()
+                );
+                return EXIT_GENERIC;
+            }
+            if !meta.is_file() {
+                eprintln!(
+                    "error: refusing non-regular pre-commit hook path '{}'",
+                    hook_path.display()
+                );
+                return EXIT_GENERIC;
+            }
+            if remove {
+                if !is_keeper_manifest_hook(&hook_path) {
+                    eprintln!(
+                        "error: pre-commit hook at '{}' was not installed by Keeper Manifest - refusing to remove",
+                        hook_path.display()
+                    );
+                    return EXIT_GENERIC;
+                }
+                if let Err(e) = km_core::boundaries::fs::remove_file_nofollow(&hook_path) {
+                    eprintln!("error: failed removing '{}': {e}", hook_path.display());
+                    return EXIT_GENERIC;
                 }
                 println!("pre-commit hook removed: {}", hook_path.display());
                 return EXIT_OK;
             }
-            let script = "#!/bin/sh\nset -e\nexec keeper-manifest pre-commit scan --path .\n";
-            if let Ok(meta) = std::fs::symlink_metadata(&hook_path) {
-                if meta.file_type().is_symlink() {
-                    eprintln!("error: refusing symlinked pre-commit hook path '{}'", hook_path.display());
+            if is_keeper_manifest_hook(&hook_path) {
+                println!(
+                    "Keeper Manifest pre-commit hook already installed: {}",
+                    hook_path.display()
+                );
+                return EXIT_OK;
+            }
+            eprintln!(
+                "error: a pre-commit hook already exists at '{}' and was not installed by Keeper Manifest; refusing to overwrite",
+                hook_path.display()
+            );
+            return EXIT_GENERIC;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if remove {
+                println!("No pre-commit hook found - nothing to remove.");
+                return EXIT_OK;
+            }
+        }
+        Err(e) => {
+            eprintln!("error: failed inspecting '{}': {e}", hook_path.display());
+            return EXIT_GENERIC;
+        }
+    }
+
+    if let Err(e) = km_core::boundaries::fs::create_dir_all_nofollow(&dir) {
+        eprintln!("error: failed creating '{}': {e}", dir.display());
+        return EXIT_GENERIC;
+    }
+    match km_core::boundaries::fs::stat_nofollow(&dir) {
+        Ok(meta) if km_core::boundaries::fs::is_symlink_or_reparse(&meta) || !meta.is_dir() => {
+            eprintln!(
+                "error: refusing unsafe hooks directory '{}'",
+                dir.display()
+            );
+            return EXIT_GENERIC;
+        }
+        Err(e) => {
+            eprintln!("error: failed inspecting '{}': {e}", dir.display());
+            return EXIT_GENERIC;
+        }
+        Ok(_) => {}
+    }
+    if let Some(ref canon_git_dir) = required_git_dir {
+        let recheck = match km_core::boundaries::fs::canonicalize_path(&dir) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("error: failed resolving '{}': {e}", dir.display());
+                return EXIT_GENERIC;
+            }
+        };
+        if !recheck.starts_with(canon_git_dir) || recheck == *canon_git_dir {
+            eprintln!(
+                "error: refusing git hooks directory outside '{}': {}",
+                canon_git_dir.display(),
+                dir.display()
+            );
+            return EXIT_GENERIC;
+        }
+    }
+
+    let script = format!(
+        "#!/bin/sh\n{KEEPER_MANIFEST_HOOK_MARKER}\n# Auto-generated by `keeper-manifest pre-commit install`. Do not edit this block.\nset -e\nexec keeper-manifest pre-commit scan --path .\n"
+    );
+    let mut f = match km_schema::open_file_nofollow_create_excl_0700(&hook_path, "pre-commit hook") {
+        Ok(f) => f,
+        Err(e) => return emit_err(&e),
+    };
+    if let Err(e) = std::io::Write::write_all(&mut f, script.as_bytes()) {
+        eprintln!("error: failed writing '{}': {e}", hook_path.display());
+        return EXIT_GENERIC;
+    }
+    println!("pre-commit hook installed: {}", hook_path.display());
+    EXIT_OK
+}
+
+pub fn cmd_precommit(args: &PrecommitArgs) -> u8 {
+    match &args.command {
+        PrecommitSubcommand::Install { hooks_dir, remove } => {
+            let cwd = match std::env::current_dir() {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("error: failed reading current directory: {e}");
                     return EXIT_GENERIC;
                 }
-            }
-            if let Err(e) = write_text_output(Some(&hook_path), script, false) {
-                return emit_err(&e);
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755));
-            }
-            println!("pre-commit hook installed: {}", hook_path.display());
-            EXIT_OK
+            };
+            cmd_precommit_install_in(hooks_dir.as_deref(), *remove, &cwd)
         }
         PrecommitSubcommand::Scan { path, as_json, .. } => match scan_for_plaintext_secrets(path) {
             Ok(rep) => {
@@ -4971,17 +5551,6 @@ fn has_explicit_empty_str(val: &Value) -> bool {
     }
 }
 
-fn is_valid_posix_env_key(key: &str) -> bool {
-    let mut chars = key.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 fn posix_single_quote(val: &str) -> String {
     format!("'{}'", val.replace('\'', "'\\''"))
 }
@@ -4996,23 +5565,29 @@ fn require_audit_hmac_key(env_name: &str) -> Result<String, KmError> {
 }
 
 fn is_denylisted_run_env_key(key: &str) -> bool {
+    km_core::is_blocked_ambient_secret_env_key(key)
+}
+
+fn should_scrub_run_child_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
-    upper.starts_with("DYLD_")
-        || matches!(
-            upper.as_str(),
-            "LD_PRELOAD"
-                | "LD_LIBRARY_PATH"
-                | "LD_AUDIT"
-                | "PATH"
-                | "IFS"
-                | "BASH_ENV"
-                | "ENV"
-                | "PYTHONPATH"
-                | "PYTHONSTARTUP"
-                | "NODE_OPTIONS"
-                | "PERL5OPT"
-                | "RUBYOPT"
-        )
+    if matches!(
+        upper.as_str(),
+        "PATH"
+            | "HOME"
+            | "USER"
+            | "LOGNAME"
+            | "SHELL"
+            | "TMPDIR"
+            | "TEMP"
+            | "TMP"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "NO_PROXY"
+    ) {
+        return false;
+    }
+    km_core::is_blocked_ambient_secret_env_key(key)
 }
 
 fn denylisted_run_env_error(env_key: &str, record_desc: &str) -> KmError {
@@ -5076,11 +5651,7 @@ fn derive_record_env_key_with_meta(rec: &Value) -> Result<(String, String), KmEr
         "KEEPER_SECRET".to_string()
     };
 
-    if !is_valid_posix_env_key(&key) {
-        return Err(KmError::manifest(format!(
-            "invalid environment variable name '{key}' for record ({record_desc}); must match ^[A-Za-z_][A-Za-z0-9_]*$"
-        )));
-    }
+    km_core::validate_export_env_name(&key, &format!("record ({record_desc})"))?;
     Ok((key, record_desc))
 }
 
@@ -5441,6 +6012,7 @@ fn collect_pam_env_ref_pairs(
                     continue;
                 }
                 let env_key = format!("{base}_{suffix}");
+                km_core::validate_export_env_name(&env_key, &format!("{section}[{idx}]"))?;
                 let val_out = if let Some(rm) = res_map {
                     let v = rm
                         .get(resolved_key)
@@ -5513,6 +6085,430 @@ pub async fn cmd_env(args: &EnvArgs, provider: &str, kpr_cfg: &KprConnectConfig)
         }
     }
     EXIT_OK
+}
+
+const RUN_HOMEBREW_ROOTS: [&str; 3] = [
+    "/opt/homebrew",
+    "/home/linuxbrew/.linuxbrew",
+    "/usr/local",
+];
+const RUN_HOMEBREW_MANAGED_SUBDIRS: [&str; 3] = ["bin", "Cellar", "opt"];
+
+#[cfg(unix)]
+fn current_euid() -> u32 {
+    // SAFETY: POSIX geteuid() takes no arguments, cannot fail, and returns uid_t (u32 on Unix targets).
+    extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
+}
+
+#[cfg(unix)]
+fn check_trusted_exec_file_and_ancestors(executable: &str, cur: &Path) -> Result<(), KmError> {
+    use std::os::unix::fs::MetadataExt;
+    let euid = current_euid();
+
+    // Check the target entry itself:
+    // - For symlinks, check only owner (symlink mode is always 0o777 on Unix).
+    // - For non-symlinks, reject group/world-writable (0o022) or foreign owner.
+    let sym_meta = km_core::boundaries::fs::stat_nofollow(cur).map_err(|e| {
+        KmError::capability(
+            format!(
+                "keeper-manifest run: cannot stat executable '{}': {e}",
+                redact_str(executable)
+            ),
+            Some("check file permissions and that the binary is executable".to_string()),
+        )
+    })?;
+    let sym_uid = sym_meta.uid();
+    if sym_uid != 0 && sym_uid != euid {
+        return Err(KmError::capability(
+            format!(
+                "keeper-manifest run: refusing executable owned by untrusted uid {sym_uid}: '{}'",
+                redact_str(executable)
+            ),
+            Some("ensure the executable is owned by root or the current user".to_string()),
+        ));
+    }
+    if !sym_meta.file_type().is_symlink() && sym_meta.mode() & 0o022 != 0 {
+        return Err(KmError::capability(
+            format!(
+                "keeper-manifest run: refusing group/world-writable executable: '{}'",
+                redact_str(executable)
+            ),
+            Some("remove group/other write bits from the executable".to_string()),
+        ));
+    }
+
+    // Walk all ancestor directories up to `/`: reject non-sticky group/world-writable
+    // directories or directories owned by anyone other than root (0) or current euid.
+    if let Some(parent) = cur.parent() {
+        for anc in parent.ancestors() {
+            let meta = km_core::boundaries::fs::stat_follow(anc).map_err(|e| {
+                KmError::capability(
+                    format!(
+                        "keeper-manifest run: cannot stat executable ancestor '{}': {e}",
+                        redact_str(&anc.to_string_lossy())
+                    ),
+                    Some("ensure all ancestor directories are accessible and trusted".to_string()),
+                )
+            })?;
+            let uid = meta.uid();
+            if uid != 0 && uid != euid {
+                return Err(KmError::capability(
+                    format!(
+                        "keeper-manifest run: refusing executable under untrusted-owner directory '{}' (uid {uid}): '{}'",
+                        redact_str(&anc.to_string_lossy()),
+                        redact_str(executable)
+                    ),
+                    Some(
+                        "ensure all ancestor directories are owned by root or the current user"
+                            .to_string(),
+                    ),
+                ));
+            }
+            let mode = meta.mode();
+            if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+                return Err(KmError::capability(
+                    format!(
+                        "keeper-manifest run: refusing executable under writable directory '{}': '{}'",
+                        redact_str(&anc.to_string_lossy()),
+                        redact_str(executable)
+                    ),
+                    Some(
+                        "remove group/other write bits (or restrict to a sticky root) on ancestor directories"
+                            .to_string(),
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_trusted_exec_file_and_ancestors(_executable: &str, _cur: &Path) -> Result<(), KmError> {
+    Ok(())
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() && !path.is_absolute() {
+                    out.push(comp);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn sanitize_run_exec_path(raw_path: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let Some(raw) = raw_path else {
+        return Vec::new();
+    };
+    std::env::split_paths(raw)
+        .filter(|entry| {
+            !entry.as_os_str().is_empty() && entry.as_os_str() != "." && entry.is_absolute()
+        })
+        .collect()
+}
+
+fn collect_run_temp_roots(temp_dir: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push = |p: &Path| {
+        if p.as_os_str().is_empty() || !p.is_absolute() {
+            return;
+        }
+        let lex = normalize_lexical_path(p);
+        if lex.parent().is_some() && !roots.contains(&lex) {
+            roots.push(lex);
+        }
+        if let Ok(canon) = km_core::boundaries::fs::canonicalize_path(p) {
+            if canon.parent().is_some() && !roots.contains(&canon) {
+                roots.push(canon);
+            }
+        }
+    };
+    push(temp_dir);
+    #[cfg(unix)]
+    for sys_tmp in ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"] {
+        push(Path::new(sys_tmp));
+    }
+    roots
+}
+
+fn collect_run_cwd_roots(cwd: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let Some(cwd) = cwd else {
+        return roots;
+    };
+    let mut push = |p: &Path| {
+        let lex = normalize_lexical_path(p);
+        if lex.parent().is_some() && !roots.contains(&lex) {
+            roots.push(lex);
+        }
+        if let Ok(canon) = km_core::boundaries::fs::canonicalize_path(p) {
+            if canon.parent().is_some() && !roots.contains(&canon) {
+                roots.push(canon);
+            }
+        }
+    };
+    push(cwd);
+    for anc in normalize_lexical_path(cwd).ancestors() {
+        if anc.parent().is_none() {
+            break;
+        }
+        if km_core::boundaries::fs::stat_nofollow(&anc.join(".git")).is_ok() {
+            push(anc);
+            break;
+        }
+    }
+    if let Ok(canon_cwd) = km_core::boundaries::fs::canonicalize_path(cwd) {
+        for anc in canon_cwd.ancestors() {
+            if anc.parent().is_none() {
+                break;
+            }
+            if km_core::boundaries::fs::stat_nofollow(&anc.join(".git")).is_ok() {
+                push(anc);
+                break;
+            }
+        }
+    }
+    roots
+}
+
+fn path_within_any_root(candidate: &Path, roots: &[PathBuf]) -> bool {
+    roots
+        .iter()
+        .any(|root| candidate == root || candidate.starts_with(root))
+}
+
+fn is_homebrew_managed_path(candidate: &Path, git_root: &Path) -> bool {
+    let lex_root = normalize_lexical_path(git_root);
+    let lex_cand = normalize_lexical_path(candidate);
+    let matched_root = RUN_HOMEBREW_ROOTS.iter().find_map(|r| {
+        let rp = Path::new(r);
+        if lex_root == rp {
+            Some(rp.to_path_buf())
+        } else if let Ok(canon_r) = km_core::boundaries::fs::canonicalize_path(rp) {
+            if lex_root == canon_r {
+                Some(canon_r)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    });
+    let Some(brew_root) = matched_root else {
+        return false;
+    };
+    let Ok(rel) = lex_cand.strip_prefix(&brew_root) else {
+        return false;
+    };
+    rel.components()
+        .next()
+        .and_then(|c| c.as_os_str().to_str())
+        .is_some_and(|first| RUN_HOMEBREW_MANAGED_SUBDIRS.contains(&first))
+}
+
+fn is_homebrew_git_root_exempt(executable: &str, candidate: &Path, git_root: &Path) -> bool {
+    is_homebrew_managed_path(candidate, git_root)
+        && check_trusted_exec_file_and_ancestors(executable, candidate).is_ok()
+}
+
+fn check_single_run_executable_path(
+    executable: &str,
+    cur: &Path,
+    cwd_roots: &[PathBuf],
+    temp_roots: &[PathBuf],
+) -> Result<(), KmError> {
+    if path_within_any_root(cur, temp_roots) {
+        return Err(KmError::capability(
+            format!(
+                "keeper-manifest run: refusing executable inside temp directory: '{}'",
+                redact_str(executable)
+            ),
+            Some("install the command outside temporary directories".to_string()),
+        ));
+    }
+    if path_within_any_root(cur, cwd_roots) {
+        return Err(KmError::capability(
+            format!(
+                "keeper-manifest run: refusing executable inside working tree or checkout: '{}'",
+                redact_str(executable)
+            ),
+            Some("install the command outside the repository/current working directory".to_string()),
+        ));
+    }
+    for anc in cur.ancestors() {
+        if anc.parent().is_none() {
+            break;
+        }
+        if km_core::boundaries::fs::stat_nofollow(&anc.join(".git")).is_ok()
+            && !is_homebrew_git_root_exempt(executable, cur, anc)
+        {
+            return Err(KmError::capability(
+                format!(
+                    "keeper-manifest run: refusing executable inside a Git checkout: '{}'",
+                    redact_str(executable)
+                ),
+                Some("install the command outside any Git checkout".to_string()),
+            ));
+        }
+    }
+    check_trusted_exec_file_and_ancestors(executable, cur)?;
+    Ok(())
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    km_core::boundaries::fs::is_executable_file(path)
+}
+
+fn resolve_run_child_executable_with_roots(
+    executable: &str,
+    raw_path: Option<&std::ffi::OsStr>,
+    cwd_roots: &[PathBuf],
+    temp_roots: &[PathBuf],
+) -> Result<(PathBuf, Vec<PathBuf>), KmError> {
+    if executable.is_empty() || executable.contains('\0') {
+        return Err(KmError::capability(
+            "keeper-manifest run: invalid empty or NUL-containing executable path",
+            None,
+        ));
+    }
+    let has_sep = executable.contains('/') || executable.contains('\\');
+    let exec_path = Path::new(executable);
+    if has_sep && !exec_path.is_absolute() {
+        return Err(KmError::capability(
+            format!(
+                "keeper-manifest run: refusing relative executable path: '{}'",
+                redact_str(executable)
+            ),
+            Some(
+                "invoke an executable by name on an absolute PATH or by absolute path outside any checkout or temp directory"
+                    .to_string(),
+            ),
+        ));
+    }
+
+    let safe_dirs = sanitize_run_exec_path(raw_path);
+    let candidate = if exec_path.is_absolute() {
+        if !is_executable_file(exec_path) {
+            return Err(KmError::capability(
+                format!(
+                    "keeper-manifest run: executable not found: '{}'",
+                    redact_str(executable)
+                ),
+                Some("ensure the command exists and is executable".to_string()),
+            ));
+        }
+        exec_path.to_path_buf()
+    } else {
+        let mut found: Option<PathBuf> = None;
+        for dir in &safe_dirs {
+            let cand = dir.join(executable);
+            if is_executable_file(&cand) {
+                found = Some(cand);
+                break;
+            }
+            #[cfg(windows)]
+            {
+                let exe_cand = dir.join(format!("{executable}.exe"));
+                if is_executable_file(&exe_cand) {
+                    found = Some(exe_cand);
+                    break;
+                }
+            }
+        }
+        let Some(cand) = found else {
+            return Err(KmError::capability(
+                format!(
+                    "keeper-manifest run: executable not found: '{}'",
+                    redact_str(executable)
+                ),
+                Some("ensure the command is installed and on an absolute PATH".to_string()),
+            ));
+        };
+        cand
+    };
+
+    let mut queue = std::collections::VecDeque::new();
+    let mut seen = BTreeSet::new();
+    queue.push_back(normalize_lexical_path(&candidate));
+    let mut hops = 0usize;
+    while let Some(cur) = queue.pop_front() {
+        if !seen.insert(cur.clone()) {
+            continue;
+        }
+        check_single_run_executable_path(executable, &cur, cwd_roots, temp_roots)?;
+        if let Ok(sym_meta) = km_core::boundaries::fs::stat_nofollow(&cur) {
+            if km_core::boundaries::fs::is_symlink_or_reparse(&sym_meta) {
+                hops += 1;
+                if hops > 16 {
+                    return Err(KmError::capability(
+                        format!(
+                            "keeper-manifest run: refusing executable with excessive symlink indirection: '{}'",
+                            redact_str(executable)
+                        ),
+                        Some("invoke a direct executable outside temp/repository paths".to_string()),
+                    ));
+                }
+                if let Ok(target) = km_core::boundaries::fs::read_link_path(&cur) {
+                    let next = if target.is_absolute() {
+                        normalize_lexical_path(&target)
+                    } else if let Some(parent) = cur.parent() {
+                        normalize_lexical_path(&parent.join(target))
+                    } else {
+                        normalize_lexical_path(&target)
+                    };
+                    queue.push_back(next);
+                }
+            }
+        }
+        if let Ok(canon) = km_core::boundaries::fs::canonicalize_path(&cur) {
+            if !seen.contains(&canon) {
+                queue.push_back(canon);
+            }
+        }
+    }
+
+    let resolved = km_core::boundaries::fs::canonicalize_path(&candidate).map_err(|e| {
+        KmError::capability(
+            format!(
+                "keeper-manifest run: executable not found: '{}' ({e})",
+                redact_str(executable)
+            ),
+            Some("ensure the command is installed and on an absolute PATH".to_string()),
+        )
+    })?;
+    check_single_run_executable_path(executable, &resolved, cwd_roots, temp_roots)?;
+    if !is_executable_file(&resolved) {
+        return Err(KmError::capability(
+            format!(
+                "keeper-manifest run: executable is not an executable regular file: '{}'",
+                redact_str(executable)
+            ),
+            Some("check file permissions and that the binary is executable".to_string()),
+        ));
+    }
+    Ok((resolved, safe_dirs))
+}
+
+fn resolve_run_child_executable(
+    executable: &str,
+    raw_path: Option<&std::ffi::OsStr>,
+    cwd: Option<&Path>,
+    temp_dir: &Path,
+) -> Result<(PathBuf, Vec<PathBuf>), KmError> {
+    let cwd_roots = collect_run_cwd_roots(cwd);
+    let temp_roots = collect_run_temp_roots(temp_dir);
+    resolve_run_child_executable_with_roots(executable, raw_path, &cwd_roots, &temp_roots)
 }
 
 pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
@@ -5710,47 +6706,41 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
         }
     }
 
-    let mut cmd = tokio::process::Command::new(&args.child_argv[0]);
-    cmd.args(&args.child_argv[1..]);
-    for sensitive_key in [
-        "KEEPER_PASSWORD",
-        "KEEPER_EMAIL",
-        "KEEPER_USERNAME",
-        "KEEPER_TOTP_SECRET",
-        "KEEPER_CONFIG",
-        "KEEPER_COMMANDER_CONFIG",
-        "KEEPER_DEVICE_SEED_CONFIG",
-        "KEEPER_MANIFEST_KSM_CONFIG",
-        "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
-        "KEEPER_MANIFEST_AUDIT_HMAC_KEY",
-        "KEEPER_MANIFEST_MCP_SECRET",
-        "KEEPER_AI_SERVICE_TOKEN",
-        "KSM_CONFIG",
-    ] {
-        cmd.env_remove(sensitive_key);
-    }
-    cmd.env("KEEPER_AGENT_IDENTITY", &args.identity_id);
-    for (k, v) in &injected_env {
-        cmd.env(k, v);
-    }
-
-    let run_fut = cmd.status();
-    let status_res = if let Some(secs) = args.max_seconds {
-        match tokio::time::timeout(Duration::from_secs(secs), run_fut).await {
-            Ok(r) => r,
-            Err(_) => {
-                eprintln!("error: child command timed out after {secs}s");
-                return EXIT_GENERIC;
-            }
-        }
-    } else {
-        run_fut.await
+    let cwd_opt = std::env::current_dir().ok();
+    let raw_path = std::env::var_os("PATH");
+    let temp_dir = std::env::temp_dir();
+    let (resolved_exe, safe_path_dirs) = match resolve_run_child_executable(
+        &args.child_argv[0],
+        raw_path.as_deref(),
+        cwd_opt.as_deref(),
+        &temp_dir,
+    ) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&e),
     };
 
-    match status_res {
-        Ok(st) => st.code().unwrap_or(1).clamp(0, 255) as u8,
+    let timeout = args.max_seconds.map(Duration::from_secs);
+    let extra_env = [("KEEPER_AGENT_IDENTITY", args.identity_id.as_str())];
+    match km_core::boundaries::exec::run_operator_command_blocking(
+        &resolved_exe,
+        &args.child_argv[0],
+        &args.child_argv[1..],
+        &safe_path_dirs,
+        should_scrub_run_child_env_key,
+        &injected_env,
+        &extra_env,
+        timeout,
+    ) {
+        Ok((_, true)) => {
+            eprintln!(
+                "error: child command timed out after {}s",
+                args.max_seconds.unwrap_or_default()
+            );
+            EXIT_GENERIC
+        }
+        Ok((code, false)) => code.unwrap_or(1).clamp(0, 255) as u8,
         Err(e) => {
-            eprintln!("error: failed spawning '{}': {e}", redact_str(&args.child_argv[0]));
+            eprintln!("error: {}", redact_str(&e.to_string()));
             EXIT_GENERIC
         }
     }
@@ -5798,13 +6788,12 @@ fn extract_live_record_ksm_refs(uid: &str, payload: &Value) -> Vec<String> {
     }
     if let Some(custom) = payload.get("custom").and_then(Value::as_array) {
         for cf in custom {
-            let lbl = cf
-                .get("label")
-                .or_else(|| cf.get("name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if lbl.is_empty() || lbl == MARKER_FIELD_LABEL {
+            let lbl = extract_field_label(cf).map(str::trim).unwrap_or("");
+            let ft = cf.get("type").and_then(Value::as_str).unwrap_or("");
+            if lbl.is_empty()
+                || is_reserved_marker_label(lbl)
+                || is_reserved_marker_label(ft)
+            {
                 continue;
             }
             push_unique(&mut out, format!("{uid}:custom:{lbl}"));
@@ -6567,7 +7556,8 @@ pub fn cmd_migrate(args: &MigrateArgs) -> u8 {
                     println!("{}", serde_json::to_string_pretty(&redact_value(&summary)).unwrap_or_default());
                     return EXIT_OK;
                 }
-                match write_text_output(output.as_deref(), &yaml, false) {
+                let safe_yaml = redact_yaml_document(&yaml);
+                match write_text_output(output.as_deref(), &safe_yaml, false) {
                     Ok(()) => EXIT_OK,
                     Err(e) => emit_err(&e),
                 }
@@ -6578,9 +7568,14 @@ pub fn cmd_migrate(args: &MigrateArgs) -> u8 {
 }
 
 fn redact_yaml_document(yaml: &str) -> String {
+    if km_schema::check_yaml_alias_budget(yaml).is_err() {
+        return redact_str(yaml);
+    }
     match serde_yaml::from_str::<Value>(yaml) {
-        Ok(val) => serde_yaml::to_string(&redact_value(&val)).unwrap_or_else(|_| redact_str(yaml)),
-        Err(_) => redact_str(yaml),
+        Ok(val) if km_schema::check_value_nesting_depth(&val, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_ok() => {
+            serde_yaml::to_string(&redact_value(&val)).unwrap_or_else(|_| redact_str(yaml))
+        }
+        _ => redact_str(yaml),
     }
 }
 
@@ -7669,6 +8664,7 @@ pub async fn cmd_epm(
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
 
@@ -7887,5 +8883,440 @@ mod tests {
         });
         km_schema::validate_manifest_document(&pam_proxy_doc)
             .expect("updated pam-environment.v1 schema must accept port_forward proxy flags");
+    }
+
+    #[test]
+    fn rt13_precommit_install_hardening() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("mkdir repo");
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .expect("git init");
+        assert!(init.success());
+
+        // 1. Default install creates hook mode 0o700 with marker; idempotent reinstall succeeds.
+        assert_eq!(cmd_precommit_install_in(None, false, &repo), EXIT_OK);
+        let hook = repo.join(".git/hooks/pre-commit");
+        let body = std::fs::read_to_string(&hook).expect("read hook");
+        assert!(body.contains(KEEPER_MANIFEST_HOOK_MARKER));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&hook).expect("stat hook").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "hook must be created with mode 0o700");
+        }
+        assert_eq!(cmd_precommit_install_in(None, false, &repo), EXIT_OK);
+
+        // 2. Remove deletes Keeper hook cleanly.
+        assert_eq!(cmd_precommit_install_in(None, true, &repo), EXIT_OK);
+        assert!(!hook.exists());
+
+        // 3. Refuses overwriting or removing a non-Keeper existing hook.
+        std::fs::write(&hook, "#!/bin/sh\necho custom-hook\n").expect("write custom hook");
+        assert_ne!(cmd_precommit_install_in(None, false, &repo), EXIT_OK);
+        assert_eq!(
+            std::fs::read_to_string(&hook).expect("read custom"),
+            "#!/bin/sh\necho custom-hook\n"
+        );
+        assert_ne!(cmd_precommit_install_in(None, true, &repo), EXIT_OK);
+        assert!(hook.exists());
+        std::fs::remove_file(&hook).expect("clean custom hook");
+
+        // 4. Rejects external core.hooksPath on default install.
+        let outside = dir.path().join("outside_hooks");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        let set_hp = std::process::Command::new("git")
+            .args(["config", "core.hooksPath", &outside.to_string_lossy()])
+            .current_dir(&repo)
+            .status()
+            .expect("git config");
+        assert!(set_hp.success());
+        assert_ne!(cmd_precommit_install_in(None, false, &repo), EXIT_OK);
+        assert!(!outside.join("pre-commit").exists());
+        let unset_hp = std::process::Command::new("git")
+            .args(["config", "--unset", "core.hooksPath"])
+            .current_dir(&repo)
+            .status()
+            .expect("git config unset");
+        assert!(unset_hp.success());
+
+        // 5. Rejects symlinked .git/hooks and symlinked ancestor on --hooks-dir.
+        #[cfg(unix)]
+        {
+            let real_hooks = repo.join(".git/hooks");
+            let outside_hook = outside.join("pre-commit");
+            std::fs::write(&outside_hook, "#!/bin/sh\necho keep\n").expect("write outside hook");
+            std::fs::remove_dir_all(&real_hooks).expect("rm hooks dir");
+            std::os::unix::fs::symlink(&outside, &real_hooks).expect("symlink hooks");
+            assert_ne!(cmd_precommit_install_in(None, false, &repo), EXIT_OK);
+            assert_eq!(
+                std::fs::read_to_string(&outside_hook).expect("read outside hook"),
+                "#!/bin/sh\necho keep\n"
+            );
+
+            // Restore real hooks dir
+            std::fs::remove_file(&real_hooks).expect("rm symlink");
+            std::fs::create_dir_all(&real_hooks).expect("recreate hooks");
+
+            // Symlinked ancestor via --hooks-dir (non-existent child under symlinked dir)
+            let sym_parent = repo.join("sym_parent");
+            std::os::unix::fs::symlink(&outside, &sym_parent).expect("symlink parent");
+            let nested = sym_parent.join("nested").join("hooks");
+            assert_ne!(cmd_precommit_install_in(Some(&nested), false, &repo), EXIT_OK);
+            assert!(!outside.join("nested").exists());
+
+            // Symlinked pre-commit hook file itself
+            let hook_link = real_hooks.join("pre-commit");
+            std::os::unix::fs::symlink(&outside_hook, &hook_link).expect("symlink hook file");
+            assert_ne!(cmd_precommit_install_in(None, false, &repo), EXIT_OK);
+            assert_ne!(cmd_precommit_install_in(None, true, &repo), EXIT_OK);
+            assert_eq!(
+                std::fs::read_to_string(&outside_hook).expect("read outside hook"),
+                "#!/bin/sh\necho keep\n"
+            );
+        }
+    }
+
+    #[test]
+    fn rt54_write_text_output_refuses_symlinks_and_enforces_0600() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("report.json");
+        write_text_output(Some(&target), "{\"ok\":true}\n", false).expect("write ok");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"ok\":true}\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "output must be owner-only 0o600");
+
+            // Tightens pre-existing loose 0o644 file
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+            write_text_output(Some(&target), "{\"ok\":2}\n", false).expect("overwrite ok");
+            let mode2 = std::fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode2, 0o600, "atomic overwrite must enforce 0o600");
+
+            // Refuses symlinked output target
+            let victim = dir.path().join("victim.txt");
+            std::fs::write(&victim, "keep").unwrap();
+            let link = dir.path().join("link.json");
+            std::os::unix::fs::symlink(&victim, &link).unwrap();
+            assert!(write_text_output(Some(&link), "pwn", false).is_err());
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+
+            // Refuses symlinked parent dir
+            let out_dir = dir.path().join("outside_dir");
+            std::fs::create_dir_all(&out_dir).unwrap();
+            let sym_parent = dir.path().join("sym_dir");
+            std::os::unix::fs::symlink(&out_dir, &sym_parent).unwrap();
+            assert!(write_text_output(Some(&sym_parent.join("out.json")), "pwn", false).is_err());
+            assert!(!out_dir.join("out.json").exists());
+        }
+    }
+
+    #[test]
+    fn run_env_denylist_and_child_scrub_cover_ambient_secrets() {
+        for blocked in [
+            "LD_PRELOAD",
+            "LD_DEBUG",
+            "DYLD_INSERT_LIBRARIES",
+            "PYTHONPATH",
+            "PYTHONINSPECT",
+            "NODE_OPTIONS",
+            "BASH_ENV",
+            "BASH_FUNC_foo%%",
+            "GIT_SSH_COMMAND",
+            "AWS_SECRET_ACCESS_KEY",
+            "KEEPER_PASSWORD",
+            "KSM_CONFIG",
+            "GITHUB_TOKEN",
+            "OPENAI_API_KEY",
+        ] {
+            assert!(
+                is_denylisted_run_env_key(blocked),
+                "expected '{blocked}' to be denylisted"
+            );
+            assert!(
+                should_scrub_run_child_env_key(blocked),
+                "expected '{blocked}' to be scrubbed from child env"
+            );
+        }
+        assert!(is_denylisted_run_env_key("PATH"));
+        assert!(!should_scrub_run_child_env_key("PATH"));
+        assert!(!should_scrub_run_child_env_key("HOME"));
+        assert!(!should_scrub_run_child_env_key("OPS_PASSWORD"));
+    }
+
+    #[test]
+    fn env_export_derivation_rejects_dangerous_and_non_ascii_names() {
+        for bad in [
+            "LD_PRELOAD",
+            "GIT_CONFIG_GLOBAL",
+            "COMPOSE_FILE",
+            "PATH",
+            "BASH_ENV",
+            "NODE_OPTIONS",
+            "PIP_INDEX_URL",
+            "UV_INDEX_URL",
+            "RUSTFLAGS",
+            "EDITOR",
+            "\u{ff30}\u{ff21}\u{ff34}\u{ff28}",
+        ] {
+            let rec = serde_json::json!({ "uid_ref": "r.1", "env_var": bad });
+            assert!(
+                derive_record_env_key_with_meta(&rec).is_err(),
+                "derive_record_env_key_with_meta must reject '{bad}'"
+            );
+        }
+        let pam_doc = serde_json::json!({
+            "users": [{
+                "uid_ref": "GIT_CONFIG",
+                "password_env_ref": "env:SAFE_APP_SECRET"
+            }]
+        });
+        let mut out = BTreeMap::new();
+        assert!(collect_pam_env_ref_pairs(&pam_doc, None, &mut out).is_err());
+
+        let good_rec = serde_json::json!({ "uid_ref": "r.1", "env_var": "APP_DB_PASSWORD" });
+        assert_eq!(
+            derive_record_env_key_with_meta(&good_rec).unwrap().0,
+            "APP_DB_PASSWORD"
+        );
+    }
+
+    #[tokio::test]
+    async fn spiffe_jwks_rejects_file_scheme_and_local_paths() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let jwks_path = tmp.path().join("jwks.json");
+        std::fs::write(&jwks_path, "{\"keys\":[]}").expect("write");
+        let file_url = format!("file://{}", jwks_path.display());
+        assert!(fetch_spiffe_jwks_keys(&file_url).await.is_err());
+        assert!(fetch_spiffe_jwks_keys("FILE:///etc/passwd").await.is_err());
+        assert!(fetch_spiffe_jwks_keys(&jwks_path.to_string_lossy()).await.is_err());
+        // Multi-byte UTF-8 where byte offset 7 falls mid-codepoint must return Err, never panic.
+        assert!(fetch_spiffe_jwks_keys("éééé").await.is_err());
+        assert!(fetch_spiffe_jwks_keys("https://éééé.invalid/jwks").await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_exec_resolution_rejects_repo_relative_and_temp_and_allows_system() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let make_exec = |path: &Path| {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let work_b = tmp.path().join("work_b");
+        std::fs::create_dir_all(&work_b).unwrap();
+
+        // 1. Sibling-repo PATH stub (outside cwd_roots and isolated from temp_roots)
+        let sibling_repo = tmp.path().join("sibling_repo");
+        std::fs::create_dir_all(sibling_repo.join(".git")).unwrap();
+        let repo_bin = sibling_repo.join("bin");
+        let stub = repo_bin.join("kmstub");
+        make_exec(&stub);
+
+        let path_with_repo = std::env::join_paths([repo_bin.as_path(), Path::new("/bin")]).unwrap();
+        let cwd_roots = collect_run_cwd_roots(Some(&work_b));
+        let repo_err = resolve_run_child_executable_with_roots(
+            "kmstub",
+            Some(path_with_repo.as_os_str()),
+            &cwd_roots,
+            &[],
+        )
+        .expect_err("sibling-repo PATH stub must be refused")
+        .to_string();
+        assert!(
+            repo_err.contains("Git checkout"),
+            "unexpected sibling-repo error: {repo_err}"
+        );
+
+        // Symlink outside repo resolving into sibling repo must also be refused
+        let external_dir = tmp.path().join("external_bin");
+        std::fs::create_dir_all(&external_dir).unwrap();
+        let link = external_dir.join("kmsym");
+        std::os::unix::fs::symlink(&stub, &link).unwrap();
+        let sym_err = resolve_run_child_executable_with_roots(
+            link.to_str().unwrap(),
+            Some(std::ffi::OsStr::new("/bin:/usr/bin")),
+            &cwd_roots,
+            &[],
+        )
+        .expect_err("symlink into sibling repo must be refused")
+        .to_string();
+        assert!(
+            sym_err.contains("Git checkout"),
+            "unexpected symlink-into-repo error: {sym_err}"
+        );
+
+        // 2. Relative PATH entries are stripped (cannot resolve stub) and relative argv[0] refused
+        let rel_path_err = resolve_run_child_executable(
+            "kmstub",
+            Some(std::ffi::OsStr::new("relative/bin:./bin:.")),
+            Some(&work_b),
+            tmp.path(),
+        )
+        .expect_err("relative PATH must not resolve stub")
+        .to_string();
+        assert!(
+            rel_path_err.contains("not found"),
+            "unexpected relative PATH error: {rel_path_err}"
+        );
+
+        let rel_argv_err = resolve_run_child_executable(
+            "./relative_stub",
+            Some(std::ffi::OsStr::new("/bin:/usr/bin")),
+            Some(&work_b),
+            tmp.path(),
+        )
+        .expect_err("relative executable path must be refused")
+        .to_string();
+        assert!(
+            rel_argv_err.contains("relative"),
+            "unexpected relative argv error: {rel_argv_err}"
+        );
+
+        // Relative PATH entries are omitted from the sanitized child PATH
+        let mixed_path = std::ffi::OsStr::new("./rel:rel/bin:/bin:/usr/bin");
+        let sanitized = sanitize_run_exec_path(Some(mixed_path));
+        assert_eq!(
+            sanitized,
+            vec![PathBuf::from("/bin"), PathBuf::from("/usr/bin")]
+        );
+
+        // 3. Temp-root executable refusal (both direct absolute path and via PATH)
+        let temp_bin = tmp.path().join("temp_bin");
+        let temp_stub = temp_bin.join("tmpstub");
+        make_exec(&temp_stub);
+        let temp_abs_err = resolve_run_child_executable(
+            temp_stub.to_str().unwrap(),
+            Some(std::ffi::OsStr::new("/bin:/usr/bin")),
+            Some(&work_b),
+            tmp.path(),
+        )
+        .expect_err("temp-root absolute executable must be refused")
+        .to_string();
+        assert!(
+            temp_abs_err.contains("temp directory"),
+            "unexpected temp-root abs error: {temp_abs_err}"
+        );
+
+        let temp_path_err = resolve_run_child_executable(
+            "tmpstub",
+            Some(temp_bin.as_os_str()),
+            Some(&work_b),
+            tmp.path(),
+        )
+        .expect_err("temp-root PATH executable must be refused")
+        .to_string();
+        assert!(
+            temp_path_err.contains("temp directory"),
+            "unexpected temp-root PATH error: {temp_path_err}"
+        );
+
+        // 4. Trusted positive control: /bin/sh and bare sh on absolute system PATH
+        let (abs_ok, _) = resolve_run_child_executable(
+            "/bin/sh",
+            Some(std::ffi::OsStr::new("/bin:/usr/bin")),
+            Some(&work_b),
+            tmp.path(),
+        )
+        .expect("/bin/sh must be allowed");
+        assert_eq!(abs_ok, std::fs::canonicalize("/bin/sh").unwrap());
+
+        let (bare_ok, bare_dirs) = resolve_run_child_executable(
+            "sh",
+            Some(std::ffi::OsStr::new("./evil:/bin:/usr/bin")),
+            Some(&work_b),
+            tmp.path(),
+        )
+        .expect("bare sh on /bin:/usr/bin must be allowed");
+        assert_eq!(bare_ok, std::fs::canonicalize("/bin/sh").unwrap());
+        assert_eq!(
+            bare_dirs,
+            vec![PathBuf::from("/bin"), PathBuf::from("/usr/bin")]
+        );
+
+        // 5. Homebrew root exemption covers only exact roots under {bin,Cellar,opt}
+        assert!(is_homebrew_managed_path(
+            Path::new("/opt/homebrew/bin/jq"),
+            Path::new("/opt/homebrew")
+        ));
+        assert!(is_homebrew_managed_path(
+            Path::new("/home/linuxbrew/.linuxbrew/Cellar/jq/1.7/bin/jq"),
+            Path::new("/home/linuxbrew/.linuxbrew")
+        ));
+        assert!(is_homebrew_managed_path(
+            Path::new("/usr/local/opt/jq/bin/jq"),
+            Path::new("/usr/local")
+        ));
+        assert!(!is_homebrew_managed_path(
+            Path::new("/usr/local/share/jq"),
+            Path::new("/usr/local")
+        ));
+        assert!(!is_homebrew_managed_path(
+            Path::new("/opt/homebrew/tmp/evil"),
+            Path::new("/opt/homebrew")
+        ));
+        assert!(!is_homebrew_managed_path(
+            Path::new("/Users/dev/homebrew/bin/jq"),
+            Path::new("/Users/dev/homebrew")
+        ));
+
+        // 6. All candidates (including non-Homebrew) reject 0o777 target files and
+        // non-sticky 0o777 ancestor directories up to `/`.
+        let writable_file_dir = tmp.path().join("safe_dir_writable_file");
+        let writable_bin = writable_file_dir.join("loose_tool");
+        make_exec(&writable_bin);
+        std::fs::set_permissions(&writable_bin, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let wfile_err = resolve_run_child_executable_with_roots(
+            writable_bin.to_str().unwrap(),
+            Some(std::ffi::OsStr::new("/bin:/usr/bin")),
+            &cwd_roots,
+            &[],
+        )
+        .expect_err("0o777 executable must be refused")
+        .to_string();
+        assert!(
+            wfile_err.contains("writable executable"),
+            "unexpected 0o777 executable error: {wfile_err}"
+        );
+
+        let grand = tmp.path().join("grand_writable");
+        let nested_bin_dir = grand.join("mid").join("bin");
+        let nested_tool = nested_bin_dir.join("nested_tool");
+        make_exec(&nested_tool);
+        std::fs::set_permissions(&grand, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let wanc_err = resolve_run_child_executable_with_roots(
+            nested_tool.to_str().unwrap(),
+            Some(std::ffi::OsStr::new("/bin:/usr/bin")),
+            &cwd_roots,
+            &[],
+        )
+        .expect_err("executable under 0o777 grandparent directory must be refused")
+        .to_string();
+        assert!(
+            wanc_err.contains("writable directory"),
+            "unexpected 0o777 grandparent error: {wanc_err}"
+        );
+
+        // Positive control: tightening grandparent back to 0o755 allows the 0o755 binary.
+        std::fs::set_permissions(&grand, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (tight_ok, _) = resolve_run_child_executable_with_roots(
+            nested_tool.to_str().unwrap(),
+            Some(std::ffi::OsStr::new("/bin:/usr/bin")),
+            &cwd_roots,
+            &[],
+        )
+        .expect("0o755 executable under 0o755 ancestors must be allowed when outside temp/cwd/.git");
+        assert_eq!(tight_ok, std::fs::canonicalize(&nested_tool).unwrap());
     }
 }

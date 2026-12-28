@@ -8,7 +8,6 @@ on:
       - 'docs/**'
   schedule:
     - cron: "0 */6 * * *"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,19 +24,52 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/keeper-manifest-plan
         with:
           manifest_path: examples/pamMachine.yaml
           provider: mock
           allow_delete: "false"
-          post_comment: "true"
+          post_comment: "false"
+          upload_plan_artifact: ${{ vars.KEEPER_MANIFEST_PR_COMMENT == 'true' && 'true' || 'false' }}
+
+  # Separate trusted job: never checks out PR head code; reads only validated numeric counts.
+  keeper-manifest-plan-comment:
+    name: keeper-manifest publish safe PR counts
+    needs: keeper-manifest-plan
+    if: ${{ always() && github.event_name == 'pull_request' && vars.KEEPER_MANIFEST_PR_COMMENT == 'true' && github.event.pull_request.head.repo.full_name == github.repository && (needs.keeper-manifest-plan.result == 'success' || needs.keeper-manifest-plan.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out trusted base composite only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/actions/keeper-manifest-plan-comment
+          persist-credentials: false
+      - uses: ./.github/actions/keeper-manifest-plan-comment
+
+  # A skipped job looks healthy. Fail visibly when drift is enabled but cannot run.
+  keeper-manifest-drift-blocked:
+    name: keeper-manifest drift cannot run
+    if: ${{ github.event_name == 'schedule' && vars.KEEPER_MANIFEST_DRIFT_ENABLED == 'true' && !(github.ref_protected && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error::Drift checks are enabled but did not run: protect the main branch"
+          exit 1
 
   keeper-manifest-drift:
     name: keeper-manifest scheduled drift
-    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.KEEPER_MANIFEST_DRIFT_ENABLED == 'true' }}
+    if: ${{ github.event_name == 'schedule' && github.ref_protected && github.ref == 'refs/heads/main' && vars.KEEPER_MANIFEST_DRIFT_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -45,19 +77,17 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/keeper-manifest-drift
         with:
           manifest_path: ${{ vars.KEEPER_MANIFEST_DRIFT_MANIFEST || 'env.yaml' }}
           issue_label: ${{ vars.KEEPER_MANIFEST_DRIFT_ISSUE_LABEL || 'keeper-manifest-drift' }}
           assignees: ${{ vars.KEEPER_MANIFEST_DRIFT_ASSIGNEES }}
         env:
-          KEEPER_MANIFEST_PROVIDER: ${{ vars.KEEPER_MANIFEST_PROVIDER || 'commander' }}
-          KEEPER_SERVICE_URL: ${{ secrets.KEEPER_SERVICE_URL }}
-          KEEPER_SERVICE_API_KEY: ${{ secrets.KEEPER_SERVICE_API_KEY }}
-          KEEPER_MANIFEST_LOGIN_HELPER: ${{ vars.KEEPER_MANIFEST_LOGIN_HELPER }}
+          KEEPER_MANIFEST_PROVIDER: commander
+          KEEPER_MANIFEST_LOGIN_HELPER: ksm
           KEEPER_MANIFEST_KSM_CONFIG: ${{ secrets.KSM_CONFIG }}
           KSM_CONFIG: ${{ secrets.KSM_CONFIG }}
-          KEEPER_EMAIL: ${{ secrets.KEEPER_EMAIL }}
-          KEEPER_PASSWORD: ${{ secrets.KEEPER_PASSWORD }}
-          KEEPER_TOTP_SECRET: ${{ secrets.KEEPER_TOTP_SECRET }}
+          KEEPER_MANIFEST_KSM_CREDS_RECORD_UID: ${{ secrets.KEEPER_MANIFEST_KSM_CREDS_RECORD_UID }}
           KEEPER_DECLARATIVE_FOLDER: ${{ secrets.KEEPER_DECLARATIVE_FOLDER }}

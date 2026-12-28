@@ -15,12 +15,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   cyclonedx:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Validate release tag format
         if: github.event_name == 'release' || inputs.tag != ''
         env:
@@ -28,13 +34,10 @@ jobs:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
-          case "$TAG" in
-            keeper-manifest-v[0-9]*.[0-9]*.[0-9]*|v[0-9]*.[0-9]*.[0-9]*) ;;
-            *)
-              echo "::error::Invalid release tag format: $TAG"
-              exit 1
-              ;;
-          esac
+          if [[ ! "$TAG" =~ ^(keeper-manifest-v|v)[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$ ]]; then
+            echo "::error::Invalid release tag format: $TAG"
+            exit 1
+          fi
           git fetch --tags --force origin
           git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -43,11 +46,12 @@ jobs:
           fi
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
-          enable-cache: true
+          enable-cache: false
           python-version: "3.12"
-      - run: uv sync --extra dev
+      - run: uv sync --locked --extra dev
       - name: Generate CycloneDX SBOM
         run: |
+          set -euo pipefail
           if uv run cyclonedx-py environment --help >/dev/null 2>&1; then
             uv run cyclonedx-py environment "$(uv run python3 -c 'import sys; print(sys.executable)')" \
               --pyproject pyproject.toml \
@@ -56,11 +60,15 @@ jobs:
           else
             uv run cyclonedx-py -o sbom.json -F json
           fi
+          sha256sum sbom.json > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: keeper-manifest-sbom
-          path: sbom.json
+          path: |
+            sbom.json
+            SHA256SUMS.txt
           if-no-files-found: error
 
   upload-release-asset:
@@ -74,8 +82,15 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: keeper-manifest-sbom
-      - name: Upload SBOM to release
+      - name: Verify checksum and upload SBOM to release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh release upload --clobber -- "$TAG" sbom.json
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^(keeper-manifest-v|v)[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$ ]]; then
+            echo "::error::Invalid release tag format: $TAG"
+            exit 1
+          fi
+          sha256sum -c SHA256SUMS.txt
+          gh release upload --clobber -- "$TAG" sbom.json

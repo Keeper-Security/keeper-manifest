@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/km-schema",
     "crates/km-core",
+    "crates/km-mock",
     "crates/km-proto-ext",
     "crates/km-provider",
     "crates/km-mcp",
@@ -23,6 +24,7 @@ keeper-crypto = { git = "https://github.com/Keeper-Security/kpr.git", rev = "677
 
 km-schema = { path = "crates/km-schema" }
 km-core = { path = "crates/km-core" }
+km-mock = { path = "crates/km-mock" }
 km-proto-ext = { path = "crates/km-proto-ext" }
 km-provider = { path = "crates/km-provider" }
 km-mcp = { path = "crates/km-mcp" }
@@ -53,6 +55,7 @@ rand = "0.8"
 prost = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 url = "2"
+unicode-normalization = "0.1.26"
 tempfile = "3"
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
