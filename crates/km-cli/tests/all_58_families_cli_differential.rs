@@ -9,6 +9,7 @@
 //!    any `--config` file, credentials, or network socket.
 //! 3. Cross-domain `--rehearse-convergence` (`plan` + `apply` in `TempDir`) and live
 //!    side-by-side Python 3.14 vs Rust subprocess parity spot checks.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

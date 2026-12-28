@@ -11,6 +11,7 @@
 //! 5. `validate --online` (`keeper-vault-sharing.v1`), `plan --notify-webhook` (SSRF guard +
 //!    local drift delivery), and MCP `propose_keeper_ss_migration` (`require_liveness_verified`)
 //!    + `nhi_audit` (`tier_limit`).
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::fs;
 use std::net::TcpListener as StdTcpListener;
@@ -744,7 +745,7 @@ httpd.serve_forever()
         run_cli(
             &cwd_a,
             &["--ksm-config", &ksm_cfg_s, "env", "--manifest", &m_s],
-            &[],
+            &[("KEEPER_ALLOW_CUSTOM_KSM_HOST", "1")],
         )
     })
     .await
@@ -774,7 +775,7 @@ httpd.serve_forever()
                 &m_s2,
                 "--reveal",
             ],
-            &[],
+            &[("KEEPER_ALLOW_CUSTOM_KSM_HOST", "1")],
         )
     })
     .await

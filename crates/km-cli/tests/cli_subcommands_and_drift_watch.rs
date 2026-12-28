@@ -1,6 +1,7 @@
 //! Subprocess E2E verification suite for extended CLI subcommands, `drift-watch`,
 //! Ed25519/Minisign bundle signing & tamper detection, migration converters & artifact
 //! generators, governance/compliance reports, snapshots, sealing, and `mcp serve`.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::io::Write;
 use std::path::Path;

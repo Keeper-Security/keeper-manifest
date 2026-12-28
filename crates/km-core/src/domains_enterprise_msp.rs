@@ -769,6 +769,22 @@ fn plan_enterprise(
     file_stem: &str,
     allow_delete: bool,
 ) -> Result<Plan, KmError> {
+    if let Some(pushes) = doc.get("enterprise_pushes") {
+        let non_empty = match pushes {
+            Value::Null => false,
+            Value::Array(arr) => !arr.is_empty(),
+            _ => true,
+        };
+        if non_empty {
+            return Err(KmError::Schema {
+                reason: "keeper-enterprise.v1 enterprise_pushes is not supported (maxItems: 0)"
+                    .to_string(),
+                next_action: Some(
+                    "remove enterprise_pushes from the keeper-enterprise.v1 manifest".to_string(),
+                ),
+            });
+        }
+    }
     let order = enterprise_apply_order(doc)?;
     let manifest_name = doc_or_stem_name(doc, file_stem, "keeper-enterprise");
 
@@ -2286,7 +2302,7 @@ fn plan_policy(
         let enf_by_role = extract_policy_enforcement_index(live_state);
         let live_rows = extract_live_policy_rows(live_state);
         let mut by_uid: HashMap<String, usize> = HashMap::new();
-        let mut by_title: HashMap<(String, String), usize> = HashMap::new();
+        let mut by_title: HashMap<(String, String), Vec<usize>> = HashMap::new();
         for (idx, lr) in live_rows.iter().enumerate() {
             if let Some(u) = non_empty_str(lr, "uid_ref") {
                 by_uid.insert(u.to_string(), idx);
@@ -2295,15 +2311,36 @@ fn plan_policy(
             let t = non_empty_str(lr, "name")
                 .or_else(|| non_empty_str(lr, "title"))
                 .unwrap_or("");
-            by_title.insert((rt, t.to_string()), idx);
+            by_title.entry((rt, t.to_string())).or_default().push(idx);
         }
 
         let mut matched_indices: HashSet<usize> = HashSet::new();
         for (uid_ref, rt, title, payload) in &desired {
-            let matched_idx = by_uid
-                .get(uid_ref)
-                .copied()
-                .or_else(|| by_title.get(&(rt.to_string(), title.clone())).copied());
+            let mut matched_idx = by_uid.get(uid_ref).copied();
+            if matched_idx.is_none() {
+                if let Some(cands) = by_title.get(&(rt.to_string(), title.clone())) {
+                    if cands.len() > 1 {
+                        for &ci in cands {
+                            matched_indices.insert(ci);
+                        }
+                        let mut ch = Change::new(
+                            ChangeKind::Conflict,
+                            Some(uid_ref.clone()),
+                            *rt,
+                            title.clone(),
+                        );
+                        ch.after = payload.clone();
+                        ch.reason = Some(format!(
+                            "ambiguous live policy title match for '{title}' ({} candidates)",
+                            cands.len()
+                        ));
+                        ch.manifest_name = Some(manifest_name.clone());
+                        changes.push(ch);
+                        continue;
+                    }
+                    matched_idx = cands.first().copied();
+                }
+            }
 
             if matched_idx.is_none() && !enf_by_role.is_empty() {
                 let role_id = policy_role_identifier(payload);
@@ -2633,6 +2670,270 @@ fn plan_device_approval(
 // 5. `keeper-scim.v1`
 // ============================================================================
 
+struct LiveScimRow {
+    uid: String,
+    key_val: String,
+    parent_id: String,
+    uid_ref: Option<String>,
+}
+
+fn scim_val_str(row: &Map<String, Value>, keys: &[&str]) -> String {
+    for k in keys {
+        if let Some(v) = row.get(*k).filter(|v| !v.is_null()) {
+            let s = py_str_sort_key(v).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    String::new()
+}
+
+fn scim_is_root_node(row: &Map<String, Value>) -> bool {
+    if row.get("is_root").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    let pid = scim_val_str(row, &["parent_id", "parent_node_id"]);
+    pid.is_empty() || pid == "0"
+}
+
+fn scim_parent_matches(
+    parent_ref: Option<&str>,
+    live_parent_id: &str,
+    live_nodes_by_id: &HashMap<String, &LiveScimRow>,
+    live_nodes_by_name: &HashMap<String, Vec<&LiveScimRow>>,
+    root_ids: &HashSet<String>,
+    manifest_nodes_by_ref: &HashMap<String, &Map<String, Value>>,
+) -> Result<(), String> {
+    let Some(pref) = parent_ref.map(str::trim).filter(|s| !s.is_empty()) else {
+        // No parent_ref declared: must live under root node (or have empty/root parent_id).
+        if live_parent_id.is_empty()
+            || live_parent_id == "0"
+            || root_ids.contains(live_parent_id)
+        {
+            return Ok(());
+        }
+        return Err(format!(
+            "expected root parent, found live parent_id '{live_parent_id}'"
+        ));
+    };
+
+    let mut target_node_id: Option<String> = None;
+    if let Some(manifest_parent) = manifest_nodes_by_ref.get(pref) {
+        let pname = non_empty_str(manifest_parent, "name").unwrap_or("");
+        if let Some(matches) = live_nodes_by_name.get(pname) {
+            let bound: Vec<&&LiveScimRow> = matches
+                .iter()
+                .filter(|r| r.uid_ref.as_deref() == Some(pref) && !r.uid.is_empty())
+                .collect();
+            if bound.len() == 1 {
+                target_node_id = Some(bound[0].uid.clone());
+            } else if matches.len() == 1 && !matches[0].uid.is_empty() {
+                target_node_id = Some(matches[0].uid.clone());
+            } else if matches.len() > 1 {
+                return Err(format!(
+                    "parent ref '{pref}' matches ambiguous live nodes named '{pname}'"
+                ));
+            }
+        }
+        if target_node_id.is_none() {
+            return Err(format!(
+                "declared parent node '{pref}' is not uniquely resolved in live state"
+            ));
+        }
+    } else if live_nodes_by_id.contains_key(pref) {
+        target_node_id = Some(pref.to_string());
+    } else if let Some(matches) = live_nodes_by_name.get(pref) {
+        if matches.len() == 1 && !matches[0].uid.is_empty() {
+            target_node_id = Some(matches[0].uid.clone());
+        } else {
+            return Err(format!(
+                "parent ref '{pref}' is ambiguous or missing stable node_id"
+            ));
+        }
+    } else {
+        return Err(format!(
+            "parent ref '{pref}' does not match any live enterprise node"
+        ));
+    }
+
+    if let Some(expected_pid) = target_node_id {
+        if live_parent_id == expected_pid {
+            return Ok(());
+        }
+        return Err(format!(
+            "expected parent_id '{expected_pid}' (for '{pref}'), found '{live_parent_id}'"
+        ));
+    }
+    Err(format!("unable to resolve parent ref '{pref}'"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_scim_structural(
+    uid_ref: &str,
+    resource_type: &str,
+    label: &str,
+    match_key: &str,
+    title: String,
+    after: Map<String, Value>,
+    parent_ref: Option<&str>,
+    live_rows: &[LiveScimRow],
+    id_field_name: &str,
+    key_field_name: &str,
+    parent_field_name: &str,
+    manifest_name: &str,
+    live_nodes_by_id: &HashMap<String, &LiveScimRow>,
+    live_nodes_by_name: &HashMap<String, Vec<&LiveScimRow>>,
+    root_ids: &HashSet<String>,
+    manifest_nodes_by_ref: &HashMap<String, &Map<String, Value>>,
+) -> Change {
+    if live_rows.is_empty() {
+        let mut ch = Change::new(ChangeKind::Create, Some(uid_ref.to_string()), resource_type, title);
+        ch.after = after;
+        ch.manifest_name = Some(manifest_name.to_string());
+        return ch;
+    }
+    if live_rows.len() > 1 {
+        let mut ch =
+            Change::new(ChangeKind::Conflict, Some(uid_ref.to_string()), resource_type, title);
+        ch.after = after;
+        ch.reason = Some(format!(
+            "ambiguous live enterprise {label}s share {key_field_name} '{match_key}' ({} matches) (C328)",
+            live_rows.len()
+        ));
+        ch.manifest_name = Some(manifest_name.to_string());
+        return ch;
+    }
+    let row = &live_rows[0];
+    let mut before = Map::new();
+    before.insert(id_field_name.to_string(), Value::String(row.uid.clone()));
+    before.insert(key_field_name.to_string(), Value::String(row.key_val.clone()));
+    before.insert(
+        parent_field_name.to_string(),
+        Value::String(row.parent_id.clone()),
+    );
+
+    if row.uid.is_empty() {
+        let mut ch =
+            Change::new(ChangeKind::Conflict, Some(uid_ref.to_string()), resource_type, title);
+        ch.before = before;
+        ch.after = after;
+        ch.reason = Some(format!(
+            "existing enterprise {label} '{match_key}' is missing a stable {id_field_name} (C328)"
+        ));
+        ch.manifest_name = Some(manifest_name.to_string());
+        return ch;
+    }
+    if let Some(live_ref) = row.uid_ref.as_deref().filter(|s| !s.is_empty()) {
+        if live_ref != uid_ref {
+            let mut ch =
+                Change::new(ChangeKind::Conflict, Some(uid_ref.to_string()), resource_type, title);
+            ch.keeper_uid = Some(row.uid.clone());
+            ch.before = before;
+            ch.after = after;
+            ch.reason = Some(format!(
+                "existing enterprise {label} '{match_key}' carries mismatched uid_ref binding '{live_ref}' (expected '{uid_ref}') (C328)"
+            ));
+            ch.manifest_name = Some(manifest_name.to_string());
+            return ch;
+        }
+    }
+    if let Err(parent_err) = scim_parent_matches(
+        parent_ref,
+        &row.parent_id,
+        live_nodes_by_id,
+        live_nodes_by_name,
+        root_ids,
+        manifest_nodes_by_ref,
+    ) {
+        let mut ch =
+            Change::new(ChangeKind::Conflict, Some(uid_ref.to_string()), resource_type, title);
+        ch.keeper_uid = Some(row.uid.clone());
+        ch.before = before;
+        ch.after = after;
+        ch.reason = Some(format!(
+            "existing same-{key_field_name} enterprise {label} '{match_key}' has wrong parent: {parent_err} (C328)"
+        ));
+        ch.manifest_name = Some(manifest_name.to_string());
+        return ch;
+    }
+    if row.uid_ref.as_deref().is_none_or(str::is_empty) {
+        let mut ch =
+            Change::new(ChangeKind::Conflict, Some(uid_ref.to_string()), resource_type, title);
+        ch.keeper_uid = Some(row.uid.clone());
+        ch.before = before;
+        ch.after = after;
+        ch.reason = Some(format!(
+            "existing same-{key_field_name} enterprise {label} '{match_key}' has no uid_ref binding (expected '{uid_ref}'); refusing silent adoption without exact binding (C328)"
+        ));
+        ch.manifest_name = Some(manifest_name.to_string());
+        return ch;
+    }
+
+    let mut ch = Change::new(ChangeKind::Noop, Some(uid_ref.to_string()), resource_type, title);
+    ch.keeper_uid = Some(row.uid.clone());
+    ch.before = before;
+    ch.after = after;
+    ch.reason = Some(format!(
+        "enterprise {label} matches desired {key_field_name}, uid_ref binding, and parent"
+    ));
+    ch.manifest_name = Some(manifest_name.to_string());
+    ch
+}
+
+fn index_live_scim_rows(
+    raw_items: Option<&Vec<Value>>,
+    id_keys: &[&str],
+    key_keys: &[&str],
+    parent_keys: &[&str],
+    casefold_key: bool,
+) -> (Vec<LiveScimRow>, HashMap<String, Vec<usize>>) {
+    let mut rows = Vec::new();
+    let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+    for item in raw_items.into_iter().flatten() {
+        let Some(m) = item.as_object() else {
+            continue;
+        };
+        let uid = scim_val_str(m, id_keys);
+        let key_val = scim_val_str(m, key_keys);
+        let parent_id = scim_val_str(m, parent_keys);
+        let uid_ref = non_empty_str(m, "uid_ref").map(ToOwned::to_owned);
+        if key_val.is_empty() && uid.is_empty() {
+            continue;
+        }
+        let idx = rows.len();
+        if !key_val.is_empty() {
+            let norm = if casefold_key {
+                key_val.to_lowercase()
+            } else {
+                key_val.clone()
+            };
+            by_key.entry(norm).or_default().push(idx);
+        }
+        rows.push(LiveScimRow {
+            uid,
+            key_val,
+            parent_id,
+            uid_ref,
+        });
+    }
+    (rows, by_key)
+}
+
+fn collect_live_scim_matches(rows: &[LiveScimRow], indices: Option<&Vec<usize>>) -> Vec<LiveScimRow> {
+    indices
+        .into_iter()
+        .flatten()
+        .filter_map(|&idx| rows.get(idx))
+        .map(|r| LiveScimRow {
+            uid: r.uid.clone(),
+            key_val: r.key_val.clone(),
+            parent_id: r.parent_id.clone(),
+            uid_ref: r.uid_ref.clone(),
+        })
+        .collect()
+}
+
 fn plan_scim(doc: &Value, live_state: &Value, file_stem: &str) -> Result<Plan, KmError> {
     let manifest_name = doc_or_stem_name(doc, file_stem, "keeper-scim");
     let nodes = block_rows_from_val(doc, "nodes");
@@ -2656,6 +2957,72 @@ fn plan_scim(doc: &Value, live_state: &Value, file_stem: &str) -> Result<Plan, K
         )));
     }
 
+    let live_obj = live_state.as_object();
+    let (live_nodes_vec, live_node_idx_by_name) = index_live_scim_rows(
+        live_obj.and_then(|m| m.get("nodes")).and_then(Value::as_array),
+        &["node_id", "id"],
+        &["name"],
+        &["parent_id", "parent_node_id"],
+        false,
+    );
+    let mut root_ids: HashSet<String> = HashSet::new();
+    for item in live_obj
+        .and_then(|m| m.get("nodes"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(m) = item.as_object() {
+            if scim_is_root_node(m) {
+                let nid = scim_val_str(m, &["node_id", "id"]);
+                if !nid.is_empty() {
+                    root_ids.insert(nid);
+                }
+            }
+        }
+    }
+    let mut live_nodes_by_id: HashMap<String, &LiveScimRow> = HashMap::new();
+    let mut live_nodes_by_name: HashMap<String, Vec<&LiveScimRow>> = HashMap::new();
+    for row in &live_nodes_vec {
+        if !row.uid.is_empty() {
+            live_nodes_by_id.insert(row.uid.clone(), row);
+        }
+        if !row.key_val.is_empty() {
+            live_nodes_by_name
+                .entry(row.key_val.clone())
+                .or_default()
+                .push(row);
+        }
+    }
+    let (live_roles_vec, live_roles_by_name) = index_live_scim_rows(
+        live_obj.and_then(|m| m.get("roles")).and_then(Value::as_array),
+        &["role_id", "id"],
+        &["name"],
+        &["node_id"],
+        false,
+    );
+    let (live_teams_vec, live_teams_by_name) = index_live_scim_rows(
+        live_obj.and_then(|m| m.get("teams")).and_then(Value::as_array),
+        &["team_uid", "team_id", "id"],
+        &["name"],
+        &["node_id"],
+        false,
+    );
+    let (live_users_vec, live_users_by_email) = index_live_scim_rows(
+        live_obj.and_then(|m| m.get("users")).and_then(Value::as_array),
+        &["enterprise_user_id", "user_id", "id"],
+        &["email", "username"],
+        &["node_id"],
+        true,
+    );
+
+    let mut manifest_nodes_by_ref: HashMap<String, &Map<String, Value>> = HashMap::new();
+    for node in &nodes {
+        if let Some(u) = non_empty_str(node, "uid_ref") {
+            manifest_nodes_by_ref.insert(u.to_string(), node);
+        }
+    }
+
     let mut order: Vec<String> = Vec::new();
     let mut changes: Vec<Change> = Vec::new();
 
@@ -2666,13 +3033,29 @@ fn plan_scim(doc: &Value, live_state: &Value, file_stem: &str) -> Result<Plan, K
         let mut after = Map::new();
         after.insert("uid_ref".to_string(), Value::String(uid.clone()));
         after.insert("name".to_string(), Value::String(name.clone()));
-        if let Some(p) = non_empty_str(node, "parent_uid_ref") {
+        let parent_ref = non_empty_str(node, "parent_uid_ref");
+        if let Some(p) = parent_ref {
             after.insert("parent_uid_ref".to_string(), Value::String(p.to_string()));
         }
-        let mut ch = Change::new(ChangeKind::Create, Some(uid), "scim_node", name);
-        ch.after = after;
-        ch.manifest_name = Some(manifest_name.clone());
-        changes.push(ch);
+        let matches = collect_live_scim_matches(&live_nodes_vec, live_node_idx_by_name.get(&name));
+        changes.push(classify_scim_structural(
+            &uid,
+            "scim_node",
+            "node",
+            &name,
+            name.clone(),
+            after,
+            parent_ref,
+            &matches,
+            "node_id",
+            "name",
+            "parent_id",
+            &manifest_name,
+            &live_nodes_by_id,
+            &live_nodes_by_name,
+            &root_ids,
+            &manifest_nodes_by_ref,
+        ));
     }
 
     for role in &roles {
@@ -2682,17 +3065,33 @@ fn plan_scim(doc: &Value, live_state: &Value, file_stem: &str) -> Result<Plan, K
         let mut after = Map::new();
         after.insert("uid_ref".to_string(), Value::String(uid.clone()));
         after.insert("name".to_string(), Value::String(name.clone()));
-        if let Some(n) = non_empty_str(role, "node_uid_ref") {
+        let node_ref = non_empty_str(role, "node_uid_ref");
+        if let Some(n) = node_ref {
             after.insert("node_uid_ref".to_string(), Value::String(n.to_string()));
         }
         for bf in ["enforce_2fa", "restrict_vault_ip", "disable_offline_mode"] {
             let b = role.get(bf).and_then(Value::as_bool).unwrap_or(false);
             after.insert(bf.to_string(), Value::Bool(b));
         }
-        let mut ch = Change::new(ChangeKind::Create, Some(uid), "scim_role", name);
-        ch.after = after;
-        ch.manifest_name = Some(manifest_name.clone());
-        changes.push(ch);
+        let matches = collect_live_scim_matches(&live_roles_vec, live_roles_by_name.get(&name));
+        changes.push(classify_scim_structural(
+            &uid,
+            "scim_role",
+            "role",
+            &name,
+            name.clone(),
+            after,
+            node_ref,
+            &matches,
+            "role_id",
+            "name",
+            "node_id",
+            &manifest_name,
+            &live_nodes_by_id,
+            &live_nodes_by_name,
+            &root_ids,
+            &manifest_nodes_by_ref,
+        ));
     }
 
     for team in &teams {
@@ -2702,7 +3101,8 @@ fn plan_scim(doc: &Value, live_state: &Value, file_stem: &str) -> Result<Plan, K
         let mut after = Map::new();
         after.insert("uid_ref".to_string(), Value::String(uid.clone()));
         after.insert("name".to_string(), Value::String(name.clone()));
-        if let Some(n) = non_empty_str(team, "node_uid_ref") {
+        let node_ref = non_empty_str(team, "node_uid_ref");
+        if let Some(n) = node_ref {
             after.insert("node_uid_ref".to_string(), Value::String(n.to_string()));
         }
         after.insert(
@@ -2716,10 +3116,25 @@ fn plan_scim(doc: &Value, live_state: &Value, file_stem: &str) -> Result<Plan, K
             let b = team.get(bf).and_then(Value::as_bool).unwrap_or(false);
             after.insert(bf.to_string(), Value::Bool(b));
         }
-        let mut ch = Change::new(ChangeKind::Create, Some(uid), "scim_team", name);
-        ch.after = after;
-        ch.manifest_name = Some(manifest_name.clone());
-        changes.push(ch);
+        let matches = collect_live_scim_matches(&live_teams_vec, live_teams_by_name.get(&name));
+        changes.push(classify_scim_structural(
+            &uid,
+            "scim_team",
+            "team",
+            &name,
+            name.clone(),
+            after,
+            node_ref,
+            &matches,
+            "team_uid",
+            "name",
+            "node_id",
+            &manifest_name,
+            &live_nodes_by_id,
+            &live_nodes_by_name,
+            &root_ids,
+            &manifest_nodes_by_ref,
+        ));
     }
 
     for user in &users {
@@ -2731,7 +3146,7 @@ fn plan_scim(doc: &Value, live_state: &Value, file_stem: &str) -> Result<Plan, K
         order.push(uid.clone());
         let mut after = Map::new();
         after.insert("uid_ref".to_string(), Value::String(uid.clone()));
-        after.insert("email".to_string(), Value::String(email));
+        after.insert("email".to_string(), Value::String(email.clone()));
         if let Some(dn) = non_empty_str(user, "display_name") {
             after.insert("display_name".to_string(), Value::String(dn.to_string()));
         }
@@ -2744,23 +3159,50 @@ fn plan_scim(doc: &Value, live_state: &Value, file_stem: &str) -> Result<Plan, K
                     .unwrap_or_else(|| Value::Array(vec![])),
             );
         }
-        if let Some(n) = non_empty_str(user, "node_uid_ref") {
+        let node_ref = non_empty_str(user, "node_uid_ref");
+        if let Some(n) = node_ref {
             after.insert("node_uid_ref".to_string(), Value::String(n.to_string()));
         }
-        let mut ch = Change::new(ChangeKind::Create, Some(uid), "scim_user", display);
-        ch.after = after;
-        ch.manifest_name = Some(manifest_name.clone());
-        changes.push(ch);
+        let email_key = email.to_lowercase();
+        let matches =
+            collect_live_scim_matches(&live_users_vec, live_users_by_email.get(&email_key));
+        changes.push(classify_scim_structural(
+            &uid,
+            "scim_user",
+            "user",
+            &email,
+            display,
+            after,
+            node_ref,
+            &matches,
+            "enterprise_user_id",
+            "email",
+            "node_id",
+            &manifest_name,
+            &live_nodes_by_id,
+            &live_nodes_by_name,
+            &root_ids,
+            &manifest_nodes_by_ref,
+        ));
     }
 
-    let mut live_by_node: HashMap<String, (String, Map<String, Value>)> = HashMap::new();
-    if let Some(lm) = live_state.as_object() {
+    let endpoint_source = live_obj.and_then(|lm| {
+        lm.get("endpoints")
+            .and_then(Value::as_object)
+            .or(Some(lm))
+    });
+    type LiveEndpointEntry = (String, Map<String, Value>);
+    let mut live_by_node: HashMap<String, Vec<LiveEndpointEntry>> = HashMap::new();
+    if let Some(lm) = endpoint_source {
         for (scim_id, val) in lm {
             if let Some(rm) = val.as_object() {
                 if let Some(nid_v) = rm.get("node_id").filter(|v| !v.is_null()) {
                     let nid_s = py_str_sort_key(nid_v);
                     if !nid_s.is_empty() {
-                        live_by_node.insert(nid_s, (scim_id.clone(), rm.clone()));
+                        live_by_node
+                            .entry(nid_s)
+                            .or_default()
+                            .push((scim_id.clone(), rm.clone()));
                     }
                 }
             }
@@ -2801,43 +3243,71 @@ fn plan_scim(doc: &Value, live_state: &Value, file_stem: &str) -> Result<Plan, K
         }
 
         let title = format!("scim push {node_id_str}");
-        if let Some((keeper_uid, live_row)) = live_by_node.get(&node_id_str) {
-            let mut before = Map::new();
-            if live_row.contains_key("node_id") {
-                before.insert("node_id".to_string(), Value::String(node_id_str.clone()));
+        match live_by_node.get(&node_id_str).map(Vec::as_slice) {
+            Some(matches) if matches.len() > 1 => {
+                let mut ch = Change::new(ChangeKind::Conflict, Some(uid), "scim_push", title);
+                ch.after = after;
+                ch.reason = Some(format!(
+                    "ambiguous live scim_push endpoints match node_id '{node_id_str}' ({} matches) (C328)",
+                    matches.len()
+                ));
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
             }
-            if let Some(lp) = live_row.get("prefix") {
-                before.insert("prefix".to_string(), lp.clone());
+            Some([(keeper_uid, live_row)]) => {
+                if let Some(live_ref) = non_empty_str(live_row, "uid_ref") {
+                    if live_ref != uid {
+                        let mut ch =
+                            Change::new(ChangeKind::Conflict, Some(uid.clone()), "scim_push", title);
+                        ch.keeper_uid = Some(keeper_uid.clone());
+                        ch.after = after;
+                        ch.reason = Some(format!(
+                            "existing scim_push endpoint for node_id '{node_id_str}' carries mismatched uid_ref '{live_ref}' (expected '{uid}') (C328)"
+                        ));
+                        ch.manifest_name = Some(manifest_name.clone());
+                        changes.push(ch);
+                        continue;
+                    }
+                }
+                let mut before = Map::new();
+                if live_row.contains_key("node_id") {
+                    before.insert("node_id".to_string(), Value::String(node_id_str.clone()));
+                }
+                if let Some(lp) = live_row.get("prefix") {
+                    before.insert("prefix".to_string(), lp.clone());
+                }
+                let active = scim_endpoint_active(live_row);
+                if let Some(act) = active {
+                    before.insert("active".to_string(), Value::Bool(act));
+                }
+                let desired_prefix = non_empty_str(ep, "prefix").unwrap_or("");
+                let live_prefix = before
+                    .get("prefix")
+                    .filter(|v| !v.is_null())
+                    .map(py_str_sort_key)
+                    .unwrap_or_default();
+                let kind = if live_prefix == desired_prefix && active != Some(false) {
+                    ChangeKind::Noop
+                } else {
+                    ChangeKind::Update
+                };
+                let mut ch = Change::new(kind, Some(uid), "scim_push", title);
+                ch.keeper_uid = Some(keeper_uid.clone());
+                ch.before = before;
+                ch.after = after;
+                if kind == ChangeKind::Noop {
+                    ch.reason = Some("no drift".to_string());
+                }
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
             }
-            let active = scim_endpoint_active(live_row);
-            if let Some(act) = active {
-                before.insert("active".to_string(), Value::Bool(act));
+            _ => {
+                // C328: Never emit blind Update when live_by_node misses.
+                let mut ch = Change::new(ChangeKind::Create, Some(uid), "scim_push", title);
+                ch.after = after;
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
             }
-            let desired_prefix = non_empty_str(ep, "prefix").unwrap_or("");
-            let live_prefix = before
-                .get("prefix")
-                .filter(|v| !v.is_null())
-                .map(py_str_sort_key)
-                .unwrap_or_default();
-            let kind = if live_prefix == desired_prefix && active != Some(false) {
-                ChangeKind::Noop
-            } else {
-                ChangeKind::Update
-            };
-            let mut ch = Change::new(kind, Some(uid), "scim_push", title);
-            ch.keeper_uid = Some(keeper_uid.clone());
-            ch.before = before;
-            ch.after = after;
-            if kind == ChangeKind::Noop {
-                ch.reason = Some("no drift".to_string());
-            }
-            ch.manifest_name = Some(manifest_name.clone());
-            changes.push(ch);
-        } else {
-            let mut ch = Change::new(ChangeKind::Update, Some(uid), "scim_push", title);
-            ch.after = after;
-            ch.manifest_name = Some(manifest_name.clone());
-            changes.push(ch);
         }
     }
 

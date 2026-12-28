@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -451,5 +452,315 @@ fn verify_and_adopt_reject_symlinked_pubkey_bundle_dir_and_inner_bundle_files() 
         v_sym_sig.code, 0,
         "verify accepted symlinked SHA256SUMS.txt.sig: {}",
         v_sym_sig.stdout
+    );
+}
+
+#[test]
+fn signed_bundle_rejects_unlisted_extra_files_dirs_symlinks_and_duplicates() {
+    let tmp = TempDir::new().unwrap();
+    let (sk_b64, pub_b64, _mini_pub) = generate_bundle_signing_keypair().unwrap();
+
+    let real_pub = tmp.path().join("trusted.pub");
+    fs::write(&real_pub, format!("{pub_b64}\n")).unwrap();
+
+    let valid_payload = b"schema: keeper-vault.v1\nmanifest_name: leg-vault\nrecords:\n  - uid_ref: leg.rec\n    type: login\n    title: Legit\n";
+    let extra_payload = b"schema: keeper-vault.v1\nmanifest_name: attacker-vault\nrecords:\n  - uid_ref: atk.rec\n    keeper_uid: UNINTENDED_UID_123\n    type: login\n    title: Attacker\n";
+
+    let signed_bundle = create_manifest_bundle(
+        "extra-files-bundle",
+        &[("vault.yaml".to_string(), valid_payload.to_vec())],
+        Some(&sk_b64),
+    )
+    .unwrap();
+    let sums_text = signed_bundle["sha256sums"].as_str().unwrap();
+    let sig_b64 = signed_bundle["signature_b64"].as_str().unwrap();
+
+    // Baseline: clean signed SHA256SUMS.txt directory MUST pass verify & adopt
+    let clean_dir = tmp.path().join("clean_sums_dir");
+    fs::create_dir_all(&clean_dir).unwrap();
+    fs::write(clean_dir.join("vault.yaml"), valid_payload).unwrap();
+    fs::write(clean_dir.join("SHA256SUMS.txt"), sums_text).unwrap();
+    fs::write(clean_dir.join("SHA256SUMS.txt.sig"), format!("{sig_b64}\n")).unwrap();
+
+    assert!(
+        verify_bundle_directory(&clean_dir, Some(&pub_b64), true, true).is_ok(),
+        "clean signed SHA256SUMS bundle must verify"
+    );
+    let clean_out = tmp.path().join("clean_adopted.yaml");
+    let clean_adopt = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "mock",
+            "adopt",
+            clean_dir.to_str().unwrap(),
+            "--signature-pubkey",
+            real_pub.to_str().unwrap(),
+            "--output",
+            clean_out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(clean_adopt.code, 0, "stderr: {}", clean_adopt.stderr);
+    let clean_adopted_yaml = fs::read_to_string(&clean_out).expect("clean adopted output");
+    assert!(
+        clean_adopted_yaml.contains("leg.rec"),
+        "expected leg.rec in clean adopt output:\n{clean_adopted_yaml}"
+    );
+
+    // 1. Clean signed nested SHA256SUMS.txt bundle (manifests/vault.yaml) MUST pass
+    let nested_bundle = create_manifest_bundle(
+        "extra-files-nested",
+        &[("manifests/vault.yaml".to_string(), valid_payload.to_vec())],
+        Some(&sk_b64),
+    )
+    .unwrap();
+    let nested_dir = tmp.path().join("nested_sums_dir");
+    fs::create_dir_all(nested_dir.join("manifests")).unwrap();
+    fs::write(nested_dir.join("manifests/vault.yaml"), valid_payload).unwrap();
+    fs::write(
+        nested_dir.join("SHA256SUMS.txt"),
+        nested_bundle["sha256sums"].as_str().unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        nested_dir.join("SHA256SUMS.txt.sig"),
+        format!("{}\n", nested_bundle["signature_b64"].as_str().unwrap()),
+    )
+    .unwrap();
+    assert!(
+        verify_bundle_directory(&nested_dir, Some(&pub_b64), true, true).is_ok(),
+        "clean nested signed SHA256SUMS bundle must verify"
+    );
+
+    // 2. Unlisted lexically-first 00-extra.yaml in SHA256SUMS.txt bundle MUST fail
+    //    verify AND adopt (before any provider call).
+    let extra_dir = tmp.path().join("extra_yaml_dir");
+    fs::create_dir_all(&extra_dir).unwrap();
+    fs::write(extra_dir.join("vault.yaml"), valid_payload).unwrap();
+    fs::write(extra_dir.join("00-extra.yaml"), extra_payload).unwrap();
+    fs::write(extra_dir.join("SHA256SUMS.txt"), sums_text).unwrap();
+    fs::write(extra_dir.join("SHA256SUMS.txt.sig"), format!("{sig_b64}\n")).unwrap();
+
+    assert!(
+        verify_bundle_directory(&extra_dir, Some(&pub_b64), true, true).is_err(),
+        "verify_bundle_directory strict accepted unlisted 00-extra.yaml"
+    );
+    assert!(
+        verify_bundle_directory(&extra_dir, None, false, false).is_err(),
+        "verify_bundle_directory non-strict accepted unlisted 00-extra.yaml"
+    );
+    let v_extra = run_km(
+        tmp.path(),
+        &[
+            "verify",
+            extra_dir.to_str().unwrap(),
+            "--strict",
+            "--signature-pubkey",
+            real_pub.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_ne!(
+        v_extra.code, 0,
+        "CLI verify --strict accepted unlisted 00-extra.yaml: {}",
+        v_extra.stdout
+    );
+    let a_extra_mock = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "mock",
+            "adopt",
+            extra_dir.to_str().unwrap(),
+            "--signature-pubkey",
+            real_pub.to_str().unwrap(),
+            "--dry-run",
+        ],
+    );
+    assert_ne!(
+        a_extra_mock.code, 0,
+        "CLI adopt (mock) accepted unlisted 00-extra.yaml: {}",
+        a_extra_mock.stdout
+    );
+    let a_extra_kpr = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "kpr",
+            "adopt",
+            extra_dir.to_str().unwrap(),
+            "--signature-pubkey",
+            real_pub.to_str().unwrap(),
+            "--auto-approve",
+        ],
+    );
+    assert_ne!(
+        a_extra_kpr.code, 0,
+        "CLI adopt (kpr) accepted unlisted 00-extra.yaml: {}",
+        a_extra_kpr.stdout
+    );
+    assert!(
+        a_extra_kpr.stderr.to_ascii_lowercase().contains("extra")
+            || a_extra_kpr.stderr.to_ascii_lowercase().contains("unlisted"),
+        "expected adopt (kpr) to fail on extra file before provider connect, got: {}",
+        a_extra_kpr.stderr
+    );
+
+    // 3. Unexpected empty subdirectory in SHA256SUMS.txt bundle MUST fail
+    let subdir_dir = tmp.path().join("extra_subdir_dir");
+    fs::create_dir_all(subdir_dir.join("unexpected_sub")).unwrap();
+    fs::write(subdir_dir.join("vault.yaml"), valid_payload).unwrap();
+    fs::write(subdir_dir.join("SHA256SUMS.txt"), sums_text).unwrap();
+    fs::write(subdir_dir.join("SHA256SUMS.txt.sig"), format!("{sig_b64}\n")).unwrap();
+    assert!(
+        verify_bundle_directory(&subdir_dir, Some(&pub_b64), true, true).is_err(),
+        "verify_bundle_directory accepted unexpected subdirectory"
+    );
+
+    // 4. Unexpected file inside allowed nested subdir MUST fail
+    let nested_extra_dir = tmp.path().join("nested_extra_dir");
+    fs::create_dir_all(nested_extra_dir.join("manifests")).unwrap();
+    fs::write(nested_extra_dir.join("manifests/vault.yaml"), valid_payload).unwrap();
+    fs::write(nested_extra_dir.join("manifests/00-extra.yaml"), extra_payload).unwrap();
+    fs::write(
+        nested_extra_dir.join("SHA256SUMS.txt"),
+        nested_bundle["sha256sums"].as_str().unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        nested_extra_dir.join("SHA256SUMS.txt.sig"),
+        format!("{}\n", nested_bundle["signature_b64"].as_str().unwrap()),
+    )
+    .unwrap();
+    assert!(
+        verify_bundle_directory(&nested_extra_dir, Some(&pub_b64), true, true).is_err(),
+        "verify_bundle_directory accepted nested unlisted 00-extra.yaml"
+    );
+
+    // 5. Unexpected extra symlink inside SHA256SUMS.txt bundle MUST fail
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let sym_extra_dir = tmp.path().join("sym_extra_dir");
+        fs::create_dir_all(&sym_extra_dir).unwrap();
+        let outside = tmp.path().join("outside_extra.yaml");
+        fs::write(&outside, extra_payload).unwrap();
+        fs::write(sym_extra_dir.join("vault.yaml"), valid_payload).unwrap();
+        symlink(&outside, sym_extra_dir.join("00-extra.yaml")).unwrap();
+        fs::write(sym_extra_dir.join("SHA256SUMS.txt"), sums_text).unwrap();
+        fs::write(
+            sym_extra_dir.join("SHA256SUMS.txt.sig"),
+            format!("{sig_b64}\n"),
+        )
+        .unwrap();
+        assert!(
+            verify_bundle_directory(&sym_extra_dir, Some(&pub_b64), true, true).is_err(),
+            "verify_bundle_directory accepted unlisted symlink"
+        );
+    }
+
+    // 6. Both SHA256SUMS.txt.sig and SHA256SUMS.txt.minisig present MUST fail
+    let dual_sig_dir = tmp.path().join("dual_sig_dir");
+    fs::create_dir_all(&dual_sig_dir).unwrap();
+    fs::write(dual_sig_dir.join("vault.yaml"), valid_payload).unwrap();
+    fs::write(dual_sig_dir.join("SHA256SUMS.txt"), sums_text).unwrap();
+    fs::write(
+        dual_sig_dir.join("SHA256SUMS.txt.sig"),
+        format!("{sig_b64}\n"),
+    )
+    .unwrap();
+    fs::write(dual_sig_dir.join("SHA256SUMS.txt.minisig"), "bogus\n").unwrap();
+    assert!(
+        verify_bundle_directory(&dual_sig_dir, Some(&pub_b64), true, true).is_err(),
+        "verify_bundle_directory accepted dual signature sidecars"
+    );
+
+    // 7. Duplicate and case-alias entries in SHA256SUMS.txt MUST fail
+    let dup_sums_dir = tmp.path().join("dup_sums_dir");
+    fs::create_dir_all(&dup_sums_dir).unwrap();
+    fs::write(dup_sums_dir.join("vault.yaml"), valid_payload).unwrap();
+    let dup_sums = format!("{sums_text}{sums_text}");
+    fs::write(dup_sums_dir.join("SHA256SUMS.txt"), &dup_sums).unwrap();
+    assert!(
+        verify_bundle_directory(&dup_sums_dir, None, false, false).is_err(),
+        "verify_bundle_directory accepted duplicate SHA256SUMS.txt entries"
+    );
+
+    let alias_sums_dir = tmp.path().join("alias_sums_dir");
+    fs::create_dir_all(&alias_sums_dir).unwrap();
+    fs::write(alias_sums_dir.join("vault.yaml"), valid_payload).unwrap();
+    let digest = hex::encode(Sha256::digest(valid_payload));
+    fs::write(
+        alias_sums_dir.join("SHA256SUMS.txt"),
+        format!("{digest}  vault.yaml\n{digest}  Vault.yaml\n"),
+    )
+    .unwrap();
+    assert!(
+        verify_bundle_directory(&alias_sums_dir, None, false, false).is_err(),
+        "verify_bundle_directory accepted case-colliding SHA256SUMS.txt entries"
+    );
+
+    // 8. Signed bundle.json directory with unlisted 00-extra.yaml MUST fail
+    let bjson_extra_dir = tmp.path().join("bjson_extra_dir");
+    fs::create_dir_all(&bjson_extra_dir).unwrap();
+    fs::write(
+        bjson_extra_dir.join("bundle.json"),
+        serde_json::to_string_pretty(&signed_bundle).unwrap(),
+    )
+    .unwrap();
+    fs::write(bjson_extra_dir.join("00-extra.yaml"), extra_payload).unwrap();
+    assert!(
+        verify_bundle_directory(&bjson_extra_dir, Some(&pub_b64), true, true).is_err(),
+        "verify_bundle_directory accepted unlisted 00-extra.yaml next to bundle.json"
+    );
+    let a_bjson_extra = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "mock",
+            "adopt",
+            bjson_extra_dir.to_str().unwrap(),
+            "--signature-pubkey",
+            real_pub.to_str().unwrap(),
+            "--dry-run",
+        ],
+    );
+    assert_ne!(
+        a_bjson_extra.code, 0,
+        "CLI adopt accepted unlisted 00-extra.yaml next to bundle.json: {}",
+        a_bjson_extra.stdout
+    );
+
+    // 9. Clean signed bundle.json directory MUST still pass verify & adopt
+    let bjson_clean_dir = tmp.path().join("bjson_clean_dir");
+    fs::create_dir_all(&bjson_clean_dir).unwrap();
+    fs::write(
+        bjson_clean_dir.join("bundle.json"),
+        serde_json::to_string_pretty(&signed_bundle).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        verify_bundle_directory(&bjson_clean_dir, Some(&pub_b64), true, true).is_ok(),
+        "clean signed bundle.json directory must verify"
+    );
+    let bjson_out = tmp.path().join("bjson_adopted.yaml");
+    let a_bjson_clean = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "mock",
+            "adopt",
+            bjson_clean_dir.to_str().unwrap(),
+            "--signature-pubkey",
+            real_pub.to_str().unwrap(),
+            "--output",
+            bjson_out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(a_bjson_clean.code, 0, "stderr: {}", a_bjson_clean.stderr);
+    let bjson_adopted_yaml = fs::read_to_string(&bjson_out).expect("bjson adopted output");
+    assert!(
+        bjson_adopted_yaml.contains("leg.rec"),
+        "expected leg.rec in bundle.json adopt output:\n{bjson_adopted_yaml}"
     );
 }

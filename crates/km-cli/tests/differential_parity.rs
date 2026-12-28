@@ -11,6 +11,7 @@
 //! 6. Static live refusals (explicit `jit-access.v1` live refusal vs mock support, `ai-agent.v1` upstream gap, `--state-from` misuse, Tier 0/1/2 credential & sealed-manifest gates)
 //! 7. Proposed writes, `--include` deep merge, `value_env_ref` resolution, and `apply` outcomes
 //! 8. Partial failure checkpoint creation (`0600` `<manifest>.keeper-manifest-checkpoint`) and resume cleanup
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

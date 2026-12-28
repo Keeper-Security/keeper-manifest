@@ -1,4 +1,5 @@
 //! CLI-level regression tests for Phase 1 dogfood findings + Tasks 1a & 1b.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::fs;
 use std::path::Path;
@@ -443,6 +444,7 @@ fn apply_json_and_vault_attachments_convergence_and_delete() {
             "--state-from",
             vault_yaml.to_str().unwrap(),
             "--allow-delete",
+            "--allow-empty-delete",
             "--auto-approve",
             "--rehearse-convergence",
             "--json",

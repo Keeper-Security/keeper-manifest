@@ -6,6 +6,7 @@
 //! - Plan + `--rehearse-convergence` across `keeper-email.v1`, `keeper-saas-rotation.v1`,
 //!   `keeper-privileged-access.v1`, `nhi-agent.v1`, and extended `keeper-epm.v1`
 //!   (`deployments`, `agents`, `approvals`, `collection_links`).
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::path::Path;
 use std::process::Command;
@@ -654,7 +655,7 @@ fn keeper_email_oauth_refusal_and_p2_families_plan_and_convergence() {
     let epm_path = tmp.path().join("keeper-epm-extended.yaml");
     std::fs::write(
         &epm_path,
-        "schema: keeper-epm.v1\nwatchlists:\n  - uid_ref: wl.sudo\n    name: Sudo Binaries\n    entries:\n      - /usr/bin/sudo\npolicies:\n  - uid_ref: pol.elevate\n    name: Dev Elevation\n    enabled: true\ndeployments:\n  - uid_ref: dep.macos\n    name: dep.macos\n    disabled: false\nagents:\n  - uid_ref: host-mac-01\n    machine_id: host-mac-01\n    deployment_uid: DEP_UID_01\n    disabled: false\napprovals:\n  - uid_ref: APPR_UID_01\n    status: Approved\ncollection_links:\n  - uid_ref: COL_UID_01:policy:POL_UID_01\n    collection_uid: COL_UID_01\n    link_type: policy\n    link_uid: POL_UID_01\n",
+        "schema: keeper-epm.v1\nwatchlists:\n  - uid_ref: wl.sudo\n    name: Sudo Binaries\n    policy_type: allowlist\n    entries:\n      - /usr/bin/sudo\npolicies:\n  - uid_ref: pol.elevate\n    name: Dev Elevation\n    elevation_type: approval\n    enabled: true\ndeployments:\n  - uid_ref: dep.macos\n    name: dep.macos\n    disabled: false\nagents:\n  - uid_ref: host-mac-01\n    machine_id: host-mac-01\n    deployment_uid: DEP_UID_01\n    disabled: false\napprovals:\n  - uid_ref: APPR_UID_01\n    status: Approved\ncollection_links:\n  - uid_ref: COL_UID_01:policy:POL_UID_01\n    collection_uid: COL_UID_01\n    link_type: policy\n    link_uid: POL_UID_01\n",
     )
     .unwrap();
 
@@ -821,7 +822,7 @@ fn keeper_epm_extended_blocks_diff_cleanly_and_ignore_unmanaged_when_omitted() {
     let policy_only = json!({
         "schema": "keeper-epm.v1",
         "policies": [
-            { "uid_ref": "pol-1", "name": "Base Policy", "enabled": true }
+            { "uid_ref": "pol-1", "name": "Base Policy", "elevation_type": "approval", "enabled": true }
         ]
     });
     let scoped_plan = compute_any_family_plan(

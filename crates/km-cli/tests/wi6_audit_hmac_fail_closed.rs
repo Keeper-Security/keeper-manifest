@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 use std::path::Path;
 use std::process::Command;
 
@@ -270,4 +271,162 @@ fn explicit_hmac_key_roundtrips_run_audit_sink_and_audit_explain_cleanly() {
         "unexpected summary stdout: {}",
         explain_custom_ok.stdout
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn run_dry_run_audit_sink_rejects_symlinked_parent_and_allows_private_dir() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tmp = TempDir::new().unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let alias = tmp.path().join("alias");
+    symlink(&outside, &alias).unwrap();
+
+    let symlink_sink = alias.join("sub").join("audit.jsonl");
+    let bad = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "mock",
+            "run",
+            "--dry-run",
+            "--identity",
+            "svc.sink",
+            "--audit-sink",
+            symlink_sink.to_str().unwrap(),
+            "--",
+            "/usr/bin/true",
+        ],
+        &[("KEEPER_MANIFEST_AUDIT_HMAC_KEY", "test-hmac-key")],
+        &[],
+    );
+    assert_ne!(
+        bad.code, 0,
+        "run --dry-run --audit-sink unexpectedly succeeded through symlinked parent"
+    );
+    assert!(!outside.join("sub").exists());
+    assert!(!outside.join("sub").join("audit.jsonl").exists());
+
+    let priv_dir = tmp.path().join("priv");
+    std::fs::create_dir_all(&priv_dir).unwrap();
+    std::fs::set_permissions(&priv_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let good_sink = priv_dir.join("audit.jsonl");
+    let ok = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "mock",
+            "run",
+            "--dry-run",
+            "--identity",
+            "svc.sink",
+            "--audit-sink",
+            good_sink.to_str().unwrap(),
+            "--",
+            "/usr/bin/true",
+        ],
+        &[("KEEPER_MANIFEST_AUDIT_HMAC_KEY", "test-hmac-key")],
+        &[],
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert!(good_sink.exists(), "private audit sink should be written");
+}
+
+#[test]
+fn history_audit_log_fails_closed_on_forged_or_unverified_and_verifies_signed_chain() {
+    let tmp = TempDir::new().unwrap();
+    let key = "history-verify-key";
+
+    let forged_log = tmp.path().join("forged.jsonl");
+    std::fs::write(
+        &forged_log,
+        "{\"event\":\"FORGED_SYNTHETIC_EVENT\",\"prev_hash\":\"invalid\",\"signature\":\"invalid\"}\n",
+    )
+    .unwrap();
+
+    // 1. Without key and without --allow-unverified: fails closed.
+    let no_key = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "mock",
+            "history",
+            "--audit-log",
+            forged_log.to_str().unwrap(),
+            "--json",
+        ],
+        &[],
+        &[],
+    );
+    assert_ne!(no_key.code, 0, "expected non-zero without key or flag");
+
+    // 2. With key on forged entry: fails closed even if --allow-unverified is passed.
+    let bad_sig = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "mock",
+            "history",
+            "--audit-log",
+            forged_log.to_str().unwrap(),
+            "--json",
+            "--allow-unverified",
+        ],
+        &[("KEEPER_MANIFEST_AUDIT_HMAC_KEY", key)],
+        &[],
+    );
+    assert_ne!(
+        bad_sig.code, 0,
+        "expected non-zero when key is set and signature is forged"
+    );
+
+    // 3. Without key and with explicit --allow-unverified: succeeds and marks verified=false.
+    let unverified = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "mock",
+            "history",
+            "--audit-log",
+            forged_log.to_str().unwrap(),
+            "--json",
+            "--allow-unverified",
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(unverified.code, 0, "stderr: {}", unverified.stderr);
+    assert!(
+        unverified.stderr.contains("--allow-unverified"),
+        "expected warning on stderr: {}",
+        unverified.stderr
+    );
+    let unv_json: Value = serde_json::from_str(&unverified.stdout).unwrap();
+    assert_eq!(unv_json["verified"], Value::Bool(false));
+    assert_eq!(unv_json["event_count"], json!(1));
+
+    // 4. Valid signed chain with key: succeeds and marks verified=true.
+    let signed_log = tmp.path().join("signed.jsonl");
+    append_audit_chain_entry(&signed_log, &json!({"event": "VALID_SIGNED_EVENT"}), key.as_bytes())
+        .unwrap();
+    let ok = run_km(
+        tmp.path(),
+        &[
+            "--provider",
+            "mock",
+            "history",
+            "--audit-log",
+            signed_log.to_str().unwrap(),
+            "--json",
+        ],
+        &[("KEEPER_MANIFEST_AUDIT_HMAC_KEY", key)],
+        &[],
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    let ok_json: Value = serde_json::from_str(&ok.stdout).unwrap();
+    assert_eq!(ok_json["verified"], Value::Bool(true));
+    assert_eq!(ok_json["event_count"], json!(1));
+    assert_eq!(ok_json["events"][0]["event"], "VALID_SIGNED_EVENT");
 }
