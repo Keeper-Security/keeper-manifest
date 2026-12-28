@@ -38,8 +38,7 @@ use keeper_core::entities::{
 use keeper_core::secure::SecureString;
 use keeper_sdk::pam::{
     ActionRuleItem, CnappConfigInput, ConfigDefaultSchedule, ConfigVariant, CreateConfigParams,
-    CreateDatabaseParams, CreateDirectoryParams, CreateMachineParams, CreateRemoteBrowserParams,
-    CreateUserParams, EditRotationOptions, MachineOs, MonthlyOccurrence, PasswordComplexity,
+    EditRotationOptions, MonthlyOccurrence, PasswordComplexity,
     RemoteBrowserConnectionParams, RotationSchedule, RotationScriptSpec, RuleAction,
     ScheduledRotation, Statement, TimeOfDay, UniversalSyncInput, Weekday, schedules_from_json,
     with_operating_system_str,
@@ -51,8 +50,8 @@ use tokio::sync::Semaphore;
 
 use km_core::{
     ApplyOutcome, Change, ChangeKind, CredentialRef, LiveRecord, MARKER_FIELD_LABEL, Plan,
-    decode_marker, encode_marker, parse_credential_ref, redact_str, serialize_marker,
-    utc_timestamp,
+    decode_marker, encode_marker, is_reserved_marker_label, parse_credential_ref, redact_str,
+    serialize_marker, utc_timestamp,
 };
 use km_schema::{KmError, check_live_family_supported};
 
@@ -138,6 +137,14 @@ pub async fn apply_slice3_live(
         return Ok(None);
     }
     check_live_family_supported(family)?;
+    let write_scope = crate::write_gate::derive_provider_scope(keeper, folder_uid, None, false);
+    crate::write_gate::validate_apply_scope_before_mutation(
+        &write_scope,
+        folder_uid,
+        doc.get("target_mc"),
+        &write_scope.tenant_id,
+        &write_scope.mc_context_id,
+    )?;
 
     let outcomes = match family {
         "pam-environment.v1" => {
@@ -331,47 +338,122 @@ fn record_in_folder(rec: &Record, folder_uid: Option<&str>) -> bool {
     rec.folder_uid.as_deref() == Some(target) || rec.folder_uids.iter().any(|u| u == target)
 }
 
-/// Resolve a declared `shared_folders.{users|resources}` block to a concrete Vault folder UID.
-pub(crate) fn resolve_shared_folder_block_uid(
+/// Resolve a unique `(uid, name)` match by case-insensitive name.
+/// Returns `Ok(None)` when nothing matches, `Ok(Some(uid))` for a single unique match,
+/// and an error when two or more distinct UIDs share the same name.
+pub(crate) fn resolve_unique_name_uid<'a, I>(
+    entries: I,
+    target_name: &str,
+    kind: &str,
+    ref_label: Option<&str>,
+    remediation: &str,
+) -> Result<Option<String>, KmError>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut matches: Vec<&str> = Vec::new();
+    for (uid, name) in entries {
+        if name.eq_ignore_ascii_case(target_name) && !matches.contains(&uid) {
+            matches.push(uid);
+        }
+    }
+    match matches.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some((*only).to_string())),
+        many => {
+            let label = match ref_label {
+                Some(r) => format!("{kind} '{r}' name '{target_name}'"),
+                None => format!("{kind} name '{target_name}'"),
+            };
+            Err(KmError::capability(
+                format!(
+                    "ambiguous {label} matches {} entries ({})",
+                    many.len(),
+                    many.join(", ")
+                ),
+                Some(remediation.to_string()),
+            ))
+        }
+    }
+}
+
+/// Resolve a `(uid, name)` candidate preferring an exact UID match before checking
+/// for a unique case-insensitive name match. Rejects duplicate name matches.
+pub(crate) fn resolve_unique_uid_or_name<'a, I>(
+    entries: I,
+    candidate: &str,
+    kind: &str,
+    remediation: &str,
+) -> Result<Option<String>, KmError>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let items: Vec<(&str, &str)> = entries.into_iter().collect();
+    if let Some((uid, _)) = km_core::identity::select_unique_by_key(
+        &items,
+        |(uid, _)| *uid,
+        candidate,
+        kind,
+        remediation,
+        false,
+    )? {
+        return Ok(Some((*uid).to_string()));
+    }
+    resolve_unique_name_uid(items, candidate, kind, None, remediation)
+}
+
+/// Resolve a declared `shared_folders.{users|resources}` block to a concrete Vault folder UID,
+/// failing closed on duplicate matching shared folder names and refusing personal-folder fallback.
+pub(crate) fn resolve_shared_folder_block_uid_strict(
     block: &Map<String, Value>,
     folders: &[Folder],
     shared_folders: &[SharedFolderInfo],
-) -> Option<String> {
+    section: &str,
+) -> Result<Option<String>, KmError> {
     let folder_exists = |uid: &str| {
         shared_folders.iter().any(|sf| sf.uid == uid) || folders.iter().any(|f| f.uid == uid)
     };
     if let Some(kuid) = non_empty_str(block.get("keeper_uid")) {
-        return Some(kuid.to_string());
+        return Ok(Some(kuid.to_string()));
     }
     if let Some(uref) = non_empty_str(block.get("uid_ref")) {
         let leaf = strip_ref_prefix(uref);
         if folder_exists(leaf) {
-            return Some(leaf.to_string());
+            return Ok(Some(leaf.to_string()));
         }
     }
     if let Some(name) = non_empty_str(block.get("name")) {
-        if let Some(sf) = shared_folders
+        let sf_entries = shared_folders
             .iter()
-            .find(|sf| sf.name.eq_ignore_ascii_case(name))
-        {
-            return Some(sf.uid.clone());
-        }
-        if let Some(f) = folders.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
-            return Some(f.uid.clone());
+            .map(|sf| (sf.uid.as_str(), sf.name.as_str()))
+            .chain(
+                folders
+                    .iter()
+                    .filter(|f| f.shared && f.folder_type != "shared_folder_folder")
+                    .map(|f| (f.uid.as_str(), f.name.as_str())),
+            );
+        if let Some(uid) = resolve_unique_name_uid(
+            sf_entries,
+            name,
+            &format!("shared_folders.{section}"),
+            None,
+            "specify an explicit keeper_uid for this shared folder block",
+        )? {
+            return Ok(Some(uid));
         }
     }
-    non_empty_str(block.get("uid_ref")).map(|u| strip_ref_prefix(u).to_string())
+    Ok(non_empty_str(block.get("uid_ref")).map(|u| strip_ref_prefix(u).to_string()))
 }
 
 /// Collect the full target folder UID set for PAM discovery: `--folder-uid`,
 /// `shared_folders.resources`, `shared_folders.users`, AND every recursive descendant
 /// `shared_folder_folder` / subfolder in the synced `Vec<Folder>` tree (R7).
-pub(crate) fn collect_pam_discovery_folder_uids(
+pub(crate) fn collect_pam_discovery_folder_uids_strict(
     folder_uid: Option<&str>,
     doc: &Value,
     folders: &[Folder],
     shared_folders: &[SharedFolderInfo],
-) -> Option<HashSet<String>> {
+) -> Result<Option<HashSet<String>>, KmError> {
     let mut allowed: HashSet<String> = HashSet::new();
     if let Some(fuid) = folder_uid.filter(|s| !s.trim().is_empty()) {
         allowed.insert(fuid.trim().to_string());
@@ -379,9 +461,12 @@ pub(crate) fn collect_pam_discovery_folder_uids(
     if let Some(sf_obj) = doc.get("shared_folders").and_then(Value::as_object) {
         for section in ["resources", "users"] {
             if let Some(block) = sf_obj.get(section).and_then(Value::as_object) {
-                if let Some(resolved) =
-                    resolve_shared_folder_block_uid(block, folders, shared_folders)
-                {
+                if let Some(resolved) = resolve_shared_folder_block_uid_strict(
+                    block,
+                    folders,
+                    shared_folders,
+                    section,
+                )? {
                     if !resolved.is_empty() {
                         allowed.insert(resolved);
                     }
@@ -396,7 +481,7 @@ pub(crate) fn collect_pam_discovery_folder_uids(
         }
     }
     if allowed.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     // Fixed-point expansion over the folder tree to include every descendant subfolder
@@ -422,7 +507,19 @@ pub(crate) fn collect_pam_discovery_folder_uids(
         }
     }
 
-    Some(allowed)
+    Ok(Some(allowed))
+}
+
+#[cfg(test)]
+pub(crate) fn collect_pam_discovery_folder_uids(
+    folder_uid: Option<&str>,
+    doc: &Value,
+    folders: &[Folder],
+    shared_folders: &[SharedFolderInfo],
+) -> Option<HashSet<String>> {
+    collect_pam_discovery_folder_uids_strict(folder_uid, doc, folders, shared_folders)
+        .ok()
+        .flatten()
 }
 
 pub(crate) fn record_in_folder_set(
@@ -465,9 +562,7 @@ fn require_target_folder<'a>(
 
 fn extract_marker(rec: &Record) -> Option<Map<String, Value>> {
     for cf in &rec.custom_fields {
-        if cf.label.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-            || cf.field_type.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-        {
+        if is_reserved_marker_label(&cf.label) || is_reserved_marker_label(&cf.field_type) {
             if let Some(raw) = cf.first_value_str() {
                 if let Some(m) = decode_marker(raw) {
                     return Some(m);
@@ -523,7 +618,7 @@ pub(crate) fn strip_ref_prefix(raw: &str) -> &str {
             return rest.trim();
         }
     }
-    trimmed.rsplit(':').next().unwrap_or(trimmed).trim()
+    trimmed
 }
 
 fn ordered_plan_changes(plan: &Plan) -> Vec<Change> {
@@ -1141,8 +1236,12 @@ async fn discover_pam_environment(
     _manifest_name: &str,
 ) -> Result<Value, KmError> {
     let snap = sync_vault_snapshot(keeper, folder_uid).await?;
-    let allowed_folders =
-        collect_pam_discovery_folder_uids(folder_uid, doc, &snap.folders, &snap.shared_folders);
+    let allowed_folders = collect_pam_discovery_folder_uids_strict(
+        folder_uid,
+        doc,
+        &snap.folders,
+        &snap.shared_folders,
+    )?;
     let folder_record_uids: Option<HashSet<String>> = allowed_folders.as_ref().map(|targets| {
         snap.folders
             .iter()
@@ -1683,8 +1782,8 @@ fn resolve_uid_from_map(
     let leaf = strip_ref_prefix(raw);
     Some(
         uid_map
-            .get(leaf)
-            .or_else(|| uid_map.get(raw))
+            .get(raw)
+            .or_else(|| uid_map.get(leaf))
             .cloned()
             .unwrap_or_else(|| leaf.to_string()),
     )
@@ -2656,7 +2755,31 @@ async fn update_pam_configuration_record(
         ub = ub.set_field_labeled("checkbox", "useSSL", Value::Bool(ssl));
     }
 
-    ub.save().await.map_err(sdk_err)?;
+    let write_scope = crate::write_gate::derive_provider_scope(keeper, folder_uid, None, false);
+    let pre_rec = keeper
+        .vault()
+        .records()
+        .get(kuid)
+        .await
+        .map_err(sdk_err)?;
+    let upd_ev = crate::write_gate::ProviderWriteEvidence::from_sdk_record(
+        &write_scope,
+        &pre_rec,
+        "pam_configuration",
+    );
+    let upd_intent = serde_json::json!({
+        "title": title,
+        "folder_uid": folder_uid,
+    });
+    crate::write_gate::execute_record_update(
+        &write_scope,
+        &upd_ev,
+        kuid,
+        Some(crate::write_gate::sdk_rev_to_i64(pre_rec.revision)),
+        &upd_intent,
+        || async { ub.save().await.map_err(sdk_err) },
+    )
+    .await?;
     Ok(())
 }
 
@@ -2838,12 +2961,6 @@ pub(crate) struct ResolvedUserSecrets {
 
 /// Pure synchronous resolver for `*_env_ref`, plaintext (`private_pem_key`/`password`/`otp`),
 /// and `generate: true` (R6). Tier-2 env refs supersede plaintext and `generate: true`.
-pub(crate) fn resolve_user_secrets_local(
-    after: &Map<String, Value>,
-) -> Result<ResolvedUserSecrets, KmError> {
-    resolve_user_secrets_local_with_opts(after, true)
-}
-
 pub(crate) fn resolve_user_secrets_local_with_opts(
     after: &Map<String, Value>,
     allow_generate: bool,
@@ -3015,6 +3132,31 @@ pub(crate) fn resolve_pam_base_folder_uid(
         .map(str::to_string)
 }
 
+fn resolve_unique_child_folder_uid(
+    existing_folders: &[Folder],
+    current_parent: &str,
+    segment: &str,
+) -> Result<Option<String>, KmError> {
+    let parent_subfolders: Option<&[String]> = existing_folders
+        .iter()
+        .find(|p| p.uid == current_parent)
+        .map(|p| p.subfolders.as_slice());
+    let child_entries = existing_folders
+        .iter()
+        .filter(|f| {
+            f.parent_uid.as_deref() == Some(current_parent)
+                || parent_subfolders.is_some_and(|subs| subs.iter().any(|s| s == &f.uid))
+        })
+        .map(|f| (f.uid.as_str(), f.name.as_str()));
+    resolve_unique_name_uid(
+        child_entries,
+        segment,
+        &format!("subfolder under parent '{current_parent}'"),
+        None,
+        "rename or remove the duplicate subfolder before applying",
+    )
+}
+
 async fn ensure_subfolder_path(
     keeper: &Keeper,
     base_folder_uid: &str,
@@ -3033,17 +3175,11 @@ async fn ensure_subfolder_path(
             current_parent = cached.clone();
             continue;
         }
-        let parent_subfolders: Option<&[String]> = existing_folders
-            .iter()
-            .find(|p| p.uid == current_parent)
-            .map(|p| p.subfolders.as_slice());
-        if let Some(found) = existing_folders.iter().find(|f| {
-            let is_child = f.parent_uid.as_deref() == Some(current_parent.as_str())
-                || parent_subfolders.is_some_and(|subs| subs.iter().any(|s| s == &f.uid));
-            is_child && f.name.eq_ignore_ascii_case(segment)
-        }) {
-            cache.insert(cache_key, found.uid.clone());
-            current_parent = found.uid.clone();
+        if let Some(found_uid) =
+            resolve_unique_child_folder_uid(existing_folders, &current_parent, segment)?
+        {
+            cache.insert(cache_key, found_uid.clone());
+            current_parent = found_uid;
             continue;
         }
         let created = retry_on_rate_limit(|| async {
@@ -3655,9 +3791,12 @@ async fn apply_pam_environment(
             ("resources", &mut sf_resources_uid),
         ] {
             if let Some(block) = sf_obj.get(section).and_then(Value::as_object) {
-                if let Some(resolved) =
-                    resolve_shared_folder_block_uid(block, &snap.folders, &snap.shared_folders)
-                {
+                if let Some(resolved) = resolve_shared_folder_block_uid_strict(
+                    block,
+                    &snap.folders,
+                    &snap.shared_folders,
+                    section,
+                )? {
                     if let Some(uref) = non_empty_str(block.get("uid_ref")) {
                         uid_map.insert(strip_ref_prefix(uref).to_string(), resolved.clone());
                         uid_map.insert(uref.to_string(), resolved.clone());
@@ -3692,9 +3831,14 @@ async fn apply_pam_environment(
                 {
                     uid_map.insert(uref.to_string(), explicit.to_string());
                 } else if let Some(gname) = non_empty_str(gw_decl.get("name")) {
-                    if let Some(found) = gateways.iter().find(|g| g.name.eq_ignore_ascii_case(gname))
-                    {
-                        uid_map.insert(uref.to_string(), found.uid.clone());
+                    if let Some(uid) = resolve_unique_name_uid(
+                        gateways.iter().map(|g| (g.uid.as_str(), g.name.as_str())),
+                        gname,
+                        "gateway",
+                        Some(uref),
+                        "specify an explicit keeper_uid or existing_gateway_uid",
+                    )? {
+                        uid_map.insert(uref.to_string(), uid);
                     }
                 }
             }
@@ -3734,9 +3878,14 @@ async fn apply_pam_environment(
                 {
                     uid_map.insert(uref.to_string(), explicit.to_string());
                 } else if let Some(ctitle) = non_empty_str(cfg_decl.get("title")) {
-                    if let Some(found) = configs.iter().find(|c| c.title.eq_ignore_ascii_case(ctitle))
-                    {
-                        uid_map.insert(uref.to_string(), found.uid.clone());
+                    if let Some(uid) = resolve_unique_name_uid(
+                        configs.iter().map(|c| (c.uid.as_str(), c.title.as_str())),
+                        ctitle,
+                        "PAM configuration",
+                        Some(uref),
+                        "specify an explicit keeper_uid or existing_configuration_uid",
+                    )? {
+                        uid_map.insert(uref.to_string(), uid);
                     }
                 }
             }
@@ -3842,7 +3991,18 @@ async fn apply_pam_environment(
         }
         unlink_pam_uids_batched(keeper, &cfg_uids, &del_uid_set).await;
 
+        let del_scope = crate::write_gate::derive_provider_scope(keeper, folder_uid, None, false);
+        crate::write_gate::verify_active_session_scope(
+            &del_scope,
+            keeper,
+            None,
+            folder_uid,
+            doc.get("target_mc"),
+        )?;
+
         let kuid_refs: Vec<&str> = del_uids.iter().map(|(_, u)| u.as_str()).collect();
+        let expected_del_uids: std::collections::BTreeSet<String> =
+            del_uids.iter().map(|(_, u)| u.clone()).collect();
         let batch_del = keeper
             .vault()
             .records()
@@ -3861,6 +4021,13 @@ async fn apply_pam_environment(
                 None,
             ));
         }
+        crate::write_gate::verify_batch_uids_1to1(
+            "pam delete_batch",
+            &expected_del_uids,
+            &batch_del.deleted,
+            Some(batch_del.total),
+            batch_del.failed.len(),
+        )?;
         for (idx, kuid) in del_uids {
             outcome_slots[idx] = Some(make_outcome(&ordered[idx], kuid, "delete", false));
         }
@@ -3993,7 +4160,26 @@ async fn apply_pam_environment(
                 let kuid = ch.keeper_uid.as_deref().ok_or_else(|| {
                     KmError::capability(format!("gateway '{uref}' delete missing keeper_uid"), None)
                 })?;
-                keeper.pam().gateways().remove(kuid).await.map_err(sdk_err)?;
+                let gw_scope = crate::write_gate::derive_provider_scope(keeper, folder_uid, None, false);
+                let gw_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                    gw_scope.tenant_id.clone(),
+                    gw_scope.mc_context_id.clone(),
+                    "gateway",
+                    kuid,
+                    0,
+                    true,
+                    crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                );
+                let gw_intent = serde_json::json!({ "uid_ref": uref });
+                crate::write_gate::execute_record_delete(
+                    &gw_scope,
+                    &gw_ev,
+                    kuid,
+                    Some(0),
+                    &gw_intent,
+                    || async { keeper.pam().gateways().remove(kuid).await.map_err(sdk_err) },
+                )
+                .await?;
                 outcome_slots[idx] = Some(make_outcome(ch, kuid, "delete", false));
             }
             ("pam_configuration", ChangeKind::Create) => {
@@ -4256,20 +4442,6 @@ async fn apply_pam_environment(
             .await
             .map_err(sdk_err)?;
 
-        let mut by_marker_ref: HashMap<String, String> = HashMap::new();
-        let mut by_folder_title: HashMap<(String, String), String> = HashMap::new();
-        for rec in &batch.created {
-            if let Some(m) = extract_marker(rec) {
-                if let Some(m_ref) = non_empty_str(m.get("uid_ref")) {
-                    by_marker_ref.insert(m_ref.to_string(), rec.uid.clone());
-                }
-            }
-            by_folder_title.insert(
-                (rec.folder_uid.clone().unwrap_or_default(), rec.title.clone()),
-                rec.uid.clone(),
-            );
-        }
-
         if let Some(first_fail) = batch.failed.first() {
             return Err(KmError::capability(
                 format!(
@@ -4283,17 +4455,12 @@ async fn apply_pam_environment(
             ));
         }
 
-        for (idx, uref, target_f, title) in metas {
+        let created_by_idx =
+            verify_pam_create_batch_1to1("batch PAM user create", &metas, &batch.created, batch.total)?;
+
+        for (idx, uref, _, _) in metas {
             let ch = &ordered[idx];
-            let created_uid = by_marker_ref
-                .remove(&uref)
-                .or_else(|| by_folder_title.remove(&(target_f, title)))
-                .ok_or_else(|| {
-                    KmError::capability(
-                        format!("batch create did not return UID for pamUser '{uref}'"),
-                        None,
-                    )
-                })?;
+            let created_uid = created_by_idx[&idx].clone();
             uid_map.insert(uref, created_uid.clone());
             created_for_graph.push((created_uid.clone(), ch.resource_type.clone(), idx));
             outcome_slots[idx] = Some(make_outcome(ch, created_uid, "create", false));
@@ -4469,20 +4636,6 @@ async fn apply_pam_environment(
             .await
             .map_err(sdk_err)?;
 
-        let mut by_marker_ref: HashMap<String, String> = HashMap::new();
-        let mut by_folder_title: HashMap<(String, String), String> = HashMap::new();
-        for rec in &batch.created {
-            if let Some(m) = extract_marker(rec) {
-                if let Some(m_ref) = non_empty_str(m.get("uid_ref")) {
-                    by_marker_ref.insert(m_ref.to_string(), rec.uid.clone());
-                }
-            }
-            by_folder_title.insert(
-                (rec.folder_uid.clone().unwrap_or_default(), rec.title.clone()),
-                rec.uid.clone(),
-            );
-        }
-
         if let Some(first_fail) = batch.failed.first() {
             return Err(KmError::capability(
                 format!(
@@ -4496,20 +4649,16 @@ async fn apply_pam_environment(
             ));
         }
 
-        for (idx, uref, target_f, title) in metas {
+        let created_by_idx = verify_pam_create_batch_1to1(
+            "batch PAM resource create",
+            &metas,
+            &batch.created,
+            batch.total,
+        )?;
+
+        for (idx, uref, _, _) in metas {
             let ch = &ordered[idx];
-            let created_uid = by_marker_ref
-                .remove(&uref)
-                .or_else(|| by_folder_title.remove(&(target_f, title)))
-                .ok_or_else(|| {
-                    KmError::capability(
-                        format!(
-                            "batch create did not return UID for {} '{uref}'",
-                            ch.resource_type
-                        ),
-                        None,
-                    )
-                })?;
+            let created_uid = created_by_idx[&idx].clone();
             uid_map.insert(uref, created_uid.clone());
             created_for_graph.push((created_uid.clone(), ch.resource_type.clone(), idx));
             outcome_slots[idx] = Some(make_outcome(ch, created_uid, "create", false));
@@ -5249,143 +5398,6 @@ pub(crate) fn build_rbi_settings_value(
         obj.remove("port");
     }
     Ok(json!({ "connection": conn_json }))
-}
-
-#[allow(dead_code)]
-async fn create_pam_entity_record(
-    keeper: &Keeper,
-    rt: &str,
-    title: &str,
-    folder_uid: &str,
-    after: &Map<String, Value>,
-    uid_map: &HashMap<String, String>,
-) -> Result<String, KmError> {
-    let host = non_empty_str(after.get("host").or_else(|| after.get("hostname")))
-        .unwrap_or("localhost")
-        .to_string();
-    let port_u16 = after
-        .get("port")
-        .and_then(Value::as_u64)
-        .map(|n| n as u16)
-        .or_else(|| non_empty_str(after.get("port")).and_then(|s| s.parse::<u16>().ok()));
-
-    match rt {
-        "pamMachine" => {
-            let proto = after
-                .get("pam_settings")
-                .and_then(|ps| ps.get("connection"))
-                .and_then(|c| non_empty_str(c.get("protocol")))
-                .or_else(|| non_empty_str(after.get("protocol")))
-                .map(str::to_string);
-            let os = non_empty_str(after.get("operating_system")).and_then(MachineOs::from_wire);
-            let info = keeper
-                .pam()
-                .resources()
-                .machines()
-                .create(CreateMachineParams {
-                    title: title.to_string(),
-                    folder_uid: folder_uid.to_string(),
-                    hostname: host,
-                    port: port_u16,
-                    protocol: proto,
-                    operating_system: os,
-                })
-                .await
-                .map_err(sdk_err)?;
-            Ok(info.uid)
-        }
-        "pamDatabase" => {
-            let db_type = non_empty_str(after.get("database_type")).map(str::to_string);
-            let info = keeper
-                .pam()
-                .resources()
-                .databases()
-                .create(CreateDatabaseParams {
-                    title: title.to_string(),
-                    folder_uid: folder_uid.to_string(),
-                    hostname: host,
-                    port: port_u16,
-                    database_type: db_type,
-                })
-                .await
-                .map_err(sdk_err)?;
-            Ok(info.uid)
-        }
-        "pamDirectory" => {
-            let info = keeper
-                .pam()
-                .resources()
-                .directories()
-                .create(CreateDirectoryParams {
-                    title: title.to_string(),
-                    folder_uid: folder_uid.to_string(),
-                    hostname: host,
-                    port: port_u16,
-                    directory_type: non_empty_str(after.get("directory_type")).map(str::to_string),
-                    domain_name: non_empty_str(after.get("domain_name")).map(str::to_string),
-                    use_ssl: after.get("use_ssl").and_then(Value::as_bool),
-                })
-                .await
-                .map_err(sdk_err)?;
-            Ok(info.uid)
-        }
-        "pamRemoteBrowser" => {
-            let url = non_empty_str(after.get("url"))
-                .unwrap_or("https://localhost")
-                .to_string();
-            let connection = build_remote_browser_connection_params(after, uid_map);
-            let info = keeper
-                .pam()
-                .resources()
-                .remote_browsers()
-                .create(CreateRemoteBrowserParams {
-                    title: title.to_string(),
-                    folder_uid: folder_uid.to_string(),
-                    url,
-                    connection,
-                })
-                .await
-                .map_err(sdk_err)?;
-            Ok(info.uid)
-        }
-        "pamUser" => {
-            let login = non_empty_str(after.get("login")).unwrap_or(title).to_string();
-            let secrets = resolve_user_secrets_local(after)?;
-            let info = keeper
-                .pam()
-                .resources()
-                .users()
-                .create(CreateUserParams {
-                    title: title.to_string(),
-                    folder_uid: folder_uid.to_string(),
-                    login,
-                    password: secrets.password,
-                    private_key: secrets.private_key,
-                })
-                .await
-                .map_err(sdk_err)?;
-            let has_dn = non_empty_str(after.get("distinguished_name")).is_some();
-            if has_dn || secrets.otp.is_some() {
-                let mut ub = keeper.vault().records().update(&info.uid);
-                if let Some(dn) = non_empty_str(after.get("distinguished_name")) {
-                    ub = ub.set_field_labeled(
-                        "text",
-                        "distinguishedName",
-                        Value::String(dn.to_string()),
-                    );
-                }
-                if let Some(ref otp) = secrets.otp {
-                    ub = ub.set_field("oneTimeCode", Value::String(otp.expose_secret().to_string()));
-                }
-                ub.save().await.map_err(sdk_err)?;
-            }
-            Ok(info.uid)
-        }
-        other => Err(KmError::capability(
-            format!("unsupported PAM entity type '{other}'"),
-            None,
-        )),
-    }
 }
 
 fn snake_to_camel(s: &str) -> String {
@@ -6327,6 +6339,8 @@ async fn apply_gateway_ha(
     }
 
     let gateways = keeper.pam().gateways().list().await.map_err(sdk_err)?;
+    let mut resolved_targets: Vec<(Change, String, i32, &'static str)> =
+        Vec::with_capacity(ordered.len());
     for ch in ordered {
         if let Some(out) = non_mutating_outcome(&ch, false) {
             outcomes.push(out);
@@ -6341,11 +6355,13 @@ async fn apply_gateway_ha(
             .or_else(|| non_empty_str(ch.after.get("name")))
             .unwrap_or(&ch.title);
         let leaf = strip_ref_prefix(cand);
-        let gw_uid = gateways
-            .iter()
-            .find(|g| g.uid == leaf || g.name.eq_ignore_ascii_case(leaf))
-            .map(|g| g.uid.clone())
-            .unwrap_or_else(|| leaf.to_string());
+        let gw_uid = resolve_unique_uid_or_name(
+            gateways.iter().map(|g| (g.uid.as_str(), g.name.as_str())),
+            leaf,
+            "gateway",
+            "specify an explicit gateway_uid or keeper_uid",
+        )?
+        .unwrap_or_else(|| leaf.to_string());
 
         let (target_max, act) = match ch.kind {
             ChangeKind::Create => (
@@ -6367,6 +6383,9 @@ async fn apply_gateway_ha(
             ChangeKind::Delete => (1, "delete"),
             _ => continue,
         };
+        resolved_targets.push((ch, gw_uid, target_max, act));
+    }
+    for (ch, gw_uid, target_max, act) in resolved_targets {
         keeper
             .pam()
             .gateways()
@@ -6961,12 +6980,33 @@ async fn apply_secrets_sync(
         let net_uid = strip_ref_prefix(net_raw).to_string();
 
         if ch.kind == ChangeKind::Delete {
-            keeper
-                .pam()
-                .universal_sync()
-                .delete(&net_uid)
-                .await
-                .map_err(sdk_err)?;
+            let sync_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+            let sync_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                sync_scope.tenant_id.clone(),
+                sync_scope.mc_context_id.clone(),
+                "universal_sync",
+                &net_uid,
+                0,
+                true,
+                crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+            );
+            let sync_intent = serde_json::json!({ "title": ch.title });
+            crate::write_gate::execute_record_delete(
+                &sync_scope,
+                &sync_ev,
+                &net_uid,
+                Some(0),
+                &sync_intent,
+                || async {
+                    keeper
+                        .pam()
+                        .universal_sync()
+                        .delete(&net_uid)
+                        .await
+                        .map_err(sdk_err)
+                },
+            )
+            .await?;
             outcomes.push(make_outcome(&ch, net_uid, "delete", false));
             continue;
         }
@@ -7138,6 +7178,33 @@ async fn discover_cspm_remediation(
     Ok(Value::Object(out))
 }
 
+/// Enforce a purpose-specific allowlist for CNAPP `client_secret_env` so manifests cannot
+/// read arbitrary ambient environment variables (e.g. `CI_JOB_TOKEN` or unrelated secrets).
+fn is_allowed_cnapp_client_secret_env(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed == "KEEPER_CNAPP_CLIENT_SECRET" {
+        return true;
+    }
+    let Some(suffix) = trimmed.strip_prefix("KEEPER_CNAPP_") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn validate_cnapp_client_secret_env(name: &str) -> Result<&str, KmError> {
+    let trimmed = name.trim();
+    if !is_allowed_cnapp_client_secret_env(trimmed) {
+        return Err(KmError::manifest(format!(
+            "refusing disallowed environment variable '{trimmed}' in client_secret_env; \
+             only KEEPER_CNAPP_CLIENT_SECRET or KEEPER_CNAPP_<UPPER_SNAKE_CASE> is permitted"
+        )));
+    }
+    Ok(trimmed)
+}
+
 async fn apply_cspm_remediation(
     keeper: &Keeper,
     folder_uid: Option<&str>,
@@ -7159,21 +7226,44 @@ async fn apply_cspm_remediation(
                     .unwrap_or_default()
                     .to_string();
                 if ch.kind == ChangeKind::Delete {
-                    keeper
-                        .pam()
-                        .cnapp()
-                        .configurations()
-                        .delete(&net_uid)
-                        .await
-                        .map_err(sdk_err)?;
+                    let cnapp_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+                    let cnapp_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                        cnapp_scope.tenant_id.clone(),
+                        cnapp_scope.mc_context_id.clone(),
+                        "cspm_cnapp_config",
+                        &net_uid,
+                        0,
+                        true,
+                        crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                    );
+                    let cnapp_intent = serde_json::json!({ "title": ch.title });
+                    crate::write_gate::execute_record_delete(
+                        &cnapp_scope,
+                        &cnapp_ev,
+                        &net_uid,
+                        Some(0),
+                        &cnapp_intent,
+                        || async {
+                            keeper
+                                .pam()
+                                .cnapp()
+                                .configurations()
+                                .delete(&net_uid)
+                                .await
+                                .map_err(sdk_err)
+                        },
+                    )
+                    .await?;
                     outcomes.push(make_outcome(&ch, net_uid, "delete", false));
                     continue;
                 }
                 let prov_str = non_empty_str(ch.after.get("provider")).unwrap_or("wiz");
                 let provider =
                     CnappProvider::from_wire_name(prov_str).unwrap_or(CnappProvider::Wiz);
-                let secret_env = non_empty_str(ch.after.get("client_secret_env"))
-                    .unwrap_or("KEEPER_CNAPP_CLIENT_SECRET");
+                let secret_env = validate_cnapp_client_secret_env(
+                    non_empty_str(ch.after.get("client_secret_env"))
+                        .unwrap_or("KEEPER_CNAPP_CLIENT_SECRET"),
+                )?;
                 let client_secret = std::env::var(secret_env).unwrap_or_default();
                 if ch.kind == ChangeKind::Create && client_secret.trim().is_empty() {
                     return Err(KmError::capability(
@@ -7221,13 +7311,34 @@ async fn apply_cspm_remediation(
                     KmError::manifest(format!("invalid CNAPP numeric queue_id '{qid_str}'"))
                 })?;
                 if ch.kind == ChangeKind::Delete {
-                    keeper
-                        .pam()
-                        .cnapp()
-                        .queue()
-                        .delete(qid)
-                        .await
-                        .map_err(sdk_err)?;
+                    let q_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+                    let q_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                        q_scope.tenant_id.clone(),
+                        q_scope.mc_context_id.clone(),
+                        "cspm_cnapp_queue_item",
+                        qid_str,
+                        0,
+                        true,
+                        crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                    );
+                    let q_intent = serde_json::json!({ "queue_id": qid });
+                    crate::write_gate::execute_record_delete(
+                        &q_scope,
+                        &q_ev,
+                        qid_str,
+                        Some(0),
+                        &q_intent,
+                        || async {
+                            keeper
+                                .pam()
+                                .cnapp()
+                                .queue()
+                                .delete(qid)
+                                .await
+                                .map_err(sdk_err)
+                        },
+                    )
+                    .await?;
                     outcomes.push(make_outcome(&ch, qid_str, "delete", false));
                     continue;
                 }
@@ -7661,11 +7772,17 @@ async fn resolve_workflow_flow_uid(
         return Ok(explicit.to_string());
     }
     if let Ok(pending_list) = keeper.pam().workflows().pending().await {
-        if let Some(hit) = pending_list.iter().find(|r| {
-            r.flow_uid == rec_uid
-                || r.resource_uid == rec_uid
-                || fallback_keeper_uid.is_some_and(|k| r.flow_uid == k || r.resource_uid == k)
-        }) {
+        if let Some(hit) = km_core::identity::select_unique_matching(
+            &pending_list,
+            |r| {
+                r.flow_uid == rec_uid
+                    || r.resource_uid == rec_uid
+                    || fallback_keeper_uid.is_some_and(|k| r.flow_uid == k || r.resource_uid == k)
+            },
+            "pending workflow request",
+            rec_uid,
+            "pin an explicit flow_uid or request_uid",
+        )? {
             return Ok(hit.flow_uid.clone());
         }
     }
@@ -8119,6 +8236,7 @@ async fn apply_workflow_gate(
 // ============================================================================
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     use keeper_core::entities::WorkflowConfigView;
@@ -8140,6 +8258,28 @@ mod tests {
             "cfg.aws"
         );
         assert_eq!(strip_ref_prefix("plain-uid"), "plain-uid");
+        // Unknown prefixes and embedded colons must NOT be rsplit-truncated.
+        assert_eq!(strip_ref_prefix("unknown:ns:x"), "unknown:ns:x");
+        assert_eq!(
+            strip_ref_prefix("keeper-drive:folders:alpha:shared"),
+            "keeper-drive:folders:alpha:shared"
+        );
+    }
+
+    #[test]
+    fn resolve_uid_from_map_prefers_scoped_key_over_bare_leaf() {
+        let mut uid_map = HashMap::new();
+        uid_map.insert("keeper-vault:records:db".to_string(), "UID_SCOPED_01".to_string());
+        uid_map.insert("db".to_string(), "UID_BARE_02".to_string());
+
+        let scoped_src: Map<String, Value> = serde_json::from_value(json!({
+            "ref": "keeper-vault:records:db"
+        }))
+        .unwrap();
+        assert_eq!(
+            resolve_uid_from_map(&scoped_src, "ref", &uid_map).as_deref(),
+            Some("UID_SCOPED_01")
+        );
     }
 
     #[test]
@@ -8649,7 +8789,8 @@ mod tests {
     fn r6_pam_user_secrets_read_private_pem_key_env_refs_and_generate() {
         let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----";
         let pem_after = json!({ "login": "ubuntu", "private_pem_key": pem });
-        let sec_pem = resolve_user_secrets_local(pem_after.as_object().unwrap()).unwrap();
+        let sec_pem =
+            resolve_user_secrets_local_with_opts(pem_after.as_object().unwrap(), true).unwrap();
         assert_eq!(
             sec_pem.private_key.as_ref().map(|s| s.expose_secret()),
             Some(pem)
@@ -8657,7 +8798,8 @@ mod tests {
         assert!(sec_pem.password.is_none());
 
         let gen_after = json!({ "login": "svc", "generate": true });
-        let sec_gen = resolve_user_secrets_local(gen_after.as_object().unwrap()).unwrap();
+        let sec_gen =
+            resolve_user_secrets_local_with_opts(gen_after.as_object().unwrap(), true).unwrap();
         let generated = sec_gen.password.as_ref().unwrap().expose_secret();
         assert_eq!(generated.len(), 43); // 32 raw bytes base64url no-pad = 43 chars
 
@@ -8670,7 +8812,8 @@ mod tests {
             "otp_env_ref": "KM_R6_TEST_OTP",
             "private_key_env_ref": "env:KM_R6_TEST_PEM"
         });
-        let sec_env = resolve_user_secrets_local(env_after.as_object().unwrap()).unwrap();
+        let sec_env =
+            resolve_user_secrets_local_with_opts(env_after.as_object().unwrap(), true).unwrap();
         assert_eq!(
             sec_env.password.as_ref().map(|s| s.expose_secret()),
             Some("s3cr3t-env-pw")
@@ -9295,4 +9438,361 @@ mod tests {
             Some(&Value::Bool(true))
         );
     }
+
+    #[test]
+    fn cnapp_client_secret_env_enforces_purpose_specific_allowlist() {
+        for allowed in [
+            "KEEPER_CNAPP_CLIENT_SECRET",
+            "KEEPER_CNAPP_WIZ_SECRET",
+            "KEEPER_CNAPP_PROD_2",
+            " KEEPER_CNAPP_CLIENT_SECRET ",
+        ] {
+            assert!(
+                validate_cnapp_client_secret_env(allowed).is_ok(),
+                "expected '{allowed}' to be allowed in client_secret_env"
+            );
+        }
+        for rejected in [
+            "CI_JOB_TOKEN",
+            "CUSTOM_CNAPP_CREDS",
+            "AWS_SECRET_ACCESS_KEY",
+            "GITHUB_TOKEN",
+            "KEEPER_PASSWORD",
+            "KEEPER_CNAPP_",
+            "KEEPER_CNAPP_secret",
+            "keeper_cnapp_client_secret",
+            "KEEPER_CNAPP_FOO-BAR",
+            "KEEPER_CNAPP_FOO\nBAR",
+            "",
+            "   ",
+        ] {
+            let err = validate_cnapp_client_secret_env(rejected)
+                .expect_err(&format!("expected '{rejected}' to be rejected"));
+            assert!(
+                err.to_string().contains("disallowed environment variable"),
+                "unexpected error for '{rejected}': {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn unique_name_and_uid_resolution_rejects_duplicates_and_prefers_explicit_uid() {
+        // Duplicate shared folders in attacker-first order fail closed.
+        let dup_sfs = vec![
+            SharedFolderInfo {
+                uid: "SF_ATTACKER".to_string(),
+                name: "Prod Resources".to_string(),
+                default_manage_records: false,
+                default_manage_users: false,
+                default_can_edit: false,
+                default_can_share: false,
+                user_count: 0,
+                record_count: 0,
+            },
+            SharedFolderInfo {
+                uid: "SF_VICTIM".to_string(),
+                name: "prod resources".to_string(),
+                default_manage_records: false,
+                default_manage_users: false,
+                default_can_edit: false,
+                default_can_share: false,
+                user_count: 0,
+                record_count: 0,
+            },
+        ];
+        let personal_same_name = vec![Folder {
+            uid: "PERS_ATTACKER".to_string(),
+            name: "Prod Resources".to_string(),
+            folder_type: "user_folder".to_string(),
+            parent_uid: None,
+            color: None,
+            records: vec![],
+            subfolders: vec![],
+            shared: false,
+        }];
+        let by_name = json!({ "name": "Prod Resources" });
+        let err = resolve_shared_folder_block_uid_strict(
+            by_name.as_object().unwrap(),
+            &personal_same_name,
+            &dup_sfs,
+            "resources",
+        )
+        .expect_err("duplicate shared folders must fail closed");
+        assert!(err.to_string().contains("ambiguous"), "{err}");
+        assert!(err.to_string().contains("SF_ATTACKER"), "{err}");
+        assert!(err.to_string().contains("SF_VICTIM"), "{err}");
+        assert!(!err.to_string().contains("PERS_ATTACKER"), "{err}");
+
+        // Explicit keeper_uid wins even when duplicate names exist.
+        let with_uid = json!({ "keeper_uid": "SF_VICTIM", "name": "Prod Resources" });
+        assert_eq!(
+            resolve_shared_folder_block_uid_strict(
+                with_uid.as_object().unwrap(),
+                &personal_same_name,
+                &dup_sfs,
+                "resources",
+            )
+            .unwrap(),
+            Some("SF_VICTIM".to_string())
+        );
+
+        // Personal folder alone never binds a shared_folders block.
+        assert_eq!(
+            resolve_shared_folder_block_uid_strict(
+                by_name.as_object().unwrap(),
+                &personal_same_name,
+                &[],
+                "resources",
+            )
+            .unwrap(),
+            None
+        );
+
+        // Unique shared folder succeeds even when a personal folder shares its name.
+        assert_eq!(
+            resolve_shared_folder_block_uid_strict(
+                by_name.as_object().unwrap(),
+                &personal_same_name,
+                &dup_sfs[1..],
+                "resources",
+            )
+            .unwrap(),
+            Some("SF_VICTIM".to_string())
+        );
+
+        // Discovery helper also fails closed on duplicate shared folders.
+        let disc_doc = json!({ "shared_folders": { "resources": { "name": "Prod Resources" } } });
+        assert!(
+            collect_pam_discovery_folder_uids_strict(None, &disc_doc, &personal_same_name, &dup_sfs)
+                .is_err()
+        );
+        assert!(
+            collect_pam_discovery_folder_uids(None, &disc_doc, &personal_same_name, &dup_sfs)
+                .is_none()
+        );
+
+        // Duplicate gateway/config names reject ambiguity; unique match & exact UID succeed.
+        let dup_gws = [("GW_ATTACKER", "gw-prod"), ("GW_VICTIM", "GW-PROD")];
+        let gw_err = resolve_unique_name_uid(
+            dup_gws.iter().copied(),
+            "gw-prod",
+            "gateway",
+            Some("gw.1"),
+            "specify an explicit keeper_uid",
+        )
+        .expect_err("duplicate gateway names must fail closed");
+        assert!(gw_err.to_string().contains("ambiguous"), "{gw_err}");
+        assert_eq!(
+            resolve_unique_name_uid(
+                dup_gws[1..].iter().copied(),
+                "gw-prod",
+                "gateway",
+                Some("gw.1"),
+                "specify an explicit keeper_uid",
+            )
+            .unwrap(),
+            Some("GW_VICTIM".to_string())
+        );
+
+        // Exact UID wins over an attacker entry whose name equals the victim's UID.
+        let spoofed_name = [("GW_ATTACKER", "GW_VICTIM"), ("GW_VICTIM", "real-gw")];
+        assert_eq!(
+            resolve_unique_uid_or_name(
+                spoofed_name.iter().copied(),
+                "GW_VICTIM",
+                "gateway",
+                "specify an explicit gateway_uid",
+            )
+            .unwrap(),
+            Some("GW_VICTIM".to_string())
+        );
+        assert!(resolve_unique_uid_or_name(
+            dup_gws.iter().copied(),
+            "gw-prod",
+            "gateway",
+            "specify an explicit gateway_uid",
+        )
+        .is_err());
+
+        // Duplicate child subfolders under the same parent fail closed.
+        let dup_children = vec![
+            Folder {
+                uid: "SUB_ATTACKER".to_string(),
+                name: "Linux".to_string(),
+                folder_type: "shared_folder_folder".to_string(),
+                parent_uid: Some("SF_ROOT".to_string()),
+                color: None,
+                records: vec![],
+                subfolders: vec![],
+                shared: true,
+            },
+            Folder {
+                uid: "SUB_VICTIM".to_string(),
+                name: "linux".to_string(),
+                folder_type: "shared_folder_folder".to_string(),
+                parent_uid: Some("SF_ROOT".to_string()),
+                color: None,
+                records: vec![],
+                subfolders: vec![],
+                shared: true,
+            },
+        ];
+        assert!(
+            resolve_unique_child_folder_uid(&dup_children, "SF_ROOT", "Linux").is_err(),
+            "duplicate child subfolders must fail closed"
+        );
+        assert_eq!(
+            resolve_unique_child_folder_uid(&dup_children[1..], "SF_ROOT", "Linux").unwrap(),
+            Some("SUB_VICTIM".to_string())
+        );
+    }
+
+    #[test]
+    fn pam_create_batch_1to1_rejects_empty_partial_dup_and_unexpected() {
+        let mk_rec = |uid: &str, uref: &str, folder: &str, title: &str| Record {
+            uid: uid.to_string(),
+            title: title.to_string(),
+            record_type: "pamUser".to_string(),
+            login: None,
+            password: None,
+            url: None,
+            notes: None,
+            folder_uid: Some(folder.to_string()),
+            folder_uids: vec![folder.to_string()],
+            fields: vec![],
+            custom_fields: vec![keeper_sdk::RecordField {
+                field_type: "text".to_string(),
+                label: MARKER_FIELD_LABEL.to_string(),
+                value: vec![json!(serde_json::to_string(&json!({"uid_ref": uref})).unwrap())],
+            }],
+            version: 3,
+            revision: 1,
+            shared: false,
+            owner: true,
+            can_edit: true,
+            can_share: true,
+            color: None,
+        };
+        let metas = vec![
+            (0usize, "pam.u1".to_string(), "F1".to_string(), "User 1".to_string()),
+            (1usize, "pam.u2".to_string(), "F1".to_string(), "User 2".to_string()),
+        ];
+
+        let r1 = mk_rec("UID1", "pam.u1", "F1", "User 1");
+        let r2 = mk_rec("UID2", "pam.u2", "F1", "User 2");
+        let r_extra = mk_rec("UIDX", "pam.extra", "F1", "Extra");
+
+        let ok = verify_pam_create_batch_1to1("pam create", &metas, &[r1.clone(), r2.clone()], 2)
+            .expect("exact 1:1 must succeed");
+        assert_eq!(ok[&0], "UID1");
+        assert_eq!(ok[&1], "UID2");
+
+        assert!(verify_pam_create_batch_1to1("pam create", &metas, &[], 2).is_err());
+        assert!(verify_pam_create_batch_1to1("pam create", &metas, std::slice::from_ref(&r1), 2).is_err());
+        assert!(verify_pam_create_batch_1to1("pam create", &metas, &[r1.clone(), r1.clone()], 2).is_err());
+        assert!(verify_pam_create_batch_1to1("pam create", &metas, &[r1.clone(), r2.clone(), r_extra], 2).is_err());
+        assert!(verify_pam_create_batch_1to1("pam create", &metas, &[r1, r2], 3).is_err());
+    }
+}
+
+/// Verify exact 1:1 correspondence between requested PAM batch-create entries and returned
+/// SDK `Record` objects before callers record any `uid_map` or outcome mutations.
+fn verify_pam_create_batch_1to1(
+    op_label: &str,
+    metas: &[(usize, String, String, String)],
+    created: &[Record],
+    reported_total: usize,
+) -> Result<std::collections::BTreeMap<usize, String>, KmError> {
+    if reported_total != metas.len() {
+        return Err(KmError::capability(
+            format!(
+                "{op_label} total mismatch (expected {}, reported {reported_total})",
+                metas.len()
+            ),
+            None,
+        ));
+    }
+    if created.len() != metas.len() {
+        return Err(KmError::capability(
+            format!(
+                "{op_label} returned {} record(s) for {} requested item(s)",
+                created.len(),
+                metas.len()
+            ),
+            None,
+        ));
+    }
+    let expected_refs: HashSet<&str> = metas.iter().map(|(_, u, _, _)| u.as_str()).collect();
+    let expected_ft: HashSet<(&str, &str)> = metas
+        .iter()
+        .map(|(_, _, f, t)| (f.as_str(), t.as_str()))
+        .collect();
+    let mut seen_uids: HashSet<&str> = HashSet::new();
+    let mut by_marker_ref: HashMap<String, String> = HashMap::new();
+    let mut by_folder_title: HashMap<(String, String), String> = HashMap::new();
+
+    for rec in created {
+        let uid = rec.uid.trim();
+        if uid.is_empty() {
+            return Err(KmError::capability(
+                format!("{op_label} returned created record with empty UID"),
+                None,
+            ));
+        }
+        if !seen_uids.insert(uid) {
+            return Err(KmError::capability(
+                format!("{op_label} returned duplicate record UID '{uid}'"),
+                None,
+            ));
+        }
+        let marker_ref = extract_marker(rec)
+            .and_then(|m| non_empty_str(m.get("uid_ref")).map(ToOwned::to_owned));
+        let ft_key = (rec.folder_uid.clone().unwrap_or_default(), rec.title.clone());
+        let matched_ref = marker_ref
+            .as_deref()
+            .is_some_and(|mr| expected_refs.contains(mr));
+        let matched_ft = expected_ft.contains(&(ft_key.0.as_str(), ft_key.1.as_str()));
+        if !matched_ref && !matched_ft {
+            return Err(KmError::capability(
+                format!("{op_label} returned unexpected record UID '{uid}'"),
+                None,
+            ));
+        }
+        if let Some(mr) = marker_ref {
+            if by_marker_ref.insert(mr.clone(), uid.to_string()).is_some() {
+                return Err(KmError::capability(
+                    format!("{op_label} returned duplicate marker uid_ref '{mr}'"),
+                    None,
+                ));
+            }
+        }
+        if by_folder_title.insert(ft_key.clone(), uid.to_string()).is_some() {
+            return Err(KmError::capability(
+                format!("{op_label} returned duplicate (folder, title) for '{}'", ft_key.1),
+                None,
+            ));
+        }
+    }
+
+    let mut assigned: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
+    let mut consumed_uids: HashSet<String> = HashSet::new();
+    for (idx, uref, target_f, title) in metas {
+        let uid = by_marker_ref
+            .remove(uref)
+            .or_else(|| by_folder_title.remove(&(target_f.clone(), title.clone())))
+            .ok_or_else(|| {
+                KmError::capability(
+                    format!("{op_label} did not return UID for '{uref}'"),
+                    None,
+                )
+            })?;
+        if !consumed_uids.insert(uid.clone()) {
+            return Err(KmError::capability(
+                format!("{op_label} mapped duplicate UID '{uid}' to '{uref}'"),
+                None,
+            ));
+        }
+        assigned.insert(*idx, uid);
+    }
+    Ok(assigned)
 }

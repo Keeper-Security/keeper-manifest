@@ -26,11 +26,16 @@ use keeper_sdk::enterprise::{
     IntegrationType,
 };
 use keeper_sdk::{AddClientParams, ErrorKind, Keeper, Record};
+use km_core::domains_remaining::{
+    is_canonical_keeper_uid, verify_k8s_eso_retarget_allowed, verify_k8s_eso_target_secret_safe,
+    K8S_ESO_MANAGED_BY_ANNOTATION, K8S_ESO_MANAGED_BY_VALUE, K8S_ESO_MANIFEST_IDENTITY_ANNOTATION,
+    K8S_ESO_OWNERSHIP_LABEL_KEY, K8S_ESO_TARGET_SECRET_ANNOTATION, K8S_ESO_UID_REF_ANNOTATION,
+};
 use km_core::governance::validate_webhook_url;
 use km_core::{
-    decode_marker, encode_marker, redact_str, redact_value, serialize_marker, stable_uid,
-    utc_timestamp, ApplyOutcome, Change, ChangeKind, Plan, MARKER_FIELD_LABEL,
-    MARKER_VERSION,
+    decode_marker, encode_marker, field_label_eq, is_reserved_marker_label, redact_str,
+    redact_value, serialize_marker, stable_uid, utc_timestamp, ApplyOutcome, Change, ChangeKind,
+    Plan, MARKER_FIELD_LABEL, MARKER_VERSION,
 };
 use km_proto_ext::automator::{
     self, AdminGetAutomatorsForEnterpriseRequest, AdminGetAutomatorsOnNodeRequest, AdminResponse,
@@ -53,8 +58,6 @@ use km_proto_ext::{
 use km_schema::{check_live_family_supported, KmError};
 use prost::Message;
 use serde_json::{json, Map, Value};
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 use zeroize::Zeroizing;
 
 const SLICE4_REFUSAL_FAMILIES: &[&str] = &[
@@ -105,7 +108,7 @@ pub async fn discover_slice4_live_with_tree_key(
         "keeper-k8s-eso.v1" => discover_k8s_eso(doc).await?,
         "keeper-terraform.v1" => discover_terraform(doc, workdir).await?,
         "ai-token.v1" | "keeper-ai-policy.v1" => {
-            discover_ai_family(keeper, folder_uid, family, doc, manifest_name).await?
+            discover_ai_family_inner(keeper, folder_uid, family, doc, manifest_name).await?
         }
         "keeper-automator.v1" => {
             discover_automators(require_keeper(keeper, family)?, external_tree_key).await?
@@ -210,9 +213,20 @@ pub async fn apply_slice4_live_with_tree_key(
     if SLICE4_REFUSAL_FAMILIES.contains(&family) {
         check_live_family_supported(family)?;
     }
+    if let Some(k) = keeper {
+        let write_scope =
+            crate::write_gate::derive_provider_scope(k, folder_uid, external_tree_key, false);
+        crate::write_gate::validate_apply_scope_before_mutation(
+            &write_scope,
+            folder_uid,
+            doc.get("target_mc"),
+            &write_scope.tenant_id,
+            &write_scope.mc_context_id,
+        )?;
+    }
 
     let outcomes = match family {
-        "keeper-k8s-eso.v1" => apply_k8s_eso(plan, dry_run).await?,
+        "keeper-k8s-eso.v1" => apply_k8s_eso(doc, plan, dry_run).await?,
         "keeper-terraform.v1" => apply_terraform(doc, plan, dry_run, workdir).await?,
         "ai-token.v1" | "keeper-ai-policy.v1" => {
             apply_ai_family(keeper, folder_uid, family, doc, plan, dry_run).await?
@@ -3509,7 +3523,26 @@ async fn apply_integrations_identity(
                     .and_then(Value::as_str)
                     .unwrap_or(&change.title);
                 if change.kind == ChangeKind::Update {
-                    keeper.enterprise().api_keys().revoke(name).await.map_err(sdk_err)?;
+                    let key_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+                    let key_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                        key_scope.tenant_id.clone(),
+                        key_scope.mc_context_id.clone(),
+                        "identity_api_key",
+                        name,
+                        0,
+                        true,
+                        crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                    );
+                    let key_intent = serde_json::json!({ "name": name, "rotate": true });
+                    crate::write_gate::execute_record_delete(
+                        &key_scope,
+                        &key_ev,
+                        name,
+                        Some(0),
+                        &key_intent,
+                        || async { keeper.enterprise().api_keys().revoke(name).await.map_err(sdk_err) },
+                    )
+                    .await?;
                 }
                 let generated_token = keeper
                     .enterprise()
@@ -3527,12 +3560,33 @@ async fn apply_integrations_identity(
             }
             (ChangeKind::Delete, "identity_api_key") => {
                 let name = change.keeper_uid.as_deref().unwrap_or(&change.title);
-                keeper
-                    .enterprise()
-                    .api_keys()
-                    .revoke(name)
-                    .await
-                    .map_err(sdk_err)?;
+                let key_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+                let key_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                    key_scope.tenant_id.clone(),
+                    key_scope.mc_context_id.clone(),
+                    "identity_api_key",
+                    name,
+                    0,
+                    true,
+                    crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                );
+                let key_intent = serde_json::json!({ "name": name });
+                crate::write_gate::execute_record_delete(
+                    &key_scope,
+                    &key_ev,
+                    name,
+                    Some(0),
+                    &key_intent,
+                    || async {
+                        keeper
+                            .enterprise()
+                            .api_keys()
+                            .revoke(name)
+                            .await
+                            .map_err(sdk_err)
+                    },
+                )
+                .await?;
                 outcomes.push(make_outcome(change, name, "delete", false, None));
             }
             (_, "identity_automator") => {
@@ -3584,7 +3638,6 @@ async fn apply_integrations_identity(
 // ============================================================================
 
 const NATIVE_MANIFEST_MARKER_LABEL: &str = "__keeper_manifest";
-const LEGACY_EMAIL_MARKER_LABEL: &str = "keeper_manifest_email";
 const EMAIL_CONFIG_FLAG_LABEL: &str = "__email_config__";
 
 struct ScopedArtifactRecord {
@@ -3660,12 +3713,7 @@ fn strip_secret_fields_for_notes(raw: &Map<String, Value>) -> (Map<String, Value
 
 fn extract_record_manifest_marker(rec: &Record) -> Option<Map<String, Value>> {
     rec.custom_fields.iter().find_map(|cf| {
-        let is_marker_label = cf.label.eq_ignore_ascii_case(NATIVE_MANIFEST_MARKER_LABEL)
-            || cf.label.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-            || cf.label.eq_ignore_ascii_case(LEGACY_EMAIL_MARKER_LABEL)
-            || cf.field_type.eq_ignore_ascii_case(NATIVE_MANIFEST_MARKER_LABEL)
-            || cf.field_type.eq_ignore_ascii_case(MARKER_FIELD_LABEL);
-        if is_marker_label {
+        if is_reserved_marker_label(&cf.label) || is_reserved_marker_label(&cf.field_type) {
             cf.first_value_str().and_then(decode_marker)
         } else {
             None
@@ -3676,12 +3724,12 @@ fn extract_record_manifest_marker(rec: &Record) -> Option<Map<String, Value>> {
 fn record_custom_field_str<'a>(rec: &'a Record, label: &str) -> Option<&'a str> {
     rec.custom_fields
         .iter()
-        .find(|cf| cf.label.eq_ignore_ascii_case(label))
+        .find(|cf| field_label_eq(&cf.label, label))
         .and_then(|cf| cf.first_value_str())
         .or_else(|| {
             rec.fields
                 .iter()
-                .find(|f| f.label.eq_ignore_ascii_case(label) || f.field_type.eq_ignore_ascii_case(label))
+                .find(|f| field_label_eq(&f.label, label) || field_label_eq(&f.field_type, label))
                 .and_then(|f| f.first_value_str())
         })
 }
@@ -4867,10 +4915,10 @@ fn parse_native_saas_record(rec: &Record, manifest_filter: Option<&str>) -> Opti
             .or_insert_with(|| Value::String(st.to_string()));
     }
     for cf in &rec.custom_fields {
-        if matches!(
-            cf.label.as_str(),
-            "SaaS Type" | "Active" | NATIVE_MANIFEST_MARKER_LABEL | MARKER_FIELD_LABEL
-        ) || is_secret_field_key(&cf.label)
+        if matches!(cf.label.as_str(), "SaaS Type" | "Active")
+            || is_reserved_marker_label(&cf.label)
+            || is_reserved_marker_label(&cf.field_type)
+            || is_secret_field_key(&cf.label)
         {
             continue;
         }
@@ -5348,7 +5396,33 @@ async fn apply_saas_rotation(
                     .filter(|s| !s.is_empty() && !s.contains(':'))
                 {
                     if clean_folder.is_some() {
-                        keeper.vault().records().delete(kuid).await.map_err(sdk_err)?;
+                        let rec_scope = crate::write_gate::derive_provider_scope(
+                            keeper,
+                            clean_folder.as_deref(),
+                            None,
+                            false,
+                        );
+                        let rec = keeper
+                            .vault()
+                            .records()
+                            .get(kuid)
+                            .await
+                            .map_err(sdk_err)?;
+                        let rec_ev = crate::write_gate::ProviderWriteEvidence::from_sdk_record(
+                            &rec_scope,
+                            &rec,
+                            "saas_rotation_binding",
+                        );
+                        let rec_intent = serde_json::json!({ "title": change.title });
+                        crate::write_gate::execute_record_delete(
+                            &rec_scope,
+                            &rec_ev,
+                            kuid,
+                            Some(crate::write_gate::sdk_rev_to_i64(rec.revision)),
+                            &rec_intent,
+                            || async { keeper.vault().records().delete(kuid).await.map_err(sdk_err) },
+                        )
+                        .await?;
                     }
                     outcomes.push(make_outcome(change, kuid, "delete", false, Some(extra)));
                 } else {
@@ -5474,6 +5548,18 @@ pub(crate) fn parse_idp_gateway_response(
     if trimmed.is_empty() {
         return Ok(json!({}));
     }
+    if trimmed.len() > km_schema::DEFAULT_MAX_MANIFEST_BYTES {
+        return Err(KmError::capability(
+            format!(
+                "Gateway IdP response exceeded {} byte limit",
+                km_schema::DEFAULT_MAX_MANIFEST_BYTES
+            ),
+            None,
+        ));
+    }
+    km_schema::check_json_nesting_depth(trimmed, km_schema::DEFAULT_MAX_PARSE_DEPTH).map_err(
+        |e| KmError::capability(format!("Gateway IdP response outer nesting rejected: {e}"), None),
+    )?;
     let outer: Value = serde_json::from_str(trimmed).map_err(|e| {
         KmError::capability(
             format!("Gateway IdP response invalid outer JSON: {}", redact_str(&e.to_string())),
@@ -5481,12 +5567,31 @@ pub(crate) fn parse_idp_gateway_response(
         )
     })?;
     let envelope: Value = match outer.get("payload") {
-        Some(Value::String(s)) => serde_json::from_str(s.trim()).map_err(|e| {
-            KmError::capability(
-                format!("Gateway IdP response invalid payload JSON: {}", redact_str(&e.to_string())),
-                None,
-            )
-        })?,
+        Some(Value::String(s)) => {
+            let s_trim = s.trim();
+            if s_trim.len() > km_schema::DEFAULT_MAX_MANIFEST_BYTES {
+                return Err(KmError::capability(
+                    format!(
+                        "Gateway IdP payload exceeded {} byte limit",
+                        km_schema::DEFAULT_MAX_MANIFEST_BYTES
+                    ),
+                    None,
+                ));
+            }
+            km_schema::check_json_nesting_depth(s_trim, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+                .map_err(|e| {
+                    KmError::capability(
+                        format!("Gateway IdP payload nesting rejected: {e}"),
+                        None,
+                    )
+                })?;
+            serde_json::from_str(s_trim).map_err(|e| {
+                KmError::capability(
+                    format!("Gateway IdP response invalid payload JSON: {}", redact_str(&e.to_string())),
+                    None,
+                )
+            })?
+        }
         Some(v @ Value::Object(_)) => v.clone(),
         _ => outer,
     };
@@ -5521,8 +5626,12 @@ pub(crate) fn parse_idp_gateway_response(
         if b64_trimmed.is_empty() || b64_trimmed.eq_ignore_ascii_case("no groups found.") {
             return Ok(json!([]));
         }
-        if let Ok(direct_json) = serde_json::from_str::<Value>(b64_trimmed) {
-            return Ok(direct_json);
+        if km_schema::check_json_nesting_depth(b64_trimmed, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+            .is_ok()
+        {
+            if let Ok(direct_json) = serde_json::from_str::<Value>(b64_trimmed) {
+                return Ok(direct_json);
+            }
         }
         let cipher = BASE64
             .decode(b64_trimmed)
@@ -5543,6 +5652,25 @@ pub(crate) fn parse_idp_gateway_response(
         if plain.is_empty() {
             return Ok(json!({}));
         }
+        if plain.len() > km_schema::DEFAULT_MAX_MANIFEST_BYTES {
+            return Err(KmError::capability(
+                format!(
+                    "Gateway IdP decrypted JSON exceeded {} byte limit",
+                    km_schema::DEFAULT_MAX_MANIFEST_BYTES
+                ),
+                None,
+            ));
+        }
+        let plain_str = std::str::from_utf8(&plain).map_err(|e| {
+            KmError::capability(format!("Gateway IdP decrypted payload not UTF-8: {e}"), None)
+        })?;
+        km_schema::check_json_nesting_depth(plain_str, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+            .map_err(|e| {
+                KmError::capability(
+                    format!("Gateway IdP decrypted JSON nesting rejected: {e}"),
+                    None,
+                )
+            })?;
         return serde_json::from_slice::<Value>(&plain).map_err(|e| {
             KmError::capability(
                 format!("Gateway IdP decrypted JSON parse failed: {}", redact_str(&e.to_string())),
@@ -6870,7 +6998,133 @@ async fn apply_vault_backed_slice4(
 
 const EVIDENCE_INDEX_FILE: &str = ".km-evidence-index.json";
 
+const FORBIDDEN_REPO_WRITE_SEGMENTS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    ".bzr",
+    "node_modules",
+    "bower_components",
+    "vendor",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "site-packages",
+    ".tox",
+    ".nox",
+    ".npm",
+    ".yarn",
+    ".pnpm-store",
+    ".husky",
+    ".githooks",
+    ".vscode",
+    ".idea",
+    ".devcontainer",
+    ".cargo",
+    ".gradle",
+    ".m2",
+    ".terraform",
+    ".terragrunt-cache",
+];
+
+const FORBIDDEN_REPO_WRITE_FILENAMES: &[&str] = &[
+    ".bashrc",
+    ".zshrc",
+    ".profile",
+    ".bash_profile",
+    ".envrc",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    ".pypirc",
+    ".netrc",
+    ".gitmodules",
+    ".gitattributes",
+    ".pre-commit-config.yaml",
+    "sitecustomize.py",
+    "usercustomize.py",
+    "conftest.py",
+    "package.json",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "makefile",
+    "gnumakefile",
+    "rakefile",
+    "justfile",
+    "taskfile.yml",
+    "taskfile.yaml",
+    "cargo.toml",
+    "cargo.lock",
+    "build.rs",
+    "pytest.ini",
+    "app.py",
+];
+
+fn is_invisible_or_format_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00A0}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{1680}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180E}'
+                | '\u{2000}'..='\u{200F}'
+                | '\u{2028}'..='\u{202F}'
+                | '\u{205F}'..='\u{206F}'
+                | '\u{3000}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+        )
+}
+
+fn normalize_guard_segment(raw: &str) -> String {
+    let filtered: String = raw
+        .chars()
+        .filter(|&c| !is_invisible_or_format_char(c))
+        .collect();
+    km_core::migrate_and_gen::unicode_casefold_nfkc(&filtered)
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string()
+}
+
+fn find_samefile_protected<'a>(path: &Path, protected_names: &[&'a str]) -> Option<&'a str> {
+    let parent = path.parent()?;
+    for &name in protected_names {
+        let candidate = parent.join(name);
+        if km_core::boundaries::fs::same_file_identity_nofollow(path, &candidate) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn is_windows_reserved_device_name(norm: &str) -> bool {
+    km_schema::is_windows_reserved_device_name(norm)
+}
+
 fn resolve_safe_workdir_subpath(workdir: &Path, raw_rel: &str) -> Result<PathBuf, KmError> {
+    if let Some(bad) = raw_rel.chars().find(|&c| is_invisible_or_format_char(c)) {
+        return Err(KmError::manifest(format!(
+            "compliance output path must not contain control or invisible character U+{:04X}",
+            bad as u32
+        )));
+    }
+    if raw_rel.contains(':') {
+        return Err(KmError::manifest(format!(
+            "compliance output path '{raw_rel}' must not contain ':' (Windows ADS / drive syntax forbidden)"
+        )));
+    }
     let trimmed = raw_rel.trim().trim_end_matches('/');
     let rel = Path::new(if trimmed.is_empty() { "." } else { trimmed });
     if rel.is_absolute() {
@@ -6879,16 +7133,37 @@ fn resolve_safe_workdir_subpath(workdir: &Path, raw_rel: &str) -> Result<PathBuf
         )));
     }
     let mut cur = workdir.to_path_buf();
+    let mut segments = Vec::new();
     for comp in rel.components() {
         match comp {
             Component::CurDir => {}
             Component::Normal(seg) => {
+                let seg_str = seg.to_string_lossy();
+                let norm = normalize_guard_segment(&seg_str);
+                if is_windows_reserved_device_name(&norm) {
+                    return Err(KmError::manifest(format!(
+                        "compliance output path '{raw_rel}' uses reserved Windows device name '{seg_str}'"
+                    )));
+                }
+                if FORBIDDEN_REPO_WRITE_SEGMENTS.contains(&norm.as_str()) {
+                    return Err(KmError::manifest(format!(
+                        "compliance output path '{raw_rel}' targets forbidden segment '{seg_str}'"
+                    )));
+                }
+                segments.push(norm);
                 cur.push(seg);
-                if let Ok(meta) = std::fs::symlink_metadata(&cur) {
-                    if meta.file_type().is_symlink() {
+                if let Ok(meta) = km_core::boundaries::fs::stat_nofollow(&cur) {
+                    if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
                         return Err(KmError::manifest(format!(
                             "compliance output path '{}' traverses a symlink",
                             cur.display()
+                        )));
+                    }
+                    if let Some(alias) =
+                        find_samefile_protected(&cur, FORBIDDEN_REPO_WRITE_SEGMENTS)
+                    {
+                        return Err(KmError::manifest(format!(
+                            "compliance output path '{raw_rel}' aliases forbidden segment '{alias}'"
                         )));
                     }
                 }
@@ -6900,7 +7175,60 @@ fn resolve_safe_workdir_subpath(workdir: &Path, raw_rel: &str) -> Result<PathBuf
             }
         }
     }
+    if let Some(leaf_norm) = segments.last() {
+        if FORBIDDEN_REPO_WRITE_FILENAMES.contains(&leaf_norm.as_str()) {
+            return Err(KmError::manifest(format!(
+                "compliance output path '{raw_rel}' targets forbidden filename '{leaf_norm}'"
+            )));
+        }
+        if let Some(alias) = find_samefile_protected(&cur, FORBIDDEN_REPO_WRITE_FILENAMES) {
+            return Err(KmError::manifest(format!(
+                "compliance output path '{raw_rel}' aliases forbidden filename '{alias}'"
+            )));
+        }
+    }
     Ok(cur)
+}
+
+fn resolve_safe_compliance_output_dir(workdir: &Path, raw_rel: &str) -> Result<PathBuf, KmError> {
+    let resolved = resolve_safe_workdir_subpath(workdir, raw_rel)?;
+    if resolved == workdir {
+        return Err(KmError::manifest(format!(
+            "compliance output_dir '{raw_rel}' must be a subdirectory, not workdir root"
+        )));
+    }
+    Ok(resolved)
+}
+
+fn resolve_safe_evidence_file(out_dir: &Path, raw_rel: &str) -> Result<PathBuf, KmError> {
+    let resolved = resolve_safe_workdir_subpath(out_dir, raw_rel)?;
+    if resolved == out_dir {
+        return Err(KmError::manifest(format!(
+            "compliance evidence_file '{raw_rel}' must name a .json file, not output_dir root"
+        )));
+    }
+    let file_name = resolved
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            KmError::manifest(format!(
+                "compliance evidence_file '{raw_rel}' must be a valid UTF-8 filename"
+            ))
+        })?;
+    let lower = normalize_guard_segment(file_name);
+    if !lower.ends_with(".json") {
+        return Err(KmError::manifest(format!(
+            "compliance evidence_file '{raw_rel}' must end with '.json'"
+        )));
+    }
+    if lower == EVIDENCE_INDEX_FILE
+        || find_samefile_protected(&resolved, &[EVIDENCE_INDEX_FILE]).is_some()
+    {
+        return Err(KmError::manifest(format!(
+            "compliance evidence_file '{raw_rel}' must not overwrite '{EVIDENCE_INDEX_FILE}'"
+        )));
+    }
+    Ok(resolved)
 }
 
 fn compliance_output_dir_raw<'a>(family: &str, doc: &'a Value) -> &'a str {
@@ -6955,10 +7283,14 @@ fn sanitize_evidence_filename(raw: &str) -> String {
 }
 
 async fn load_evidence_index(out_dir: &Path) -> Map<String, Value> {
-    let idx_path = out_dir.join(EVIDENCE_INDEX_FILE);
-    tokio::fs::read_to_string(&idx_path)
-        .await
+    let Ok(idx_path) = resolve_safe_workdir_subpath(out_dir, EVIDENCE_INDEX_FILE) else {
+        return Map::new();
+    };
+    km_schema::read_file_nofollow_bounded(&idx_path, 4 * 1024 * 1024, "evidence index")
         .ok()
+        .filter(|s| {
+            km_schema::check_json_nesting_depth(s, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_ok()
+        })
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
@@ -6992,7 +7324,7 @@ async fn discover_compliance_family(
     workdir: &Path,
 ) -> Result<Value, KmError> {
     let raw_dir = compliance_output_dir_raw(family, doc);
-    let out_dir = resolve_safe_workdir_subpath(workdir, raw_dir)?;
+    let out_dir = resolve_safe_compliance_output_dir(workdir, raw_dir)?;
     let idx = load_evidence_index(&out_dir).await;
     let vec_at = |key: &str| -> Vec<Value> {
         idx.get(key)
@@ -7031,56 +7363,7 @@ async fn discover_compliance_family(
     }
 }
 
-pub(crate) fn extract_ces_webhook_config(doc: &Value) -> Option<(String, Option<String>)> {
-    let clean_str = |v: Option<&Value>| -> Option<String> {
-        v.and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != km_core::REDACTED_SENTINEL)
-            .map(str::to_string)
-    };
-
-    let storage_is_webhook = doc
-        .pointer("/storage/backend")
-        .and_then(Value::as_str)
-        .is_some_and(|b| b.trim().eq_ignore_ascii_case("webhook"));
-
-    let mut url_opt = clean_str(doc.pointer("/destination/webhook_url"))
-        .or_else(|| clean_str(doc.pointer("/destination/url")))
-        .or_else(|| clean_str(doc.pointer("/webhook/webhook_url")))
-        .or_else(|| clean_str(doc.pointer("/webhook/url")))
-        .or_else(|| clean_str(doc.get("webhook_url")))
-        .or_else(|| clean_str(doc.get("destination_url")))
-        .or_else(|| clean_str(doc.get("alert_webhook_url")))
-        .or_else(|| clean_str(doc.pointer("/storage/webhook_url")));
-
-    if url_opt.is_none() && storage_is_webhook {
-        url_opt = clean_str(doc.pointer("/storage/url"))
-            .or_else(|| clean_str(doc.pointer("/storage/endpoint")));
-    }
-
-    let mut token_opt = clean_str(doc.pointer("/destination/webhook_token"))
-        .or_else(|| clean_str(doc.pointer("/webhook/webhook_token")))
-        .or_else(|| clean_str(doc.pointer("/webhook/token")))
-        .or_else(|| clean_str(doc.get("webhook_token")))
-        .or_else(|| clean_str(doc.pointer("/storage/webhook_token")));
-
-    if let Some(entries) = doc.get("entries").and_then(Value::as_array) {
-        for entry in entries {
-            if url_opt.is_none() {
-                url_opt = clean_str(entry.get("webhook_url"))
-                    .or_else(|| clean_str(entry.get("destination_url")))
-                    .or_else(|| clean_str(entry.pointer("/destination/webhook_url")))
-                    .or_else(|| clean_str(entry.pointer("/destination/url")));
-            }
-            if token_opt.is_none() {
-                token_opt = clean_str(entry.get("webhook_token"))
-                    .or_else(|| clean_str(entry.pointer("/destination/webhook_token")));
-            }
-        }
-    }
-
-    url_opt.map(|u| (u, token_opt))
-}
+pub(crate) use km_core::domains_remaining::extract_ces_webhook_config;
 
 fn is_loopback_url_host(parsed: &url::Url) -> bool {
     match parsed.host() {
@@ -7134,6 +7417,31 @@ fn is_non_admin_audit_alert_error(err: &keeper_sdk::Error) -> bool {
         || msg.contains("run_reports")
 }
 
+fn should_delete_ces_audit_alert(
+    plan: &Plan,
+    ces_webhook: Option<&(String, Option<String>)>,
+    changes: &[Change],
+    entries: &[Value],
+) -> (bool, bool) {
+    let any_upsert = changes.iter().any(|c| {
+        c.resource_type != "audit_alert"
+            && matches!(c.kind, ChangeKind::Create | ChangeKind::Update)
+    });
+    let any_schedule_delete = changes.iter().any(|c| {
+        c.kind == ChangeKind::Delete
+            && matches!(
+                c.resource_type.as_str(),
+                "evidence_export_schedule" | "audit_alert"
+            )
+    });
+    let should_delete_all = plan.allow_delete
+        && ces_webhook.is_none()
+        && any_schedule_delete
+        && entries.is_empty()
+        && !any_upsert;
+    (should_delete_all, any_upsert)
+}
+
 async fn sync_ces_audit_alert_webhook(
     keeper: &Keeper,
     manifest_name: &str,
@@ -7145,24 +7453,37 @@ async fn sync_ces_audit_alert_webhook(
     let alert_name = format!("km-ces:{manifest_name}");
     let alerts_api = keeper.enterprise().audit_alerts();
 
-    if should_delete_all {
+    if should_delete_all && validated_webhook.is_none() {
         let existing_list = match alerts_api.list().await {
             Ok(list) => list,
             Err(e) if is_non_admin_audit_alert_error(&e) => return Ok(false),
             Err(e) => return Err(sdk_err(e)),
         };
-        let mut deleted_any = false;
-        for alert in existing_list
+        let matching_alerts: Vec<_> = existing_list
             .into_iter()
             .filter(|a| a.name.eq_ignore_ascii_case(&alert_name))
-        {
+            .collect();
+        if matching_alerts.len() > 1 {
+            let ids: Vec<String> = matching_alerts.iter().map(|a| a.id.to_string()).collect();
+            return Err(KmError::Collision {
+                reason: format!(
+                    "ambiguous audit alert name '{alert_name}' matches {} alerts ({})",
+                    ids.len(),
+                    ids.join(", ")
+                ),
+                uid_ref: Some(format!("{manifest_name}.audit_alert")),
+                next_action: Some("remove duplicate audit alerts before deleting".to_string()),
+            });
+        }
+        let mut deleted_any = false;
+        if let Some(alert) = matching_alerts.into_iter().next() {
             match alerts_api.delete(alert.id).await {
                 Ok(()) => deleted_any = true,
                 Err(e) if is_non_admin_audit_alert_error(&e) => return Ok(false),
                 Err(e) => return Err(sdk_err(e)),
             }
         }
-        return Ok(deleted_any || validated_webhook.is_some());
+        return Ok(deleted_any);
     }
 
     let Some((webhook_url, webhook_token)) = validated_webhook else {
@@ -7251,10 +7572,22 @@ async fn sync_ces_audit_alert_webhook(
         Err(e) => return Err(sdk_err(e)),
     };
 
-    if let Some(existing) = existing_list
+    let matching_alerts: Vec<_> = existing_list
         .into_iter()
-        .find(|a| a.name.eq_ignore_ascii_case(&alert_name))
-    {
+        .filter(|a| a.name.eq_ignore_ascii_case(&alert_name))
+        .collect();
+    if matching_alerts.len() > 1 {
+        let ids: Vec<String> = matching_alerts.iter().map(|a| a.id.to_string()).collect();
+        return Err(KmError::capability(
+            format!(
+                "ambiguous audit alert name '{alert_name}' matches {} alerts ({})",
+                ids.len(),
+                ids.join(", ")
+            ),
+            Some("remove duplicate audit alerts before applying".to_string()),
+        ));
+    }
+    if let Some(existing) = matching_alerts.into_iter().next() {
         let url_matches = existing
             .recipients
             .iter()
@@ -7294,7 +7627,7 @@ async fn apply_compliance_family(
     workdir: &Path,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
     let raw_dir = compliance_output_dir_raw(family, doc);
-    let out_dir = resolve_safe_workdir_subpath(workdir, raw_dir)?;
+    let out_dir = resolve_safe_compliance_output_dir(workdir, raw_dir)?;
     let ces_webhook = if family == "continuous-evidence-stream.v1" {
         match extract_ces_webhook_config(doc) {
             Some((raw_url, tok)) => Some((validate_ces_https_webhook_url(&raw_url)?, tok)),
@@ -7369,8 +7702,7 @@ async fn apply_compliance_family(
         Err(_) => Value::Null,
     };
 
-    tokio::fs::create_dir_all(&out_dir)
-        .await
+    km_core::boundaries::fs::create_dir_all_nofollow(&out_dir)
         .map_err(|e| KmError::capability(format!("create evidence dir failed: {e}"), None))?;
 
     let mut idx = load_evidence_index(&out_dir).await;
@@ -7392,6 +7724,7 @@ async fn apply_compliance_family(
         .unwrap_or_default();
 
     let mut outcomes = Vec::new();
+    let mut deferred_audit_alert_changes: Vec<&Change> = Vec::new();
     for change in &changes {
         let uid_ref = change.uid_ref.as_deref().unwrap_or(&change.title);
         if change.kind == ChangeKind::Conflict {
@@ -7412,6 +7745,10 @@ async fn apply_compliance_family(
                 false,
                 None,
             ));
+            continue;
+        }
+        if family == "continuous-evidence-stream.v1" && change.resource_type == "audit_alert" {
+            deferred_audit_alert_changes.push(change);
             continue;
         }
 
@@ -7443,18 +7780,38 @@ async fn apply_compliance_family(
             .filter(|s| !s.trim().is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| sanitize_evidence_filename(uid_ref));
-        let file_path = resolve_safe_workdir_subpath(&out_dir, &rel_file)?;
+        let file_path = resolve_safe_evidence_file(&out_dir, &rel_file)?;
         if let Some(parent) = file_path.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+            km_core::boundaries::fs::create_dir_all_nofollow(parent).map_err(|e| {
                 KmError::capability(format!("create evidence subdir failed: {e}"), None)
             })?;
         }
         let artifact_uid = stable_uid(&format!("{family}:{}:{uid_ref}", plan.manifest_name));
 
         if change.kind == ChangeKind::Delete {
-            if let Err(err) = tokio::fs::remove_file(&file_path).await {
-                // Tolerate missing file when cleaning up policy artifacts.
-                eprintln!("warning: artifact file cleanup failed: {}", km_core::redact_str(&err.to_string()));
+            match km_core::boundaries::fs::stat_nofollow(&file_path) {
+                Ok(meta) if km_core::boundaries::fs::is_symlink_or_reparse(&meta) || !meta.is_file() => {
+                    return Err(KmError::manifest(format!(
+                        "refusing to delete symlink or non-regular compliance artifact '{}'",
+                        file_path.display()
+                    )));
+                }
+                Ok(_) => {
+                    if let Err(err) = km_core::boundaries::fs::remove_file_nofollow(&file_path) {
+                        // Tolerate missing file when cleaning up policy artifacts.
+                        eprintln!(
+                            "warning: artifact file cleanup failed: {}",
+                            km_core::redact_str(&err.to_string())
+                        );
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    eprintln!(
+                        "warning: artifact file cleanup failed: {}",
+                        km_core::redact_str(&err.to_string())
+                    );
+                }
             }
             remove_index_row(&mut controls, uid_ref);
             remove_index_row(&mut entries, uid_ref);
@@ -7530,11 +7887,8 @@ async fn apply_compliance_family(
     }
 
     if family == "continuous-evidence-stream.v1" {
-        let any_delete = changes.iter().any(|c| c.kind == ChangeKind::Delete);
-        let any_upsert = changes
-            .iter()
-            .any(|c| matches!(c.kind, ChangeKind::Create | ChangeKind::Update));
-        let should_delete_all = entries.is_empty() && any_delete && !any_upsert;
+        let (should_delete_all, any_upsert) =
+            should_delete_ces_audit_alert(plan, ces_webhook.as_ref(), &changes, &entries);
         let audit_alert_synced = if ces_webhook.is_some() || should_delete_all {
             sync_ces_audit_alert_webhook(
                 keeper,
@@ -7548,6 +7902,20 @@ async fn apply_compliance_family(
         } else {
             false
         };
+        for change in deferred_audit_alert_changes {
+            let action = if audit_alert_synced {
+                change.kind.as_str()
+            } else {
+                "noop"
+            };
+            outcomes.push(make_outcome(
+                change,
+                change.keeper_uid.clone().unwrap_or_default(),
+                action,
+                false,
+                None,
+            ));
+        }
         for outcome in &mut outcomes {
             outcome.details.insert(
                 "audit_alert_synced".to_string(),
@@ -7571,7 +7939,7 @@ fn has_ai_service_url_env() -> bool {
 
 fn strip_cross_manifest_ref(raw: &str) -> &str {
     let trimmed = raw.trim();
-    trimmed.rsplit(':').next().unwrap_or(trimmed).trim()
+    km_core::canonical_ref::canonical_ref_key_if_known(trimmed).unwrap_or(trimmed)
 }
 
 fn extract_ai_policy_targets(m: &Map<String, Value>) -> (Option<String>, Vec<String>) {
@@ -7763,7 +8131,7 @@ pub(crate) fn build_ksm_add_client_params(
     }
 }
 
-async fn discover_ai_family(
+async fn discover_ai_family_inner(
     keeper: Option<&Keeper>,
     folder_uid: Option<&str>,
     family: &str,
@@ -7838,12 +8206,16 @@ async fn discover_ai_policy_native(
         .list()
         .await
         .unwrap_or_default();
-    let resolve_cfg = |raw: &str| -> String {
-        live_configs
-            .iter()
-            .find(|c| c.uid == raw || c.title.eq_ignore_ascii_case(raw))
-            .map(|c| c.uid.clone())
-            .unwrap_or_else(|| raw.to_string())
+    let resolve_cfg = |raw: &str| -> Result<String, KmError> {
+        crate::kpr_pam_workflow::resolve_unique_uid_or_name(
+            live_configs
+                .iter()
+                .map(|c| (c.uid.as_str(), c.title.as_str())),
+            raw,
+            "PAM configuration",
+            "specify an explicit PAM configuration UID",
+        )
+        .map(|opt| opt.unwrap_or_else(|| raw.to_string()))
     };
 
     let mut policies = Vec::new();
@@ -7868,7 +8240,10 @@ async fn discover_ai_policy_native(
             .unwrap_or(uref)
             .to_string();
         let (res_uid_opt, raw_cfgs) = extract_ai_policy_targets(pm);
-        let cfg_uids: Vec<String> = raw_cfgs.iter().map(|c| resolve_cfg(c)).collect();
+        let mut cfg_uids: Vec<String> = Vec::with_capacity(raw_cfgs.len());
+        for c in &raw_cfgs {
+            cfg_uids.push(resolve_cfg(c)?);
+        }
 
         let mut dag_ai: Option<KeeperAiSettings> = None;
         let mut raw_ai_present = false;
@@ -8008,12 +8383,16 @@ async fn apply_ai_policy_native(
         .list()
         .await
         .unwrap_or_default();
-    let resolve_cfg = |raw: &str| -> String {
-        live_configs
-            .iter()
-            .find(|c| c.uid == raw || c.title.eq_ignore_ascii_case(raw))
-            .map(|c| c.uid.clone())
-            .unwrap_or_else(|| raw.to_string())
+    let resolve_cfg = |raw: &str| -> Result<String, KmError> {
+        crate::kpr_pam_workflow::resolve_unique_uid_or_name(
+            live_configs
+                .iter()
+                .map(|c| (c.uid.as_str(), c.title.as_str())),
+            raw,
+            "PAM configuration",
+            "specify an explicit PAM configuration UID",
+        )
+        .map(|opt| opt.unwrap_or_else(|| raw.to_string()))
     };
 
     let mut outcomes = Vec::new();
@@ -8042,7 +8421,10 @@ async fn apply_ai_policy_native(
             )),
             ChangeKind::Create | ChangeKind::Update => {
                 let (res_uid_opt, raw_cfgs) = extract_ai_policy_targets(&change.after);
-                let cfg_uids: Vec<String> = raw_cfgs.iter().map(|c| resolve_cfg(c)).collect();
+                let mut cfg_uids: Vec<String> = Vec::with_capacity(raw_cfgs.len());
+                for c in &raw_cfgs {
+                    cfg_uids.push(resolve_cfg(c)?);
+                }
                 if res_uid_opt.is_none() && cfg_uids.is_empty() && folder_uid.is_none() {
                     return Err(KmError::capability(
                         "live 'keeper-ai-policy.v1' without KEEPER_AI_SERVICE_URL requires resource_uid, applies_to_pam_config_uid_refs, or --folder-uid",
@@ -8090,7 +8472,13 @@ async fn apply_ai_policy_native(
                     if art_ch.kind == ChangeKind::Update {
                         let records = discover_scoped_artifact_records(keeper, Some(fuid), Some(&plan.manifest_name)).await?;
                         let uref = art_ch.uid_ref.as_deref().unwrap_or(&art_ch.title);
-                        if let Some(rec) = records.iter().find(|r| r.resource_type == art_ch.resource_type && r.uid_ref == uref) {
+                        if let Some(rec) = km_core::identity::select_unique_matching(
+                            &records,
+                            |r| r.resource_type == art_ch.resource_type && r.uid_ref == uref,
+                            "artifact sidecar record",
+                            uref,
+                            "remove duplicate sidecar records sharing the same resource_type and uid_ref",
+                        )? {
                             art_ch.keeper_uid = Some(rec.keeper_uid.clone());
                         } else {
                             art_ch.kind = ChangeKind::Create;
@@ -8117,7 +8505,10 @@ async fn apply_ai_policy_native(
             }
             ChangeKind::Delete => {
                 let (res_uid_opt, raw_cfgs) = extract_ai_policy_targets(&change.before);
-                let cfg_uids: Vec<String> = raw_cfgs.iter().map(|c| resolve_cfg(c)).collect();
+                let mut cfg_uids: Vec<String> = Vec::with_capacity(raw_cfgs.len());
+                for c in &raw_cfgs {
+                    cfg_uids.push(resolve_cfg(c)?);
+                }
                 if let Some(ref r_uid) = res_uid_opt {
                     keeper
                         .pam()
@@ -8146,7 +8537,13 @@ async fn apply_ai_policy_native(
                     let mut art_ch = change.clone();
                     let records = discover_scoped_artifact_records(keeper, Some(fuid), Some(&plan.manifest_name)).await?;
                     let uref = art_ch.uid_ref.as_deref().unwrap_or(&art_ch.title);
-                    if let Some(rec) = records.iter().find(|r| r.resource_type == art_ch.resource_type && r.uid_ref == uref) {
+                    if let Some(rec) = km_core::identity::select_unique_matching(
+                            &records,
+                            |r| r.resource_type == art_ch.resource_type && r.uid_ref == uref,
+                            "artifact sidecar record",
+                            uref,
+                            "remove duplicate sidecar records sharing the same resource_type and uid_ref",
+                        )? {
                         art_ch.keeper_uid = Some(rec.keeper_uid.clone());
                         if let Err(err) = apply_single_artifact_change(keeper, Some(fuid), &plan.manifest_name, &art_ch).await {
                             // Tolerate sidecar cleanup failure since actual target was disabled.
@@ -8403,7 +8800,13 @@ async fn apply_ai_token_native(
                     if art_ch.kind == ChangeKind::Update {
                         let records = discover_scoped_artifact_records(keeper, Some(fuid), Some(&plan.manifest_name)).await?;
                         let uref = art_ch.uid_ref.as_deref().unwrap_or(&art_ch.title);
-                        if let Some(rec) = records.iter().find(|r| r.resource_type == art_ch.resource_type && r.uid_ref == uref) {
+                        if let Some(rec) = km_core::identity::select_unique_matching(
+                            &records,
+                            |r| r.resource_type == art_ch.resource_type && r.uid_ref == uref,
+                            "artifact sidecar record",
+                            uref,
+                            "remove duplicate sidecar records sharing the same resource_type and uid_ref",
+                        )? {
                             art_ch.keeper_uid = Some(rec.keeper_uid.clone());
                         } else {
                             art_ch.kind = ChangeKind::Create;
@@ -8470,7 +8873,13 @@ async fn apply_ai_token_native(
                     let mut art_ch = change.clone();
                     let records = discover_scoped_artifact_records(keeper, Some(fuid), Some(&plan.manifest_name)).await?;
                     let uref = art_ch.uid_ref.as_deref().unwrap_or(&art_ch.title);
-                    if let Some(rec) = records.iter().find(|r| r.resource_type == art_ch.resource_type && r.uid_ref == uref) {
+                    if let Some(rec) = km_core::identity::select_unique_matching(
+                            &records,
+                            |r| r.resource_type == art_ch.resource_type && r.uid_ref == uref,
+                            "artifact sidecar record",
+                            uref,
+                            "remove duplicate sidecar records sharing the same resource_type and uid_ref",
+                        )? {
                         art_ch.keeper_uid = Some(rec.keeper_uid.clone());
                         if let Err(err) = apply_single_artifact_change(keeper, Some(fuid), &plan.manifest_name, &art_ch).await {
                             // Tolerate sidecar cleanup failure since actual AI token was deleted.
@@ -8561,6 +8970,36 @@ fn build_ai_http_client() -> Result<reqwest::Client, KmError> {
         .map_err(|e| KmError::capability(format!("build AI HTTP client failed: {e}"), None))
 }
 
+const MAX_AI_JSON_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+async fn read_bounded_json_response(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Value, KmError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        KmError::capability(
+            format!("{label} response read failed: {}", redact_str(&e.to_string())),
+            None,
+        )
+    })? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(KmError::capability(
+                format!("{label} response exceeded {max_bytes} byte limit"),
+                None,
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let text = std::str::from_utf8(&body)
+        .map_err(|e| KmError::capability(format!("{label} response is not valid UTF-8: {e}"), None))?;
+    km_schema::check_json_nesting_depth(text, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+        .map_err(|e| KmError::capability(format!("{label} response nesting depth rejected: {e}"), None))?;
+    serde_json::from_str::<Value>(text)
+        .map_err(|e| KmError::capability(format!("{label} JSON decode failed: {e}"), None))
+}
+
 async fn discover_ai_rest(family: &str) -> Result<Value, KmError> {
     let (base_url, token) = resolve_ai_service_env(family)?;
     let (subpath, block_key) = ai_collection_spec(family);
@@ -8580,10 +9019,7 @@ async fn discover_ai_rest(family: &str) -> Result<Value, KmError> {
             None,
         ));
     }
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| KmError::capability(format!("AI service JSON decode failed: {e}"), None))?;
+    let body = read_bounded_json_response(resp, MAX_AI_JSON_RESPONSE_BYTES, "AI service GET").await?;
     if body.is_array() {
         let mut m = Map::new();
         m.insert(block_key.to_string(), redact_value(&body));
@@ -8668,12 +9104,9 @@ async fn apply_ai_rest(
                         None,
                     ));
                 }
-                let resp_json: Value = resp.json().await.map_err(|e| {
-                    KmError::capability(
-                        format!("AI service POST returned invalid JSON body: {}", redact_str(&e.to_string())),
-                        None,
-                    )
-                })?;
+                let resp_json =
+                    read_bounded_json_response(resp, MAX_AI_JSON_RESPONSE_BYTES, "AI service POST")
+                        .await?;
                 let created_id = resp_json
                     .get("id")
                     .or_else(|| resp_json.get("uid"))
@@ -8772,13 +9205,227 @@ fn validate_cli_identifier<'a>(raw: &'a str, label: &str) -> Result<&'a str, KmE
     Ok(trimmed)
 }
 
-async fn ensure_cli_binary(bin: &str, probe_args: &[&str]) -> Result<(), KmError> {
-    match Command::new(bin).args(probe_args).output().await {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(KmError::capability(
-            format!("{bin} binary not found on PATH"),
-            Some(format!("install {bin} or use --provider mock")),
+const SAFE_CLI_ENV_KEYS: &[&str] = &[
+    "APPDATA",
+    "COMSPEC",
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LOCALAPPDATA",
+    "LOGNAME",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "TEMP",
+    "TERM",
+    "TMP",
+    "TMPDIR",
+    "TZ",
+    "USER",
+    "USERPROFILE",
+    "WINDIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+];
+
+fn is_blocked_cli_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.starts_with("DYLD_")
+        || upper.starts_with("GIT_")
+        || upper.starts_with("KEEPER_")
+        || upper.starts_with("KSM_")
+        || upper.starts_with("LD_")
+        || upper.starts_with("PYTHON")
+        || upper.starts_with("TF_")
+        || matches!(
+            upper.as_str(),
+            "AWS_SECRET_ACCESS_KEY"
+                | "AWS_SESSION_TOKEN"
+                | "BASH_ENV"
+                | "ENV"
+                | "GH_TOKEN"
+                | "GITHUB_TOKEN"
+                | "IFS"
+                | "NODE_OPTIONS"
+                | "OPENSSL_CONF"
+                | "PERL5OPT"
+                | "RUBYOPT"
+                | "SSH_ASKPASS"
+                | "SSH_AUTH_SOCK"
+        )
+}
+
+fn resolve_safe_cli_executable_inner(
+    bin: &str,
+    path_var: Option<&std::ffi::OsStr>,
+    untrusted_roots: &[PathBuf],
+) -> Result<PathBuf, KmError> {
+    if bin.is_empty()
+        || bin.starts_with('-')
+        || bin.contains(['/', '\\', '\0'])
+        || bin.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(KmError::capability(
+            format!("refusing invalid CLI binary name '{bin}'"),
+            None,
+        ));
+    }
+    let Some(path_os) = path_var else {
+        return Err(KmError::capability(
+            format!("{bin} binary not found on safe PATH (PATH unset)"),
+            Some(format!("install {bin} in a trusted system directory or use --provider mock")),
+        ));
+    };
+
+    for dir in std::env::split_paths(path_os) {
+        if dir.as_os_str().is_empty() || !dir.is_absolute() {
+            continue;
+        }
+        let Ok(canon_dir) = km_core::boundaries::fs::canonicalize_path(&dir) else {
+            continue;
+        };
+        if km_core::boundaries::exec::path_within_any_root(&canon_dir, untrusted_roots) {
+            continue;
+        }
+        let mut candidate = canon_dir.join(bin);
+        #[cfg(windows)]
+        if !candidate.is_file() {
+            candidate = canon_dir.join(format!("{bin}.exe"));
+        }
+        let Ok(sym_meta) = km_core::boundaries::fs::stat_nofollow(&candidate) else {
+            continue;
+        };
+        if km_core::boundaries::fs::is_symlink_or_reparse(&sym_meta) {
+            let Ok(target) = km_core::boundaries::fs::canonicalize_path(&candidate) else {
+                continue;
+            };
+            if km_core::boundaries::exec::path_within_any_root(&target, untrusted_roots) {
+                continue;
+            }
+            candidate = target;
+        }
+        let Ok(meta) = km_core::boundaries::fs::stat_follow(&candidate) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                continue;
+            }
+        }
+        let Ok(canon_bin) = km_core::boundaries::fs::canonicalize_path(&candidate) else {
+            continue;
+        };
+        if km_core::boundaries::exec::path_within_any_root(&canon_bin, untrusted_roots) {
+            continue;
+        }
+        return Ok(canon_bin);
+    }
+
+    Err(KmError::capability(
+        format!("{bin} binary not found in any trusted absolute PATH directory"),
+        Some(format!(
+            "install {bin} outside cwd/git-repo/tempdir or use --provider mock"
         )),
+    ))
+}
+
+fn resolve_safe_cli_executable(bin: &str, extra_untrusted: &[&Path]) -> Result<PathBuf, KmError> {
+    let untrusted = km_core::boundaries::exec::collect_untrusted_roots(extra_untrusted);
+    let path_os = std::env::var_os("PATH");
+    let resolved = resolve_safe_cli_executable_inner(bin, path_os.as_deref(), &untrusted)?;
+    km_core::boundaries::exec::check_trusted_exec_file_and_ancestors(bin, &resolved)?;
+    Ok(resolved)
+}
+
+fn collect_scrubbed_cli_env(
+    bin_path: &Path,
+    bin_kind: &str,
+    source_env: &[(String, String)],
+    untrusted_roots: &[PathBuf],
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    for (k, v) in source_env {
+        if is_blocked_cli_env_key(k) {
+            continue;
+        }
+        let is_allowlisted = SAFE_CLI_ENV_KEYS
+            .iter()
+            .any(|allowed| k.eq_ignore_ascii_case(allowed));
+        let is_kubeconfig =
+            bin_kind == "kubectl" && k.eq_ignore_ascii_case("KUBECONFIG") && !v.is_empty() && !v.contains('\0');
+        if is_allowlisted || is_kubeconfig {
+            env.insert(k.clone(), v.clone());
+        }
+    }
+    let mut safe_path_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = bin_path.parent() {
+        safe_path_dirs.push(parent.to_path_buf());
+    }
+    if let Some((_, raw_path)) = source_env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+    {
+        for dir in std::env::split_paths(raw_path) {
+            if dir.as_os_str().is_empty() || !dir.is_absolute() {
+                continue;
+            }
+            if let Ok(canon) = km_core::boundaries::fs::canonicalize_path(&dir) {
+                if !km_core::boundaries::exec::path_within_any_root(&canon, untrusted_roots)
+                    && !safe_path_dirs.contains(&canon)
+                {
+                    safe_path_dirs.push(canon);
+                }
+            }
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(&safe_path_dirs) {
+        env.insert("PATH".to_string(), joined.to_string_lossy().into_owned());
+    }
+    env
+}
+
+fn run_safe_cli(
+    bin_path: &Path,
+    bin_kind: &str,
+    extra_untrusted: &[&Path],
+    args: &[String],
+    cwd: Option<&Path>,
+    stdin_bytes: Option<&[u8]>,
+) -> Result<km_core::boundaries::exec::ExecOutput, KmError> {
+    let untrusted = km_core::boundaries::exec::collect_untrusted_roots(extra_untrusted);
+    let source_env: Vec<(String, String)> = std::env::vars().collect();
+    let scrubbed = collect_scrubbed_cli_env(bin_path, bin_kind, &source_env, &untrusted);
+    km_core::boundaries::exec::run_verified_exe_with_env(
+        bin_path,
+        args,
+        cwd,
+        &scrubbed,
+        stdin_bytes,
+        km_core::boundaries::exec::ExecLimits {
+            timeout: Duration::from_secs(120),
+            max_stdout_bytes: 16 * 1024 * 1024,
+            max_stderr_bytes: 256 * 1024,
+        },
+    )
+}
+
+async fn ensure_cli_binary(
+    bin: &str,
+    probe_args: &[&str],
+    extra_untrusted: &[&Path],
+) -> Result<PathBuf, KmError> {
+    let bin_path = resolve_safe_cli_executable(bin, extra_untrusted)?;
+    let args: Vec<String> = probe_args.iter().map(|s| (*s).to_string()).collect();
+    match run_safe_cli(&bin_path, bin, extra_untrusted, &args, None, None) {
+        Ok(_) => Ok(bin_path),
         Err(e) => Err(KmError::capability(
             format!("failed to invoke {bin}: {e}"),
             None,
@@ -8787,29 +9434,29 @@ async fn ensure_cli_binary(bin: &str, probe_args: &[&str]) -> Result<(), KmError
 }
 
 async fn kubectl_get_optional(
+    kubectl_bin: &Path,
     kind: &str,
     name: &str,
     namespace: Option<&str>,
 ) -> Result<Option<Value>, KmError> {
     let safe_kind = validate_cli_identifier(kind, "Kubernetes kind")?;
     let safe_name = validate_cli_identifier(name, "Kubernetes resource name")?;
-    let mut cmd = Command::new("kubectl");
-    cmd.args(["get", safe_kind, safe_name]);
+    let mut args = vec!["get".to_string(), safe_kind.to_string(), safe_name.to_string()];
     if let Some(ns) = namespace.filter(|s| !s.trim().is_empty()) {
         let safe_ns = validate_cli_identifier(ns, "Kubernetes namespace")?;
-        cmd.args(["-n", safe_ns]);
+        args.push("-n".to_string());
+        args.push(safe_ns.to_string());
     }
-    cmd.args(["-o", "json"]);
-    let out = cmd
-        .output()
-        .await
+    args.push("-o".to_string());
+    args.push("json".to_string());
+    let out = run_safe_cli(kubectl_bin, "kubectl", &[], &args, None, None)
         .map_err(|e| KmError::capability(format!("kubectl get failed: {e}"), None))?;
-    if out.status.success() {
+    if out.status == Some(0) {
         let parsed: Value = serde_json::from_slice(&out.stdout)
             .map_err(|e| KmError::capability(format!("kubectl JSON parse failed: {e}"), None))?;
         return Ok(Some(redact_value(&parsed)));
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = &out.stderr_redacted;
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("notfound") || lower.contains("not found") {
         return Ok(None);
@@ -8824,7 +9471,7 @@ async fn kubectl_get_optional(
 }
 
 async fn discover_k8s_eso(doc: &Value) -> Result<Value, KmError> {
-    ensure_cli_binary("kubectl", &["version", "--client"]).await?;
+    let kubectl_bin = ensure_cli_binary("kubectl", &["version", "--client"], &[]).await?;
     let mut stores_by_name: HashMap<String, String> = HashMap::new();
     let mut items = Vec::new();
 
@@ -8842,7 +9489,9 @@ async fn discover_k8s_eso(doc: &Value) -> Result<Value, KmError> {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("external-secrets");
                 stores_by_name.insert(name.to_string(), ns.to_string());
-                if let Some(live) = kubectl_get_optional("ClusterSecretStore", name, None).await? {
+                if let Some(live) =
+                    kubectl_get_optional(&kubectl_bin, "ClusterSecretStore", name, None).await?
+                {
                     items.push(live);
                 }
             }
@@ -8854,7 +9503,9 @@ async fn discover_k8s_eso(doc: &Value) -> Result<Value, KmError> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && !stores_by_name.contains_key(*s))
     {
-        if let Some(live) = kubectl_get_optional("ClusterSecretStore", single_store, None).await? {
+        if let Some(live) =
+            kubectl_get_optional(&kubectl_bin, "ClusterSecretStore", single_store, None).await?
+        {
             items.push(live);
         }
     }
@@ -8877,7 +9528,9 @@ async fn discover_k8s_eso(doc: &Value) -> Result<Value, KmError> {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(default_ns);
-                if let Some(live) = kubectl_get_optional("ExternalSecret", name, Some(ns)).await? {
+                if let Some(live) =
+                    kubectl_get_optional(&kubectl_bin, "ExternalSecret", name, Some(ns)).await?
+                {
                     items.push(live);
                 }
             }
@@ -8903,7 +9556,603 @@ fn k8s_keeper_uid_from_map(res: &Map<String, Value>, fallback: &str) -> String {
     }
 }
 
-async fn apply_k8s_eso(plan: &Plan, dry_run: bool) -> Result<Vec<ApplyOutcome>, KmError> {
+trait K8sEsoRunner {
+    fn apply_single(&mut self, manifest: &Value) -> Result<(), KmError>;
+    fn get_optional(
+        &mut self,
+        kind: &str,
+        name: &str,
+        namespace: Option<&str>,
+    ) -> Result<Option<Value>, KmError>;
+    fn delete_single(
+        &mut self,
+        kind: &str,
+        name: &str,
+        namespace: Option<&str>,
+    ) -> Result<(), KmError>;
+}
+
+struct KubectlEsoRunner<'a> {
+    kubectl_bin: &'a Path,
+}
+
+impl<'a> K8sEsoRunner for KubectlEsoRunner<'a> {
+    fn apply_single(&mut self, manifest: &Value) -> Result<(), KmError> {
+        let manifest_bytes = serde_json::to_vec(manifest)
+            .map_err(|e| KmError::capability(format!("encode K8s CRD JSON: {e}"), None))?;
+        let args = vec!["apply".to_string(), "-f".to_string(), "-".to_string()];
+        let out = run_safe_cli(self.kubectl_bin, "kubectl", &[], &args, None, Some(&manifest_bytes))
+            .map_err(|e| KmError::capability(format!("kubectl apply failed: {e}"), None))?;
+        if out.status != Some(0) {
+            return Err(KmError::capability(
+                format!("kubectl apply failed: {}", redact_str(out.stderr_redacted.trim())),
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    fn get_optional(
+        &mut self,
+        kind: &str,
+        name: &str,
+        namespace: Option<&str>,
+    ) -> Result<Option<Value>, KmError> {
+        let safe_kind = validate_cli_identifier(kind, "Kubernetes kind")?;
+        let safe_name = validate_cli_identifier(name, "Kubernetes resource name")?;
+        let mut args = vec!["get".to_string(), safe_kind.to_string(), safe_name.to_string()];
+        if let Some(ns) = namespace.filter(|s| !s.trim().is_empty()) {
+            let safe_ns = validate_cli_identifier(ns, "Kubernetes namespace")?;
+            args.push("-n".to_string());
+            args.push(safe_ns.to_string());
+        }
+        args.push("-o".to_string());
+        args.push("json".to_string());
+        let out = run_safe_cli(self.kubectl_bin, "kubectl", &[], &args, None, None)
+            .map_err(|e| KmError::capability(format!("kubectl get failed: {e}"), None))?;
+        if out.status == Some(0) {
+            let parsed: Value = serde_json::from_slice(&out.stdout)
+                .map_err(|e| KmError::capability(format!("kubectl JSON parse failed: {e}"), None))?;
+            return Ok(Some(redact_value(&parsed)));
+        }
+        let stderr = &out.stderr_redacted;
+        let lower = stderr.to_ascii_lowercase();
+        if lower.contains("notfound") || lower.contains("not found") {
+            return Ok(None);
+        }
+        Err(KmError::capability(
+            format!(
+                "kubectl get {safe_kind}/{safe_name} failed: {}",
+                redact_str(stderr.trim())
+            ),
+            None,
+        ))
+    }
+
+    fn delete_single(
+        &mut self,
+        kind: &str,
+        name: &str,
+        namespace: Option<&str>,
+    ) -> Result<(), KmError> {
+        let safe_kind = validate_cli_identifier(kind, "Kubernetes kind")?;
+        let safe_name = validate_cli_identifier(name, "Kubernetes resource name")?;
+        let mut args = vec![
+            "delete".to_string(),
+            safe_kind.to_string(),
+            safe_name.to_string(),
+            "--ignore-not-found=true".to_string(),
+        ];
+        if let Some(ns_val) = namespace.filter(|s| !s.trim().is_empty()) {
+            let safe_ns = validate_cli_identifier(ns_val, "Kubernetes namespace")?;
+            args.push("-n".to_string());
+            args.push(safe_ns.to_string());
+        }
+        let out = run_safe_cli(self.kubectl_bin, "kubectl", &[], &args, None, None)
+            .map_err(|e| KmError::capability(format!("kubectl delete failed: {e}"), None))?;
+        if out.status != Some(0) {
+            return Err(KmError::capability(
+                format!("kubectl delete failed: {}", redact_str(out.stderr_redacted.trim())),
+                None,
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn k8s_eso_attach_ownership(
+    mut obj: Map<String, Value>,
+    manifest_identity: &str,
+    uid_ref: &str,
+    target_secret: Option<&str>,
+) -> Value {
+    let meta = obj
+        .entry("metadata".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(meta_map) = meta.as_object_mut() {
+        let labels = meta_map
+            .entry("labels".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(lm) = labels.as_object_mut() {
+            lm.insert(
+                K8S_ESO_OWNERSHIP_LABEL_KEY.to_string(),
+                Value::String(K8S_ESO_MANAGED_BY_VALUE.to_string()),
+            );
+        }
+        let anns = meta_map
+            .entry("annotations".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(am) = anns.as_object_mut() {
+            am.insert(
+                K8S_ESO_MANAGED_BY_ANNOTATION.to_string(),
+                Value::String(K8S_ESO_MANAGED_BY_VALUE.to_string()),
+            );
+            am.insert(
+                K8S_ESO_MANIFEST_IDENTITY_ANNOTATION.to_string(),
+                Value::String(manifest_identity.to_string()),
+            );
+            am.insert(
+                K8S_ESO_UID_REF_ANNOTATION.to_string(),
+                Value::String(uid_ref.to_string()),
+            );
+            if let Some(ts) = target_secret.filter(|s| !s.is_empty()) {
+                am.insert(
+                    K8S_ESO_TARGET_SECRET_ANNOTATION.to_string(),
+                    Value::String(ts.to_string()),
+                );
+            }
+        }
+    }
+    Value::Object(obj)
+}
+
+fn k8s_eso_verify_live_ownership(
+    live: &Value,
+    kind: &str,
+    name: &str,
+    manifest_identity: &str,
+    uid_ref: &str,
+) -> Result<String, KmError> {
+    let Some(meta) = live.get("metadata").and_then(Value::as_object) else {
+        return Err(KmError::capability(
+            format!("refusing {kind}/{name}: live resource missing metadata (C329)"),
+            None,
+        ));
+    };
+    let live_uid = meta
+        .get("uid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if live_uid.is_empty() {
+        return Err(KmError::capability(
+            format!("refusing {kind}/{name}: live resource missing metadata.uid (C329)"),
+            None,
+        ));
+    }
+    let managed_label = meta
+        .get("labels")
+        .and_then(Value::as_object)
+        .and_then(|l| l.get(K8S_ESO_OWNERSHIP_LABEL_KEY))
+        .and_then(Value::as_str);
+    if managed_label != Some(K8S_ESO_MANAGED_BY_VALUE) {
+        return Err(KmError::capability(
+            format!(
+                "refusing {kind}/{name}: missing or mismatched ownership label {K8S_ESO_OWNERSHIP_LABEL_KEY} (C329)"
+            ),
+            None,
+        ));
+    }
+    let anns = meta.get("annotations").and_then(Value::as_object);
+    let check_ann = |k: &str, expected: &str| -> Result<(), KmError> {
+        let actual = anns.and_then(|a| a.get(k)).and_then(Value::as_str);
+        if actual != Some(expected) {
+            return Err(KmError::capability(
+                format!(
+                    "refusing {kind}/{name}: missing or mismatched ownership annotation {k} (C329)"
+                ),
+                None,
+            ));
+        }
+        Ok(())
+    };
+    check_ann(K8S_ESO_MANAGED_BY_ANNOTATION, K8S_ESO_MANAGED_BY_VALUE)?;
+    check_ann(K8S_ESO_MANIFEST_IDENTITY_ANNOTATION, manifest_identity)?;
+    check_ann(K8S_ESO_UID_REF_ANNOTATION, uid_ref)?;
+    Ok(live_uid.to_string())
+}
+
+fn k8s_eso_partial_err(err: KmError, applied: &[String]) -> KmError {
+    if applied.is_empty() {
+        return err;
+    }
+    KmError::capability(
+        format!("{err}; partial_success=[{}]", applied.join(", ")),
+        Some("inspect already-applied Kubernetes resources before retrying".to_string()),
+    )
+}
+
+fn apply_k8s_eso_with_runner(
+    doc: &Value,
+    plan: &Plan,
+    runner: &mut dyn K8sEsoRunner,
+) -> Result<Vec<ApplyOutcome>, KmError> {
+    let manifest_identity = doc
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&plan.manifest_name);
+
+    let mut store_ns_by_name: HashMap<String, String> = HashMap::new();
+    for sm in doc
+        .get("eso_stores")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+    {
+        if let Some(name) = sm.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            let ns = sm
+                .get("namespace")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("external-secrets");
+            store_ns_by_name.insert(name.to_string(), ns.to_string());
+        }
+    }
+
+    let mut adopt_by_es: HashMap<(String, String), bool> = HashMap::new();
+    for em in doc
+        .get("external_secrets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+    {
+        let name = em.get("name").and_then(Value::as_str).unwrap_or("");
+        let store_ref = em.get("store_ref").and_then(Value::as_str).unwrap_or("");
+        let default_ns = store_ns_by_name
+            .get(store_ref)
+            .map(String::as_str)
+            .unwrap_or("external-secrets");
+        let ns = em
+            .get("namespace")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_ns);
+        let adopt = em
+            .get("adopt_existing_secret")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !name.is_empty() {
+            adopt_by_es.insert((ns.to_string(), name.to_string()), adopt);
+        }
+    }
+
+    // C329: Execute one resource per kubectl invocation strictly in dependency order:
+    // SecretStore/ClusterSecretStore writes ALWAYS precede ExternalSecret writes.
+    let raw_changes = all_plan_changes(plan);
+    let mut ordered_changes: Vec<&Change> = Vec::with_capacity(raw_changes.len());
+    for c in &raw_changes {
+        let kind = c
+            .after
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or(&c.resource_type);
+        if matches!(c.kind, ChangeKind::Create | ChangeKind::Update)
+            && matches!(kind, "ClusterSecretStore" | "SecretStore")
+        {
+            ordered_changes.push(c);
+        }
+    }
+    for c in &raw_changes {
+        let kind = c
+            .after
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or(&c.resource_type);
+        if matches!(c.kind, ChangeKind::Create | ChangeKind::Update)
+            && !matches!(kind, "ClusterSecretStore" | "SecretStore")
+        {
+            ordered_changes.push(c);
+        }
+    }
+    for c in &raw_changes {
+        if !matches!(c.kind, ChangeKind::Create | ChangeKind::Update) {
+            ordered_changes.push(c);
+        }
+    }
+
+    let mut outcomes = Vec::new();
+    let mut applied_labels: Vec<String> = Vec::new();
+    let mut verified_stores: HashMap<(String, String), String> = HashMap::new();
+
+    for change in ordered_changes {
+        match change.kind {
+            ChangeKind::Conflict => outcomes.push(make_outcome(
+                change,
+                change.keeper_uid.clone().unwrap_or_default(),
+                "conflict",
+                false,
+                None,
+            )),
+            ChangeKind::Noop | ChangeKind::Skip => outcomes.push(make_outcome(
+                change,
+                change.keeper_uid.clone().unwrap_or_default(),
+                "noop",
+                false,
+                None,
+            )),
+            ChangeKind::Create | ChangeKind::Update => {
+                let target_kind = change
+                    .after
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&change.resource_type);
+                if !matches!(target_kind, "ClusterSecretStore" | "SecretStore" | "ExternalSecret") {
+                    return Err(k8s_eso_partial_err(
+                        KmError::capability(
+                            format!(
+                                "refusing kubectl apply for unsupported Kubernetes kind '{target_kind}'"
+                            ),
+                            None,
+                        ),
+                        &applied_labels,
+                    ));
+                }
+                let meta = change.after.get("metadata").and_then(Value::as_object);
+                let name = meta
+                    .and_then(|m| m.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&change.title);
+                let ns = meta
+                    .and_then(|m| m.get("namespace"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let uid_ref = change.uid_ref.clone().unwrap_or_else(|| {
+                    if let Some(n) = ns {
+                        format!("{target_kind}:{n}/{name}")
+                    } else {
+                        format!("{target_kind}:{name}")
+                    }
+                });
+
+                if matches!(target_kind, "ClusterSecretStore" | "SecretStore") {
+                    let manifest_val =
+                        k8s_eso_attach_ownership(change.after.clone(), manifest_identity, &uid_ref, None);
+                    runner
+                        .apply_single(&manifest_val)
+                        .map_err(|e| k8s_eso_partial_err(e, &applied_labels))?;
+                    let live_opt = runner
+                        .get_optional(target_kind, name, ns)
+                        .map_err(|e| k8s_eso_partial_err(e, &applied_labels))?;
+                    let Some(live_store) = live_opt else {
+                        return Err(k8s_eso_partial_err(
+                            KmError::capability(
+                                format!(
+                                    "post-apply readback missing for {target_kind}/{name} (C329)"
+                                ),
+                                None,
+                            ),
+                            &applied_labels,
+                        ));
+                    };
+                    let live_uid = k8s_eso_verify_live_ownership(
+                        &live_store,
+                        target_kind,
+                        name,
+                        manifest_identity,
+                        &uid_ref,
+                    )
+                    .map_err(|e| k8s_eso_partial_err(e, &applied_labels))?;
+                    verified_stores.insert((target_kind.to_string(), name.to_string()), live_uid);
+                    applied_labels.push(format!("{target_kind}:{name}"));
+                    let kuid = k8s_keeper_uid_from_map(&change.after, &change.title);
+                    outcomes.push(make_outcome(change, kuid, change.kind.as_str(), false, None));
+                } else {
+                    // ExternalSecret: C321 canonical UID defense-in-depth
+                    for d in change
+                        .after
+                        .get("spec")
+                        .and_then(Value::as_object)
+                        .and_then(|s| s.get("data"))
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        let key = d
+                            .get("remoteRef")
+                            .and_then(Value::as_object)
+                            .and_then(|r| r.get("key"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if !is_canonical_keeper_uid(key) {
+                            return Err(k8s_eso_partial_err(
+                                KmError::schema(format!(
+                                    "keeper_uid_ref '{key}' must be a canonical 22-char base64url UID (C321)"
+                                )),
+                                &applied_labels,
+                            ));
+                        }
+                    }
+
+                    // C329: verify store live UID and ownership before applying dependent ExternalSecret
+                    let store_ref = change
+                        .after
+                        .get("spec")
+                        .and_then(Value::as_object)
+                        .and_then(|s| s.get("secretStoreRef"))
+                        .and_then(Value::as_object);
+                    let store_name = store_ref
+                        .and_then(|r| r.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let store_kind = store_ref
+                        .and_then(|r| r.get("kind"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("ClusterSecretStore");
+                    if let std::collections::hash_map::Entry::Vacant(e) =
+                        verified_stores.entry((store_kind.to_string(), store_name.to_string()))
+                    {
+                        let store_uid_ref = format!("{store_kind}:{store_name}");
+                        let store_ns = if store_kind == "SecretStore" { ns } else { None };
+                        let live_store_opt = runner
+                            .get_optional(store_kind, store_name, store_ns)
+                            .map_err(|err| k8s_eso_partial_err(err, &applied_labels))?;
+                        let Some(live_store) = live_store_opt else {
+                            return Err(k8s_eso_partial_err(
+                                KmError::capability(
+                                    format!(
+                                        "refusing ExternalSecret '{name}': referenced {store_kind}/{store_name} does not exist live (C329)"
+                                    ),
+                                    None,
+                                ),
+                                &applied_labels,
+                            ));
+                        };
+                        let live_uid = k8s_eso_verify_live_ownership(
+                            &live_store,
+                            store_kind,
+                            store_name,
+                            manifest_identity,
+                            &store_uid_ref,
+                        )
+                        .map_err(|err| k8s_eso_partial_err(err, &applied_labels))?;
+                        e.insert(live_uid);
+                    }
+
+                    let es_ns = ns.unwrap_or("external-secrets");
+                    let target_secret = change
+                        .after
+                        .get("spec")
+                        .and_then(Value::as_object)
+                        .and_then(|s| s.get("target"))
+                        .and_then(Value::as_object)
+                        .and_then(|t| t.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(name);
+                    let adopt_existing = adopt_by_es
+                        .get(&(es_ns.to_string(), name.to_string()))
+                        .copied()
+                        .unwrap_or(false);
+
+                    // C331 & C315 prechecks
+                    let is_create = change.kind == ChangeKind::Create;
+                    let live_es_uid = if !is_create {
+                        let live_es_opt = runner
+                            .get_optional("ExternalSecret", name, Some(es_ns))
+                            .map_err(|e| k8s_eso_partial_err(e, &applied_labels))?;
+                        let Some(live_es) = live_es_opt else {
+                            return Err(k8s_eso_partial_err(
+                                KmError::capability(
+                                    format!(
+                                        "refusing UPDATE ExternalSecret {es_ns}/{name}: live resource missing (C315)"
+                                    ),
+                                    None,
+                                ),
+                                &applied_labels,
+                            ));
+                        };
+                        if let Some(live_map) = live_es.as_object() {
+                            verify_k8s_eso_retarget_allowed(live_map, target_secret)
+                                .map_err(|e| k8s_eso_partial_err(e, &applied_labels))?;
+                        }
+                        let uid = k8s_eso_verify_live_ownership(
+                            &live_es,
+                            "ExternalSecret",
+                            name,
+                            manifest_identity,
+                            &uid_ref,
+                        )
+                        .map_err(|e| k8s_eso_partial_err(e, &applied_labels))?;
+                        Some(uid)
+                    } else {
+                        None
+                    };
+
+                    // C315 mitigation (provider precheck level; cluster RBAC/admission policy
+                    // is still required for full multi-writer race closure).
+                    let existing_secret = runner
+                        .get_optional("Secret", target_secret, Some(es_ns))
+                        .map_err(|e| k8s_eso_partial_err(e, &applied_labels))?;
+                    verify_k8s_eso_target_secret_safe(
+                        is_create,
+                        name,
+                        es_ns,
+                        target_secret,
+                        adopt_existing,
+                        live_es_uid.as_deref(),
+                        existing_secret.as_ref(),
+                    )
+                    .map_err(|e| k8s_eso_partial_err(e, &applied_labels))?;
+
+                    let manifest_val = k8s_eso_attach_ownership(
+                        change.after.clone(),
+                        manifest_identity,
+                        &uid_ref,
+                        Some(target_secret),
+                    );
+                    runner
+                        .apply_single(&manifest_val)
+                        .map_err(|e| k8s_eso_partial_err(e, &applied_labels))?;
+                    applied_labels.push(format!("ExternalSecret:{es_ns}/{name}"));
+                    let kuid = k8s_keeper_uid_from_map(&change.after, &change.title);
+                    outcomes.push(make_outcome(change, kuid, change.kind.as_str(), false, None));
+                }
+            }
+            ChangeKind::Delete => {
+                if !plan.allow_delete {
+                    return Err(k8s_eso_partial_err(
+                        KmError::Ownership {
+                            reason: format!(
+                                "refusing k8s ESO delete on '{}' because plan.allow_delete is false",
+                                change.title
+                            ),
+                            uid_ref: change.uid_ref.clone(),
+                            next_action: Some(
+                                "re-run with --allow-delete to authorize deletions".to_string(),
+                            ),
+                        },
+                        &applied_labels,
+                    ));
+                }
+                let kind = change
+                    .before
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&change.resource_type);
+                if !matches!(kind, "ClusterSecretStore" | "SecretStore" | "ExternalSecret") {
+                    return Err(k8s_eso_partial_err(
+                        KmError::capability(
+                            format!("refusing kubectl delete for unsupported Kubernetes kind '{kind}'"),
+                            None,
+                        ),
+                        &applied_labels,
+                    ));
+                }
+                let meta = change.before.get("metadata").and_then(Value::as_object);
+                let name = meta
+                    .and_then(|m| m.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&change.title);
+                let ns = meta.and_then(|m| m.get("namespace")).and_then(Value::as_str);
+                runner
+                    .delete_single(kind, name, ns)
+                    .map_err(|e| k8s_eso_partial_err(e, &applied_labels))?;
+                applied_labels.push(format!("delete:{kind}:{name}"));
+                let kuid = k8s_keeper_uid_from_map(&change.before, name);
+                outcomes.push(make_outcome(change, kuid, "delete", false, None));
+            }
+        }
+    }
+    Ok(outcomes)
+}
+
+async fn apply_k8s_eso(
+    doc: &Value,
+    plan: &Plan,
+    dry_run: bool,
+) -> Result<Vec<ApplyOutcome>, KmError> {
     let changes = all_plan_changes(plan);
     if dry_run {
         return Ok(changes
@@ -8927,124 +10176,11 @@ async fn apply_k8s_eso(plan: &Plan, dry_run: bool) -> Result<Vec<ApplyOutcome>, 
             .collect());
     }
 
-    ensure_cli_binary("kubectl", &["version", "--client"]).await?;
-    let mut outcomes = Vec::new();
-
-    for change in &changes {
-        match change.kind {
-            ChangeKind::Conflict => outcomes.push(make_outcome(
-                change,
-                change.keeper_uid.clone().unwrap_or_default(),
-                "conflict",
-                false,
-                None,
-            )),
-            ChangeKind::Noop | ChangeKind::Skip => outcomes.push(make_outcome(
-                change,
-                change.keeper_uid.clone().unwrap_or_default(),
-                "noop",
-                false,
-                None,
-            )),
-            ChangeKind::Create | ChangeKind::Update => {
-                let target_kind = change
-                    .after
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&change.resource_type);
-                if !matches!(target_kind, "ClusterSecretStore" | "SecretStore" | "ExternalSecret") {
-                    return Err(KmError::capability(
-                        format!(
-                            "refusing kubectl apply for unsupported Kubernetes kind '{target_kind}'"
-                        ),
-                        None,
-                    ));
-                }
-                let manifest_bytes = serde_json::to_vec(&Value::Object(change.after.clone()))
-                    .map_err(|e| KmError::capability(format!("encode K8s CRD JSON: {e}"), None))?;
-                let mut child = Command::new("kubectl")
-                    .args(["apply", "-f", "-"])
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()
-                    .map_err(|e| KmError::capability(format!("spawn kubectl apply: {e}"), None))?;
-                if let Some(mut stdin) = child.stdin.take() {
-                    stdin.write_all(&manifest_bytes).await.map_err(|e| {
-                        KmError::capability(format!("write kubectl stdin: {e}"), None)
-                    })?;
-                    stdin.shutdown().await.map_err(|e| {
-                        KmError::capability(format!("close kubectl stdin: {e}"), None)
-                    })?;
-                }
-                let out = child
-                    .wait_with_output()
-                    .await
-                    .map_err(|e| KmError::capability(format!("wait kubectl apply: {e}"), None))?;
-                if !out.status.success() {
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    return Err(KmError::capability(
-                        format!("kubectl apply failed: {}", redact_str(stderr.trim())),
-                        None,
-                    ));
-                }
-                let kuid = k8s_keeper_uid_from_map(&change.after, &change.title);
-                outcomes.push(make_outcome(change, kuid, change.kind.as_str(), false, None));
-            }
-            ChangeKind::Delete => {
-                if !plan.allow_delete {
-                    return Err(KmError::Ownership {
-                        reason: format!(
-                            "refusing k8s ESO delete on '{}' because plan.allow_delete is false",
-                            change.title
-                        ),
-                        uid_ref: change.uid_ref.clone(),
-                        next_action: Some("re-run with --allow-delete to authorize deletions".to_string()),
-                    });
-                }
-                let kind = change
-                    .before
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&change.resource_type);
-                if !matches!(kind, "ClusterSecretStore" | "SecretStore" | "ExternalSecret") {
-                    return Err(KmError::capability(
-                        format!("refusing kubectl delete for unsupported Kubernetes kind '{kind}'"),
-                        None,
-                    ));
-                }
-                let meta = change.before.get("metadata").and_then(Value::as_object);
-                let name = meta
-                    .and_then(|m| m.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(&change.title);
-                let ns = meta.and_then(|m| m.get("namespace")).and_then(Value::as_str);
-                let safe_kind = validate_cli_identifier(kind, "Kubernetes kind")?;
-                let safe_name = validate_cli_identifier(name, "Kubernetes resource name")?;
-
-                let mut cmd = Command::new("kubectl");
-                cmd.args(["delete", safe_kind, safe_name, "--ignore-not-found=true"]);
-                if let Some(ns_val) = ns.filter(|s| !s.trim().is_empty()) {
-                    let safe_ns = validate_cli_identifier(ns_val, "Kubernetes namespace")?;
-                    cmd.args(["-n", safe_ns]);
-                }
-                let out = cmd
-                    .output()
-                    .await
-                    .map_err(|e| KmError::capability(format!("kubectl delete failed: {e}"), None))?;
-                if !out.status.success() {
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    return Err(KmError::capability(
-                        format!("kubectl delete failed: {}", redact_str(stderr.trim())),
-                        None,
-                    ));
-                }
-                let kuid = k8s_keeper_uid_from_map(&change.before, safe_name);
-                outcomes.push(make_outcome(change, kuid, "delete", false, None));
-            }
-        }
-    }
-    Ok(outcomes)
+    let kubectl_bin = ensure_cli_binary("kubectl", &["version", "--client"], &[]).await?;
+    let mut runner = KubectlEsoRunner {
+        kubectl_bin: &kubectl_bin,
+    };
+    apply_k8s_eso_with_runner(doc, plan, &mut runner)
 }
 
 const GENERATED_TERRAFORM_TF: &str = "keeper_pam_generated.tf";
@@ -9097,8 +10233,328 @@ pub(crate) fn render_terraform_hcl(doc: &Value) -> String {
     )
 }
 
+fn terraform_exec_opted_in() -> bool {
+    std::env::var("KEEPER_MANIFEST_ALLOW_TERRAFORM_EXEC")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
+}
+
+fn check_terraform_workdir_safe_for_exec(workdir: &Path) -> Result<(), KmError> {
+    let meta = km_core::boundaries::fs::stat_nofollow(workdir).map_err(|e| {
+        KmError::capability(
+            format!("cannot inspect terraform workdir '{}': {e}", workdir.display()),
+            None,
+        )
+    })?;
+    if km_core::boundaries::fs::is_symlink_or_reparse(&meta) || !meta.is_dir() {
+        return Err(KmError::manifest(format!(
+            "refusing terraform execution in symlink or non-directory workdir '{}'",
+            workdir.display()
+        )));
+    }
+    let dot_tf = workdir.join(".terraform");
+    if let Ok(dt_meta) = km_core::boundaries::fs::stat_nofollow(&dot_tf) {
+        if km_core::boundaries::fs::is_symlink_or_reparse(&dt_meta) {
+            return Err(KmError::manifest(format!(
+                "refusing terraform execution with symlinked '.terraform' in '{}'",
+                workdir.display()
+            )));
+        }
+        if dt_meta.is_dir() {
+            let mut stack = vec![dot_tf];
+            while let Some(dir) = stack.pop() {
+                let rd_tf = km_core::boundaries::fs::read_dir_entries(&dir).map_err(|e| {
+                    KmError::capability(format!("cannot inspect '.terraform' dir: {e}"), None)
+                })?;
+                for ent_res in rd_tf {
+                    let ent = ent_res.map_err(|e| {
+                        KmError::capability(format!("failed reading '.terraform' entry: {e}"), None)
+                    })?;
+                    let ep = ent.path();
+                    let emeta = km_core::boundaries::fs::stat_nofollow(&ep).map_err(|e| {
+                        KmError::manifest(format!("cannot inspect '{}': {e}", ep.display()))
+                    })?;
+                    if km_core::boundaries::fs::is_symlink_or_reparse(&emeta) {
+                        return Err(KmError::manifest(format!(
+                            "refusing terraform execution with symlink inside '.terraform': '{}'",
+                            ep.display()
+                        )));
+                    }
+                    if emeta.is_dir() {
+                        stack.push(ep);
+                    } else if emeta.is_file() {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            if emeta.permissions().mode() & 0o111 != 0 {
+                                return Err(KmError::manifest(format!(
+                                    "refusing terraform execution with pre-planted executable inside '.terraform': '{}'",
+                                    ep.display()
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let rd = km_core::boundaries::fs::read_dir_entries(workdir).map_err(|e| {
+        KmError::capability(
+            format!("cannot list terraform workdir '{}': {e}", workdir.display()),
+            None,
+        )
+    })?;
+    for entry_res in rd {
+        let entry = entry_res.map_err(|e| {
+            KmError::capability(format!("failed reading terraform workdir entry: {e}"), None)
+        })?;
+        let fname = entry.file_name();
+        let name = fname.to_string_lossy();
+        let lower = name.to_ascii_lowercase();
+        if lower == GENERATED_TERRAFORM_TF {
+            let fmeta = km_core::boundaries::fs::stat_nofollow(&entry.path()).map_err(|e| {
+                KmError::manifest(format!(
+                    "cannot inspect '{GENERATED_TERRAFORM_TF}': {e}"
+                ))
+            })?;
+            if km_core::boundaries::fs::is_symlink_or_reparse(&fmeta) || !fmeta.is_file() {
+                return Err(KmError::manifest(format!(
+                    "refusing symlink or non-regular '{GENERATED_TERRAFORM_TF}'"
+                )));
+            }
+            continue;
+        }
+        let is_exec_cfg = lower.ends_with(".tf")
+            || lower.ends_with(".tf.json")
+            || lower.ends_with(".tofu")
+            || lower.ends_with(".tofu.json")
+            || lower.ends_with(".auto.tfvars")
+            || lower.ends_with(".auto.tfvars.json")
+            || matches!(
+                lower.as_str(),
+                ".terraformrc"
+                    | "terraform.rc"
+                    | ".tfrc"
+                    | ".tofurc"
+                    | "tofu.rc"
+                    | "terraform.tfvars"
+                    | "terraform.tfvars.json"
+                    | ".terraform.lock.hcl"
+            );
+        if is_exec_cfg {
+            return Err(KmError::manifest(format!(
+                "refusing terraform execution in workdir containing unreviewed file '{name}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_terraform_input_filename(lower_name: &str) -> bool {
+    lower_name == ".terraform.lock.hcl"
+        || lower_name.ends_with(".tf")
+        || lower_name.ends_with(".tf.json")
+        || lower_name.ends_with(".tofu")
+        || lower_name.ends_with(".tofu.json")
+        || lower_name.ends_with(".tfvars")
+        || lower_name.ends_with(".tfvars.json")
+}
+
+fn is_terraform_bound_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.starts_with("TF_")
+        || upper.starts_with("AWS_")
+        || upper.starts_with("AZURE_")
+        || upper.starts_with("ARM_")
+        || upper.starts_with("GOOGLE_")
+        || upper.starts_with("GCLOUD_")
+        || upper.starts_with("CLOUDSDK_")
+}
+
+/// Compute a deterministic SHA-256 digest over Terraform workspace HCL/inputs
+/// (including nested local modules), `.terraform/environment`, and effective
+/// Terraform/cloud provider env vars without logging any values (C317).
+///
+/// Fails closed on symlinked workspace roots, subdirectories, input files, or
+/// `.terraform/environment`. Excludes top-level `keeper_pam_generated.tf`.
+pub(crate) fn compute_terraform_workspace_digest(
+    workdir: &Path,
+    env_vars: &[(String, String)],
+) -> Result<String, KmError> {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    match km_core::boundaries::fs::stat_nofollow(workdir) {
+        Err(_) => {
+            hasher.update(b"<missing-workdir>");
+        }
+        Ok(root_meta) => {
+            if km_core::boundaries::fs::is_symlink_or_reparse(&root_meta) || !root_meta.is_dir() {
+                return Err(KmError::manifest(format!(
+                    "refusing symlinked or non-directory Terraform workspace '{}' (C317)",
+                    workdir.display()
+                )));
+            }
+            let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+            let mut stack: Vec<PathBuf> = vec![workdir.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                let rd = km_core::boundaries::fs::read_dir_entries(&dir).map_err(|e| {
+                    KmError::capability(
+                        format!("cannot list Terraform workspace '{}': {e}", dir.display()),
+                        None,
+                    )
+                })?;
+                let mut child_paths: Vec<PathBuf> = Vec::new();
+                for ent_res in rd {
+                    let ent = ent_res.map_err(|e| {
+                        KmError::capability(
+                            format!("failed reading Terraform workspace entry: {e}"),
+                            None,
+                        )
+                    })?;
+                    child_paths.push(ent.path());
+                }
+                child_paths.sort();
+                for path in child_paths {
+                    let fname = path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let rel = path
+                        .strip_prefix(workdir)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if dir == workdir && (fname == ".terraform" || fname == ".git") {
+                        let dmeta = km_core::boundaries::fs::stat_nofollow(&path).map_err(|e| {
+                            KmError::manifest(format!("cannot inspect '{rel}': {e}"))
+                        })?;
+                        if km_core::boundaries::fs::is_symlink_or_reparse(&dmeta) {
+                            return Err(KmError::manifest(format!(
+                                "refusing symlinked directory '{rel}' inside Terraform workspace (C317)"
+                            )));
+                        }
+                        continue;
+                    }
+                    let meta = km_core::boundaries::fs::stat_nofollow(&path).map_err(|e| {
+                        KmError::manifest(format!("cannot inspect '{rel}': {e}"))
+                    })?;
+                    if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
+                        return Err(KmError::manifest(format!(
+                            "refusing symlinked Terraform workspace entry '{rel}' (C317)"
+                        )));
+                    }
+                    if meta.is_dir() {
+                        if fname == ".git" || fname == ".terraform" {
+                            continue;
+                        }
+                        stack.push(path);
+                        continue;
+                    }
+                    if rel == GENERATED_TERRAFORM_TF {
+                        continue;
+                    }
+                    if is_terraform_input_filename(&fname.to_ascii_lowercase()) && meta.is_file() {
+                        let data = km_schema::read_file_nofollow_bounded(
+                            &path,
+                            5 * 1024 * 1024,
+                            "Terraform workspace input",
+                        )
+                        .map_err(|e| {
+                            KmError::capability(
+                                format!("failed reading Terraform workspace input '{rel}': {e}"),
+                                None,
+                            )
+                        })?;
+                        entries.push((rel, data.into_bytes()));
+                    }
+                }
+            }
+
+            let dot_tf_env = workdir.join(".terraform").join("environment");
+            if let Ok(env_meta) = km_core::boundaries::fs::stat_nofollow(&dot_tf_env) {
+                if km_core::boundaries::fs::is_symlink_or_reparse(&env_meta) {
+                    return Err(KmError::manifest(
+                        "refusing symlinked .terraform/environment file (C317)".to_string(),
+                    ));
+                }
+                if env_meta.is_file() {
+                    let env_data = km_schema::read_file_nofollow_bounded(
+                        &dot_tf_env,
+                        64 * 1024,
+                        "Terraform active workspace file",
+                    )
+                    .map_err(|e| {
+                        KmError::capability(
+                            format!("failed reading .terraform/environment: {e}"),
+                            None,
+                        )
+                    })?;
+                    entries.push((".terraform/environment".to_string(), env_data.into_bytes()));
+                }
+            }
+
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (rel, data) in entries {
+                hasher.update(rel.as_bytes());
+                hasher.update(b"\x00");
+                hasher.update(data.len().to_string().as_bytes());
+                hasher.update(b":");
+                hasher.update(&data);
+                hasher.update(b"\n");
+            }
+        }
+    }
+
+    let mut env_hasher = Sha256::new();
+    let mut bound_env: Vec<(&str, &str)> = env_vars
+        .iter()
+        .filter(|(k, _)| is_terraform_bound_env_key(k))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    bound_env.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+    for (k, v) in bound_env {
+        env_hasher.update(k.as_bytes());
+        env_hasher.update(b"=");
+        env_hasher.update(v.len().to_string().as_bytes());
+        env_hasher.update(b":");
+        env_hasher.update(v.as_bytes());
+        env_hasher.update(b"\n");
+    }
+    hasher.update(b"<env>");
+    hasher.update(hex::encode(env_hasher.finalize()).as_bytes());
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn verify_terraform_workspace_digest(
+    workdir: &Path,
+    expected_digest: &str,
+    env_vars: &[(String, String)],
+) -> Result<String, KmError> {
+    let current = compute_terraform_workspace_digest(workdir, env_vars)?;
+    let expected_norm = expected_digest.trim().to_ascii_lowercase();
+    if current != expected_norm {
+        return Err(KmError::manifest(format!(
+            "Terraform workspace digest drifted between plan and apply (expected {expected_norm}, current {current}); re-run plan before applying (C317)"
+        )));
+    }
+    Ok(current)
+}
+
+fn write_generated_tf_atomic_0600(workdir: &Path, tf_hcl: &str) -> Result<PathBuf, KmError> {
+    let tf_path = resolve_safe_workdir_subpath(workdir, GENERATED_TERRAFORM_TF)?;
+    let dir = km_core::boundaries::fs::ensure_dir_nofollow(workdir, "terraform workdir")?;
+    dir.write_atomic_0600(
+        GENERATED_TERRAFORM_TF,
+        tf_hcl.as_bytes(),
+        km_core::boundaries::fs::AtomicWriteOptions::default(),
+        "terraform config",
+    )?;
+    Ok(tf_path)
+}
+
 async fn discover_terraform(doc: &Value, workdir: &Path) -> Result<Value, KmError> {
-    ensure_cli_binary("terraform", &["version"]).await?;
+    let tf_bin = ensure_cli_binary("terraform", &["version"], &[workdir]).await?;
     let tf_path = resolve_safe_workdir_subpath(workdir, GENERATED_TERRAFORM_TF)?;
     let desired_hcl = render_terraform_hcl(doc);
 
@@ -9110,11 +10566,13 @@ async fn discover_terraform(doc: &Value, workdir: &Path) -> Result<Value, KmErro
         }));
     }
 
-    let existing_hcl = tokio::fs::read_to_string(&tf_path).await.map_err(|e| {
-        KmError::capability(
-            format!("read {GENERATED_TERRAFORM_TF} failed: {e}"),
-            None,
-        )
+    let existing_hcl = km_schema::read_file_nofollow_bounded(
+        &tf_path,
+        4 * 1024 * 1024,
+        GENERATED_TERRAFORM_TF,
+    )
+    .map_err(|e| {
+        KmError::capability(format!("read {GENERATED_TERRAFORM_TF} failed: {e}"), None)
     })?;
     if existing_hcl != desired_hcl {
         // TF-09: Generated HCL on disk is stale compared to desired manifest mappings.
@@ -9136,99 +10594,97 @@ async fn discover_terraform(doc: &Value, workdir: &Path) -> Result<Value, KmErro
         }));
     }
 
-    let out = Command::new("terraform")
-        .current_dir(workdir)
-        .args(["plan", "-detailed-exitcode", "-input=false", "-no-color"])
-        .output()
-        .await
+    check_terraform_workdir_safe_for_exec(workdir)?;
+    if !terraform_exec_opted_in() {
+        return Err(KmError::capability(
+            "terraform plan execution requires KEEPER_MANIFEST_ALLOW_TERRAFORM_EXEC=1",
+            Some("set KEEPER_MANIFEST_ALLOW_TERRAFORM_EXEC=1 only after reviewing workdir files".to_string()),
+        ));
+    }
+
+    let tf_plan_args = vec![
+        "plan".to_string(),
+        "-detailed-exitcode".to_string(),
+        "-input=false".to_string(),
+        "-no-color".to_string(),
+    ];
+    let out = run_safe_cli(&tf_bin, "terraform", &[workdir], &tf_plan_args, Some(workdir), None)
         .map_err(|e| KmError::capability(format!("terraform plan failed: {e}"), None))?;
 
-    match out.status.code() {
+    match out.status {
         Some(0) => Ok(json!({ "initialized": true, "has_changes": false, "file_in_sync": true })),
         Some(2) => Ok(json!({ "initialized": true, "has_changes": true, "file_in_sync": true })),
-        _ => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            Err(KmError::capability(
-                format!("terraform plan failed: {}", redact_str(stderr.trim())),
-                None,
-            ))
-        }
+        _ => Err(KmError::capability(
+            format!("terraform plan failed: {}", redact_str(out.stderr_redacted.trim())),
+            None,
+        )),
     }
 }
 
-async fn apply_terraform(
+fn apply_terraform_with_runner<F>(
     doc: &Value,
     plan: &Plan,
-    dry_run: bool,
     workdir: &Path,
-) -> Result<Vec<ApplyOutcome>, KmError> {
-    let tf_path = resolve_safe_workdir_subpath(workdir, GENERATED_TERRAFORM_TF)?;
+    env_vars: &[(String, String)],
+    mut run_tf: F,
+) -> Result<Vec<ApplyOutcome>, KmError>
+where
+    F: FnMut(&[String]) -> Result<i32, KmError>,
+{
     let tf_hcl = render_terraform_hcl(doc);
     let changes = all_plan_changes(plan);
 
-    if dry_run {
-        return Ok(changes
-            .iter()
-            .map(|c| {
-                let mut extra = Map::new();
-                extra.insert(
-                    "generated_file".to_string(),
-                    Value::String(tf_path.display().to_string()),
-                );
-                let kuid = c.keeper_uid.clone().unwrap_or_else(|| {
-                    stable_uid(&format!(
-                        "tf:{}",
-                        c.uid_ref.as_deref().unwrap_or(&c.title)
-                    ))
-                });
-                make_outcome(
-                    c,
-                    kuid,
-                    match c.kind {
-                        ChangeKind::Noop | ChangeKind::Skip => "noop",
-                        other => other.as_str(),
-                    },
-                    true,
-                    Some(extra),
-                )
-            })
-            .collect());
+    if km_core::boundaries::fs::stat_nofollow(workdir).is_ok() {
+        check_terraform_workdir_safe_for_exec(workdir)?;
+    }
+    // C317: Bind planned workspace HCL/module/env digest before writing or applying.
+    if let Some(expected_digest) = plan
+        .terraform_workspace_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        verify_terraform_workspace_digest(workdir, expected_digest, env_vars)?;
     }
 
-    ensure_cli_binary("terraform", &["version"]).await?;
-    tokio::fs::create_dir_all(workdir)
-        .await
-        .map_err(|e| KmError::capability(format!("create terraform workdir: {e}"), None))?;
-    tokio::fs::write(&tf_path, tf_hcl.as_bytes())
-        .await
-        .map_err(|e| KmError::capability(format!("write {GENERATED_TERRAFORM_TF}: {e}"), None))?;
+    let tf_path = write_generated_tf_atomic_0600(workdir, &tf_hcl)?;
+    check_terraform_workdir_safe_for_exec(workdir)?;
 
     if !workdir.join(".terraform").exists() {
-        let init_out = Command::new("terraform")
-            .current_dir(workdir)
-            .args(["init", "-input=false", "-no-color"])
-            .output()
-            .await
-            .map_err(|e| KmError::capability(format!("terraform init failed: {e}"), None))?;
-        if !init_out.status.success() {
-            let stderr = String::from_utf8_lossy(&init_out.stderr);
+        let init_args = vec![
+            "init".to_string(),
+            "-input=false".to_string(),
+            "-no-color".to_string(),
+        ];
+        let status = run_tf(&init_args)?;
+        if status != 0 {
             return Err(KmError::capability(
-                format!("terraform init failed: {}", redact_str(stderr.trim())),
+                format!("terraform init failed with status {status}"),
                 None,
             ));
         }
     }
 
-    let apply_out = Command::new("terraform")
-        .current_dir(workdir)
-        .args(["apply", "-auto-approve", "-input=false", "-no-color"])
-        .output()
-        .await
-        .map_err(|e| KmError::capability(format!("terraform apply failed: {e}"), None))?;
-    if !apply_out.status.success() {
-        let stderr = String::from_utf8_lossy(&apply_out.stderr);
+    // Re-verify digest immediately prior to `terraform apply -auto-approve`.
+    if let Some(expected_digest) = plan
+        .terraform_workspace_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        verify_terraform_workspace_digest(workdir, expected_digest, env_vars)?;
+    }
+
+    let apply_args = vec![
+        "apply".to_string(),
+        "-auto-approve".to_string(),
+        "-input=false".to_string(),
+        "-no-color".to_string(),
+    ];
+    let status = run_tf(&apply_args)?;
+    if status != 0 {
         return Err(KmError::capability(
-            format!("terraform apply failed: {}", redact_str(stderr.trim())),
+            format!("terraform apply failed with status {status}"),
             None,
         ));
     }
@@ -9262,7 +10718,71 @@ async fn apply_terraform(
         .collect())
 }
 
+async fn apply_terraform(
+    doc: &Value,
+    plan: &Plan,
+    dry_run: bool,
+    workdir: &Path,
+) -> Result<Vec<ApplyOutcome>, KmError> {
+    let tf_path = resolve_safe_workdir_subpath(workdir, GENERATED_TERRAFORM_TF)?;
+    let changes = all_plan_changes(plan);
+
+    if dry_run {
+        return Ok(changes
+            .iter()
+            .map(|c| {
+                let mut extra = Map::new();
+                extra.insert(
+                    "generated_file".to_string(),
+                    Value::String(tf_path.display().to_string()),
+                );
+                let kuid = c.keeper_uid.clone().unwrap_or_else(|| {
+                    stable_uid(&format!(
+                        "tf:{}",
+                        c.uid_ref.as_deref().unwrap_or(&c.title)
+                    ))
+                });
+                make_outcome(
+                    c,
+                    kuid,
+                    match c.kind {
+                        ChangeKind::Noop | ChangeKind::Skip => "noop",
+                        other => other.as_str(),
+                    },
+                    true,
+                    Some(extra),
+                )
+            })
+            .collect());
+    }
+
+    if !terraform_exec_opted_in() {
+        return Err(KmError::capability(
+            "terraform apply -auto-approve requires KEEPER_MANIFEST_ALLOW_TERRAFORM_EXEC=1",
+            Some("set KEEPER_MANIFEST_ALLOW_TERRAFORM_EXEC=1 only after reviewing workdir files".to_string()),
+        ));
+    }
+    let tf_bin = ensure_cli_binary("terraform", &["version"], &[workdir]).await?;
+    let env_vars: Vec<(String, String)> = std::env::vars().collect();
+    apply_terraform_with_runner(doc, plan, workdir, &env_vars, |args| {
+        let out = run_safe_cli(&tf_bin, "terraform", &[workdir], args, Some(workdir), None)
+            .map_err(|e| KmError::capability(format!("terraform {} failed: {e}", args[0]), None))?;
+        if out.status != Some(0) {
+            return Err(KmError::capability(
+                format!(
+                    "terraform {} failed: {}",
+                    args[0],
+                    redact_str(out.stderr_redacted.trim())
+                ),
+                None,
+            ));
+        }
+        Ok(0)
+    })
+}
+
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use km_core::compute_any_family_plan;
@@ -9321,6 +10841,131 @@ mod tests {
         assert!(resolve_safe_workdir_subpath(tmp.path(), "/etc/passwd").is_err());
     }
 
+    #[test]
+    fn rt24_compliance_paths_block_forbidden_and_allow_dot_compliance() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // Normal use: dot-dir `.compliance` and nested `.json` evidence file allowed
+        let out_dir = resolve_safe_compliance_output_dir(tmp.path(), ".compliance")
+            .expect(".compliance output_dir allowed");
+        assert_eq!(out_dir, tmp.path().join(".compliance"));
+        let ev = resolve_safe_evidence_file(&out_dir, "soc2/evidence.json")
+            .expect(".compliance/soc2/evidence.json allowed");
+        assert_eq!(ev, out_dir.join("soc2/evidence.json"));
+
+        // output_dir refuses workdir root and forbidden segments
+        for bad_dir in ["", ".", "./", ".git", ".git/hooks", "node_modules", ".venv", ".cargo"] {
+            assert!(
+                resolve_safe_compliance_output_dir(tmp.path(), bad_dir).is_err(),
+                "expected refusal for output_dir={bad_dir:?}"
+            );
+        }
+
+        // evidence_file refuses forbidden segments, forbidden filenames, non-.json, index, and "."
+        for bad_file in [
+            ".",
+            ".git/hooks/pre-commit",
+            ".git/config.json",
+            "node_modules/x/index.js",
+            "Cargo.toml",
+            "package.json",
+            "notes.txt",
+            "script.sh",
+            ".km-evidence-index.json",
+        ] {
+            assert!(
+                resolve_safe_evidence_file(&out_dir, bad_file).is_err(),
+                "expected refusal for evidence_file={bad_file:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rt24_unicode_casefold_invisible_and_samefile_aliases_rejected() {
+        // Explicit case-folding & invisible-char normalization parity
+        assert_eq!(normalize_guard_segment("node_module\u{017f}"), "node_modules");
+        assert_eq!(normalize_guard_segment(".hu\u{017f}ky"), ".husky");
+        assert_eq!(normalize_guard_segment("\u{017f}ite-packages"), "site-packages");
+        assert_eq!(normalize_guard_segment("tas\u{212a}file.yml"), "taskfile.yml");
+        assert_eq!(normalize_guard_segment("ma\u{212a}efile"), "makefile");
+        assert_eq!(normalize_guard_segment("node_modules\u{00A0}"), "node_modules");
+        assert_eq!(normalize_guard_segment("node\u{200B}_modules"), "node_modules");
+        assert_eq!(normalize_guard_segment("node_modules.. "), "node_modules");
+        assert_eq!(
+            normalize_guard_segment("\u{FF4E}\u{FF4F}\u{FF44}\u{FF45}_modules"),
+            "node_modules"
+        );
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let out_dir = resolve_safe_compliance_output_dir(tmp.path(), ".compliance")
+            .expect(".compliance output_dir allowed");
+        std::fs::create_dir_all(&out_dir).expect("mkdir .compliance");
+
+        // All Unicode lookalikes, Kelvin sign, full-width, NBSP, ZWSP, and trailing dots/spaces refused
+        for bad_dir in [
+            "node_module\u{017f}",
+            ".hu\u{017f}ky",
+            "lib/\u{017f}ite-packages",
+            ".\u{200B}git",
+            "node_modules\u{00A0}",
+            "node_modules.. ",
+            "\u{FF4E}\u{FF4F}\u{FF44}\u{FF45}_modules",
+        ] {
+            assert!(
+                resolve_safe_compliance_output_dir(tmp.path(), bad_dir).is_err(),
+                "expected refusal for output_dir={bad_dir:?}"
+            );
+        }
+
+        for bad_file in [
+            "node_module\u{017f}/a.json",
+            ".hu\u{017f}ky/a.json",
+            "lib/\u{017f}ite-packages/a.json",
+            "tas\u{212a}file.yml",
+            "ma\u{212a}efile",
+            "pac\u{212a}age.json",
+            "ok\u{00A0}.json",
+            "ok\u{200B}.json",
+            ".km-evidence-index.j\u{017f}on",
+            ".km-evidence-index.json.",
+        ] {
+            assert!(
+                resolve_safe_evidence_file(&out_dir, bad_file).is_err(),
+                "expected refusal for evidence_file={bad_file:?}"
+            );
+        }
+
+        // Unix samefile (dev, ino) alias check: hardlink to package.json & index file refused
+        #[cfg(unix)]
+        {
+            let pkg = out_dir.join("package.json");
+            let pkg_alias = out_dir.join("benign_alias.json");
+            std::fs::write(&pkg, "{}").expect("write package.json");
+            std::fs::hard_link(&pkg, &pkg_alias).expect("hardlink package.json");
+            assert!(
+                resolve_safe_evidence_file(&out_dir, "benign_alias.json").is_err(),
+                "hardlink alias to package.json must be refused via (dev, ino)"
+            );
+
+            let idx = out_dir.join(EVIDENCE_INDEX_FILE);
+            let idx_alias = out_dir.join("other_alias.json");
+            std::fs::write(&idx, "{}").expect("write index");
+            std::fs::hard_link(&idx, &idx_alias).expect("hardlink index");
+            assert!(
+                resolve_safe_evidence_file(&out_dir, "other_alias.json").is_err(),
+                "hardlink alias to evidence index must be refused via (dev, ino)"
+            );
+
+            // Real case-folded directory check (e.g. APFS node_modules vs NODE_MODULES)
+            let real_nm = tmp.path().join("node_modules");
+            std::fs::create_dir_all(&real_nm).expect("mkdir node_modules");
+            assert!(resolve_safe_compliance_output_dir(tmp.path(), "NODE_MODULES").is_err());
+        }
+
+        // Normal .compliance/evidence.json still passes
+        assert!(resolve_safe_evidence_file(&out_dir, "evidence.json").is_ok());
+    }
+
     #[tokio::test]
     async fn ai_rest_missing_env_returns_capability_error() {
         if std::env::var_os("KEEPER_AI_SERVICE_URL").is_none()
@@ -9346,7 +10991,7 @@ mod tests {
                 "name": "app-db",
                 "store_ref": "ksm-store",
                 "namespace": "prod",
-                "data": [{ "remote_key": "DB_PASS", "keeper_uid_ref": "UID123", "property": "password" }]
+                "data": [{ "remote_key": "DB_PASS", "keeper_uid_ref": "AAAAAAAAAAAAAAAAAAAAAQ", "property": "password" }]
             }]
         });
         let eso_plan = compute_any_family_plan(
@@ -9500,7 +11145,7 @@ mod tests {
         let oauth_doc = json!({
             "schema": "keeper-email.v1",
             "name": "bad-email",
-            "email_configs": [{
+            "configs": [{
                 "name": "gmail",
                 "provider": "gmail-oauth",
                 "from_address": "sec@example.com"
@@ -9636,16 +11281,16 @@ mod tests {
             "schema": "continuous-evidence-stream.v1",
             "name": "soc2-stream",
             "destination": {
-                "webhook_url": "https://siem.example.com/hooks/keeper"
+                "webhook_url": "https://hooks.slack.com/hooks/keeper"
             }
         });
         let (url, tok) = extract_ces_webhook_config(&ces_doc).expect("extract webhook");
-        assert_eq!(url, "https://siem.example.com/hooks/keeper");
+        assert_eq!(url, "https://hooks.slack.com/hooks/keeper");
         assert!(tok.is_none());
         let validated = validate_ces_https_webhook_url(&url).expect("valid https webhook");
-        assert!(validated.starts_with("https://siem.example.com/hooks/keeper"));
+        assert!(validated.starts_with("https://hooks.slack.com/hooks/keeper"));
 
-        assert!(validate_ces_https_webhook_url("http://siem.example.com/hooks/keeper").is_err());
+        assert!(validate_ces_https_webhook_url("http://hooks.slack.com/hooks/keeper").is_err());
         assert!(validate_ces_https_webhook_url("https://169.254.169.254/latest/meta-data").is_err());
 
         assert_eq!(normalize_pedm_approval_action("approve").unwrap(), "approve");
@@ -10027,5 +11672,749 @@ mod tests {
         assert!(validate_cli_identifier("a b", "ns").is_err());
         assert!(validate_cli_identifier("a\nb", "ns").is_err());
         assert_eq!(validate_cli_identifier("prod-ns-1", "ns").unwrap(), "prod-ns-1");
+    }
+
+    #[test]
+    fn rt38_cli_executable_env_tf_write_and_exec_gate() {
+        // 1. Executable resolution refuses untrusted dirs, relative dirs, and symlinks into untrusted dirs.
+        let root = tempfile::tempdir().expect("tempdir");
+        let untrusted = root.path().join("untrusted");
+        let safe_dir = root.path().join("safe_bin");
+        std::fs::create_dir_all(&untrusted).unwrap();
+        std::fs::create_dir_all(&safe_dir).unwrap();
+
+        let make_exec = |p: &Path| {
+            std::fs::write(p, b"#!/bin/sh\nexit 0\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+
+        let evil_bin = untrusted.join("terraform");
+        make_exec(&evil_bin);
+        let untrusted_canon = std::fs::canonicalize(&untrusted).unwrap();
+        let path_only_untrusted = std::env::join_paths([untrusted.as_path()]).unwrap();
+        assert!(
+            resolve_safe_cli_executable_inner(
+                "terraform",
+                Some(path_only_untrusted.as_os_str()),
+                std::slice::from_ref(&untrusted_canon),
+            )
+            .is_err(),
+            "must refuse executable inside untrusted PATH dir"
+        );
+        assert!(
+            resolve_safe_cli_executable_inner("terraform", Some(std::ffi::OsStr::new(".")), &[])
+                .is_err(),
+            "must refuse relative PATH entry"
+        );
+        #[cfg(unix)]
+        {
+            let link_bin = safe_dir.join("terraform");
+            std::os::unix::fs::symlink(&evil_bin, &link_bin).unwrap();
+            let path_with_link = std::env::join_paths([safe_dir.as_path()]).unwrap();
+            assert!(
+                resolve_safe_cli_executable_inner(
+                    "terraform",
+                    Some(path_with_link.as_os_str()),
+                    std::slice::from_ref(&untrusted_canon),
+                )
+                .is_err(),
+                "must refuse symlink resolving into untrusted root"
+            );
+            std::fs::remove_file(&link_bin).unwrap();
+        }
+        let good_bin = safe_dir.join("terraform");
+        make_exec(&good_bin);
+        let path_with_good = std::env::join_paths([untrusted.as_path(), safe_dir.as_path()]).unwrap();
+        let resolved = resolve_safe_cli_executable_inner(
+            "terraform",
+            Some(path_with_good.as_os_str()),
+            std::slice::from_ref(&untrusted_canon),
+        )
+        .expect("must accept safe executable");
+        assert_eq!(resolved, std::fs::canonicalize(&good_bin).unwrap());
+        assert!(resolve_safe_cli_executable_inner("../terraform", Some(path_with_good.as_os_str()), &[]).is_err());
+
+        // 2. Scrubbed env removes dangerous vars and scopes KUBECONFIG strictly to kubectl.
+        let src_env = vec![
+            ("HOME".to_string(), "/home/u".to_string()),
+            ("LD_PRELOAD".to_string(), "/tmp/evil.so".to_string()),
+            ("DYLD_INSERT_LIBRARIES".to_string(), "/tmp/evil.dylib".to_string()),
+            ("PYTHONPATH".to_string(), "/tmp/py".to_string()),
+            ("TF_CLI_ARGS".to_string(), "-var=x=1".to_string()),
+            ("TF_CLI_CONFIG_FILE".to_string(), "/tmp/bad.tfrc".to_string()),
+            ("GIT_SSH_COMMAND".to_string(), "sh -c id".to_string()),
+            ("SSH_ASKPASS".to_string(), "/tmp/ask".to_string()),
+            ("KEEPER_PASSWORD".to_string(), "secret".to_string()),
+            ("KSM_CONFIG".to_string(), "abc".to_string()),
+            ("KUBECONFIG".to_string(), "/home/u/.kube/config".to_string()),
+            (
+                "PATH".to_string(),
+                path_with_good.to_string_lossy().into_owned(),
+            ),
+        ];
+        let tf_env = collect_scrubbed_cli_env(&resolved, "terraform", &src_env, std::slice::from_ref(&untrusted_canon));
+        assert_eq!(tf_env.get("HOME").map(String::as_str), Some("/home/u"));
+        for bad in [
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "PYTHONPATH",
+            "TF_CLI_ARGS",
+            "TF_CLI_CONFIG_FILE",
+            "GIT_SSH_COMMAND",
+            "SSH_ASKPASS",
+            "KEEPER_PASSWORD",
+            "KSM_CONFIG",
+            "KUBECONFIG",
+        ] {
+            assert!(!tf_env.contains_key(bad), "terraform env leaked {bad}");
+        }
+        let tf_path_env = tf_env.get("PATH").expect("PATH present");
+        assert!(!tf_path_env.contains("untrusted"), "PATH kept untrusted dir: {tf_path_env}");
+        let k8s_env = collect_scrubbed_cli_env(&resolved, "kubectl", &src_env, &[untrusted_canon]);
+        assert_eq!(
+            k8s_env.get("KUBECONFIG").map(String::as_str),
+            Some("/home/u/.kube/config")
+        );
+        assert!(!k8s_env.contains_key("LD_PRELOAD"));
+
+        // 3. Atomic 0600 write tightens pre-existing loose mode and refuses symlink target.
+        let wd = root.path().join("tf_wd");
+        std::fs::create_dir_all(&wd).unwrap();
+        let tf_file = wd.join(GENERATED_TERRAFORM_TF);
+        std::fs::write(&tf_file, "old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tf_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let written = write_generated_tf_atomic_0600(&wd, "locals {}\n").expect("atomic write");
+        assert_eq!(std::fs::read_to_string(&written).unwrap(), "locals {}\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&written).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "generated tf must be 0o600");
+        }
+        assert!(check_terraform_workdir_safe_for_exec(&wd).is_ok());
+        std::fs::write(wd.join("evil.tf"), "resource \"null_resource\" \"x\" {}").unwrap();
+        assert!(check_terraform_workdir_safe_for_exec(&wd).is_err());
+        std::fs::remove_file(wd.join("evil.tf")).unwrap();
+        std::fs::write(wd.join(".terraformrc"), "disable_checkpoint = true").unwrap();
+        assert!(check_terraform_workdir_safe_for_exec(&wd).is_err());
+        std::fs::remove_file(wd.join(".terraformrc")).unwrap();
+        #[cfg(unix)]
+        {
+            let target = root.path().join("outside.tf");
+            std::fs::write(&target, "keep").unwrap();
+            std::fs::remove_file(&written).unwrap();
+            std::os::unix::fs::symlink(&target, &written).unwrap();
+            assert!(write_generated_tf_atomic_0600(&wd, "overwrite").is_err());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+            std::fs::remove_file(&written).unwrap();
+            let real_dot_tf = root.path().join("real_dot_tf");
+            std::fs::create_dir_all(&real_dot_tf).unwrap();
+            std::os::unix::fs::symlink(&real_dot_tf, wd.join(".terraform")).unwrap();
+            assert!(check_terraform_workdir_safe_for_exec(&wd).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn rt55_rt56_windows_ads_reserved_names_and_evidence_index_bounds() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wd = tmp.path();
+        for bad in [
+            "a.json:stream",
+            "evidence.json:$DATA",
+            "C:foo.json",
+            "CON",
+            "con.json",
+            "NUL.json",
+            "prn.txt",
+            "AUX/sub.json",
+            "COM1.json",
+            "LPT9.json",
+            "ｃｏｎ.json",
+        ] {
+            assert!(
+                resolve_safe_workdir_subpath(wd, bad).is_err(),
+                "must reject Windows ADS / reserved name '{bad}'"
+            );
+        }
+        assert!(resolve_safe_evidence_file(wd, "console.json").is_ok());
+
+        // RT-56: load_evidence_index rejects symlinked and deeply nested JSON.
+        let deep = format!(
+            "{{\"k\":{}1{}}}",
+            "[".repeat(km_schema::DEFAULT_MAX_PARSE_DEPTH + 5),
+            "]".repeat(km_schema::DEFAULT_MAX_PARSE_DEPTH + 5)
+        );
+        let idx = wd.join(EVIDENCE_INDEX_FILE);
+        std::fs::write(&idx, deep).unwrap();
+        assert!(load_evidence_index(wd).await.is_empty());
+        std::fs::remove_file(&idx).unwrap();
+        #[cfg(unix)]
+        {
+            let outside = wd.join("outside.json");
+            std::fs::write(&outside, "{\"controls\":[{\"uid_ref\":\"x\"}]}").unwrap();
+            std::os::unix::fs::symlink(&outside, &idx).unwrap();
+            assert!(load_evidence_index(wd).await.is_empty());
+        }
+    }
+
+    struct FakeK8sEsoRunner {
+        fail_apply_kind: Option<String>,
+        live: HashMap<(String, String, String), Value>,
+        applied_order: Vec<String>,
+        deleted_order: Vec<String>,
+    }
+
+    impl FakeK8sEsoRunner {
+        fn new() -> Self {
+            Self {
+                fail_apply_kind: None,
+                live: HashMap::new(),
+                applied_order: Vec::new(),
+                deleted_order: Vec::new(),
+            }
+        }
+    }
+
+    impl K8sEsoRunner for FakeK8sEsoRunner {
+        fn apply_single(&mut self, manifest: &Value) -> Result<(), KmError> {
+            let kind = manifest["kind"].as_str().unwrap_or("").to_string();
+            let name = manifest["metadata"]["name"].as_str().unwrap_or("").to_string();
+            let ns = manifest["metadata"]["namespace"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            self.applied_order.push(format!("{kind}:{name}"));
+            if self.fail_apply_kind.as_deref() == Some(kind.as_str()) {
+                return Err(KmError::capability(format!("simulated apply failure on {kind}"), None));
+            }
+            let mut stored = manifest.clone();
+            if let Some(meta) = stored.get_mut("metadata").and_then(Value::as_object_mut) {
+                meta.entry("uid".to_string())
+                    .or_insert_with(|| Value::String(format!("uid-{kind}-{name}")));
+            }
+            self.live.insert((kind, ns, name), stored);
+            Ok(())
+        }
+
+        fn get_optional(
+            &mut self,
+            kind: &str,
+            name: &str,
+            namespace: Option<&str>,
+        ) -> Result<Option<Value>, KmError> {
+            let ns = namespace.unwrap_or("");
+            Ok(self
+                .live
+                .get(&(kind.to_string(), ns.to_string(), name.to_string()))
+                .cloned())
+        }
+
+        fn delete_single(
+            &mut self,
+            kind: &str,
+            name: &str,
+            namespace: Option<&str>,
+        ) -> Result<(), KmError> {
+            let ns = namespace.unwrap_or("");
+            self.deleted_order.push(format!("{kind}:{name}"));
+            self.live
+                .remove(&(kind.to_string(), ns.to_string(), name.to_string()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn k8s_eso_c329_store_failure_stops_before_es_and_enforces_single_apply() {
+        let doc = json!({
+            "schema": "keeper-k8s-eso.v1",
+            "eso_stores": [{
+                "name": "ksm-store",
+                "ks_uid": "ksm-sec",
+                "namespace": "external-secrets",
+                "allowed_namespaces": ["prod"]
+            }],
+            "external_secrets": [{
+                "name": "app-db",
+                "store_ref": "ksm-store",
+                "namespace": "prod",
+                "target_k8s_secret": "app-db",
+                "data": [{ "remote_key": "DB_PASS", "keeper_uid_ref": "AAAAAAAAAAAAAAAAAAAAAQ" }]
+            }]
+        });
+        let plan =
+            compute_any_family_plan("keeper-k8s-eso.v1", &doc, &json!({}), "acme-eso", false, false)
+                .unwrap();
+
+        // Store failure must abort before ExternalSecret apply is attempted.
+        let mut failing = FakeK8sEsoRunner::new();
+        failing.fail_apply_kind = Some("ClusterSecretStore".to_string());
+        assert!(apply_k8s_eso_with_runner(&doc, &plan, &mut failing).is_err());
+        assert_eq!(failing.applied_order, vec!["ClusterSecretStore:ksm-store"]);
+
+        // Happy path applies store strictly before ExternalSecret, one resource per call.
+        let mut ok_runner = FakeK8sEsoRunner::new();
+        let outcomes = apply_k8s_eso_with_runner(&doc, &plan, &mut ok_runner).unwrap();
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(
+            ok_runner.applied_order,
+            vec!["ClusterSecretStore:ksm-store", "ExternalSecret:app-db"]
+        );
+
+        // C315: UPDATE rejects Secret with forged label or wrong ownerReferences UID.
+        let live_update = json!({
+            "items": [
+                {
+                    "apiVersion": "external-secrets.io/v1",
+                    "kind": "ClusterSecretStore",
+                    "metadata": {
+                        "name": "ksm-store",
+                        "uid": "uid-store-1",
+                        "labels": { K8S_ESO_OWNERSHIP_LABEL_KEY: K8S_ESO_MANAGED_BY_VALUE },
+                        "annotations": {
+                            K8S_ESO_MANAGED_BY_ANNOTATION: K8S_ESO_MANAGED_BY_VALUE,
+                            K8S_ESO_MANIFEST_IDENTITY_ANNOTATION: "keeper-k8s-eso.v1",
+                            K8S_ESO_UID_REF_ANNOTATION: "ClusterSecretStore:ksm-store"
+                        }
+                    },
+                    "spec": {
+                        "conditions": [{ "namespaces": ["prod"] }],
+                        "provider": { "keepersecurity": { "authRef": { "name": "ksm-sec", "key": "ksm_config", "namespace": "external-secrets" } } }
+                    }
+                },
+                {
+                    "apiVersion": "external-secrets.io/v1",
+                    "kind": "ExternalSecret",
+                    "metadata": {
+                        "name": "app-db",
+                        "namespace": "prod",
+                        "uid": "uid-es-1",
+                        "labels": { K8S_ESO_OWNERSHIP_LABEL_KEY: K8S_ESO_MANAGED_BY_VALUE },
+                        "annotations": {
+                            K8S_ESO_MANAGED_BY_ANNOTATION: K8S_ESO_MANAGED_BY_VALUE,
+                            K8S_ESO_MANIFEST_IDENTITY_ANNOTATION: "keeper-k8s-eso.v1",
+                            K8S_ESO_UID_REF_ANNOTATION: "ExternalSecret:prod/app-db",
+                            K8S_ESO_TARGET_SECRET_ANNOTATION: "app-db"
+                        }
+                    },
+                    "spec": {
+                        "secretStoreRef": { "name": "ksm-store", "kind": "ClusterSecretStore" },
+                        "target": { "name": "app-db", "creationPolicy": "Owner" },
+                        "data": [{ "secretKey": "OLD", "remoteRef": { "key": "AAAAAAAAAAAAAAAAAAAAAQ" } }]
+                    }
+                }
+            ]
+        });
+        let upd_plan = compute_any_family_plan(
+            "keeper-k8s-eso.v1",
+            &doc,
+            &live_update,
+            "acme-eso",
+            false,
+            false,
+        )
+        .unwrap();
+        let mut r_forged = FakeK8sEsoRunner::new();
+        r_forged.live.insert(
+            ("ClusterSecretStore".to_string(), "".to_string(), "ksm-store".to_string()),
+            live_update["items"][0].clone(),
+        );
+        r_forged.live.insert(
+            ("ExternalSecret".to_string(), "prod".to_string(), "app-db".to_string()),
+            live_update["items"][1].clone(),
+        );
+        r_forged.live.insert(
+            ("Secret".to_string(), "prod".to_string(), "app-db".to_string()),
+            json!({
+                "kind": "Secret",
+                "metadata": {
+                    "name": "app-db",
+                    "namespace": "prod",
+                    "labels": { K8S_ESO_OWNERSHIP_LABEL_KEY: K8S_ESO_MANAGED_BY_VALUE }
+                }
+            }),
+        );
+        let err = apply_k8s_eso_with_runner(&doc, &upd_plan, &mut r_forged).unwrap_err();
+        assert!(err.to_string().contains("C315"), "expected C315 error, got: {err}");
+        assert!(r_forged.applied_order.is_empty());
+    }
+
+    #[test]
+    fn terraform_c317_workspace_digest_catches_hcl_module_env_workspace_and_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wd = tmp.path();
+        std::fs::write(wd.join("main.tf"), "resource \"null_resource\" \"a\" {}\n").unwrap();
+        std::fs::create_dir_all(wd.join("modules/sub")).unwrap();
+        std::fs::write(wd.join("modules/sub/mod.tf"), "output \"x\" { value = 1 }\n").unwrap();
+        std::fs::create_dir_all(wd.join(".terraform")).unwrap();
+        std::fs::write(wd.join(".terraform/environment"), "default").unwrap();
+
+        let base_env = vec![("TF_VAR_env".to_string(), "staging".to_string())];
+        let d0 = compute_terraform_workspace_digest(wd, &base_env).unwrap();
+
+        // Top-level generated file does NOT change workspace digest.
+        std::fs::write(wd.join(GENERATED_TERRAFORM_TF), "locals {}\n").unwrap();
+        let d_gen = compute_terraform_workspace_digest(wd, &base_env).unwrap();
+        assert_eq!(d0, d_gen);
+
+        // HCL edit drift
+        std::fs::write(wd.join("main.tf"), "resource \"null_resource\" \"b\" {}\n").unwrap();
+        let d_hcl = compute_terraform_workspace_digest(wd, &base_env).unwrap();
+        assert_ne!(d0, d_hcl);
+        std::fs::write(wd.join("main.tf"), "resource \"null_resource\" \"a\" {}\n").unwrap();
+
+        // Nested module drift
+        std::fs::write(wd.join("modules/sub/mod.tf"), "output \"x\" { value = 2 }\n").unwrap();
+        let d_mod = compute_terraform_workspace_digest(wd, &base_env).unwrap();
+        assert_ne!(d0, d_mod);
+        std::fs::write(wd.join("modules/sub/mod.tf"), "output \"x\" { value = 1 }\n").unwrap();
+
+        // .terraform/environment change
+        std::fs::write(wd.join(".terraform/environment"), "prod").unwrap();
+        let d_ws = compute_terraform_workspace_digest(wd, &base_env).unwrap();
+        assert_ne!(d0, d_ws);
+        std::fs::write(wd.join(".terraform/environment"), "default").unwrap();
+
+        // TF_VAR_* change
+        let prod_env = vec![("TF_VAR_env".to_string(), "prod".to_string())];
+        let d_env = compute_terraform_workspace_digest(wd, &prod_env).unwrap();
+        assert_ne!(d0, d_env);
+
+        // apply_terraform_with_runner fails closed on stale planned digest BEFORE running apply
+        let tf_doc = json!({
+            "schema": "keeper-terraform.v1",
+            "resource_mappings": []
+        });
+        let mut stale_plan = Plan::new("keeper-terraform.v1", vec![], vec![]);
+        stale_plan.terraform_workspace_digest = Some(d0.clone());
+        let mut invoked = false;
+        let err = apply_terraform_with_runner(&tf_doc, &stale_plan, wd, &prod_env, |_args| {
+            invoked = true;
+            Ok(0)
+        });
+        assert!(err.is_err() && !invoked, "stale digest must block terraform apply");
+
+        // Symlink refusal
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("outside.tf");
+            std::fs::write(&outside, "variable \"x\" {}\n").unwrap();
+            let link_wd = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(&outside, link_wd.path().join("evil.tf")).unwrap();
+            assert!(compute_terraform_workspace_digest(link_wd.path(), &base_env).is_err());
+
+            let env_link_wd = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(env_link_wd.path().join(".terraform")).unwrap();
+            std::os::unix::fs::symlink(
+                &outside,
+                env_link_wd.path().join(".terraform/environment"),
+            )
+            .unwrap();
+            assert!(compute_terraform_workspace_digest(env_link_wd.path(), &base_env).is_err());
+        }
+    }
+
+    #[test]
+    fn ces_should_delete_audit_alert_gates_on_all_preconditions() {
+        let sched_del = Change::new(
+            ChangeKind::Delete,
+            Some("ces.entries.0".to_string()),
+            "evidence_export_schedule",
+            "ces.entries.0",
+        );
+        let fw_del = Change::new(
+            ChangeKind::Delete,
+            Some("ces.frameworks.0".to_string()),
+            "evidence_framework",
+            "soc2",
+        );
+        let alert_create = Change::new(
+            ChangeKind::Create,
+            Some("ces.audit_alert".to_string()),
+            "audit_alert",
+            "km-ces:ces",
+        );
+        let sched_create = Change::new(
+            ChangeKind::Create,
+            Some("ces.entries.1".to_string()),
+            "evidence_export_schedule",
+            "ces.entries.1",
+        );
+        let hook = ("https://hooks.example.com/ces".to_string(), None);
+
+        // (a) allow_delete == false -> never delete alert
+        let mut plan_no_del = Plan::new("ces", vec![sched_del.clone()], vec![]);
+        plan_no_del.allow_delete = false;
+        assert_eq!(
+            should_delete_ces_audit_alert(&plan_no_del, None, &plan_no_del.changes, &[]),
+            (false, false)
+        );
+
+        // (b) framework-only delete when entries empty -> zero audit_alert delete
+        let mut plan_fw = Plan::new("ces", vec![fw_del], vec![]);
+        plan_fw.allow_delete = true;
+        assert_eq!(
+            should_delete_ces_audit_alert(&plan_fw, None, &plan_fw.changes, &[]),
+            (false, false)
+        );
+
+        // (c) webhook configured -> never delete alert
+        let mut plan_hook = Plan::new("ces", vec![sched_del.clone(), alert_create.clone()], vec![]);
+        plan_hook.allow_delete = true;
+        assert_eq!(
+            should_delete_ces_audit_alert(&plan_hook, Some(&hook), &plan_hook.changes, &[]),
+            (false, false),
+            "audit_alert Create alone must not mark has_mutations=true and webhook must block delete"
+        );
+
+        // Non-empty entries index -> never delete alert
+        let mut plan_del = Plan::new("ces", vec![sched_del.clone()], vec![]);
+        plan_del.allow_delete = true;
+        assert_eq!(
+            should_delete_ces_audit_alert(&plan_del, None, &plan_del.changes, &[json!({"uid_ref": "ces.entries.1"})]),
+            (false, false)
+        );
+
+        // Upsert present -> never delete alert
+        let mut plan_upsert = Plan::new("ces", vec![sched_del, sched_create], vec![]);
+        plan_upsert.allow_delete = true;
+        assert_eq!(
+            should_delete_ces_audit_alert(&plan_upsert, None, &plan_upsert.changes, &[]),
+            (false, true)
+        );
+
+        // Positive case: all 5 preconditions hold
+        assert_eq!(
+            should_delete_ces_audit_alert(&plan_del, None, &plan_del.changes, &[]),
+            (true, false)
+        );
+    }
+
+    async fn read_mock_http_request<S: tokio::io::AsyncReadExt + Unpin>(
+        stream: &mut S,
+    ) -> Option<Vec<u8>> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let hdr_end = pos + 4;
+                let hdr = std::str::from_utf8(&buf[..pos]).ok()?;
+                let content_len = hdr
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                while buf.len() < hdr_end + content_len {
+                    let n = stream.read(&mut chunk).await.ok()?;
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                return Some(buf[hdr_end..hdr_end + content_len].to_vec());
+            }
+        }
+    }
+
+    async fn start_ces_audit_alert_mock_server() -> (Keeper, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use base64::Engine;
+        use keeper_api::proto::authentication::{ApiRequest, ApiRequestPayload};
+        use keeper_sdk::{CacheMode, KeeperOptions, SessionData, TlsSettings};
+        use prost::Message;
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+        use std::sync::{Arc, Mutex};
+        use tokio::io::AsyncWriteExt;
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let leaf_key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .signed_by(&leaf_key, &ca, &ca_key)
+            .unwrap();
+        let tls_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into()),
+        )
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_cfg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (private_key, public_key) = keeper_crypto::generate_ec_keypair().unwrap();
+        let private_key = Arc::new(private_key);
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let recorded = commands.clone();
+
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let private_key = private_key.clone();
+                let recorded = recorded.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    if let Some(body) = read_mock_http_request(&mut tls).await {
+                        let api_req = ApiRequest::decode(body.as_slice()).unwrap();
+                        let tk: [u8; 32] = keeper_crypto::decrypt_ec(
+                            &api_req.encrypted_transmission_key,
+                            &private_key,
+                        )
+                        .unwrap()
+                        .try_into()
+                        .unwrap();
+                        let req_payload = ApiRequestPayload::decode(
+                            keeper_crypto::decrypt_aes_v2(&api_req.encrypted_payload, &tk)
+                                .unwrap()
+                                .as_slice(),
+                        )
+                        .unwrap();
+                        let cmd_json: Value = serde_json::from_slice(&req_payload.payload).unwrap();
+                        let cmd = cmd_json
+                            .get("command")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        recorded.lock().unwrap().push(cmd.clone());
+                        let reply = match cmd.as_str() {
+                            "get_audit_event_dimensions" => json!({
+                                "result": "success",
+                                "dimensions": {
+                                    "audit_event_type": [{
+                                        "id": 1,
+                                        "name": "security_audit_alert",
+                                        "category": "security",
+                                        "critical": true
+                                    }]
+                                }
+                            }),
+                            "get_enterprise_setting" => json!({
+                                "result": "success",
+                                "AuditAlertFilter": [
+                                    {
+                                        "id": 101,
+                                        "name": "km-ces:dup-ces",
+                                        "filter": { "events": [1] },
+                                        "recipients": []
+                                    },
+                                    {
+                                        "id": 102,
+                                        "name": "KM-CES:dup-ces",
+                                        "filter": { "events": [1] },
+                                        "recipients": []
+                                    }
+                                ],
+                                "AuditAlertContext": [
+                                    { "id": 101, "disabled": false },
+                                    { "id": 102, "disabled": false }
+                                ]
+                            }),
+                            _ => json!({ "result": "success" }),
+                        };
+                        let resp_bytes = keeper_crypto::encrypt_aes_v2(
+                            &serde_json::to_vec(&reply).unwrap(),
+                            &tk,
+                        )
+                        .unwrap();
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            resp_bytes.len()
+                        );
+                        let _ = tls.write_all(hdr.as_bytes()).await;
+                        let _ = tls.write_all(&resp_bytes).await;
+                        let _ = tls.flush().await;
+                    }
+                });
+            }
+        });
+
+        let (dev_priv, _) = keeper_crypto::generate_ec_keypair().unwrap();
+        let ca_pem = ca.pem();
+        let opts = KeeperOptions::new()
+            .with_cache_mode(CacheMode::Off)
+            .with_tls(TlsSettings::new().with_ca_cert(ca_pem.clone()));
+        let session = SessionData {
+            username: "ces-test@example.com".to_string(),
+            server: format!("localhost:{port}"),
+            session_token: BASE64.encode([0xAAu8; 32]),
+            data_key: BASE64.encode([0x42u8; 32]),
+            device_token: BASE64.encode([0x11u8; 32]),
+            private_key: BASE64.encode(dev_priv),
+            clone_code: None,
+            rsa_private_key: None,
+            ec_private_key: None,
+            account_uid: None,
+            server_key_id: 7,
+            server_public_key: Some(BASE64.encode(&public_key)),
+            router_url: None,
+            tls: TlsSettings::new().with_ca_cert(ca_pem),
+            session_expires: Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+            message_session_uid: None,
+        };
+        let keeper = Keeper::from_session_with_options(session, &opts)
+            .await
+            .expect("in-memory Keeper session");
+        (keeper, commands)
+    }
+
+    #[tokio::test]
+    async fn ces_sync_audit_alert_delete_refuses_duplicates_and_webhook_never_deletes() {
+        let (keeper, commands) = start_ces_audit_alert_mock_server().await;
+        let doc = json!({ "schema": "continuous-evidence-stream.v1", "name": "dup-ces" });
+
+        // (d) 2 duplicate case-insensitive km-ces:{manifest_name} alerts -> KmError::Collision, zero delete calls
+        let err = sync_ces_audit_alert_webhook(&keeper, "dup-ces", &doc, None, true, false)
+            .await
+            .expect_err("duplicate audit alerts must fail closed with Collision");
+        assert!(
+            matches!(err, KmError::Collision { .. }),
+            "expected KmError::Collision, got {err:?}"
+        );
+        let cmds_after_del = commands.lock().unwrap().clone();
+        assert!(
+            !cmds_after_del.iter().any(|c| c.contains("put_enterprise_setting") || c.contains("delete")),
+            "must not mutate alerts on collision: {cmds_after_del:?}"
+        );
+
+        // (c) validated_webhook.is_some() even with should_delete_all=true -> never enters delete branch
+        commands.lock().unwrap().clear();
+        let hook = ("https://hooks.example.com/ces".to_string(), None);
+        let res = sync_ces_audit_alert_webhook(&keeper, "dup-ces", &doc, Some(&hook), true, false)
+            .await
+            .expect_err("upsert path rejects duplicate alerts with Capability instead of deleting");
+        assert!(
+            matches!(res, KmError::Capability { .. }),
+            "expected upsert ambiguity error (not delete), got {res:?}"
+        );
+        let cmds_after_hook = commands.lock().unwrap().clone();
+        assert!(
+            !cmds_after_hook.iter().any(|c| c.contains("delete")),
+            "webhook path must never delete alerts: {cmds_after_hook:?}"
+        );
     }
 }
