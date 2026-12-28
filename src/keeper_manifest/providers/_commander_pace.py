@@ -137,9 +137,8 @@ def sync_down_coalesced(
 
     Returns True if sync_down ran, False if skipped (coalesced).
     """
-    from keepercommander import api
-
     from keeper_manifest.core.interfaces import SessionReadiness  # noqa: PLC0415
+    from keeper_manifest.providers._commander_facade import keeper_api_module  # noqa: PLC0415
     from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
         _SYNC_DOWN_TS_ATTR,
         _VAULT_SYNCED_ATTR,
@@ -149,6 +148,8 @@ def sync_down_coalesced(
         _is_live_commander_params,
         _record_obs_metric,
     )
+
+    api = keeper_api_module()
 
     global _last_sync_down_monotonic, _last_api_request_monotonic, _active_sync_state
 

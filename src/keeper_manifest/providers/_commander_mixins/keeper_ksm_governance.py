@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from keeper_manifest.core.boundaries.identity import select_unique_by_key
 from keeper_manifest.providers._commander_mixins._shared import GovernanceProposalsMixin
 
 
@@ -54,7 +55,15 @@ class KeeperKsmGovernanceMixin(GovernanceProposalsMixin):
         proposal = propose_rotation(record_uid, md, reason=reason)
         # Surface target_mc from the manifest record when present.
         records: list[dict[str, Any]] = md.get("records", [])
-        rec = next((r for r in records if r.get("uid_ref") == record_uid), {})
+        rec = (
+            select_unique_by_key(
+                records,
+                lambda r: str(r.get("uid_ref") or ""),
+                record_uid,
+                entity_label="record",
+            )
+            or {}
+        )
         if rec.get("target_mc") is not None:
             proposal["target_mc"] = rec["target_mc"]
         return proposal

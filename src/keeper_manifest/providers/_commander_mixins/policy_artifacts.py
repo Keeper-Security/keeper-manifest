@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 from collections.abc import Mapping
 from typing import Any
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, is_accepted_manager
+from keeper_manifest.core.metadata import MARKER_VERSION, is_accepted_manager
 from keeper_manifest.core.outcome_helpers import outcome
 from keeper_manifest.providers._commander_cli_helpers import (
     _assert_pam_discovery_folder,
@@ -218,7 +218,8 @@ def discover(
         if not isinstance(item, Mapping):
             continue
         for key in uid_keys:
-            candidate = str(item.get(key) or "").rsplit(":", 1)[-1]
+            raw_candidate = str(item.get(key) or "")
+            candidate = canonical_ref_key(raw_candidate) if raw_candidate else ""
             if candidate in cache and not owned(
                 marker_from_data(cache[candidate].get("data_unencrypted")), identity
             ):
@@ -300,123 +301,13 @@ def apply(
             )
             for c in changes
         ]
-    vault = importlib.import_module("keepercommander.vault")
-    management = importlib.import_module("keepercommander.record_management")
-    api = importlib.import_module("keepercommander.api")
-    utils = importlib.import_module("keepercommander.utils")
-    results = []
-    for change in changes:
-        if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
-            results.append(outcome(change, "noop", {"enforcement": False}))
-            continue
-        uid = change.keeper_uid
-        if change.kind is ChangeKind.DELETE:
-            params.sync_data = True
-            api.sync_down(params)
-            _assert_artifact_folder_owned(params, str(folder_uid))
-            live_folder_uids = set(
-                getattr(params, "subfolder_record_cache", {}).get(folder_uid, ())
-            )
-            live_raw = getattr(params, "record_cache", {}).get(uid, {})
-            live_marker = marker_from_data(
-                live_raw.get("data_unencrypted") if isinstance(live_raw, Mapping) else None
-            )
-            if (
-                uid not in live_folder_uids
-                or not owned(live_marker, identity)
-                or live_marker.get("uid_ref") != change.uid_ref
-            ):
-                raise CapabilityError(
-                    reason="policy artifact ownership is unverified",
-                    uid_ref=change.uid_ref,
-                    next_action="rediscover the owned artifact before applying",
-                )
-            _assert_artifact_record_owned(params, str(uid), uid_ref=change.uid_ref)
-            provider._run_cmd(["rm", "--force", str(uid)])
-            params.sync_data = True
-            api.sync_down(params)
-            if uid in params.record_cache:
-                raise CapabilityError(
-                    reason="policy artifact delete readback failed", uid_ref=change.uid_ref
-                )
-        else:
-            if change.kind is ChangeKind.CREATE:
-                params.sync_data = True
-                api.sync_down(params)
-                _assert_artifact_folder_owned(params, str(folder_uid))
-                record = vault.TypedRecord()
-                uid = utils.generate_uid()
-                record.record_uid = uid
-                record.record_key = utils.generate_aes_key()
-                record.load_record_data(
-                    {"title": change.title, "type": "login", "fields": [], "custom": []}
-                )
-                payload = {"uid_ref": change.uid_ref, **(change.after or {})}
-            else:
-                params.sync_data = True
-                api.sync_down(params)
-                _assert_artifact_folder_owned(params, str(folder_uid))
-                live_folder_uids = set(
-                    getattr(params, "subfolder_record_cache", {}).get(folder_uid, ())
-                )
-                live_raw = getattr(params, "record_cache", {}).get(uid, {})
-                live_marker = marker_from_data(
-                    live_raw.get("data_unencrypted") if isinstance(live_raw, Mapping) else None
-                )
-                if (
-                    uid not in live_folder_uids
-                    or not owned(live_marker, identity)
-                    or live_marker.get("uid_ref") != change.uid_ref
-                ):
-                    raise CapabilityError(
-                        reason="policy artifact ownership is unverified",
-                        uid_ref=change.uid_ref,
-                        next_action="rediscover the owned artifact before applying",
-                    )
-                _assert_artifact_record_owned(params, str(uid), uid_ref=change.uid_ref)
-                record = vault.KeeperRecord.load(params, uid)
-                previous = live_marker
-                payload = {**previous["payload"], **(change.after or {})}
-            marker = {
-                "manager": MANAGER_NAME,
-                "version": MARKER_VERSION,
-                "family": family,
-                "resource_type": change.resource_type,
-                "manifest": plan.manifest_name,
-                "target_mc": target,
-                "uid_ref": change.uid_ref,
-                "payload": payload,
-                "enforcement": False,
-            }
-            record.custom = [f for f in record.custom if f.label != LABEL]
-            record.custom.append(
-                vault.TypedField.new_field("text", json.dumps(marker, sort_keys=True), LABEL)
-            )
-            if change.kind is ChangeKind.CREATE:
-                management.add_record_to_folder(
-                    params, record, getattr(provider, "_folder_uid", None)
-                )
-            else:
-                management.update_record(params, record)
-            params.sync_data = True
-            api.sync_down(params)
-            observed = marker_from_data(params.record_cache.get(uid, {}).get("data_unencrypted"))
-            if observed != marker or uid not in set(
-                getattr(params, "subfolder_record_cache", {}).get(folder_uid, ())
-            ):
-                raise CapabilityError(
-                    reason="policy artifact write readback failed",
-                    uid_ref=change.uid_ref,
-                    next_action="inspect the artifact before retrying",
-                )
-            _assert_artifact_folder_owned(params, str(folder_uid))
-            _assert_artifact_record_owned(params, str(uid), uid_ref=change.uid_ref)
-        results.append(
-            outcome(
-                change,
-                change.kind.value,
-                {"enforcement": False, "storage": "vault-policy-artifact"},
-                keeper_uid=str(uid or ""),
-            )
-        )
-    return results
+    raise CapabilityError(
+        reason=(
+            f"live Vault policy blob persistence for {family} is disabled "
+            "(enforcement: false records do not enforce policy)"
+        ),
+        next_action=(
+            "use --dry-run, read-only discovery, or offline SARIF/proposal converters; "
+            "configure native Keeper policies directly in the tenant instead of Vault blobs"
+        ),
+    )

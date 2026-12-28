@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from keeper_manifest.core.boundaries.identity import select_unique_by_key
 from keeper_manifest.providers._commander_mixins._shared import GovernanceProposalsMixin
 
 
@@ -57,7 +58,15 @@ class MspTargetAdminBootstrapGovernanceMixin(GovernanceProposalsMixin):
         proposal = propose_rotation(record_uid, md, reason=reason)
         # Surface admin flag from the manifest record when present.
         records: list[dict[str, Any]] = md.get("records", [])
-        rec = next((r for r in records if r.get("uid_ref") == record_uid), {})
+        rec = (
+            select_unique_by_key(
+                records,
+                lambda r: str(r.get("uid_ref") or ""),
+                record_uid,
+                entity_label="record",
+            )
+            or {}
+        )
         if rec.get("admin") is not None:
             proposal["is_admin_record"] = bool(rec.get("admin", False))
         return proposal

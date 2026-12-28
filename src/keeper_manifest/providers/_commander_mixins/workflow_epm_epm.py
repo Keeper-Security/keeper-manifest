@@ -25,6 +25,12 @@ from keeper_manifest.providers._commander.epm import (
     _epm_policy_kwargs,
     _epm_policy_target,
 )
+from keeper_manifest.providers._commander_facade import (
+    commander_attr,
+    commander_module,
+    keeper_api_module,
+    keeper_utils_module,
+)
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
     _hydrate_enterprise_session,
@@ -194,7 +200,7 @@ def _is_pedm_collection_uid(value: str) -> bool:
         return False
     try:
         raw = base64.urlsafe_b64decode((value + "==").encode("ascii"))
-    except Exception:  # noqa: BLE001
+    except (ValueError, TypeError):
         return False
     return len(raw) == 16
 
@@ -245,7 +251,7 @@ def _epm_collection_uid_maps(
     name_to_uid: dict[str, str] = {}
     uid_to_name: dict[str, str] = {}
     try:
-        from keepercommander.pedm import admin_plugin  # noqa: PLC0415
+        admin_plugin = commander_module("keepercommander.pedm.admin_plugin")  # noqa: PLC0415
 
         plugin = admin_plugin.get_pedm_plugin(params)
         if sync and callable(getattr(plugin, "sync_down", None)):
@@ -259,7 +265,7 @@ def _epm_collection_uid_maps(
             if name:
                 name_to_uid.setdefault(name, uid)
                 uid_to_name[uid] = name
-    except Exception:  # noqa: BLE001
+    except (CapabilityError, ImportError, AttributeError, TypeError, ValueError):
         pass
 
     if name_to_uid:
@@ -302,7 +308,7 @@ def _epm_collection_uid_maps(
                 if name:
                     name_to_uid.setdefault(name, uid)
                     uid_to_name[uid] = name
-    except Exception:  # noqa: BLE001
+    except (ImportError, AttributeError, TypeError, ValueError):
         pass
     return name_to_uid, uid_to_name
 
@@ -458,7 +464,7 @@ def _epm_live_markers_by_policy_uid(params: Any) -> dict[str, dict[str, Any]]:
     if not getattr(params, "session_token", None):
         return {}
     try:
-        from keepercommander.pedm import admin_plugin  # noqa: PLC0415
+        admin_plugin = commander_module("keepercommander.pedm.admin_plugin")  # noqa: PLC0415
 
         plugin = admin_plugin.get_pedm_plugin(params)
         entities = plugin.policies.get_all_entities()
@@ -486,9 +492,11 @@ def _write_epm_policy_marker(
     if not policy_uid or not getattr(params, "session_token", None):
         return False
     try:
-        from keepercommander import api, crypto, utils  # noqa: PLC0415
-        from keepercommander.pedm import admin_plugin  # noqa: PLC0415
-        from keepercommander.proto import pedm_pb2  # noqa: PLC0415
+        api = keeper_api_module()  # noqa: PLC0415
+        crypto = commander_module("keepercommander.crypto")
+        utils = keeper_utils_module()  # noqa: PLC0415
+        admin_plugin = commander_module("keepercommander.pedm.admin_plugin")
+        pedm_pb2 = commander_module("keepercommander.proto.pedm_pb2")
 
         plugin = admin_plugin.get_pedm_plugin(params)
         plugin.sync_down()
@@ -643,9 +651,10 @@ def _epm_create_policy_direct(
     change: Any,
     marker: dict[str, Any],
 ) -> str:
-    from keepercommander import utils  # noqa: PLC0415
-    from keepercommander.commands.pedm.pedm_admin import PedmPolicyMixin  # noqa: PLC0415
-    from keepercommander.pedm import admin_plugin, admin_types  # noqa: PLC0415
+    utils = keeper_utils_module()  # noqa: PLC0415
+    PedmPolicyMixin = commander_attr("keepercommander.commands.pedm.pedm_admin", "PedmPolicyMixin")
+    admin_plugin = commander_module("keepercommander.pedm.admin_plugin")
+    admin_types = commander_module("keepercommander.pedm.admin_types")
 
     plugin = admin_plugin.get_pedm_plugin(params)
     p_type = str(kwargs.get("policy_type") or "elevation")
@@ -736,7 +745,7 @@ def _epm_require_owned_policy_entity(
     checked_uid = _require_canonical_pedm_uid(target_uid, label="policy", change=change)
     _hydrate_pedm_session(params)
     try:
-        from keepercommander.pedm import admin_plugin  # noqa: PLC0415
+        admin_plugin = commander_module("keepercommander.pedm.admin_plugin")  # noqa: PLC0415
 
         plugin = admin_plugin.get_pedm_plugin(params)
     except Exception as exc:
@@ -799,7 +808,7 @@ def _epm_require_owned_collection_entity(
     checked_uid = _require_canonical_pedm_uid(target_uid, label="collection", change=change)
     _hydrate_pedm_session(params)
     try:
-        from keepercommander.pedm import admin_plugin  # noqa: PLC0415
+        admin_plugin = commander_module("keepercommander.pedm.admin_plugin")  # noqa: PLC0415
 
         plugin = admin_plugin.get_pedm_plugin(params)
     except Exception as exc:
@@ -925,8 +934,8 @@ def _epm_update_policy_direct(
     marker: dict[str, Any],
     expected_manifest: str = "",
 ) -> str:
-    from keepercommander.commands.pedm.pedm_admin import PedmPolicyMixin  # noqa: PLC0415
-    from keepercommander.pedm import admin_types  # noqa: PLC0415
+    PedmPolicyMixin = commander_attr("keepercommander.commands.pedm.pedm_admin", "PedmPolicyMixin")
+    admin_types = commander_module("keepercommander.pedm.admin_types")
 
     plugin, policy = _epm_require_owned_policy_entity(
         params,
@@ -996,9 +1005,10 @@ def _epm_update_collection_direct(
     require_existing_marker: bool = True,
 ) -> str | None:
     """Update a PEDM collection's full payload (Name/Description/PolicyType/Entries), preserving plaintext UTF-8 for 1000..1999."""
-    from keepercommander import api, utils  # noqa: PLC0415
-    from keepercommander.pedm import admin_types  # noqa: PLC0415
-    from keepercommander.proto import pedm_pb2  # noqa: PLC0415
+    api = keeper_api_module()  # noqa: PLC0415
+    utils = keeper_utils_module()  # noqa: PLC0415
+    admin_types = commander_module("keepercommander.pedm.admin_types")
+    pedm_pb2 = commander_module("keepercommander.proto.pedm_pb2")
 
     raw_target = str(c_kwargs.get("collection") or change.keeper_uid or "")
     coll_type = c_kwargs.get("type")
@@ -1212,13 +1222,19 @@ def _epm_discover_watchlists(params: Any, source: Mapping[str, Any]) -> list[dic
         return []
     if not getattr(params, "session_token", None):
         return []
+    from keeper_manifest.core.boundaries.identity import index_unique_by_key  # noqa: PLC0415
+
     desired_by_name = {
-        str(w.get("name")): str(w.get("uid_ref") or w.get("name"))
-        for w in desired_watchlists
-        if isinstance(w, Mapping) and w.get("name")
+        name: str(w.get("uid_ref") or w.get("name"))
+        for name, w in index_unique_by_key(
+            (w for w in desired_watchlists if isinstance(w, Mapping) and w.get("name")),
+            key=lambda w: str(w.get("name") or ""),
+            entity_label="EPM watchlist",
+            hint="ensure watchlist names are unique within the manifest",
+        ).items()
     }
     try:
-        from keepercommander.pedm import admin_plugin  # noqa: PLC0415
+        admin_plugin = commander_module("keepercommander.pedm.admin_plugin")  # noqa: PLC0415
 
         plugin = admin_plugin.get_pedm_plugin(params)
         entities = plugin.collections.get_all_entities()
@@ -1704,7 +1720,7 @@ def _apply_epm_policy_plan_inner(
                             coll_name or created_coll_uid,
                         )
                         try:
-                            from keepercommander.pedm import admin_plugin  # noqa: PLC0415
+                            admin_plugin = commander_module("keepercommander.pedm.admin_plugin")  # noqa: PLC0415
 
                             plugin_inst = admin_plugin.get_pedm_plugin(params_now)
                         except Exception:  # noqa: BLE001

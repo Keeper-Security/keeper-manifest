@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import io
 import re
-from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -72,10 +71,11 @@ def _preflight_owned_uss_uids(
             _coalesced_sync_down(params, force=True)
         elif not bool(getattr(params, "record_cache", None)):
             _ensure_vault_session_synced(params)
+        from keeper_manifest.providers._write_leases import require_verified_owner_flag
+
         owners = getattr(params, "record_owner_cache", None)
         for field, uid in checked:
-            owner_entry = owners.get(uid) if isinstance(owners, Mapping) else None
-            if getattr(owner_entry, "owner", None) is not True:
+            if not require_verified_owner_flag(owners, uid):
                 raise CapabilityError(
                     reason=(
                         f"keeper-secrets-sync.v1 {field} {uid!r} native ownership is "

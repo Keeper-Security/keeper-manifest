@@ -37,7 +37,7 @@ from keeper_manifest.providers._commander_mixins._shared import (
 )
 
 if TYPE_CHECKING:
-    from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
+    from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
 
 
 class _EnterpriseMixin:
@@ -146,6 +146,14 @@ class _EnterpriseMixin:
     def discover_scim_endpoints(self, manifest_source: Any) -> dict[str, Any]:
         """Return live SCIM endpoints keyed by scim_id string."""
         return self._enterprise_handler().discover_scim_endpoints(manifest_source)
+
+    def _discover_scim_structural_state(
+        self, *, manifest_name: str | None = None
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Return fresh enterprise structural rows (nodes/roles/teams/users) for SCIM diff (C328)."""
+        return self._enterprise_handler()._discover_scim_structural_state(
+            manifest_name=manifest_name
+        )
 
     def apply_device_approval_plan(
         self, plan: Plan, *, dry_run: bool = False

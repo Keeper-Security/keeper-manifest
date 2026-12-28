@@ -38,6 +38,12 @@ from keeper_manifest.providers._commander_cli_helpers import (
     _reference_existing_pam_configs,
     _uses_reference_existing,
 )
+from keeper_manifest.providers._commander_handlers._pam_core_helpers import (
+    _check_pam_config_gateway_linkage,
+    _resolve_live_config_row,
+    _resolve_live_gateway_row,
+    _resolve_reference_gateway_and_config,
+)
 from keeper_manifest.providers._commander_handlers.pam_core import PamCoreHandler
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
@@ -240,7 +246,14 @@ class _PamCoreMixin:
                     )
                 ),
                 apply_rotation_settings=(
-                    lambda plan, live_records: self._apply_rotation_settings(plan, live_records)
+                    lambda plan, live_records, *, pre_existing_uids=frozenset(), created_uids_by_ref=None: (
+                        self._apply_rotation_settings(
+                            plan,
+                            live_records,
+                            pre_existing_uids=pre_existing_uids,
+                            created_uids_by_ref=created_uids_by_ref,
+                        )
+                    )
                 ),
                 apply_rotation_scripts=(
                     lambda live_records: self._apply_rotation_scripts(live_records)
@@ -662,15 +675,32 @@ class _PamCoreMixin:
             return direct_uid
         gateway_name = str(config.get("gateway_name") or "").strip()
         gateways = self._manifest_source.get("gateways") or []
+        matched_uids: list[str] = []
+        matched_count = 0
         for gateway in gateways:
             if not isinstance(gateway, Mapping):
                 continue
             if gateway_name and str(gateway.get("name") or "").strip() != gateway_name:
                 continue
+            matched_count += 1
             keeper_uid = str(gateway.get("keeper_uid") or "").strip()
-            if keeper_uid:
-                return keeper_uid
-        return ""
+            if keeper_uid and keeper_uid not in matched_uids:
+                matched_uids.append(keeper_uid)
+        if len(matched_uids) > 1:
+            raise OwnershipError(
+                reason=(
+                    f"manifest declares conflicting keeper_uid values for gateway "
+                    f"'{gateway_name}': {', '.join(matched_uids)}"
+                ),
+            )
+        if gateway_name and matched_count > 1 and matched_uids:
+            raise OwnershipError(
+                reason=(
+                    f"manifest declares multiple gateways named '{gateway_name}' "
+                    f"({matched_count} entries); cannot safely infer keeper_uid"
+                ),
+            )
+        return matched_uids[0] if matched_uids else ""
 
     def _existing_gateway_for_import_payload(
         self,
@@ -687,20 +717,14 @@ class _PamCoreMixin:
             return None
         gateway_rows = self._pam_gateway_rows()
         if gateway_uid:
-            row = next(
-                (row for row in gateway_rows if row.get("gateway_uid") == gateway_uid),
-                None,
-            )
+            row = _resolve_live_gateway_row(gateway_rows, gateway_uid=gateway_uid)
             if row is not None:
                 return row
             raise CapabilityError(
                 reason=f"gateway_uid '{gateway_uid}' not found in `keeper pam gateway list`",
                 next_action="register the gateway first or update the manifest to a live gateway UID",
             )
-        row = next(
-            (row for row in gateway_rows if row.get("gateway_name") == gateway_name),
-            None,
-        )
+        row = _resolve_live_gateway_row(gateway_rows, gateway_name=gateway_name)
         if row is not None:
             return row
         if require_existing:
@@ -783,38 +807,44 @@ class _PamCoreMixin:
 
     def _resolve_reference_configuration(self, payload: dict[str, Any]) -> dict[str, str]:
         """Resolve manifest-declared reference gateway/config names to live UIDs."""
-        config_name = str((payload.get("pam_configuration") or {}).get("title", "")).strip()
-        gateway_name = str((payload.get("pam_configuration") or {}).get("gateway_name", "")).strip()
+        cfg = payload.get("pam_configuration") or {}
+        if not isinstance(cfg, Mapping):
+            cfg = {}
+        config_uid = str(cfg.get("config_uid") or cfg.get("keeper_uid") or "").strip()
+        config_name = str(cfg.get("title") or "").strip()
+        gateway_name = str(cfg.get("gateway_name") or "").strip()
+        gateway_uid = self._declared_gateway_uid_for_import(payload)
+        declared_app_uid = str(cfg.get("app_uid") or cfg.get("ksm_app_uid") or "").strip()
 
+        gateway_rows = self._pam_gateway_rows()
         config_rows = self._pam_config_rows()
 
-        gateway_row = self._resolve_reference_gateway(payload)
-        name_matches = [row for row in config_rows if row.get("config_name") == config_name]
-        if len(name_matches) > 1:
-            raise OwnershipError(
-                reason=(
-                    f"reference-existing PAM configuration title '{config_name}' is ambiguous "
-                    f"({len(name_matches)} matches); pin an explicit keeper_uid"
-                ),
-            )
-        config_row = name_matches[0] if len(name_matches) == 1 else None
-        if config_row is None and not config_name and gateway_row is not None:
-            matches = [
-                row for row in config_rows if row["gateway_uid"] == gateway_row["gateway_uid"]
-            ]
-            if len(matches) == 1:
-                config_row = matches[0]
+        gateway_row, config_row = _resolve_reference_gateway_and_config(
+            gateway_rows,
+            config_rows,
+            gateway_uid=gateway_uid,
+            gateway_name=gateway_name,
+            config_uid=config_uid,
+            config_name=config_name,
+            declared_app_uid=declared_app_uid,
+        )
 
         if gateway_row is None:
+            ident = gateway_uid or gateway_name
+            if not ident:
+                raise CapabilityError(
+                    reason="manifest does not declare a gateway for this PAM configuration",
+                    next_action="set pam_configurations[].gateway_uid_ref before apply",
+                )
             raise CapabilityError(
-                reason=f"reference-existing gateway '{gateway_name}' not found in `keeper pam gateway list`",
-                next_action="update the manifest to a real gateway name or create the gateway first",
+                reason=f"reference-existing gateway '{ident}' not found in `keeper pam gateway list`",
+                next_action="update the manifest to a real gateway name/keeper_uid or create the gateway first",
             )
         if config_row is None:
             raise CapabilityError(
                 reason=(
-                    f"reference-existing PAM configuration '{config_name}' not found and no unique configuration "
-                    f"was attached to gateway '{gateway_name}'"
+                    f"reference-existing PAM configuration '{config_name or config_uid}' not found "
+                    f"and no unique configuration was attached to gateway '{gateway_name or gateway_uid}'"
                 ),
                 next_action="update the manifest title or bind the gateway to exactly one PAM configuration",
             )
@@ -835,15 +865,11 @@ class _PamCoreMixin:
         """
         gateway_rows = self._pam_gateway_rows()
         config_rows = self._pam_config_rows()
-        config_matches = [row for row in config_rows if row.get("config_uid") == keeper_uid]
-        if len(config_matches) > 1:
-            raise OwnershipError(
-                reason=(
-                    f"pam_configuration with keeper_uid='{keeper_uid}' matched multiple rows "
-                    f"({len(config_matches)}); refusing ambiguous configuration resolution"
-                ),
-            )
-        config_row = config_matches[0] if config_matches else None
+        config_row = _resolve_live_config_row(
+            config_rows,
+            config_uid=keeper_uid,
+            label="pam_configuration",
+        )
         if config_row is None:
             raise CapabilityError(
                 reason=f"pam_configuration with keeper_uid='{keeper_uid}' not found in `keeper pam config list`",
@@ -854,9 +880,19 @@ class _PamCoreMixin:
             )
         # Find the associated gateway for its app_uid (needed for scaffold sharing)
         gateway_uid = config_row.get("gateway_uid") or ""
-        gateway_row = next(
-            (row for row in gateway_rows if row.get("gateway_uid") == gateway_uid), None
+        gateway_row = _resolve_live_gateway_row(
+            gateway_rows,
+            gateway_uid=gateway_uid,
+            label="gateway",
         )
+        if gateway_row is not None:
+            linkage_issue = _check_pam_config_gateway_linkage(
+                config_row,
+                gateway_row,
+                config_label=config_row.get("config_name") or keeper_uid,
+            )
+            if linkage_issue:
+                raise OwnershipError(reason=linkage_issue)
         app_uid = gateway_row["app_uid"] if gateway_row else ""
         if not app_uid:
             LOGGER.warning(
@@ -996,6 +1032,10 @@ class _PamCoreMixin:
     def discover(self) -> list[LiveRecord]:
         """Discover live records in the configured Commander folder scope."""
         return self._pam_core_handler().discover()
+
+    def discover_trashed_records(self) -> list[dict[str, Any]]:
+        """Return verified Keeper Trash entries; raise ``CapabilityError`` if unavailable."""
+        return self._pam_core_handler().discover_trashed_records()
 
     def discover_managed_companies(self) -> list[dict[str, Any]]:
         """Load managed companies via in-process ``api.query_enterprise`` (MSP admin)."""

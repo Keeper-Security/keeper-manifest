@@ -17,12 +17,24 @@ import copy
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from keeper_manifest.core._diff_fields import _vault_merge_fields_for_update
+from keeper_manifest.core._diff_fields import (
+    _vault_keep_live_custom_secrets,
+    _vault_merge_fields_for_update,
+)
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import _DIFF_IGNORED_FIELDS
-from keeper_manifest.core.field_names import norm_field_name
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.field_names import (
+    canonical_collision_key,
+    extract_field_label,
+    has_disallowed_field_label_char,
+)
+from keeper_manifest.core.indexing import insert_unique
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
-from keeper_manifest.core.metadata import MARKER_FIELD_LABEL
+from keeper_manifest.core.metadata import (
+    is_ownership_marker_label,
+    is_reserved_system_label,
+)
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.provider_routes import bind_provider_overrides
 from keeper_manifest.providers._commander.rotation import (
@@ -56,9 +68,11 @@ def _detect_unsupported_capabilities(
 
 
 def _generate_vault_password() -> str:
-    from keepercommander.generator import KeeperPasswordGenerator  # noqa: PLC0415
+    from keeper_manifest.providers._gateway.vault_effects import (  # noqa: PLC0415
+        generate_vault_password,
+    )
 
-    return str(KeeperPasswordGenerator(length=20).generate())
+    return generate_vault_password(length=20)
 
 
 class _VaultMixin:
@@ -100,7 +114,7 @@ class _VaultMixin:
                 run_cmd=lambda args: self._run_cmd(args),
                 get_keeper_params=lambda: self._get_keeper_params(),
                 with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
-                get_folder_uid=lambda: self._folder_uid,
+                get_folder_uid=lambda: getattr(self, "_folder_uid", None),
                 set_folder_uid=lambda uid: setattr(self, "_folder_uid", uid),
                 get_manifest_name=lambda: self._manifest_name,
                 get_manifest_source=lambda: self._manifest_source,
@@ -260,8 +274,16 @@ class _VaultMixin:
         self,
         plan: Plan,
         live_records: list[LiveRecord],
+        *,
+        pre_existing_uids: frozenset[str] = frozenset(),
+        created_uids_by_ref: Mapping[str, str] | None = None,
     ) -> list[ApplyOutcome]:
-        return self._vault_handler().apply_rotation_settings(plan, live_records)
+        return self._vault_handler().apply_rotation_settings(
+            plan,
+            live_records,
+            pre_existing_uids=pre_existing_uids,
+            created_uids_by_ref=created_uids_by_ref,
+        )
 
     def _apply_rotation_scripts(
         self,
@@ -466,7 +488,15 @@ class _VaultMixin:
             email = str(member.get("email") or "").strip()
             permission = _VaultMixin._vault_shared_folder_member_permission(member)
             if email and permission:
-                out[email.casefold()] = {"email": email, "permission": permission}
+                insert_unique(
+                    out,
+                    email.casefold(),
+                    {"email": email, "permission": permission},
+                    error_factory=lambda key, _first, _second: CapabilityError(
+                        reason=f"duplicate shared folder member email {key!r}",
+                        next_action="deduplicate shared folder member entries before applying",
+                    ),
+                )
         return out
 
     @staticmethod
@@ -482,7 +512,8 @@ class _VaultMixin:
 
     @staticmethod
     def _vault_custom_field_label(entry: dict[str, Any]) -> str:
-        return norm_field_name(entry.get("label") or entry.get("name") or "")
+        raw = extract_field_label(entry)
+        return canonical_collision_key(raw) if raw is not None else ""
 
     @classmethod
     def _vault_merge_custom_for_update(
@@ -490,24 +521,67 @@ class _VaultMixin:
         existing_list: list[Any],
         patch_list: list[Any],
     ) -> list[dict[str, Any]]:
-        """Overlay ``patch_list`` entries onto ``existing_list`` by field label.
+        """Overlay ``patch_list`` entries onto ``existing_list`` by canonical field label.
 
-        Preserves the SDK ownership marker entry if the manifest ``custom`` patch
-        omits it (declarative manifests normally do not carry the live marker).
+        Fails closed on invalid, invisible, punctuation-only, reserved, or colliding
+        labels in ``patch_list`` and on duplicate live ownership markers in
+        ``existing_list``. Preserves every existing reserved system marker field
+        untouched.
         """
-        marker_key = norm_field_name(MARKER_FIELD_LABEL)
-        patch_by = {
-            cls._vault_custom_field_label(e): copy.deepcopy(e)
-            for e in patch_list
-            if isinstance(e, dict) and cls._vault_custom_field_label(e)
-        }
+        patch_list = _vault_keep_live_custom_secrets(patch_list, existing_list)
+        patch_by: dict[str, dict[str, Any]] = {}
+        for idx, entry in enumerate(patch_list):
+            if not isinstance(entry, dict):
+                raise ValueError(f"custom patch entry at index {idx} must be a mapping")
+            raw_label = extract_field_label(entry)
+            if raw_label is None:
+                raise ValueError(
+                    f"custom patch entry at index {idx} is missing a non-empty label "
+                    "(label/name/key)"
+                )
+            if is_reserved_system_label(raw_label):
+                raise ValueError(
+                    f"custom patch entry label {raw_label!r} is reserved for internal "
+                    "system metadata"
+                )
+            if has_disallowed_field_label_char(raw_label):
+                raise ValueError(
+                    f"custom patch entry at index {idx} contains disallowed control or "
+                    "invisible Unicode characters in label"
+                )
+            ckey = canonical_collision_key(raw_label)
+            if not ckey:
+                raise ValueError(
+                    f"custom patch entry label {raw_label!r} has an empty canonical "
+                    "identity (punctuation-only or invalid)"
+                )
+            if ckey in patch_by:
+                raise ValueError(
+                    f"custom patch contains duplicate or colliding field label {raw_label!r}"
+                )
+            patch_by[ckey] = copy.deepcopy(entry)
+
+        ownership_marker_count = 0
+        reserved_kept: list[dict[str, Any]] = []
         out: list[dict[str, Any]] = []
         used_patch: set[str] = set()
         for e in existing_list:
             if not isinstance(e, dict):
                 continue
+            raw_existing = extract_field_label(e)
+            if is_reserved_system_label(raw_existing):
+                if is_ownership_marker_label(raw_existing):
+                    ownership_marker_count += 1
+                    if ownership_marker_count > 1:
+                        raise ValueError(
+                            "existing record has duplicate ownership markers; refusing merge"
+                        )
+                preserved = copy.deepcopy(e)
+                reserved_kept.append(preserved)
+                out.append(preserved)
+                continue
             lab = cls._vault_custom_field_label(e)
-            if lab in patch_by:
+            if lab and lab in patch_by:
                 out.append(copy.deepcopy(patch_by[lab]))
                 used_patch.add(lab)
             else:
@@ -515,18 +589,9 @@ class _VaultMixin:
         for lab, ent in patch_by.items():
             if lab not in used_patch:
                 out.append(ent)
-        labels_present = {cls._vault_custom_field_label(x) for x in out}
-        if marker_key not in labels_present:
-            marker_keep = next(
-                (
-                    copy.deepcopy(x)
-                    for x in existing_list
-                    if isinstance(x, dict) and cls._vault_custom_field_label(x) == marker_key
-                ),
-                None,
-            )
-            if marker_keep is not None:
-                out.append(marker_keep)
+        for kept in reserved_kept:
+            if kept not in out:
+                out.append(copy.deepcopy(kept))
         return out
 
     @staticmethod

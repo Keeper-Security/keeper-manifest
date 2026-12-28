@@ -86,6 +86,10 @@ from keeper_manifest.providers._commander_mixins._workflow_epm_workflow_helpers 
 from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
     _run_commander_verb,
 )
+from keeper_manifest.providers._gateway.executor import (
+    PARTIAL_FAILURE_MARKERS,
+    GatewayExecutor,
+)
 from keeper_manifest.providers.commander_cli import _plan_changes, _source_dict
 
 _workflow_manifest_rows = _workflow_gate_manifest_rows
@@ -142,7 +146,7 @@ def _require_canonical_workflow_uid(
             raw = base64.urlsafe_b64decode((text + "==").encode("ascii"))
             if len(raw) == 16:
                 return text
-        except Exception:  # noqa: BLE001
+        except (ValueError, TypeError):
             pass
     raise CapabilityError(
         reason=(
@@ -182,10 +186,11 @@ def _preflight_owned_workflow_uids(
             _coalesced_sync_down(params, force=True)
         elif not bool(getattr(params, "record_cache", None)):
             _ensure_vault_session_synced(params)
+        from keeper_manifest.providers._write_leases import require_verified_owner_flag
+
         owners = getattr(params, "record_owner_cache", None)
         for label, uid in checked:
-            owner_entry = owners.get(uid) if isinstance(owners, Mapping) else None
-            if getattr(owner_entry, "owner", None) is not True:
+            if not require_verified_owner_flag(owners, uid):
                 raise CapabilityError(
                     reason=(
                         f"{family} {label} {uid!r} native ownership is unverified "
@@ -305,34 +310,44 @@ def apply_workflow_gate_plan(
                 family="workflow-gate.v1",
                 change=change,
             )
-            buf_out = io.StringIO()
-            with contextlib.redirect_stdout(buf_out):
-                _run_commander_verb(
-                    lambda fn: fn(),
-                    lambda verified_params=verified_params: verified_params,
-                    command_module=_WORKFLOW_COMMAND_MODULE,
-                    command_name="WorkflowCreateCommand",
-                    kwargs=kwargs,
+
+            def _run_create() -> str:
+                buf_out = io.StringIO()
+                with contextlib.redirect_stdout(buf_out):
+                    _run_commander_verb(
+                        lambda fn: fn(),
+                        lambda verified_params=verified_params: verified_params,
+                        command_module=_WORKFLOW_COMMAND_MODULE,
+                        command_name="WorkflowCreateCommand",
+                        kwargs=kwargs,
+                        change=change,
+                        cache=command_classes,
+                        cache_key="create",
+                        failure_label="workflow-gate.v1 create",
+                        next_action=_UPGRADE_KEEPERCOMMANDER,
+                    )
+                return buf_out.getvalue()
+
+            def _readback_create(_out: Any, *, bypass_cache: bool = True) -> tuple[list[str], int]:
+                assert bypass_cache
+                return _read_verified_workflow_gate_state(
+                    provider,
+                    record_uid=created_uid,
                     change=change,
-                    cache=command_classes,
-                    cache_key="create",
-                    failure_label="workflow-gate.v1 create",
-                    next_action=_UPGRADE_KEEPERCOMMANDER,
+                    command_classes=command_classes,
+                    stage_label="create",
                 )
-            create_stdout = buf_out.getvalue()
-            if kwargs.get("approver") and "failed to add approvers" in create_stdout.lower():
-                raise CapabilityError(
-                    reason="workflow-gate.v1 create failed to configure declared approvers",
-                    uid_ref=change.uid_ref,
-                    resource_type=change.resource_type,
-                    next_action="verify user emails exist in the Keeper enterprise and retry",
-                )
-            live_approvers, live_needed = _read_verified_workflow_gate_state(
-                provider,
-                record_uid=created_uid,
-                change=change,
-                command_classes=command_classes,
-                stage_label="create",
+
+            executor = GatewayExecutor(read_cache=getattr(provider, "_read_cache", None))
+            create_stdout, (live_approvers, live_needed) = executor.run(
+                _run_create,
+                partial_failure_markers=PARTIAL_FAILURE_MARKERS if kwargs.get("approver") else (),
+                readback=_readback_create,
+                invalidate_all=True,
+                label="workflow-gate.v1 create failed to configure declared approvers",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="verify user emails exist in the Keeper enterprise and retry",
             )
             desired_create_lower = {email.lower() for email in desired_approvers}
             actual_create_lower = {email.lower() for email in live_approvers}

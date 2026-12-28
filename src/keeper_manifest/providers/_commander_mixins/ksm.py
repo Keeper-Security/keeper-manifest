@@ -9,7 +9,6 @@ for ``CommanderCliProvider`` MRO dispatch, cross-mixin callers, and tests.
 from __future__ import annotations
 
 import contextlib
-import importlib
 import io
 import logging
 import shlex
@@ -22,6 +21,7 @@ from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import redact
 from keeper_manifest.providers._commander.provider_routes import bind_provider_overrides
+from keeper_manifest.providers._commander_facade import import_commander_module
 from keeper_manifest.providers._commander_handlers.ksm import (
     _KSM_APP_LIST_AUTH_TOKENS,
     _KSM_DISCOVER_BLOCKS,
@@ -36,7 +36,7 @@ from keeper_manifest.providers._commander_mixins._shared import (
 
 if TYPE_CHECKING:
     from keeper_manifest.core.diff import Change
-    from keeper_manifest.core.models_ksm import KsmManifestV1
+    from keeper_manifest.core.domains.ksm.models_ksm import KsmManifestV1
 
 
 def utc_timestamp() -> str:
@@ -131,6 +131,7 @@ class _KsmMixin:
             _KsmMixin,
         )
         handler._in_mc_scope = bool(getattr(self, "_ksm_native_mc_active", False))
+        handler._active_mc_id = getattr(self, "_ksm_native_mc_id", None)
         return handler
 
     # -- discover ----------------------------------------------------------
@@ -142,9 +143,9 @@ class _KsmMixin:
         if parent is not None:
             return parent
         try:
-            msp_mod = importlib.import_module("keepercommander.commands.msp")
+            msp_mod = import_commander_module("keepercommander.commands.msp")
             return getattr(msp_mod, "msp_params", None)
-        except Exception:  # noqa: BLE001
+        except (ImportError, AttributeError):
             return None
 
     def discover_ksm_state(self) -> dict[str, list[dict[str, Any]]]:
@@ -163,15 +164,19 @@ class _KsmMixin:
             def _scoped_discover(params: Any) -> dict[str, list[dict[str, Any]]]:
                 assert_isolated_mc_ksm_session(target, self._ksm_parent_params_snapshot(), params)
                 return self._ksm_call_in_target_session(
-                    params, lambda: self._ksm_handler().discover_ksm_state()
+                    params,
+                    lambda: self._ksm_handler().discover_ksm_state(),
+                    target_mc=target,
                 )
 
             return self._with_mc_context(target, _scoped_discover)
         return self._ksm_handler().discover_ksm_state()
 
-    def _ksm_call_in_target_session(self, params: Any, callback: Any) -> Any:
+    def _ksm_call_in_target_session(
+        self, params: Any, callback: Any, *, target_mc: str | int | None = None
+    ) -> Any:
         command_class = getattr(
-            importlib.import_module("keepercommander.commands.ksm"), "KSMCommand", None
+            import_commander_module("keepercommander.commands.ksm"), "KSMCommand", None
         )
         if command_class is None or not callable(getattr(command_class, "execute_args", None)):
             raise CapabilityError(
@@ -187,9 +192,12 @@ class _KsmMixin:
             "_ksm_app_rows_cache",
             "_run_cmd",
             "_ksm_native_mc_active",
+            "_ksm_native_mc_id",
         )
+        mc_id = str(target_mc).strip() if target_mc is not None and str(target_mc).strip() else None
         previous = {key: self.__dict__.get(key, missing) for key in keys}
         self.__dict__["_ksm_native_mc_active"] = True
+        self.__dict__["_ksm_native_mc_id"] = mc_id
         self.__dict__["_get_keeper_params"] = lambda: params
         self.__dict__["_keeper_params"] = params
         self.__dict__["_last_in_process_params"] = params
@@ -233,7 +241,7 @@ class _KsmMixin:
                 )
             return native_vault(args)
         command_class = getattr(
-            importlib.import_module("keepercommander.commands.ksm"), "KSMCommand"
+            import_commander_module("keepercommander.commands.ksm"), "KSMCommand"
         )
         output, errors = io.StringIO(), io.StringIO()
         root = logging.getLogger()
@@ -316,8 +324,6 @@ class _KsmMixin:
                 assert_isolated_mc_ksm_session,
             )
 
-            scoped_manifest = manifest.model_copy(update={"target_mc": None})
-
             def _scoped_apply(params: Any) -> list[ApplyOutcome]:
                 assert_isolated_mc_ksm_session(
                     target_mc, self._ksm_parent_params_snapshot(), params
@@ -325,21 +331,14 @@ class _KsmMixin:
                 return self._ksm_call_in_target_session(
                     params,
                     lambda: self._ksm_handler().apply_ksm_plan(
-                        plan, dry_run=False, manifest=scoped_manifest
+                        plan, dry_run=False, manifest=manifest
                     ),
+                    target_mc=target_mc,
                 )
 
             return self._with_mc_context(target_mc, _scoped_apply)
 
         return self._ksm_handler().apply_ksm_plan(plan, dry_run=dry_run, manifest=manifest)
-
-    def adopt_managed_companies(
-        self,
-        plan: Plan,
-        *,
-        dry_run: bool = False,
-    ) -> list[ApplyOutcome]:
-        return self._ksm_handler().adopt_managed_companies(plan, dry_run=dry_run)
 
     def _apply_ksm_token_add(
         self,

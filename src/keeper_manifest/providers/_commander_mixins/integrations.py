@@ -64,7 +64,11 @@ def _ensure_enterprise_loaded(provider: Any) -> None:
     patches land on the callable used by the handler at runtime.
     """
     try:
-        from keepercommander import api as _api  # noqa: PLC0415
+        from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+            import_commander_module,
+        )
+
+        _api = import_commander_module("keepercommander.api")
     except ImportError as exc:
         from keeper_manifest.core.errors import CapabilityError  # noqa: PLC0415
 

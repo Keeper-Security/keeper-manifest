@@ -407,7 +407,7 @@ class _SharingMixin:
                     uid_ref=uid_ref,
                     resource_type=resource_type,
                 )
-                self._run_cmd(handler._rm_force_sidecar_argv(prior_sidecar_uid))
+                handler._delete_sidecar_via_gateway(prior_sidecar_uid)
                 for cached_row in list(sidecars):
                     if (
                         str((cached_row.payload or {}).get("_sidecar_uid") or "")
@@ -433,7 +433,7 @@ class _SharingMixin:
                 uid_ref=uid_ref,
                 resource_type=resource_type,
             )
-            self._run_cmd(handler._rm_force_sidecar_argv(sidecar_uid))
+            handler._delete_sidecar_via_gateway(sidecar_uid)
             if target_sidecar in sidecars:
                 sidecars.remove(target_sidecar)
 

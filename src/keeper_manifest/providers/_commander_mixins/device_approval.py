@@ -8,21 +8,25 @@ narrowly:
 
 1. Find the target user in ``mc_params.enterprise['users']`` by email.
 2. Filter ``mc_params.enterprise['devices_request_for_admin_approval']`` to
-   the target user's pending requests, optionally narrowed by ``device_id``.
-3. Build the bulk ``ApproveUserDevicesRequest`` and dispatch it via
+   the target user's pending requests and require an exact single-device
+   ``device_id`` match (no prefix, wildcard, or implicit bulk selection).
+3. Build the ``ApproveUserDevicesRequest`` and dispatch it via
    :func:`_perform_device_approval`. The dispatch hook owns the ECDH crypto
    that derives the per-device data key (the same surface
    :class:`keepercommander.commands.enterprise.DeviceApproveCommand` uses
    internally).
 4. Return the typed ``ApproveUserDevicesResponse`` so callers can read which
-   devices got approved and which failed.
+   device got approved and which failed.
 
-The helper logs INFO when there are no pending devices (clean NOOP path),
-WARNs on per-device failure inside the response, and raises
-:class:`CapabilityError` only on terminal conditions (RPC failure, missing
-target user). The ``next_action`` on the raised error always points the
-operator at the manual ``enterprise device-approve <email>`` Commander
-command so they have a clear remediation path.
+Intentional bulk approval for non-bootstrap admin workflows lives in the
+separate :func:`approve_all_user_devices_explicit` API.
+
+:func:`approve_user_devices` raises :class:`CapabilityError` whenever
+``device_id`` is missing, empty, ambiguous, or matches ``!= 1`` pending device,
+or on terminal conditions (RPC failure, missing target user). The
+``next_action`` on the raised error always points the operator at the manual
+``enterprise device-approve <email>`` Commander command so they have a clear
+remediation path.
 
 Verified surfaces (Commander 17.2.x - see RR file):
 
@@ -40,6 +44,7 @@ Verified surfaces (Commander 17.2.x - see RR file):
 
 from __future__ import annotations
 
+import base64
 import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -64,7 +69,7 @@ def approve_user_devices(
     *,
     device_id: bytes | str | None = None,
 ) -> Any:
-    """Approve every pending device-approval request for ``target_email``.
+    """Approve exactly one pending device-approval request for ``target_email``.
 
     Parameters
     ----------
@@ -72,51 +77,98 @@ def approve_user_devices(
         An authenticated ``KeeperParams`` (already in MC scope - the helper
         does NOT switch contexts; the caller owns scope).
     target_email:
-        Email of the user whose pending devices should be approved.
+        Email of the user whose specific pending device should be approved.
     device_id:
-        Optional ``encrypted_device_token`` (bytes or base64-url string). When
-        provided, only the device whose token starts with this value is
-        approved. When ``None``, every pending device for the target user is
-        approved.
+        Required exact ``encrypted_device_token`` (bytes or base64-url string).
+        Prefix/wildcard matching and implicit approve-all behavior are disabled.
+        Must match exactly one pending device for ``target_email``.
 
     Returns
     -------
     ApproveUserDevicesResponse
-        The typed proto response. ``deviceResponses`` is empty when there
-        were no pending devices for the target user (clean NOOP).
+        The typed proto response for the single approved device.
 
     Raises
     ------
     CapabilityError
-        * Target user is not present in ``mc_params.enterprise['users']`` -
-          the helper refuses to dispatch a no-op request blindly.
+        * ``device_id`` is ``None``, empty, invalid type, ambiguous, or matches
+          ``!= 1`` pending device for ``target_email``.
+        * Target user is not present in ``mc_params.enterprise['users']``.
         * ``_perform_device_approval`` raises (RPC failure, crypto failure,
           enterprise-tree-key missing). The error carries a ``next_action``
           pointing the operator at ``enterprise device-approve <email>``.
     """
+    target_token = _normalise_device_id(device_id)
+    if target_token is None:
+        raise CapabilityError(
+            reason=(
+                f"device_id is required for single-device approval of {target_email}; "
+                "refusing to approve all pending devices"
+            ),
+            resource_type=_RESOURCE_TYPE,
+            next_action=(
+                f"inspect pending devices via `enterprise-info --device` and pass the "
+                f"exact encrypted_device_token (or approve the specific device manually "
+                f"with `enterprise device-approve {target_email}`). Intentional bulk "
+                "admin approval must use approve_all_user_devices_explicit."
+            ),
+        )
+
     enterprise_user_id = _resolve_enterprise_user_id(mc_params, target_email)
     pending = _filter_pending_devices(
         mc_params=mc_params,
         enterprise_user_id=enterprise_user_id,
-        device_id=device_id,
+        device_id=target_token,
     )
 
+    LOGGER.info(
+        "Approving 1 exact pending device for %s (enterprise_user_id=%s)",
+        target_email,
+        enterprise_user_id,
+    )
+    return _dispatch_device_approval(mc_params, target_email, enterprise_user_id, pending)
+
+
+def approve_all_user_devices_explicit(
+    mc_params: Any,
+    target_email: str,
+) -> Any:
+    """Explicit bulk admin API: approve every pending device for ``target_email``.
+
+    Isolated from :func:`approve_user_devices` and never called by
+    ``msp-target-admin-bootstrap.v1``. Use only for intentional,
+    operator-approved bulk device-approval workflows.
+    """
+    enterprise_user_id = _resolve_enterprise_user_id(mc_params, target_email)
+    pending = _list_pending_devices_for_user(
+        mc_params=mc_params,
+        enterprise_user_id=enterprise_user_id,
+    )
     if not pending:
         LOGGER.info(
             "No pending device-approval requests for %s "
-            "(enterprise_user_id=%s); device-approval is a NOOP",
+            "(enterprise_user_id=%s); bulk device-approval is a NOOP",
             target_email,
             enterprise_user_id,
         )
         return _empty_approve_response()
 
     LOGGER.info(
-        "Approving %d pending device(s) for %s (enterprise_user_id=%s)",
+        "Approving %d pending device(s) explicitly for %s (enterprise_user_id=%s)",
         len(pending),
         target_email,
         enterprise_user_id,
     )
+    return _dispatch_device_approval(mc_params, target_email, enterprise_user_id, pending)
 
+
+def _dispatch_device_approval(
+    mc_params: Any,
+    target_email: str,
+    enterprise_user_id: int,
+    pending: list[dict[str, Any]],
+) -> Any:
+    """Execute ``_perform_device_approval`` with standard error shaping."""
     try:
         rs = _perform_device_approval(mc_params, enterprise_user_id, pending)
     except CapabilityError:
@@ -198,19 +250,16 @@ def _resolve_enterprise_user_id(mc_params: Any, target_email: str) -> int:
     )
 
 
-def _filter_pending_devices(
+def _list_pending_devices_for_user(
     *,
     mc_params: Any,
     enterprise_user_id: int,
-    device_id: bytes | str | None,
 ) -> list[dict[str, Any]]:
-    """Return pending-device rows for ``enterprise_user_id``, optionally narrowed."""
+    """Return every pending-device row belonging to ``enterprise_user_id``."""
     enterprise = getattr(mc_params, "enterprise", None) or {}
     raw = enterprise.get("devices_request_for_admin_approval") or []
     if not isinstance(raw, Iterable):
         return []
-
-    target_token = _normalise_device_id(device_id)
 
     user_rows: list[dict[str, Any]] = []
     for row in raw:
@@ -219,47 +268,92 @@ def _filter_pending_devices(
         if int(row.get("enterprise_user_id") or 0) != int(enterprise_user_id):
             continue
         user_rows.append(dict(row))
+    return user_rows
 
+
+def _filter_pending_devices(
+    *,
+    mc_params: Any,
+    enterprise_user_id: int,
+    device_id: bytes | str | None,
+) -> list[dict[str, Any]]:
+    """Return the single pending-device row exactly matching ``device_id``.
+
+    Fails closed when ``device_id`` is ``None``, empty, ambiguous, or matches
+    ``!= 1`` pending device. Prefix and wildcard matching are never used.
+    """
+    target_token = _normalise_device_id(device_id)
     if target_token is None:
-        return user_rows
+        raise CapabilityError(
+            reason=(
+                f"device_id is required to select a pending device for "
+                f"enterprise_user_id={enterprise_user_id}; refusing bulk selection"
+            ),
+            resource_type=_RESOURCE_TYPE,
+            next_action=(
+                "inspect pending devices via `enterprise-info --device` and supply "
+                "the exact encrypted_device_token"
+            ),
+        )
+
+    user_rows = _list_pending_devices_for_user(
+        mc_params=mc_params,
+        enterprise_user_id=enterprise_user_id,
+    )
 
     exact_matches = [
         row
         for row in user_rows
-        if str(row.get("encrypted_device_token") or "").strip() == target_token
+        if _token_matches_exact(str(row.get("encrypted_device_token") or ""), target_token)
     ]
     if len(exact_matches) > 1:
         raise CapabilityError(
             reason=(
                 f"multiple pending devices match exact device_id for "
-                f"enterprise_user_id={enterprise_user_id}; refusing bulk approval"
+                f"enterprise_user_id={enterprise_user_id} (matched={len(exact_matches)}); "
+                "refusing ambiguous bulk approval"
             ),
             resource_type=_RESOURCE_TYPE,
             next_action="inspect pending devices via `enterprise-info --device` and approve manually",
         )
-    if len(exact_matches) == 1:
-        return exact_matches
-
-    prefix_matches = [
-        row
-        for row in user_rows
-        if str(row.get("encrypted_device_token") or "").strip()
-        and str(row.get("encrypted_device_token") or "").strip().startswith(target_token)
-    ]
-    if len(prefix_matches) > 1:
+    if len(exact_matches) == 0:
         raise CapabilityError(
             reason=(
-                f"device_id prefix {target_token!r} is ambiguous across "
-                f"{len(prefix_matches)} pending devices for enterprise_user_id={enterprise_user_id}"
+                f"device_id did not match exactly one pending device for "
+                f"enterprise_user_id={enterprise_user_id} (matched=0); "
+                "refusing ambiguous or unmatched approval (prefix matching is disabled)"
             ),
             resource_type=_RESOURCE_TYPE,
-            next_action="specify the full encrypted_device_token instead of a short prefix",
+            next_action=(
+                "inspect pending devices via `enterprise-info --device`, confirm the "
+                "exact encrypted_device_token matches the provisioning device, and "
+                "approve only that specific device before retrying"
+            ),
         )
-    return prefix_matches
+    return exact_matches
 
 
-def _normalise_device_id(device_id: bytes | str | None) -> str | None:
-    """Return a validated non-empty token/prefix for ``encrypted_device_token`` matching."""
+def _token_matches_exact(row_token: str, target_device_id: bytes | str) -> bool:
+    """Return True iff ``row_token`` equals ``target_device_id`` exactly."""
+    normalized_row = row_token.strip()
+    if not normalized_row:
+        return False
+    if isinstance(target_device_id, str):
+        return normalized_row == target_device_id
+    # Bytes may represent either ASCII base64-url text or raw encrypted token
+    # bytes returned by LoginV3API.get_device_id(params). Both compare strictly
+    # by exact equality (no prefix/wildcard matching).
+    try:
+        if normalized_row == target_device_id.decode("ascii").strip():
+            return True
+    except UnicodeDecodeError:
+        pass
+    target_b64 = base64.urlsafe_b64encode(target_device_id).rstrip(b"=").decode("ascii")
+    return normalized_row.rstrip("=") == target_b64
+
+
+def _normalise_device_id(device_id: bytes | str | None) -> bytes | str | None:
+    """Validate a required exact ``encrypted_device_token`` value."""
     if device_id is None:
         return None
     if isinstance(device_id, bytes):
@@ -267,26 +361,32 @@ def _normalise_device_id(device_id: bytes | str | None) -> str | None:
             raise CapabilityError(
                 reason="device_id must not be empty when specified",
                 resource_type=_RESOURCE_TYPE,
-                next_action="provide a non-empty device_id token or omit device_id",
+                next_action="provide the exact non-empty encrypted_device_token",
             )
         try:
-            decoded = device_id.decode("ascii")
+            decoded_ascii = device_id.decode("ascii")
         except UnicodeDecodeError:
-            decoded = device_id.hex()
-        normalized = decoded.strip()
-    elif isinstance(device_id, str):
+            return device_id
+        if not decoded_ascii.strip():
+            raise CapabilityError(
+                reason="device_id must not be empty or whitespace-only",
+                resource_type=_RESOURCE_TYPE,
+                next_action="provide the exact non-empty encrypted_device_token",
+            )
+        return device_id
+    if isinstance(device_id, str):
         normalized = device_id.strip()
     else:
         raise CapabilityError(
             reason=f"device_id must be bytes, str, or None (got {type(device_id).__name__})",
             resource_type=_RESOURCE_TYPE,
-            next_action="provide a non-empty string/bytes device_id or omit device_id",
+            next_action="provide the exact non-empty string/bytes encrypted_device_token",
         )
     if not normalized:
         raise CapabilityError(
             reason="device_id must not be empty or whitespace-only",
             resource_type=_RESOURCE_TYPE,
-            next_action="provide a non-empty device_id token or omit device_id",
+            next_action="provide the exact non-empty encrypted_device_token",
         )
     return normalized
 
@@ -300,7 +400,9 @@ def _empty_approve_response() -> Any:
     surface tested by callers is just ``deviceResponses`` (a list).
     """
     try:
-        from keepercommander.proto import enterprise_pb2  # type: ignore[import-not-found]
+        from keeper_manifest.providers._commander_facade import import_commander_module
+
+        enterprise_pb2 = import_commander_module("keepercommander.proto.enterprise_pb2")
     except ImportError:
 
         class _Stub:
@@ -441,7 +543,7 @@ def _build_approve_request(
                     enc_key = digest.finalize()
                     data_key = crypto.decrypt_aes_v2(enc_data_key[65:], enc_key)
                     break
-                except Exception:  # noqa: BLE001
+                except (ValueError, TypeError):
                     continue
         except Exception as exc:  # noqa: BLE001
             LOGGER.warning(
@@ -507,63 +609,33 @@ def _build_approve_request(
 
 
 def _import_commander_api() -> Any:
-    try:
-        from keepercommander import api  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise CapabilityError(
-            reason=f"keepercommander.api unavailable: {exc}",
-            resource_type=_RESOURCE_TYPE,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    return api
+    from keeper_manifest.providers._commander_facade import keeper_api_module
+
+    return keeper_api_module()
 
 
 def _import_enterprise_pb2() -> Any:
-    try:
-        from keepercommander.proto import enterprise_pb2  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise CapabilityError(
-            reason=f"keepercommander.proto.enterprise_pb2 unavailable: {exc}",
-            resource_type=_RESOURCE_TYPE,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    return enterprise_pb2
+    from keeper_manifest.providers._commander_facade import commander_module
+
+    return commander_module("keepercommander.proto.enterprise_pb2")
 
 
 def _import_api_request_pb2() -> Any:
-    try:
-        from keepercommander.proto import APIRequest_pb2  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise CapabilityError(
-            reason=f"keepercommander.proto.APIRequest_pb2 unavailable: {exc}",
-            resource_type=_RESOURCE_TYPE,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    return APIRequest_pb2
+    from keeper_manifest.providers._commander_facade import commander_module
+
+    return commander_module("keepercommander.proto.APIRequest_pb2")
 
 
 def _import_commander_crypto() -> Any:
-    try:
-        from keepercommander import crypto  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise CapabilityError(
-            reason=f"keepercommander.crypto unavailable: {exc}",
-            resource_type=_RESOURCE_TYPE,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    return crypto
+    from keeper_manifest.providers._commander_facade import commander_module
+
+    return commander_module("keepercommander.crypto")
 
 
 def _import_commander_utils() -> Any:
-    try:
-        from keepercommander import utils  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise CapabilityError(
-            reason=f"keepercommander.utils unavailable: {exc}",
-            resource_type=_RESOURCE_TYPE,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    return utils
+    from keeper_manifest.providers._commander_facade import keeper_utils_module
+
+    return keeper_utils_module()
 
 
 def _import_cryptography() -> dict[str, Any]:
@@ -595,11 +667,14 @@ def discover_notification_center_approvals(
 ) -> list[dict[str, Any]]:
     """Read pending approval notifications via Commander 18.1.9 ``NotificationListCommand`` (KA-7597)."""
     import contextlib as _contextlib  # noqa: PLC0415
-    import importlib as _importlib  # noqa: PLC0415
     import io as _io  # noqa: PLC0415
     import json as _json  # noqa: PLC0415
 
-    notif_mod = _importlib.import_module("keepercommander.commands.notification")
+    from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+        import_commander_module,
+    )
+
+    notif_mod = import_commander_module("keepercommander.commands.notification")
     list_cls = getattr(notif_mod, "NotificationListCommand", None)
     if list_cls is None:
         return []
@@ -630,7 +705,9 @@ def approve_or_deny_notification(
     reason: str | None = None,
 ) -> dict[str, Any]:
     """Approve or deny a Notification Center approval request via Commander 18.1.9 (KA-7597)."""
-    import importlib as _importlib  # noqa: PLC0415
+    from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+        import_commander_module,
+    )
 
     uid = str(notification_uid or "").strip()
     if not uid:
@@ -640,7 +717,7 @@ def approve_or_deny_notification(
             next_action="provide a valid Notification Center UID from `notification list --pending`",
         )
     try:
-        notif_mod = _importlib.import_module("keepercommander.commands.notification")
+        notif_mod = import_commander_module("keepercommander.commands.notification")
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keepercommander.commands.notification unavailable: {exc}",
@@ -676,6 +753,7 @@ def approve_or_deny_notification(
 
 __all__ = [
     "LOGGER",
+    "approve_all_user_devices_explicit",
     "approve_or_deny_notification",
     "approve_user_devices",
     "discover_notification_center_approvals",
