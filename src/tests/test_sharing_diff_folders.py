@@ -71,13 +71,15 @@ def _live_folder(
 
 
 def test_sharing_folders_empty_manifest_and_live_no_changes() -> None:
-    changes = compute_sharing_diff(_manifest(), live_folders=[])
+    changes = compute_sharing_diff(_manifest(), live_folders=[], manifest_name="vault-sharing")
 
     assert changes == []
 
 
 def test_sharing_folders_manifest_only_adds() -> None:
-    changes = compute_sharing_diff(_manifest(_folder()), live_folders=[])
+    changes = compute_sharing_diff(
+        _manifest(_folder()), live_folders=[], manifest_name="vault-sharing"
+    )
 
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.ADD
@@ -87,9 +89,7 @@ def test_sharing_folders_manifest_only_adds() -> None:
 
 def test_sharing_folders_live_owned_orphan_deletes_when_allowed() -> None:
     changes = compute_sharing_diff(
-        _manifest(),
-        live_folders=[_live_folder()],
-        allow_delete=True,
+        _manifest(), live_folders=[_live_folder()], allow_delete=True, manifest_name="vault-sharing"
     )
 
     assert len(changes) == 1
@@ -97,7 +97,9 @@ def test_sharing_folders_live_owned_orphan_deletes_when_allowed() -> None:
 
 
 def test_sharing_folders_live_owned_orphan_skips_without_allow_delete() -> None:
-    changes = compute_sharing_diff(_manifest(), live_folders=[_live_folder()])
+    changes = compute_sharing_diff(
+        _manifest(), live_folders=[_live_folder()], manifest_name="vault-sharing"
+    )
 
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.SKIP
@@ -107,7 +109,9 @@ def test_sharing_folders_live_owned_orphan_skips_without_allow_delete() -> None:
 
 
 def test_sharing_folders_same_fields_no_changes() -> None:
-    changes = compute_sharing_diff(_manifest(_folder()), live_folders=[_live_folder()])
+    changes = compute_sharing_diff(
+        _manifest(_folder()), live_folders=[_live_folder()], manifest_name="vault-sharing"
+    )
 
     assert changes == []
 
@@ -116,6 +120,7 @@ def test_sharing_folders_path_drift_updates() -> None:
     changes = compute_sharing_diff(
         _manifest(_folder(path="/Prod/New")),
         live_folders=[_live_folder(path="/Prod")],
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -136,6 +141,7 @@ def test_sharing_folders_parent_folder_uid_ref_drift_updates() -> None:
                 parent_folder_uid_ref="keeper-vault-sharing:folders:folder.old-parent",
             )
         ],
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -152,6 +158,7 @@ def test_sharing_folders_color_drift_updates() -> None:
     changes = compute_sharing_diff(
         _manifest(_folder(color="green")),
         live_folders=[_live_folder(color="blue")],
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -164,6 +171,7 @@ def test_sharing_folders_live_unmanaged_skips() -> None:
     changes = compute_sharing_diff(
         _manifest(_folder()),
         live_folders=[_live_folder(marker=_marker(manager="other-manager"))],
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -175,11 +183,13 @@ def test_sharing_folders_duplicate_manifest_uid_ref_raises() -> None:
     manifest = _manifest(_folder(path="/Prod"), _folder(path="/Prod 2"))
 
     with pytest.raises(ValueError, match="duplicate manifest folder uid_ref"):
-        compute_sharing_diff(manifest, live_folders=[])
+        compute_sharing_diff(manifest, live_folders=[], manifest_name="vault-sharing")
 
 
 def test_compute_sharing_diff_empty_future_block_has_no_changes() -> None:
-    changes = compute_sharing_diff(_manifest(), live_shared_folders=[])
+    changes = compute_sharing_diff(
+        _manifest(), live_shared_folders=[], manifest_name="vault-sharing"
+    )
 
     assert changes == []
 
@@ -329,26 +339,40 @@ def test_sharing_folders_duplicate_live_identity_raises(collision, reverse, orph
         rows.reverse()
     manifest = _manifest() if orphan else _manifest(_folder(color="green"))
 
-    with pytest.raises(ValueError, match=f"duplicate live folder {collision}"):
-        compute_sharing_diff(manifest, live_folders=rows, allow_delete=True)
+    from keeper_manifest.core.errors import CollisionError
+
+    exc_cls = CollisionError if collision == "uid_ref" else ValueError
+    with pytest.raises(exc_cls, match=f"duplicate live folder {collision}"):
+        compute_sharing_diff(
+            manifest, live_folders=rows, allow_delete=True, manifest_name="test-sharing"
+        )
 
 
-def test_sharing_folders_duplicate_unmanaged_path_raises():
+def test_sharing_folders_duplicate_unmanaged_path_does_not_crash():
     rows = [_live_folder(uid_ref=ref) for ref in ("folder.one", "folder.two")]
     for row in rows:
         row.pop("marker")
         row.pop("uid_ref")
-    with pytest.raises(ValueError, match="duplicate live folder path"):
-        compute_sharing_diff(_manifest(_folder()), live_folders=rows)
+    changes = compute_sharing_diff(
+        _manifest(_folder()), live_folders=rows, manifest_name="test-sharing"
+    )
+    conflicts = [c for c in changes if c.kind is ChangeKind.CONFLICT]
+    assert len(conflicts) == 1
+    assert "multiple unmanaged live folders" in conflicts[0].reason
+    assert all(c.kind in (ChangeKind.CONFLICT, ChangeKind.SKIP) for c in changes)
 
 
 def test_sharing_folders_duplicate_markers_not_hidden_by_payload_refs():
+    from keeper_manifest.core.errors import CollisionError
+
     rows = [
         _live_folder(uid_ref="folder.one", path="/One", marker=_marker()),
         _live_folder(uid_ref="folder.two", path="/Two", marker=_marker()),
     ]
-    with pytest.raises(ValueError, match="duplicate live folder uid_ref"):
-        compute_sharing_diff(_manifest(), live_folders=rows, allow_delete=True)
+    with pytest.raises(CollisionError, match="duplicate live folder uid_ref"):
+        compute_sharing_diff(
+            _manifest(), live_folders=rows, allow_delete=True, manifest_name="test-sharing"
+        )
 
 
 @pytest.mark.parametrize("proof", ["missing", None, False, "true", 1])
@@ -364,7 +388,9 @@ def test_sharing_folders_sole_forged_marker_requires_native_owner(proof, orphan)
         live["_native_owner_verified"] = proof
     manifest = _manifest() if orphan else _manifest(_folder(color="green"))
 
-    changes = compute_sharing_diff(manifest, live_folders=[live], allow_delete=True)
+    changes = compute_sharing_diff(
+        manifest, live_folders=[live], allow_delete=True, manifest_name="vault-sharing"
+    )
 
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.CONFLICT

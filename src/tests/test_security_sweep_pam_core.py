@@ -341,7 +341,7 @@ def test_sec12_extend_refuses_missing_config_uid_and_passes_uid_not_title(
     handler._get_last_resolved_folder_uid = lambda: "RES_UID_1"
     handler._get_last_resolved_users_folder_uid = lambda: "USR_UID_1"
     handler._pam_apply_manifest_shared_folder_permissions = Mock()
-    handler._discover = Mock(side_effect=CapabilityError(reason="stop"))
+    handler._discover = Mock(side_effect=[[], CapabilityError(reason="stop")])
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_handlers.pam_core.keeper_api_module",
         lambda: SimpleNamespace(sync_down=lambda _p: None),
@@ -370,6 +370,7 @@ def test_sec12_extend_refuses_missing_config_uid_and_passes_uid_not_title(
 
     # With config_uid present, --config carries UID, never title.
     seen_argvs: list[list[str]] = []
+    handler._discover = Mock(side_effect=[[], CapabilityError(reason="stop")])
     handler._resolve_pam_config_by_keeper_uid = lambda _u: {
         "config_uid": "CFG_UID_1",
         "config_name": "Shared Title",
@@ -636,22 +637,6 @@ def test_sec24_policy_artifact_apply_reproves_ownership_on_write(
         p.record_owner_cache["UID1"] = SimpleNamespace(owner=False)
 
     update_mock = Mock(side_effect=AssertionError("foreign artifact must not be updated"))
-    modules = {
-        "keepercommander.vault": SimpleNamespace(
-            TypedRecord=object,
-            KeeperRecord=SimpleNamespace(load=Mock(side_effect=AssertionError("must not load"))),
-            TypedField=SimpleNamespace(new_field=Mock()),
-        ),
-        "keepercommander.record_management": SimpleNamespace(
-            add_record_to_folder=Mock(),
-            update_record=update_mock,
-        ),
-        "keepercommander.api": SimpleNamespace(sync_down=flipping_sync),
-        "keepercommander.utils": SimpleNamespace(
-            generate_uid=lambda: "NEW", generate_aes_key=lambda: b"k"
-        ),
-    }
-    monkeypatch.setattr(policy_artifacts.importlib, "import_module", lambda name: modules[name])
     provider = SimpleNamespace(
         _folder_uid="SCOPE",
         _get_keeper_params=lambda: params,
@@ -665,9 +650,9 @@ def test_sec24_policy_artifact_apply_reproves_ownership_on_write(
         keeper_uid="UID1",
         after={"enabled": True},
     )
-    with pytest.raises(CapabilityError, match="ownership is unproven"):
+    with pytest.raises(CapabilityError, match="enforcement: false"):
         policy_artifacts.apply(provider, Plan("mine", [change]), "agentic-skill-policy.v1", False)
-    assert sync_count["n"] == 1
+    assert sync_count["n"] == 0
     update_mock.assert_not_called()
 
 

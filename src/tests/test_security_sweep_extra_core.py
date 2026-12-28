@@ -6,7 +6,6 @@ import io
 import json
 import os
 import stat
-import sys
 import types
 from pathlib import Path
 from typing import Any
@@ -95,8 +94,15 @@ def test_spiffe_runtime_uses_safe_urlopen_and_scrubs_error_urls(
 ) -> None:
     from keeper_manifest.core import spiffe_runtime
 
-    runtime = spiffe_runtime.SpiffeRuntime(
+    userinfo_rt = spiffe_runtime.SpiffeRuntime(
         jwks_url="https://user:supersecret@127.0.0.1:8443/spire?token=leakme",  # pragma: allowlist secret
+        trust_domain="acme.com",
+    )
+    with pytest.raises(spiffe_runtime.SpiffeRuntimeError, match="userinfo"):
+        userinfo_rt._fetch_jwks()
+
+    runtime = spiffe_runtime.SpiffeRuntime(
+        jwks_url="https://127.0.0.1:8443/spire?token=leakme",
         trust_domain="acme.com",
     )
 
@@ -126,7 +132,7 @@ def test_spiffe_runtime_uses_safe_urlopen_and_scrubs_error_urls(
     assert calls[0]["allow_localhost"] is True
     assert calls[0]["allow_private_targets"] is False
 
-    # Failure scrubs userinfo and query parameters from next_action.
+    # Failure scrubs userinfo, path, and query parameters from next_action (origin-only).
     runtime._jwks_cache = None
     monkeypatch.setattr(
         spiffe_runtime,
@@ -137,6 +143,14 @@ def test_spiffe_runtime_uses_safe_urlopen_and_scrubs_error_urls(
         runtime._fetch_jwks()
     assert "supersecret" not in exc_info.value.next_action
     assert "leakme" not in exc_info.value.next_action
+    assert "/spire?" not in exc_info.value.next_action
+    assert "https://127.0.0.1:8443" in exc_info.value.next_action
+    assert (
+        spiffe_runtime._scrub_url_for_error(
+            "https://user:pw@spire.example.com:8443/v1/secret-token-path?a=1#frag"  # pragma: allowlist secret
+        )
+        == "https://spire.example.com:8443"
+    )
 
     # Oversized response is rejected.
     monkeypatch.setenv("KEEPER_MANIFEST_MAX_SPIRE_JWKS_BYTES", "16")
@@ -209,8 +223,8 @@ def test_pulumi_strips_ambient_keeper_env_and_rejects_leading_dash(
         mod._execute_keeper_manifest_raw(
             "plan", "manifest.yaml", {"KEEPER_EMAIL": "bot@example.com"}
         )
-    assert captured["args"][:5] == [
-        "keeper-manifest",
+    assert Path(captured["args"][0]).name == "keeper-manifest"
+    assert captured["args"][1:5] == [
         "plan",
         "manifest.yaml",
         "--provider",
@@ -340,24 +354,50 @@ def test_audit_http_post_blocks_remote_http_and_scrubs_url(
 
     from keeper_manifest.cli._run import audit
 
+    dispatched: list[tuple[object, dict[str, object]]] = []
+    monkeypatch.setattr(
+        audit,
+        "safe_urlopen",
+        lambda *a, **kw: dispatched.append((a, kw)),
+    )
+    for bad_url in (
+        "http://example.com/audit",
+        "http://127.0.0.1:9999/audit",
+        "https://169.254.169.254/latest/meta-data/",
+    ):
+        with pytest.raises(ValueError):
+            audit._http_post(bad_url, "{}")
+    assert dispatched == []
+
     with pytest.raises(ValueError, match="http"):
         audit._require_http_url("http://example.com/audit")
 
     with pytest.raises(ValueError, match="http"):
         audit._require_http_url("http://127.0.0.1:9999/audit")
 
-    monkeypatch.setattr(
-        audit,
-        "safe_urlopen",
-        lambda *_a, **_kw: (_ for _ in ()).throw(urllib.error.URLError("boom")),
-    )
-    with pytest.raises(RuntimeError) as exc_info:
+    with pytest.raises(ValueError, match="userinfo"):
         audit._http_post(
             "https://u:supersecret@example.com/audit?token=leak",  # pragma: allowlist secret
             "{}",
         )
-    assert "supersecret" not in str(exc_info.value)
+    monkeypatch.setattr(
+        "socket.getaddrinfo",
+        lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
+    captured_kwargs: list[dict[str, object]] = []
+
+    def _boom_urlopen(*_a: object, **kw: object) -> object:
+        captured_kwargs.append(dict(kw))
+        raise urllib.error.URLError("boom")
+
+    monkeypatch.setattr(audit, "safe_urlopen", _boom_urlopen)
+    with pytest.raises(RuntimeError) as exc_info:
+        audit._http_post(
+            "https://example.com/audit?token=leak",
+            "{}",
+        )
     assert "leak" not in str(exc_info.value)
+    assert captured_kwargs == [{"timeout": 5, "allow_http": False, "allow_localhost": False}]
 
 
 def test_precommit_install_emit_and_adoption_reject_symlinks_and_set_strict_modes(
@@ -422,11 +462,16 @@ def test_langchain_plan_fails_closed_without_summary_and_sanitizes_env(
 
     captured: dict[str, Any] = {}
 
-    def fake_run(cmd: list[str], **kwargs: Any) -> Any:
-        captured["env"] = kwargs.get("env")
-        return types.SimpleNamespace(returncode=0, stdout='{"not_summary": true}', stderr="")
+    import os
 
-    monkeypatch.setattr(langchain.subprocess, "run", fake_run)
+    def fake_run(command: object, **kwargs: Any) -> Any:
+        captured["env"] = kwargs.get("env")
+        stdout_fd = kwargs.get("stdout")
+        if isinstance(stdout_fd, int):
+            os.write(stdout_fd, b'{"not_summary": true}')
+        return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(langchain.UserCommandExec, "run", fake_run)
     plan_tool = langchain.KeeperManifestPlanTool()
     out = plan_tool._run(str(mf))
     assert out.startswith("PLAN ERROR")
@@ -450,7 +495,7 @@ def test_secret_scanner_bridge_rejects_leading_dash_scoped_manifest(
     )
     res = secret_scanner_bridge.trigger_rotation("db.prod", "ignored.yaml")
     assert res["triggered"] is False
-    assert "must not start with '-'" in res["error"]
+    assert res.get("supported") is False
 
 
 # ---------------------------------------------------------------------------
@@ -484,16 +529,14 @@ def test_agent_broker_rejects_duplicate_token_names() -> None:
         {
             "name": "ci-bot",
             "agent_uid_ref": "agent.ci-bot",
-            "bound_principal": "nhi.ci-bot",
-            "max_ttl_seconds": 3600,
-            "scope": [{"uid_ref": "db.prod"}],
+            "ttl_seconds": 3600,
+            "resources": [{"uid_ref": "db.prod"}],
         },
         {
             "name": "ci-bot",
             "agent_uid_ref": "agent.ci-bot-2",
-            "bound_principal": "nhi.other-bot",
-            "max_ttl_seconds": 60,
-            "scope": [{"uid_ref": "db.staging"}],
+            "ttl_seconds": 60,
+            "resources": [{"uid_ref": "db.staging"}],
         },
     ]
     with pytest.raises(ValidationError, match="duplicate token name"):
@@ -607,22 +650,15 @@ def test_drift_watch_plan_env_scrub_and_unimplemented_flags(
 
 
 def test_slack_gate_post_calls_raise_for_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+
     from keeper_manifest.integrations import slack_gate
 
-    class _HttpErrResp:
-        def raise_for_status(self) -> None:
-            raise RuntimeError("HTTP 500")
+    def _http_err(*_a: Any, **_kw: Any) -> Any:
+        raise urllib.error.HTTPError(
+            "https://slack.com/api/chat.postMessage", 500, "Internal Server Error", None, None
+        )
 
-        def json(self) -> dict[str, Any]:
-            raise AssertionError("json() must not be called after HTTP error")
-
-    class _FakeSession:
-        trust_env = True
-
-        def post(self, *_a: Any, **_kw: Any) -> _HttpErrResp:
-            assert _kw.get("allow_redirects") is False
-            return _HttpErrResp()
-
-    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(Session=_FakeSession))
-    with pytest.raises(RuntimeError, match="HTTP 500"):
+    monkeypatch.setattr(slack_gate, "safe_urlopen", _http_err)
+    with pytest.raises(slack_gate.SlackGateError, match="HTTP 500"):
         slack_gate._post_approval_request("C1", "m", "g", "tok")

@@ -164,8 +164,12 @@ def test_gitops_and_pulumi_explicitly_select_commander_and_pin_runtime() -> None
     assert flux_env["KEEPER_MANIFEST_PROVIDER"]["value"] == "commander"
 
     sync_sh = (REPO_ROOT / "scripts/gitops/sync.sh").read_text(encoding="utf-8")
-    assert 'keeper-manifest plan "$MANIFEST" --provider commander --json' in sync_sh
-    assert 'keeper-manifest apply "$MANIFEST" --provider commander --auto-approve' in sync_sh
+    assert 'PLAN_ARGS=(plan --provider commander --json --out "$PLAN_FILE")' in sync_sh
+    assert (
+        'APPLY_ARGS=(apply --provider commander --plan "$PLAN_FILE" '
+        '--expected-plan-sha256 "$PLAN_SHA256" --auto-approve)' in sync_sh
+    )
+    assert "trap cleanup_plan_artifacts EXIT" in sync_sh
 
     pulumi_example = (REPO_ROOT / "integrations/pulumi/examples/acme_lab/__main__.py").read_text(
         encoding="utf-8"

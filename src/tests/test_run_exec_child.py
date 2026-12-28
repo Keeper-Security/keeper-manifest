@@ -84,9 +84,12 @@ def test_km37_exec_child_missing_executable_scrubs_extra_secrets(tmp_path: Path)
 
 def test_km37_exec_child_oserror_scrubs_extra_secrets_keeping_path_and_home_readable(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """OSError wrapping scrubs extra_secrets without treating PATH/HOME in env as secrets."""
     from typing import Any, cast
+
+    monkeypatch.setattr("keeper_manifest.core.safe_subprocess._collect_temp_roots", lambda: ())
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -180,6 +183,7 @@ def test_km37_broker_exec_child_error_scrubs_acquired_secrets_without_post_exec_
         )
 
     monkeypatch.setattr(os, "execvpe", fail_os_execvpe)
+    monkeypatch.setattr("keeper_manifest.core.safe_subprocess._collect_temp_roots", lambda: ())
 
     with pytest.raises(CapabilityError) as exc_info:
         run_agent_identity(

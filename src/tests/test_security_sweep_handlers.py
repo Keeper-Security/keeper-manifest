@@ -248,14 +248,34 @@ def test_sec03_nhi_and_bridges_refuse_non_owned_or_name_ksm_app(
 
     calls: list[str] = []
     add_client_kwargs: list[dict[str, Any]] = []
+    added_clients: list[Any] = []
+    added_shares: list[Any] = []
     fake_ksm = ModuleType("keepercommander.commands.ksm")
     fake_ksm.KSMCommand = SimpleNamespace(  # type: ignore[attr-defined]
         get_app_record=KSMCommand.get_app_record,
-        add_client=lambda *_a, **kw: (calls.append("add_client"), add_client_kwargs.append(kw)),
+        add_client=lambda *_a, **kw: (
+            calls.append("add_client"),
+            add_client_kwargs.append(kw),
+            added_clients.append(
+                SimpleNamespace(
+                    clientId=f"cli-{len(added_clients):02d}-synthetic-id",
+                    clientName=kw.get("client_name", ""),
+                )
+            ),
+        ),
         add_app_share=lambda *_a, **_k: calls.append("add_app_share"),
-        share_secret=lambda *_a, **_k: calls.append("share_secret"),
+        share_secret=lambda *_a, **kw: (
+            calls.append("share_secret"),
+            added_shares.extend(
+                SimpleNamespace(secretUid=suid, editable=kw.get("is_editable", False))
+                for suid in kw.get("secret_uids", ())
+            ),
+        ),
         resolve_secret_uids=lambda _p, uids: list(uids),
         update_secrets_user_permissions=lambda *_a, **_k: calls.append("perms"),
+        get_app_info=lambda _p, _app: [
+            SimpleNamespace(clients=list(added_clients), shares=list(added_shares))
+        ],
     )
     fake_api = ModuleType("keepercommander.api")
     fake_api.sync_down = lambda _p: None  # type: ignore[attr-defined]

@@ -11,7 +11,7 @@ import yaml
 
 from keeper_manifest.core.resource_limits import ResourceLimitError, yaml_loads_limited
 from keeper_manifest.migrate.plan import build_plan, save_plan
-from keeper_manifest.migrate.rewriter import apply_plan
+from keeper_manifest.migrate.rewriter import apply_plan, load_rewrite_plan_sha256
 from keeper_manifest.migrate.scanner import CredentialCandidate
 
 
@@ -56,7 +56,12 @@ def test_multiple_dotenv_and_shell_files_share_complete_export_helper(tmp_path: 
         "API_TOKEN",
         "CLIENT_SECRET",
     }
-    apply_plan(out, project_root=tmp_path, dry_run=False)
+    apply_plan(
+        out,
+        project_root=tmp_path,
+        dry_run=False,
+        expected_plan_sha256=load_rewrite_plan_sha256(out),
+    )
     assert set(_references((tmp_path / "ksm-env.sh").read_text())) == {
         "DB_PASSWORD",
         "API_TOKEN",
@@ -64,9 +69,13 @@ def test_multiple_dotenv_and_shell_files_share_complete_export_helper(tmp_path: 
     }
     stub = tmp_path / "stubs" / "keeper_manifest"
     (stub / "core").mkdir(parents=True)
+    (stub / "core" / "boundaries").mkdir(parents=True)
     (stub / "migrate").mkdir()
-    for directory in (stub, stub / "core", stub / "migrate"):
+    for directory in (stub, stub / "core", stub / "core" / "boundaries", stub / "migrate"):
         (directory / "__init__.py").write_text("")
+    (stub / "core/boundaries/env_export.py").write_text(
+        "import shlex\ndef render_posix_export_line(k, v, **_kw): return f'export {k}={shlex.quote(v)}'\n"
+    )
     (stub / "core/credential_refs.py").write_text(
         "class KsmRef:\n def __init__(self,uid): self.uid=uid\nclass CredentialResolver:\n def __init__(self,ksm_config_path=None): pass\n def resolve(self,ref): return 'loaded:'+ref.uid\n"
     )
@@ -78,14 +87,28 @@ def test_multiple_dotenv_and_shell_files_share_complete_export_helper(tmp_path: 
     uid_map.write_text(json.dumps(mapping))
     executables = tmp_path / "bin"
     executables.mkdir()
-    (executables / "python3").symlink_to(sys.executable)
+    # ksm-env.sh invokes `python3 -I` (isolated mode ignores PYTHONPATH).
+    # Wrap sys.executable in this test-only shim so the stub package is importable offline.
+    py_shim = executables / "python3"
+    py_shim.write_text(
+        f"#!/usr/bin/env bash\n"
+        f"args=()\n"
+        f'for a in "$@"; do [[ "$a" == "-I" ]] || args+=("$a"); done\n'
+        f'exec "{sys.executable}" "${{args[@]}}"\n',
+        encoding="utf-8",
+    )
+    py_shim.chmod(0o755)
     env = {
         "PATH": str(executables) + os.pathsep + os.defpath,
         "PYTHONPATH": str(stub.parent),
         "KEEPER_MANIFEST_UID_MAP": str(uid_map),
     }
     result = subprocess.run(
-        [str(tmp_path / "ksm-env.sh")], cwd=tmp_path / "a", env=env, capture_output=True, text=True
+        [str(tmp_path / "ksm-env.sh")],
+        cwd=tmp_path / "a",
+        env=env,
+        capture_output=True,
+        text=True,
     )
     assert result.returncode == 0, result.stderr
     loaded = subprocess.run(
@@ -107,8 +130,8 @@ def test_multiple_dotenv_and_shell_files_share_complete_export_helper(tmp_path: 
 @pytest.mark.parametrize(
     "kind,relative,artifact",
     [
-        ("github_actions", "workflow.yml", "ksm-action-step.yml"),
-        ("github_actions", "workflow.yml", "scripts/rotate-github-secrets.sh"),
+        ("github_actions", ".github/workflows/workflow.yml", "ksm-action-step.yml"),
+        ("github_actions", ".github/workflows/workflow.yml", "scripts/rotate-github-secrets.sh"),
         ("docker_compose", "compose.yml", ".env.ksm-template"),
         ("terraform", "main.tf", "ksm-provider.tf"),
         ("python", "main.py", "app/ksm_init.py"),
@@ -118,7 +141,12 @@ def test_fixed_helper_artifacts_contain_all_source_references(tmp_path, kind, re
     rows = []
     for index, key in enumerate(("DB_PASSWORD", "API_TOKEN")):
         parent = "app" if kind == "python" else str(index)
-        path = tmp_path / parent / (str(index) + relative)
+        rel_path = (
+            f".github/workflows/{index}-workflow.yml"
+            if kind == "github_actions"
+            else ("compose.yml" if kind == "docker_compose" else (str(index) + relative))
+        )
+        path = tmp_path / parent / rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             f'{key} = "synthetic"\n' if kind in {"python", "terraform"} else f"{key}: synthetic\n"
@@ -233,12 +261,18 @@ def test_scanner_findings_keep_exact_json_key_through_rewrite(tmp_path):
     assert rows[0].key_name == "password"
     out = tmp_path / "out"
     save_plan(build_plan(rows, tmp_path), out)
-    apply_plan(out, project_root=tmp_path, dry_run=False)
+    apply_plan(
+        out,
+        project_root=tmp_path,
+        dry_run=False,
+        expected_plan_sha256=load_rewrite_plan_sha256(out),
+    )
     # pragma: allowlist nextline secret - Expected Keeper URI and untouched dummy metadata.
     assert json.loads(source.read_text()) == {"password": "${PASSWORD}", "PASSWORD": "unrelated"}
 
 
 def test_kubernetes_target_namespace_is_independent_from_config_secret_namespace(tmp_path):
+    from keeper_manifest.core.errors import SchemaError
     from keeper_manifest.core.models_k8s_eso import load_k8s_eso_manifest
     from keeper_manifest.integrations.k8s import generate_external_secret
     from keeper_manifest.providers.k8s_eso_provider import (
@@ -253,9 +287,16 @@ def test_kubernetes_target_namespace_is_independent_from_config_secret_namespace
     row = _candidate(source, "DB_PASSWORD", "kubernetes_secret")
     row.line_number = 7
     plan = build_plan([row], tmp_path)
-    generated = yaml.safe_load(next(iter(plan.file_plans[0].extra_files.values())))
+    raw_yaml = next(iter(plan.file_plans[0].extra_files.values()))
+    assert "STAGING DRAFT (C321)" in raw_yaml
+    generated = yaml.safe_load(raw_yaml)
     assert generated["external_secrets"][0]["namespace"] == "production"
+    # C321: unresolved migration alias remains rejected until replaced with a native 22-char UID.
+    with pytest.raises(SchemaError, match="pattern|canonical native"):
+        load_k8s_eso_manifest(generated)
     generated["eso_stores"][0]["namespace"] = "keeper-system"
+    # pragma: allowlist nextline secret - Synthetic 22-char native Keeper UID fixture (C321).
+    generated["external_secrets"][0]["data"][0]["keeper_uid_ref"] = "SyntheticKeeperUid001A"
     manifest = load_k8s_eso_manifest(generated)
     assert (
         generate_external_secret(manifest.external_secrets[0])["metadata"]["namespace"]
@@ -375,7 +416,12 @@ def test_python_manual_integration_resolves_sibling_helper_for_scripts_and_names
     snippet = instruction.split("\n", 1)[1]
     out = tmp_path / "out"
     save_plan(plan, out)
-    apply_plan(out, project_root=tmp_path, dry_run=False)
+    apply_plan(
+        out,
+        project_root=tmp_path,
+        dry_run=False,
+        expected_plan_sha256=load_rewrite_plan_sha256(out),
+    )
     assert "synthetic-original" in source.read_text(), (
         "comment-only migration must preserve original application behavior"
     )

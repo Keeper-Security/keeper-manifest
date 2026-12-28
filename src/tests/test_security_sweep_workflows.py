@@ -85,7 +85,9 @@ def _provider_with_params(
     folder_uid: str | None = UID_FOLDER,
     apply_manifest_path: str | None = None,
 ) -> CommanderCliProvider:
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.delenv("KEEPER_DECLARATIVE_FOLDER", raising=False)
     provider = CommanderCliProvider(
@@ -300,14 +302,50 @@ def test_c2_attachments_and_rotation_scripts_enforce_canonical_owner_and_manifes
     (cwd_dir / "cwd_only.pem").write_text("WRONG_ROOT", encoding="utf-8")
 
     monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+    monkeypatch.setattr(
+        "keepercommander.attachment.prepare_attachment_download",
+        lambda _p, _uid, _name: [
+            SimpleNamespace(download_to_stream=lambda _params, sink: sink.write(b"CERTDATA"))
+        ],
+    )
     params = _owned_params(UID_REC, UID_SCRIPT)
+    params.folder_cache = {
+        UID_FOLDER: SimpleNamespace(
+            uid=UID_FOLDER, type="user_folder", parent_uid="", subfolders=[]
+        )
+    }
+    params.subfolder_record_cache = {UID_FOLDER: {UID_REC}}
+    params.shared_folder_cache = {}
+    params.session_token = "synthetic-tok"  # pragma: allowlist secret
     provider = _provider_with_params(
         monkeypatch,
         params,
         apply_manifest_path=str(manifest_dir / "vault.yaml"),
     )
     cmds: list[list[str]] = []
-    monkeypatch.setattr(provider, "_run_cmd", lambda argv: cmds.append(list(argv)) or "")
+
+    import hashlib
+
+    staged_bytes: list[bytes] = []
+
+    def _run_with_backend_state(argv: list[str]) -> str:
+        cmds.append(list(argv))
+        if argv and argv[0] == "upload-attachment":
+            file_tok = next(tok for tok in argv if tok.startswith("--file="))
+            target = argv[argv.index("--") + 1]
+            f_path = Path(file_tok.removeprefix("--file="))
+            data = f_path.read_bytes()
+            staged_bytes.append(data)
+            params.record_cache[target]["attachments"] = [
+                {
+                    "name": f_path.name,
+                    "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                }
+            ]
+        return ""
+
+    monkeypatch.setattr(provider, "_run_cmd", _run_with_backend_state)
 
     # 1) Unowned live record (owned=False) is refused for upload-attachment.
     provider._manifest_source = {
@@ -370,7 +408,15 @@ def test_c2_attachments_and_rotation_scripts_enforce_canonical_owner_and_manifes
     }
     att_out = provider._apply_resource_attachments([])
     assert len(att_out) == 1
-    assert cmds == [["upload-attachment", UID_REC, "--file", str(good_file.resolve())]]
+    assert len(cmds) == 1
+    assert cmds[0][0] == "upload-attachment"
+    assert cmds[0][1].startswith("--file=")
+    assert cmds[0][2:] == ["--", UID_REC]
+    staged_att = Path(cmds[0][1].removeprefix("--file="))
+    assert staged_att.name == "cert.pem"
+    assert staged_att != good_file.resolve()
+    assert not staged_att.exists()
+    assert staged_bytes == [b"CERTDATA"]
 
     # 4) apply_rotation_scripts refuses non-canonical script_uid and unowned pamUser.
     cmds.clear()
@@ -405,19 +451,19 @@ def test_c2_attachments_and_rotation_scripts_enforce_canonical_owner_and_manifes
     provider._manifest_source["resources"][0]["users"][0]["rotation_scripts"] = [
         {"script_uid": UID_SCRIPT}
     ]
-    rot_out = provider._apply_rotation_scripts(
-        [
-            LiveRecord(
-                keeper_uid=UID_REC,
-                title="dbadmin",
-                resource_type="pamUser",
-                marker={"uid_ref": "u1"},
-                owned=True,
-            )
-        ]
-    )
-    assert len(rot_out) == 1
-    assert cmds == [["pam", "rotation", "script", "add", UID_REC, "--script-uid", UID_SCRIPT]]
+    with pytest.raises(CapabilityError, match="PAMScriptAddCommand"):
+        provider._apply_rotation_scripts(
+            [
+                LiveRecord(
+                    keeper_uid=UID_REC,
+                    title="dbadmin",
+                    resource_type="pamUser",
+                    marker={"uid_ref": "u1"},
+                    owned=True,
+                )
+            ]
+        )
+    assert cmds == []
 
 
 # ---------------------------------------------------------------------------
@@ -552,6 +598,7 @@ def test_c4_vault_add_login_record_and_shared_folder_update_enforce_folder_owner
     # Owned user_folder runs single-attempt (never replays RecordAddCommand on failure).
     owned_folder_params = SimpleNamespace(
         account_uid_bytes=acct_bytes,
+        session_token="synthetic-tok",  # pragma: allowlist secret
         root_folder=SimpleNamespace(type="/", uid="", subfolders=[UID_FOLDER]),
         folder_cache={
             UID_FOLDER: SimpleNamespace(

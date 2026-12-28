@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from keeper_manifest.integrations.secret_scanner_bridge import (
     handle_alert,
@@ -41,6 +41,7 @@ MAPPINGS = [
         "keeper_uid_ref": "res.aws-prod-iam",
         "severity": "critical",
         "auto_rotate": True,
+        "repositories": ["acme/backend"],
     }
 ]
 
@@ -52,28 +53,25 @@ SECRET = "test-hmac-secret-wave7"
 
 
 def test_trigger_rotation_returns_triggered_true(tmp_path: Path) -> None:
-    """trigger_rotation must return triggered=True and the subprocess exit_code."""
+    """C300: trigger_rotation must fail closed and never invoke policy apply as rotation."""
     manifest_path = tmp_path / "rotation.yaml"
-    fake_result = MagicMock()
-    fake_result.returncode = 0
-    fake_result.stderr = ""
+    manifest_path.write_text(
+        "schema: rotation-policy.v1\n"
+        "policies:\n"
+        "  - name: aws-prod\n"
+        "    applies_to: [res.aws-prod-iam]\n",
+        encoding="utf-8",
+    )
 
-    with patch("subprocess.run", return_value=fake_result) as mock_run:
+    with patch("subprocess.run") as mock_run:
         result = trigger_rotation("res.aws-prod-iam", manifest_path=str(manifest_path))
 
-    assert result["triggered"] is True
+    mock_run.assert_not_called()
+    assert result["triggered"] is False
+    assert result["supported"] is False
     assert result["uid_ref"] == "res.aws-prod-iam"
-    assert result["exit_code"] == 0
-    mock_run.assert_called_once()
-    cmd = mock_run.call_args[0][0]
-    assert cmd[1:3] == ["-P", "-m"]
-    assert "apply" in cmd
-    assert "--provider" in cmd
-    assert "commander" in cmd
-    assert str(manifest_path.resolve()) in cmd
-    child_cwd = Path(mock_run.call_args.kwargs["cwd"])
-    assert child_cwd != Path.cwd()
-    assert not child_cwd.exists()
+    assert result["exit_code"] is None
+    assert "pam action rotate" in result["reason"]
 
 
 # ---------------------------------------------------------------------------
@@ -95,23 +93,30 @@ def test_trigger_rotation_none_manifest_skips_subprocess() -> None:
 # 3. trigger_rotation logs warning on non-zero exit code
 
 
-def test_trigger_rotation_logs_warning_on_failure(caplog) -> None:
-    """trigger_rotation must log a warning when apply exits non-zero."""
+def test_trigger_rotation_logs_warning_on_failure(caplog, tmp_path: Path) -> None:
+    """C300: trigger_rotation logs an unsupported warning and never launches apply."""
     import logging
 
-    fake_result = MagicMock()
-    fake_result.returncode = 1
-    fake_result.stderr = "Commander error: connection refused"
+    manifest_path = tmp_path / "rotation.yaml"
+    manifest_path.write_text(
+        "schema: rotation-policy.v1\n"
+        "policies:\n"
+        "  - name: aws-prod\n"
+        "    applies_to: [res.aws-prod-iam]\n",
+        encoding="utf-8",
+    )
 
-    with patch("subprocess.run", return_value=fake_result):
+    with patch("subprocess.run") as mock_run:
         with caplog.at_level(
             logging.WARNING, logger="keeper_manifest.integrations.secret_scanner_bridge"
         ):
-            result = trigger_rotation("res.aws-prod-iam", manifest_path="/tmp/rotation.yaml")
+            result = trigger_rotation("res.aws-prod-iam", manifest_path=str(manifest_path))
 
-    assert result["triggered"] is True
-    assert result["exit_code"] == 1
-    assert any("1" in r.message or "apply" in r.message.lower() for r in caplog.records)
+    mock_run.assert_not_called()
+    assert result["triggered"] is False
+    assert result["supported"] is False
+    assert result["exit_code"] is None
+    assert any("unsupported" in r.message.lower() for r in caplog.records)
 
 
 # ---------------------------------------------------------------------------
@@ -119,29 +124,25 @@ def test_trigger_rotation_logs_warning_on_failure(caplog) -> None:
 
 
 def test_handle_alert_wires_trigger_rotation(monkeypatch) -> None:
-    """handle_alert must call trigger_rotation and embed result when auto_rotate=True."""
+    """C300: live auto_rotate fails closed with rotation_unsupported and never claims rotate."""
     payload = _make_payload()
     sig = _sign(payload, SECRET)
-
-    fake_rotation = {"triggered": True, "uid_ref": "res.aws-prod-iam", "exit_code": 0}
-
     monkeypatch.setenv("SECRET_SCANNER_WEBHOOK_SECRET", SECRET)
 
-    with patch(
-        "keeper_manifest.integrations.secret_scanner_bridge.trigger_rotation",
-        return_value=fake_rotation,
-    ) as mock_tr:
+    with patch("subprocess.run") as mock_run:
         result = handle_alert(
             payload,
             sig,
             MAPPINGS,
             dry_run=False,
             manifest_path="/tmp/rotation.yaml",
+            manifest_repos=["acme/backend"],
         )
 
-    mock_tr.assert_called_once_with("res.aws-prod-iam", "/tmp/rotation.yaml")
-    assert result["action"] == "rotate"
-    assert result["rotation"]["triggered"] is True
+    mock_run.assert_not_called()
+    assert result["action"] == "rotation_unsupported"
+    assert result["rotation"]["triggered"] is False
+    assert result["rotation"]["supported"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +167,8 @@ def test_handle_alert_dry_run_suppresses_rotation(monkeypatch) -> None:
 
     mock_tr.assert_not_called()
     assert result["dry_run"] is True
+    assert result["action"] == "rotation_unsupported"
+    assert "unsupported" in result.get("reason", "").lower()
 
 
 # ---------------------------------------------------------------------------
@@ -187,8 +190,22 @@ def test_handle_alert_rejects_replayed_delivery_id(monkeypatch) -> None:
         "keeper_manifest.integrations.secret_scanner_bridge.trigger_rotation",
         return_value={"triggered": True, "uid_ref": "res.aws-prod-iam", "exit_code": 0},
     ) as mock_tr:
-        first = handle_alert(payload, sig, MAPPINGS, dry_run=False, delivery_id="delivery-1")
-        replay = handle_alert(payload, sig, MAPPINGS, dry_run=False, delivery_id="delivery-1")
+        first = handle_alert(
+            payload,
+            sig,
+            MAPPINGS,
+            dry_run=False,
+            delivery_id="delivery-1",
+            manifest_repos=["acme/backend"],
+        )
+        replay = handle_alert(
+            payload,
+            sig,
+            MAPPINGS,
+            dry_run=False,
+            delivery_id="delivery-1",
+            manifest_repos=["acme/backend"],
+        )
 
     assert first["action"] == "rotate"
     assert replay == {"action": "skip", "reason": "duplicate_delivery"}
@@ -205,8 +222,10 @@ def test_handle_alert_rejects_replay_without_delivery_header(monkeypatch) -> Non
         "keeper_manifest.integrations.secret_scanner_bridge.trigger_rotation",
         return_value={"triggered": True, "uid_ref": "res.aws-prod-iam", "exit_code": 0},
     ) as mock_tr:
-        handle_alert(payload, sig, MAPPINGS, dry_run=False)
-        replay = handle_alert(payload, sig, MAPPINGS, dry_run=False)
+        handle_alert(payload, sig, MAPPINGS, dry_run=False, manifest_repos=["acme/backend"])
+        replay = handle_alert(
+            payload, sig, MAPPINGS, dry_run=False, manifest_repos=["acme/backend"]
+        )
 
     assert replay == {"action": "skip", "reason": "duplicate_delivery"}
     mock_tr.assert_called_once()
@@ -222,8 +241,12 @@ def test_handle_alert_allows_distinct_alerts(monkeypatch) -> None:
         "keeper_manifest.integrations.secret_scanner_bridge.trigger_rotation",
         return_value={"triggered": True, "uid_ref": "res.aws-prod-iam", "exit_code": 0},
     ) as mock_tr:
-        handle_alert(first, _sign(first, SECRET), MAPPINGS, dry_run=False)
-        result = handle_alert(second, _sign(second, SECRET), MAPPINGS, dry_run=False)
+        handle_alert(
+            first, _sign(first, SECRET), MAPPINGS, dry_run=False, manifest_repos=["acme/backend"]
+        )
+        result = handle_alert(
+            second, _sign(second, SECRET), MAPPINGS, dry_run=False, manifest_repos=["acme/backend"]
+        )
 
     assert result["action"] == "rotate"
     assert mock_tr.call_count == 2
@@ -239,8 +262,22 @@ def test_handle_alert_replay_key_ignores_varying_delivery_id(monkeypatch) -> Non
         "keeper_manifest.integrations.secret_scanner_bridge.trigger_rotation",
         return_value={"triggered": True, "uid_ref": "res.aws-prod-iam", "exit_code": 0},
     ) as mock_tr:
-        first = handle_alert(payload, sig, MAPPINGS, dry_run=False, delivery_id="deliv-1")
-        replay = handle_alert(payload, sig, MAPPINGS, dry_run=False, delivery_id="deliv-2")
+        first = handle_alert(
+            payload,
+            sig,
+            MAPPINGS,
+            dry_run=False,
+            delivery_id="deliv-1",
+            manifest_repos=["acme/backend"],
+        )
+        replay = handle_alert(
+            payload,
+            sig,
+            MAPPINGS,
+            dry_run=False,
+            delivery_id="deliv-2",
+            manifest_repos=["acme/backend"],
+        )
 
     assert first["action"] == "rotate"
     assert replay == {"action": "skip", "reason": "duplicate_delivery"}
@@ -275,9 +312,19 @@ def test_handle_alert_replay_key_canonicalizes_json(monkeypatch) -> None:
         "keeper_manifest.integrations.secret_scanner_bridge.trigger_rotation",
         return_value={"triggered": True, "uid_ref": "res.aws-prod-iam", "exit_code": 0},
     ) as mock_tr:
-        first = handle_alert(first_raw, _sign(first_raw, SECRET), MAPPINGS, dry_run=False)
+        first = handle_alert(
+            first_raw,
+            _sign(first_raw, SECRET),
+            MAPPINGS,
+            dry_run=False,
+            manifest_repos=["acme/backend"],
+        )
         replay = handle_alert(
-            reformatted_raw, _sign(reformatted_raw, SECRET), MAPPINGS, dry_run=False
+            reformatted_raw,
+            _sign(reformatted_raw, SECRET),
+            MAPPINGS,
+            dry_run=False,
+            manifest_repos=["acme/backend"],
         )
 
     assert first["action"] == "rotate"
@@ -319,18 +366,59 @@ def test_scoped_rotation_manifest_deep_copies_and_narrows_applies_to(tmp_path) -
             tmp_file.unlink(missing_ok=True)
 
 
-def test_trigger_rotation_redacts_stderr_in_warning(caplog) -> None:
+def test_trigger_rotation_redacts_stderr_in_warning(caplog, tmp_path: Path) -> None:
     import logging
 
-    fake_result = MagicMock()
-    fake_result.returncode = 1
-    fake_result.stderr = "failed token=super-secret-value-123456"
+    manifest_path = tmp_path / "rotation.yaml"
+    manifest_path.write_text(
+        "schema: rotation-policy.v1\n"
+        "policies:\n"
+        "  - name: aws-prod\n"
+        "    applies_to: [res.aws-prod-iam]\n",
+        encoding="utf-8",
+    )
 
-    with patch("subprocess.run", return_value=fake_result):
+    with patch("subprocess.run") as mock_run:
         with caplog.at_level(
             logging.WARNING, logger="keeper_manifest.integrations.secret_scanner_bridge"
         ):
-            trigger_rotation("res.aws-prod-iam", manifest_path="/tmp/rotation.yaml")
+            res = trigger_rotation("res.aws-prod-iam", manifest_path=str(manifest_path))
 
+    mock_run.assert_not_called()
     combined = " ".join(r.message for r in caplog.records)
-    assert "super-secret-value-123456" not in combined
+    assert res["triggered"] is False
+    assert res["supported"] is False
+    assert "unsupported" in combined.lower()
+
+
+def test_c300_live_auto_rotate_holdout_matching_policy_never_triggers_apply(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """C300 holdout: matching policy + auto_rotate=True + dry_run=False fails closed."""
+    manifest_path = tmp_path / "rotation-matching.yaml"
+    manifest_path.write_text(
+        "schema: rotation-policy.v1\n"
+        "policies:\n"
+        "  - name: aws-prod\n"
+        "    applies_to: [res.aws-prod-iam]\n",
+        encoding="utf-8",
+    )
+    payload = _make_payload().replace(b'"number": 1', b'"number": 300')
+    sig = _sign(payload, SECRET)
+    monkeypatch.setenv("SECRET_SCANNER_WEBHOOK_SECRET", SECRET)
+
+    with patch("subprocess.run") as mock_run:
+        result = handle_alert(
+            payload,
+            sig,
+            MAPPINGS,
+            dry_run=False,
+            manifest_path=str(manifest_path),
+            manifest_repos=["acme/backend"],
+        )
+
+    mock_run.assert_not_called()
+    assert result["action"] == "rotation_unsupported"
+    assert result["action"] != "rotate"
+    assert result["rotation"]["triggered"] is False
+    assert result["rotation"]["supported"] is False

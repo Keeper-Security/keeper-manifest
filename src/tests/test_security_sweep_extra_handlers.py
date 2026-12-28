@@ -268,6 +268,11 @@ def test_s3_bootstrap_rejects_unowned_admin_record_and_never_inherits_current_fo
         def execute(self, p: Any, **kwargs: Any) -> str:
             observed_current_folders.append(getattr(p, "current_folder", "MISSING"))
             observed_folder_args.append(kwargs.get("folder"))
+            p.record_cache[UID_REC_2] = {
+                "record_uid": UID_REC_2,
+                "version": 3,
+                "data_unencrypted": kwargs["data"],
+            }
             return UID_REC_2
 
     monkeypatch.setattr(bootstrap_mod, "RecordAddCommand", FakeRecordAdd)
@@ -346,6 +351,7 @@ def test_new4_and_41_keeper_drive_delete_confirm_root_fallback_and_owner_role(
         record_owner_cache={UID_REC_1: SimpleNamespace(owner=True)},
         nested_share_records={UID_REC_1: {"user_account_uid": acct_uid}},
         nested_share_folders={UID_FLD_1: {"name": "Root", "owner_account_uid": acct_uid}},
+        nested_share_folder_records={UID_FLD_1: {UID_REC_1}},
     )
 
     assert (
@@ -792,7 +798,10 @@ def test_new8_shared_folder_defaults_least_privilege_and_nsf_convert_requires_ow
 ) -> None:
     from keeper_manifest.providers import commander_version
 
-    monkeypatch.setattr("keeper_manifest.providers.commander_cli.shutil.which", lambda _b: "/bin/k")
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _b: "/bin/k",
+    )
     monkeypatch.setattr(commander_version, "supports_nsf_convert_folder", lambda: True)
     provider = CommanderCliProvider(folder_uid=UID_FLD_1)
     cmds: list[list[str]] = []
@@ -800,8 +809,63 @@ def test_new8_shared_folder_defaults_least_privilege_and_nsf_convert_requires_ow
     monkeypatch.setattr(provider, "_ensure_folder_exists", lambda _p: None)
     monkeypatch.setattr(provider, "_resolve_folder_uid_by_path", lambda _p, **_k: UID_FLD_1)
 
+    from base64 import urlsafe_b64encode
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers import _commander_cli_helpers
+    from keeper_manifest.providers._commander_handlers import _vault_folders
+
+    acct_bytes = b"owner-account-uid"
+    acct_uid = urlsafe_b64encode(acct_bytes).rstrip(b"=").decode()
+    sf_params = SimpleNamespace(
+        account_uid_bytes=acct_bytes,
+        root_folder=SimpleNamespace(type="/", uid=None, subfolders=[]),
+        folder_cache={},
+        subfolder_record_cache={},
+        shared_folder_cache={},
+    )
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: sf_params)
+    monkeypatch.setattr(
+        _vault_folders,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _params: None),
+    )
+    monkeypatch.setattr(
+        _commander_cli_helpers,
+        "_pam_shared_folder_owner_uids",
+        lambda _params: {UID_FLD_1: acct_uid},
+    )
+
+    def _run_sf_create(args: list[str]) -> str:
+        cmds.append(list(args))
+        if args[:2] == ["mkdir", "-sf"]:
+            sf_params.folder_cache[UID_FLD_1] = SimpleNamespace(
+                uid=UID_FLD_1,
+                name="LeastPriv",
+                type="shared_folder",
+                parent_uid="",
+                subfolders=[],
+            )
+            sf_params.root_folder.subfolders.append(UID_FLD_1)
+            sf_params.shared_folder_cache[UID_FLD_1] = {
+                "shared_folder_uid": UID_FLD_1,
+                "default_manage_records": False,
+                "default_manage_users": False,
+                "default_can_edit": False,
+                "default_can_share": False,
+                "users": [],
+                "teams": [],
+                "records": [],
+            }
+        return ""
+
+    monkeypatch.setattr(provider, "_run_cmd", _run_sf_create)
+    # Root-level shared-folder create (/LeastPriv) requires an unpinned scope.
+    provider._folder_uid = None
     provider._create_shared_folder(path="/LeastPriv")
+    provider._folder_uid = UID_FLD_1
     assert cmds == [["mkdir", "-sf", "/LeastPriv"]]
+    monkeypatch.setattr(provider, "_run_cmd", lambda args: cmds.append(list(args)) or "")
 
     # Path/title rejected for nsf-convert-folder
     with pytest.raises(CapabilityError, match="canonical 22-character"):
@@ -828,7 +892,10 @@ def test_new9_sharing_delete_sidecar_requires_fresh_record_owner_cache(
     from keeper_manifest.providers import _commander_facade
     from keeper_manifest.providers.commander_cli import _SHARING_PAYLOAD_FIELD_LABEL
 
-    monkeypatch.setattr("keeper_manifest.providers.commander_cli.shutil.which", lambda _b: "/bin/k")
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _b: "/bin/k",
+    )
     provider = CommanderCliProvider(folder_uid=UID_FLD_1)
     cmds: list[list[str]] = []
     monkeypatch.setattr(provider, "_run_cmd", lambda args: cmds.append(list(args)) or "")
@@ -873,8 +940,17 @@ def test_new9_sharing_delete_sidecar_requires_fresh_record_owner_cache(
         provider._sharing_delete_sidecar("sf.1", "sharing_shared_folder")
     assert cmds == []
 
-    # Freshly owned sidecar succeeds
+    # Freshly owned sidecar linked inside the pinned folder succeeds
     owned = _owned_params(UID_SIDE_1)
+    owned.subfolder_record_cache[UID_FLD_1] = [UID_SIDE_1]
+
+    def _run_and_remove(args: list[str]) -> str:
+        cmds.append(list(args))
+        if args and args[0] == "rm":
+            owned.record_cache.pop(args[-1], None)
+        return ""
+
+    monkeypatch.setattr(provider, "_run_cmd", _run_and_remove)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: owned)
     provider._sharing_delete_sidecar("sf.1", "sharing_shared_folder")
     assert cmds == [["rm", "--force", UID_SIDE_1]]

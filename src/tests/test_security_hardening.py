@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from keeper_manifest.core.url_guard import require_safe_url
+from keeper_manifest.core.boundaries.net import require_safe_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -76,16 +76,20 @@ def test_service_client_accepts_http() -> None:
     assert client.base_url == "http://localhost:4020"
 
 
-def test_service_client_accepts_https() -> None:
+def test_service_client_accepts_https(monkeypatch: pytest.MonkeyPatch) -> None:
     from keeper_manifest.providers.service_client import CommanderServiceClient
 
+    monkeypatch.setattr(
+        "socket.getaddrinfo",
+        lambda host, port, *a, **kw: [(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
     client = CommanderServiceClient(base_url="https://commander.example.com/", api_key="x")
     assert client.base_url == "https://commander.example.com"
 
 
 def test_require_safe_url_rejects_dns_rebinding_to_imds(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_getaddrinfo(
-        host: str, port: object
+        host: str, port: object, *args: object, **kwargs: object
     ) -> list[tuple[object, object, object, object, tuple[str, int]]]:
         assert host == "metadata-proxy.internal"
         return [(0, 0, 0, "", ("169.254.169.254", 0))]
@@ -216,7 +220,7 @@ def test_no_unsafe_yaml_loaders_in_keeper_manifest() -> None:
 def test_no_eval_or_exec_in_keeper_manifest() -> None:
     """``eval`` / ``exec`` / ``pickle.loads`` are forbidden in product code."""
     offenders: list[str] = []
-    offenders.extend(_scan("eval(", ignore=("# noqa",)))
+    offenders.extend(_scan("eval(", ignore=("# noqa", "render_keeper_manifest_env_eval(")))
     offenders.extend(_scan("exec(", ignore=("# noqa", "# safe", "executemany", "executable")))
     offenders.extend(_scan("pickle.loads", ignore=("# noqa",)))
     offenders.extend(_scan("marshal.loads", ignore=("# noqa",)))
@@ -285,10 +289,10 @@ def test_security_doc_exists_and_addresses_mcp_stdio() -> None:
 def test_validate_outbound_url_enforces_scheme_localhost_private_and_imds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from keeper_manifest.core.url_guard import validate_outbound_url
+    from keeper_manifest.core.boundaries.net import validate_outbound_url
 
     def fake_getaddrinfo(
-        host: str, port: object
+        host: str, port: object, *args: object, **kwargs: object
     ) -> list[tuple[object, object, object, object, tuple[str, int]]]:
         mapping = {
             "public.example.com": "93.184.216.34",
@@ -355,36 +359,53 @@ def test_validate_outbound_url_enforces_scheme_localhost_private_and_imds(
 def test_safe_urlopen_preserves_https_hostname_and_checks_private_targets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import urllib.request
-
-    from keeper_manifest.core import url_guard
+    from keeper_manifest.core.boundaries import net as km_net
 
     monkeypatch.setattr(
         "socket.getaddrinfo",
-        lambda host, port, *a, **kw: [(0, 0, 0, "", ("93.184.216.34", 0))],
+        lambda host, port, *a, **kw: [(0, 0, 0, "", ("93.184.216.34", 443))],
     )
 
-    captured_urls: list[str] = []
+    captured_targets: list[tuple[str, str, int]] = []
 
-    class DummyOpener:
-        def open(self, req: urllib.request.Request, timeout: float = 5.0) -> str:
-            captured_urls.append(req.full_url)
-            return "ok"
+    class DummyConn:
+        def __init__(self, target: km_net.ResolvedTarget) -> None:
+            self._target = target
 
-    monkeypatch.setattr(url_guard, "_SAFE_URL_OPENER", DummyOpener())
+        def request(self, *_a: object, **_kw: object) -> None:
+            captured_targets.append((self._target.scheme, self._target.host, self._target.port))
 
-    res = url_guard.safe_urlopen("https://hooks.example.com/v1/notify", timeout=5.0)
-    assert res == "ok"
-    assert captured_urls == ["https://hooks.example.com/v1/notify"]
+        def getresponse(self) -> object:
+            class _Resp:
+                status = 200
+                reason = "OK"
+                headers = {}
+
+                def read(self, *_a: object) -> bytes:
+                    return b"ok"
+
+                def close(self) -> None:
+                    pass
+
+            return _Resp()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(km_net, "_open_pinned_connection", lambda target, **_kw: DummyConn(target))
+
+    with km_net.safe_urlopen("https://hooks.example.com/v1/notify", timeout=5.0) as res:
+        assert res.read() == b"ok"
+    assert captured_targets == [("https", "hooks.example.com", 443)]
 
     with pytest.raises(ValueError):
-        url_guard.safe_urlopen("https://10.1.2.3/api", timeout=5.0, allow_private_targets=False)
+        km_net.safe_urlopen("https://10.1.2.3/api", timeout=5.0, allow_private_targets=False)
 
-    res_priv = url_guard.safe_urlopen(
+    with km_net.safe_urlopen(
         "https://10.1.2.3/api", timeout=5.0, allow_private_targets=True
-    )
-    assert res_priv == "ok"
-    assert captured_urls[-1] == "https://10.1.2.3/api"
+    ) as res_priv:
+        assert res_priv.read() == b"ok"
+    assert captured_targets[-1] == ("https", "10.1.2.3", 443)
 
 
 def test_audit_logger_rejects_ssrf_and_unsafe_schemes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -397,7 +418,9 @@ def test_audit_logger_rejects_ssrf_and_unsafe_schemes(monkeypatch: pytest.Monkey
         called = True
 
     monkeypatch.setattr("urllib.request.urlopen", forbidden_urlopen)
-    monkeypatch.setattr("keeper_manifest.core.url_guard._SAFE_URL_OPENER.open", forbidden_urlopen)
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.net._open_pinned_connection", forbidden_urlopen
+    )
 
     for unsafe_target in (
         "http://169.254.169.254/latest/meta-data/",
@@ -470,7 +493,7 @@ def test_eso_bridge_rejects_flag_injection_invalid_parts_and_control_chars(
 
 def test_secret_scanner_bridge_hardening(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import stat
-    from types import SimpleNamespace
+    from unittest.mock import patch
 
     from keeper_manifest.integrations import secret_scanner_bridge
 
@@ -490,17 +513,12 @@ def test_secret_scanner_bridge_hardening(monkeypatch: pytest.MonkeyPatch, tmp_pa
         if scoped_path is not None:
             scoped_path.unlink(missing_ok=True)
 
-    captured_kwargs: dict[str, object] = {}
-
-    def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
-        captured_kwargs.update(kwargs)
-        return SimpleNamespace(returncode=0, stdout="rotated", stderr="")
-
-    monkeypatch.setattr(secret_scanner_bridge.subprocess, "run", fake_run)
-    res = secret_scanner_bridge.trigger_rotation("pam_user_db", str(manifest))
-    assert res["triggered"] is True
-    assert res["exit_code"] == 0
-    assert captured_kwargs.get("timeout") == 60
+    with patch("subprocess.run") as mock_run:
+        res = secret_scanner_bridge.trigger_rotation("pam_user_db", str(manifest))
+    mock_run.assert_not_called()
+    assert res["triggered"] is False
+    assert res["supported"] is False
+    assert res["exit_code"] is None
 
     # Reject unsafe uid_ref values
     for bad_uid in ("", "   ", "-flag", "uid\x00bad", "uid\nbad", "u" * 257):
@@ -510,22 +528,50 @@ def test_secret_scanner_bridge_hardening(monkeypatch: pytest.MonkeyPatch, tmp_pa
 
 
 def test_k8s_eso_provider_enforces_0600_on_temp_yaml(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
     import stat
     from types import SimpleNamespace
+
+    import yaml
 
     from keeper_manifest.core.models_k8s_eso import K8sEsoManifestV1
     from keeper_manifest.providers.k8s_eso_provider import K8sEsoProvider
 
     observed_modes: list[int] = []
+    live_objects: dict[str, dict[str, object]] = {}
 
     def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
         if "get" in cmd:
-            return SimpleNamespace(returncode=0, stdout='{"items": []}', stderr="")
-        if "apply" in cmd and "-f" in cmd:
+            if "clustersecretstore" in cmd:
+                items = [v for v in live_objects.values() if v.get("kind") == "ClusterSecretStore"]
+            else:
+                items = [v for v in live_objects.values() if v.get("kind") == "ExternalSecret"]
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"items": items}), stderr="")
+        if ("create" in cmd or "apply" in cmd) and "-f" in cmd:
             idx = cmd.index("-f") + 1
-            observed_modes.append(stat.S_IMODE(Path(cmd[idx]).stat().st_mode))
+            tmp_file = Path(cmd[idx])
+            observed_modes.append(stat.S_IMODE(tmp_file.stat().st_mode))
+            doc = yaml.safe_load(tmp_file.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                meta = dict(doc.get("metadata") or {})
+                meta.setdefault("uid", f"uid-{doc.get('kind')}-{meta.get('name')}")
+                meta.setdefault("resourceVersion", "1")
+                doc["metadata"] = meta
+                live_objects[f"{doc.get('kind')}:{meta.get('name')}"] = doc
         return SimpleNamespace(returncode=0, stdout="applied", stderr="")
 
+    monkeypatch.setattr(
+        "keeper_manifest.providers.k8s_eso_provider.resolve_safe_keeper_executable",
+        lambda _name: "kubectl",
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers.k8s_eso_provider.km_exec.UserCommandExec.resolve_and_audit",
+        lambda argv, **_k: argv,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers.k8s_eso_provider.km_exec.UserCommandExec.run",
+        lambda argv, **kw: fake_run(argv, **kw),
+    )
     monkeypatch.setattr("subprocess.run", fake_run)
     provider = K8sEsoProvider()
     manifest = K8sEsoManifestV1.model_validate(
@@ -544,7 +590,7 @@ def test_k8s_eso_provider_enforces_0600_on_temp_yaml(monkeypatch: pytest.MonkeyP
                     "name": "app-sec",
                     "store_ref": "keeper-store",
                     "target_k8s_secret": "app-secret",
-                    "data": [{"keeper_uid_ref": "UID1", "remote_key": "pw"}],
+                    "data": [{"keeper_uid_ref": "ESO_TestRecUid0000000Q", "remote_key": "pw"}],
                 }
             ],
         }
@@ -552,7 +598,7 @@ def test_k8s_eso_provider_enforces_0600_on_temp_yaml(monkeypatch: pytest.MonkeyP
     plan = K8sEsoProvider.offline_plan(manifest)
     outcomes = provider.apply(plan, dry_run=False)
     assert len(outcomes) >= 1
-    assert observed_modes == [0o600]
+    assert observed_modes == [0o600, 0o600]
 
 
 # ---------------------------------------------------------------------------

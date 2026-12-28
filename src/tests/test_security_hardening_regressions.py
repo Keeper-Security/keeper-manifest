@@ -557,27 +557,24 @@ def test_acquire_real_fails_closed_by_default(tmp_path, monkeypatch) -> None:  #
         )
 
 
-def test_acquire_real_passthrough_opt_in_returns_env(tmp_path, monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
-    """Setting KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1 returns config + identity envs and warns to stderr."""
+def test_acquire_real_passthrough_env_ignored_and_fails_closed(
+    tmp_path, monkeypatch, capsys
+) -> None:  # type: ignore[no-untyped-def]
+    """KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1 no longer bypasses fail-closed credential acquisition."""
     from keeper_manifest.cli._run.acquire import _real_acquire
+    from keeper_manifest.core.errors import CapabilityError
 
     monkeypatch.setenv("KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH", "1")
     config = tmp_path / "ksm-config.json"
     config.write_text("{}")
-    out = _real_acquire(
-        scope_uids=["rec.a", "rec.b"],
-        identity_id="ci-bot",
-        ttl_seconds=900,
-        ksm_config_path=config,
-    )
-    assert out["KEEPER_MANIFEST_IDENTITY"] == "ci-bot"
-    assert out["KEEPER_MANIFEST_SCOPE"] == "rec.a,rec.b"
-    assert out["KEEPER_MANIFEST_TTL_SECONDS"] == "900"
-    assert out["KEEPER_MANIFEST_KSM_CONFIG"] == str(config)
-
-    captured = capsys.readouterr()
-    assert "KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH" in captured.err
-    assert "do not use in production" in captured.err.lower()
+    with pytest.raises(CapabilityError, match="unscoped passthrough has been removed"):
+        _real_acquire(
+            scope_uids=["rec.a", "rec.b"],
+            identity_id="ci-bot",
+            ttl_seconds=900,
+            ksm_config_path=config,
+        )
+    assert capsys.readouterr().err == ""
 
 
 # ---------------------------------------------------------------------------
@@ -690,7 +687,11 @@ def test_drift_watch_missing_daemon_module_yields_clean_error(monkeypatch, tmp_p
 def test_km_exe_falls_back_to_python_module(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     from keeper_manifest.cli._live import runbook
 
-    monkeypatch.setattr(runbook.shutil, "which", lambda _name: None)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda _name: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
 
     assert runbook._km_exe() == [sys.executable, "-P", "-m", "keeper_manifest"]
 
@@ -698,6 +699,10 @@ def test_km_exe_falls_back_to_python_module(monkeypatch) -> None:  # type: ignor
 def test_km_exe_prefers_installed_console_script(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     from keeper_manifest.cli._live import runbook
 
-    monkeypatch.setattr(runbook.shutil, "which", lambda _name: "/tmp/keeper-manifest")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda _name: "/tmp/keeper-manifest",
+    )
 
     assert runbook._km_exe() == ["/tmp/keeper-manifest"]
