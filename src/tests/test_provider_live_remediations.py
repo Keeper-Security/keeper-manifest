@@ -41,7 +41,6 @@ from keeper_manifest.core.domains.ksm.models_ksm import KsmManifestV1
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.models_jit import JitManifestV1
 from keeper_manifest.providers._commander_handlers.automator import AutomatorHandler
-from keeper_manifest.providers._commander_mixins import policy_artifacts
 from keeper_manifest.providers.commander_cli import (
     _VAULT_SHARED_FOLDER_RESOURCE_TYPE,
     CommanderCliProvider,
@@ -57,7 +56,9 @@ def _make_cli_provider(
     *,
     folder_uid: str | None = "FOLDER_SCOPE",
 ) -> CommanderCliProvider:
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     return CommanderCliProvider(folder_uid=folder_uid)
 
@@ -400,30 +401,6 @@ def test_live02b_workflow_epm_handler_forwards_folder_uid_and_run_cmd(
             ),
         }
 
-    fake_modules = {
-        "keepercommander.vault": SimpleNamespace(
-            TypedRecord=FakeTypedRecord,
-            KeeperRecord=SimpleNamespace(load=lambda _p, u: records_mem[u]),
-            TypedField=SimpleNamespace(
-                new_field=lambda t, v, label: SimpleNamespace(type=t, value=[v], label=label)
-            ),
-        ),
-        "keepercommander.record_management": SimpleNamespace(
-            add_record_to_folder=fake_persist,
-            update_record=fake_persist,
-        ),
-        "keepercommander.api": SimpleNamespace(sync_down=fake_sync_down),
-        "keepercommander.utils": SimpleNamespace(
-            generate_uid=lambda: f"UID_{uid_ref}",
-            generate_aes_key=lambda: b"0" * 32,
-        ),
-    }
-    monkeypatch.setattr(
-        policy_artifacts.importlib,
-        "import_module",
-        lambda name: fake_modules[name],
-    )
-
     # 1. Cold discover succeeds and returns empty snapshot after hydrating vault
     empty_live = getattr(provider, discover_method)(manifest_source)
     assert len(sync_calls) >= 1
@@ -446,35 +423,10 @@ def test_live02b_workflow_epm_handler_forwards_folder_uid_and_run_cmd(
     dry_outcomes = getattr(provider, apply_method)(create_plan, dry_run=True)
     assert dry_outcomes[0].details["dry_run"] is True
 
-    # 3. Live CREATE apply + readback discover
-    create_outcomes = getattr(provider, apply_method)(create_plan, dry_run=False)
-    created_uid = create_outcomes[0].keeper_uid
-    assert created_uid == f"UID_{uid_ref}"
-
-    expected_block = "skills" if resource_type == "agentic_skill" else collection_key
-    live_after_create = getattr(provider, discover_method)(manifest_source)
-    assert len(live_after_create[expected_block]) == 1
-    assert live_after_create[expected_block][0]["uid_ref"] == uid_ref
-
-    # 4. Live DELETE apply exercises forwarded _run_cmd(["rm", "--force", ...])
-    delete_plan = build_plan(
-        manifest_name,
-        [
-            Change(
-                kind=ChangeKind.DELETE,
-                uid_ref=uid_ref,
-                resource_type=resource_type,
-                title=uid_ref,
-                keeper_uid=created_uid,
-                before=item_payload,
-            )
-        ],
-        [uid_ref],
-    )
-    setattr(delete_plan, "allow_delete", True)
-    del_outcomes = getattr(provider, apply_method)(delete_plan, dry_run=False)
-    assert del_outcomes[0].action == "delete"
-    assert ["rm", "--force", created_uid] in rm_calls
+    # 3. Live CREATE apply refuses because enforcement: false Vault policy blobs are disabled
+    with pytest.raises(CapabilityError, match="enforcement: false"):
+        getattr(provider, apply_method)(create_plan, dry_run=False)
+    assert rm_calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -664,25 +616,22 @@ def test_live09_with_mc_context_wraps_warmup_error_and_preserves_callback_errors
 
     monkeypatch.setattr("keepercommander.api.query_enterprise", failing_warmup)
 
+    fake_msp = types.ModuleType("keepercommander.commands.msp")
+    fake_msp.current_mc_id = None  # type: ignore[attr-defined]
+    fake_msp.mc_params_dict = {}  # type: ignore[attr-defined]
+
     class OkSwitchToMc:
         def execute(self, params: Any, **kwargs: Any) -> None:
-            import keepercommander.commands.msp as _m
-
-            _m.current_mc_id = 42
-            _m.mc_params_dict = {42: SimpleNamespace(enterprise={})}
+            fake_msp.current_mc_id = 42  # type: ignore[attr-defined]
+            fake_msp.mc_params_dict = {42: SimpleNamespace(enterprise={})}  # type: ignore[attr-defined]
 
     restore_calls: list[str] = []
 
     class OkSwitchToMsp:
         def execute(self, params: Any, **kwargs: Any) -> None:
-            import keepercommander.commands.msp as _m
-
             restore_calls.append("restored")
-            _m.current_mc_id = None
+            fake_msp.current_mc_id = None  # type: ignore[attr-defined]
 
-    fake_msp = types.ModuleType("keepercommander.commands.msp")
-    fake_msp.current_mc_id = None  # type: ignore[attr-defined]
-    fake_msp.mc_params_dict = {}  # type: ignore[attr-defined]
     fake_msp.SwitchToMcCommand = OkSwitchToMc  # type: ignore[attr-defined]
     fake_msp.SwitchToMspCommand = OkSwitchToMsp  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keepercommander.commands.msp", fake_msp)
@@ -724,7 +673,6 @@ def test_cor01_jit_planning_refuses_commander_and_service_keeps_mock(
             "policies": [
                 {
                     "name": "prod-db-jit",
-                    "principal": "alice@example.com",
                     "resources": [{"uid_ref": "res.db1", "role": "admin"}],
                 }
             ],
@@ -1138,26 +1086,56 @@ def test_cor02_vault_delete_folder_refuses_non_empty_or_unverifiable(
     # Case 4: Verified empty owned shared folder succeeds and runs rmdir -f
     from base64 import urlsafe_b64encode
 
-    from keeper_manifest.providers import _commander_cli_helpers
+    from keeper_manifest.providers import _commander_cli_helpers, _commander_facade
 
     acct_bytes = b"cor02-owner-acct"
     acct_uid = urlsafe_b64encode(acct_bytes).rstrip(b"=").decode()
     params_empty = SimpleNamespace(
         account_uid_bytes=acct_bytes,
-        root_folder=SimpleNamespace(type="/", uid=None, subfolders=["SF_TARGET"]),
+        root_folder=SimpleNamespace(type="/", uid=None, subfolders=["FOLDER_SCOPE"]),
         folder_cache={
+            "FOLDER_SCOPE": SimpleNamespace(
+                uid="FOLDER_SCOPE",
+                type="user_folder",
+                parent_uid=None,
+                subfolders=["SF_TARGET"],
+            ),
             "SF_TARGET": SimpleNamespace(
                 uid="SF_TARGET",
                 type="shared_folder",
-                parent_uid=None,
+                parent_uid="FOLDER_SCOPE",
                 subfolders=[],
-            )
+            ),
         },
         shared_folder_cache={"SF_TARGET": {"shared_folder_uid": "SF_TARGET", "records": []}},
-        subfolder_record_cache={"SF_TARGET": set()},
+        subfolder_record_cache={"FOLDER_SCOPE": set(), "SF_TARGET": set()},
         record_cache={},
     )
+    from keeper_manifest.providers._commander_handlers import _vault_folders
+
+    monkeypatch.setattr(
+        _vault_folders,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _params: None),
+    )
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _params: None),
+    )
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params_empty)
+    monkeypatch.setattr(
+        provider,
+        "_run_cmd",
+        lambda args: (
+            (
+                cmd_calls.append(list(args)),
+                params_empty.folder_cache.pop(args[-1], None),
+                params_empty.shared_folder_cache.pop(args[-1], None),
+            )
+            and ""
+        ),
+    )
     monkeypatch.setattr(
         _commander_cli_helpers,
         "_pam_shared_folder_owner_uids",

@@ -151,6 +151,32 @@ def _load_pulumi_mod_with_fake_sdk(monkeypatch):  # type: ignore[no-untyped-def]
     return _load_pulumi_mod("keeper_pam_with_sdk")
 
 
+_FAKE_PLAN_SHA = "b" * 64
+
+
+def _materialize_plan_out(
+    args: list[str],
+    stdout_json: str,
+    *,
+    mode: int = 0o600,
+    include_sha: bool = True,
+) -> str:
+    import json
+    import os
+
+    if "--out" not in args:
+        return stdout_json
+    out_path = args[args.index("--out") + 1]
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write("{}\n")
+    os.chmod(out_path, mode)
+    if not include_sha:
+        return stdout_json
+    payload = json.loads(stdout_json)
+    payload["plan_sha256"] = _FAKE_PLAN_SHA
+    return json.dumps(payload)
+
+
 def _plan_json(
     *,
     create: int = 0,
@@ -242,11 +268,24 @@ def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redac
         )
         assert json.loads(up_dry.outs["plan_summary"])["create"] == 1
 
-    # 3. Positive converged dry_run=False create & update (human apply rc=0 + post-apply plan --json rc=0 converged).
+    # 3. Positive converged dry_run=False create & update (pre-plan --out rc=2 -> apply --plan --expected-plan-sha256 --auto-approve rc=0 -> post-plan rc=0).
+    seen_plan_paths: list[str] = []
+
     def live_converged_side_effect(args, **_kw):  # type: ignore[no-untyped-def]
         if args[1] == "apply":
             assert "--dry-run" not in args
+            assert "--plan" in args
+            assert "--expected-plan-sha256" in args
+            assert args[args.index("--expected-plan-sha256") + 1] == _FAKE_PLAN_SHA
+            assert "--auto-approve" in args
+            seen_plan_paths.append(args[args.index("--plan") + 1])
             return MagicMock(returncode=0, stdout="Applied 2 changes successfully.\n", stderr="")
+        if "--out" in args:
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_plan_out(args, _plan_json(create=2)),
+                stderr="",
+            )
         return MagicMock(
             returncode=0,
             stdout=_plan_json(
@@ -285,6 +324,7 @@ def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redac
             "id-1", {}, {"manifest_path": "manifest.yaml", "dry_run": False, "env_vars": env_vars}
         )
         assert up_live.outs["exit_code"] == 0
+    assert seen_plan_paths and all(not Path(p).exists() for p in seen_plan_paths)
 
     # 4. Negative diff & plan validation: Click usage rc=2 non-JSON, rc=1, rc=3, rc=5, timeout, empty stdout,
     # missing summary keys, bool/negative counts, summary.conflict > 0, and exit-code/summary inconsistency -> MUST raise!
@@ -356,6 +396,12 @@ def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redac
                 if isinstance(_af, BaseException):
                     raise _af
                 return _af
+            if "--out" in args:
+                return MagicMock(
+                    returncode=2,
+                    stdout=_materialize_plan_out(args, _plan_json(create=1)),
+                    stderr="",
+                )
             return MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr="")
 
         with patch("subprocess.run", side_effect=_fail_apply):
@@ -386,6 +432,12 @@ def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redac
         def _post_plan_bad(args, _bp=bad_post_plan, **_kw):  # type: ignore[no-untyped-def]
             if args[1] == "apply":
                 return MagicMock(returncode=0, stdout="Partial apply finished\n", stderr="")
+            if "--out" in args:
+                return MagicMock(
+                    returncode=2,
+                    stdout=_materialize_plan_out(args, _plan_json(update=1, noop=1)),
+                    stderr="",
+                )
             return _bp
 
         with patch("subprocess.run", side_effect=_post_plan_bad):
@@ -446,18 +498,23 @@ def test_km26_r2_pulumi_dry_run_accepts_apply_exit2_and_skip_only_plan_envelopes
         assert json.loads(up_dry.outs["plan_summary"])["create"] == 1
         assert seen_subcmds == ["apply", "plan"]
 
-    # Meanwhile dry_run=False still immediately rejects apply rc=2 without calling plan!
+    # Meanwhile dry_run=False runs pre-plan --out first, then rejects apply rc=2 without post-plan!
     seen_subcmds.clear()
-    with patch(
-        "subprocess.run",
-        side_effect=lambda args, **_kw: (
-            seen_subcmds.append(args[1])
-            or MagicMock(returncode=2, stdout="Unconverged apply\n", stderr="")
-        ),
-    ):
+
+    def _live_apply_rc2(args, **_kw):  # type: ignore[no-untyped-def]
+        seen_subcmds.append(args[1])
+        if args[1] == "plan":
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_plan_out(args, create_plan_json),
+                stderr="",
+            )
+        return MagicMock(returncode=2, stdout="Unconverged apply\n", stderr="")
+
+    with patch("subprocess.run", side_effect=_live_apply_rc2):
         with pytest.raises(RuntimeError):
             provider.create({"manifest_path": "manifest.yaml", "dry_run": False})
-        assert seen_subcmds == ["apply"]
+        assert seen_subcmds == ["plan", "apply"]
 
     # 2. C2A-R1-ADAPTER-02: Real skip-only exit-0 _plan_to_dict envelope succeeds on diff and post-apply create/update!
     with patch(

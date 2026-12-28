@@ -150,7 +150,7 @@ def test_patterns_are_exported_for_introspection() -> None:
         ("mfa_code=778899", "mfa_code=***"),
         (
             "Hello otpauth://totp/Account?secret=JBSWY3DPEHPK3PXP&issuer=Foo",
-            "Hello otpauth://totp/Account?secret=JB***XP&issuer=Foo",
+            "Hello otpauth://totp/Account?secret=***&issuer=Foo",
         ),
         (
             "Random base32-looking JBSWY3DPEHPK3PXP nope",
@@ -475,3 +475,42 @@ def test_plan_explainer_and_markdown_redact_mapping_before_scalar() -> None:
     for leaked in ("old-secret-val", "new-secret-val"):
         assert leaked not in md
         assert leaked not in why
+
+
+def test_redacted_wrapper_hardening() -> None:
+    import copy
+    import pickle
+
+    wrapped = Redacted("top-secret-value")  # pragma: allowlist secret
+    assert not hasattr(wrapped, "__dict__")
+    assert f"{wrapped}" == REDACTED
+    assert f"{wrapped:>20}" == REDACTED
+    assert format(wrapped, "s") == REDACTED
+    for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+        with pytest.raises(TypeError, match="cannot be pickled"):
+            pickle.dumps(wrapped, protocol=proto)
+    with pytest.raises(TypeError, match="cannot be pickled"):
+        copy.copy(wrapped)
+    with pytest.raises(TypeError, match="cannot be pickled"):
+        copy.deepcopy(wrapped)
+
+
+def test_traffic_encryption_seed_and_totp_seed_redacted_and_sealed() -> None:
+    from keeper_manifest.core.sealed import (
+        find_credential_values,
+        is_scalar_credential,
+        is_secret_label,
+    )
+
+    canary = "synthetic-seed-value-001"  # pragma: allowlist secret
+    for key in ("traffic_encryption_seed", "trafficEncryptionSeed", "totp_seed"):
+        assert redact({key: canary})[key] == REDACTED
+        assert is_scalar_credential(key, canary) is True
+        findings = find_credential_values({"type": "pamUser", key: canary})
+        assert any(f.field_type == key for f in findings), f"missing finding for {key}"
+
+    assert is_secret_label("trafficEncryptionSeed") is True
+    assert is_secret_label("traffic_encryption_seed") is True
+    # Exact token match: unrelated "traffic_*" fields must not be over-redacted.
+    assert redact({"traffic_direction": "inbound"}) == {"traffic_direction": "inbound"}
+    assert redact({"traffic_mode": "proxy"}) == {"traffic_mode": "proxy"}

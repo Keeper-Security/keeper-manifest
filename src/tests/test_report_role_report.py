@@ -437,7 +437,11 @@ def test_km22_role_report_bound_in_process_session_hydrates_once_and_preserves_f
         params.enterprise = enterprise_data
 
     monkeypatch.setattr(kc_api, "query_enterprise", fake_query_enterprise)
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda _b: None)
+    monkeypatch.setattr(
+        runner_mod,
+        "resolve_safe_keeper_executable",
+        lambda _b: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
     monkeypatch.setattr(
         runner_mod.subprocess,
         "run",
@@ -555,7 +559,11 @@ def test_km22_role_report_missing_role_in_chunk_fails_closed_on_real_sdk(
     from keeper_manifest.core.errors import CapabilityError
 
     monkeypatch.setattr(kc_api, "query_enterprise", lambda _p, *_a, **_kw: None)
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda _b: None)
+    monkeypatch.setattr(
+        runner_mod,
+        "resolve_safe_keeper_executable",
+        lambda _b: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
 
     def _make_role_entry(rid: int, name: str) -> dict[str, Any]:
         return {

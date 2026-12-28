@@ -44,7 +44,6 @@ def test_pam_workflow_create_builds_full_argv_and_resolves_approvers() -> None:
             "allowed_days": ["Mon", "Wed", "Bad"],
             "allowed_from_time": "09:00",
             "allowed_to_time": "17:30",
-            "allowed_timezone": "UTC",
             "approver_uid_refs": ["user.nested", "user.top"],
         },
     }
@@ -75,14 +74,22 @@ def test_pam_workflow_create_builds_full_argv_and_resolves_approvers() -> None:
             "mon,wed",
             "--time-range",
             "09:00-17:30",
-            "--timezone",
-            "UTC",
             "-u",
             "nested@example.com",
             "-u",
             "top@example.com",
         ]
     ]
+    with pytest.raises(ValueError, match="allowed_timezone"):
+        build_pam_workflow_apply_argvs(
+            "REC_UID",
+            {
+                **resource,
+                "workflow_settings": {**resource["workflow_settings"], "allowed_timezone": "UTC"},
+            },
+            change_kind=ChangeKind.CREATE,
+            manifest=manifest,
+        )
 
 
 def test_pam_workflow_update_builds_bool_and_schedule_flags() -> None:
@@ -99,7 +106,6 @@ def test_pam_workflow_update_builds_bool_and_schedule_flags() -> None:
             "allowed_days": ["Fri", None, "Bogus", "Sun"],
             "allowed_from_time": " 08:15 ",
             "allowed_to_time": " 18:45 ",
-            "allowed_timezone": " Europe/London ",
         },
     }
 
@@ -133,10 +139,20 @@ def test_pam_workflow_update_builds_bool_and_schedule_flags() -> None:
             "fri,sun",
             "--time-range",
             "08:15-18:45",
-            "--timezone",
-            "Europe/London",
         ]
     ]
+    with pytest.raises(ValueError, match="allowed_timezone"):
+        build_pam_workflow_apply_argvs(
+            "REC_UID",
+            {
+                **resource,
+                "workflow_settings": {
+                    **resource["workflow_settings"],
+                    "allowed_timezone": " Europe/London ",
+                },
+            },
+            change_kind=ChangeKind.UPDATE,
+        )
 
 
 @pytest.mark.parametrize(

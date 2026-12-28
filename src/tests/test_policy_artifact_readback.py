@@ -98,7 +98,7 @@ def test_roadmap_apply_refuses_before_any_writes(family):
         _apply_generic_bridge_plan(SimpleNamespace(), Plan("mine", [change]), family=family)
 
 
-def test_policy_artifact_crud_readback_and_ownership(monkeypatch):
+def test_policy_artifact_crud_readback_and_ownership():
     import keeper_manifest.providers._commander_mixins.policy_artifacts as module
 
     params = SimpleNamespace(
@@ -109,55 +109,32 @@ def test_policy_artifact_crud_readback_and_ownership(monkeypatch):
         },
         record_owner_cache={},
     )
-    records = {}
-
-    class Record:
-        def __init__(self):
-            self.custom = []
-
-        def load_record_data(self, data):
-            self.title = data["title"]
-
-    def persist(params, record, *args):
-        records[record.record_uid] = record
-        params.subfolder_record_cache["SCOPE"].add(record.record_uid)
-        params.record_owner_cache[record.record_uid] = SimpleNamespace(owner=True)
-        params.record_cache[record.record_uid] = {
-            "data_unencrypted": json.dumps(
-                {"custom": [{"label": f.label, "value": f.value} for f in record.custom]}
-            )
-        }
-
-    vault = SimpleNamespace(
-        TypedRecord=Record,
-        KeeperRecord=SimpleNamespace(load=lambda p, u: records[u]),
-        TypedField=SimpleNamespace(
-            new_field=lambda t, v, label: SimpleNamespace(type=t, value=[v], label=label)
-        ),
-    )
-    modules = {
-        "keepercommander.vault": vault,
-        "keepercommander.record_management": SimpleNamespace(
-            add_record_to_folder=persist, update_record=persist
-        ),
-        "keepercommander.api": SimpleNamespace(sync_down=lambda p: None),
-        "keepercommander.utils": SimpleNamespace(
-            generate_uid=lambda: "UID", generate_aes_key=lambda: b"key"
-        ),
-    }
-    monkeypatch.setattr(module.importlib, "import_module", lambda name: modules[name])
     provider = SimpleNamespace(
         _folder_uid="SCOPE",
         _get_keeper_params=lambda: params,
         _run_cmd=lambda args: params.record_cache.pop(args[-1]),
     )
     family = "agentic-skill-policy.v1"
-    source = {
-        "schema": family,
-        "name": "mine",
-        "policies": [{"uid_ref": "rule", "name": "Desired"}],
-    }
-    created = module.apply(
+    with pytest.raises(CapabilityError, match="enforcement: false"):
+        module.apply(
+            provider,
+            Plan(
+                "mine",
+                [
+                    Change(
+                        ChangeKind.CREATE,
+                        "rule",
+                        "policy",
+                        "Title",
+                        after={"uid_ref": "rule", "name": "Stored", "enabled": False},
+                    )
+                ],
+            ),
+            family,
+            False,
+        )
+    # Dry-run remains available and explicitly marks enforcement: False.
+    dry = module.apply(
         provider,
         Plan(
             "mine",
@@ -172,39 +149,15 @@ def test_policy_artifact_crud_readback_and_ownership(monkeypatch):
             ],
         ),
         family,
-        False,
+        True,
     )
-    assert created[0].keeper_uid == "UID" and created[0].details["enforcement"] is False
-    row = module.discover(provider, source, "policies", ("uid_ref",))["policies"][0]
-    assert row["name"] == "Stored" and row["enabled"] is False
-    module.apply(
-        provider,
-        Plan(
-            "mine",
-            [
-                Change(
-                    ChangeKind.UPDATE,
-                    "rule",
-                    "policy",
-                    "Title",
-                    keeper_uid="UID",
-                    after={"enabled": True},
-                )
-            ],
-        ),
-        family,
-        False,
-    )
-    assert (
-        module.discover(provider, source, "policies", ("uid_ref",))["policies"][0]["enabled"]
-        is True
-    )
+    assert dry[0].details["dry_run"] is True and dry[0].details["enforcement"] is False
+    # Delete/ownership preflight still refuses before the live-write refusal.
     delete = Change(ChangeKind.DELETE, "rule", "policy", "Title", keeper_uid="UID")
     with pytest.raises(CapabilityError, match="allow-delete"):
         module.apply(provider, Plan("mine", [delete]), family, False)
     with pytest.raises(CapabilityError, match="ownership"):
         module.apply(provider, Plan("other", [delete], allow_delete=True), family, False)
-    module.apply(provider, Plan("mine", [delete], allow_delete=True), family, False)
     assert not params.record_cache
 
 
@@ -348,51 +301,38 @@ def test_actual_policy_family_model_apply_discover_diff_roundtrip(monkeypatch, f
         },
         record_owner_cache={},
     )
-    records = {}
-
-    class Record:
-        def __init__(self):
-            self.custom = []
-
-        def load_record_data(self, data):
-            self.title = data["title"]
-
-    def persist(params, record, *args):
-        records[record.record_uid] = record
-        params.subfolder_record_cache["SCOPE"].add(record.record_uid)
-        params.record_owner_cache[record.record_uid] = SimpleNamespace(owner=True)
-        params.record_cache[record.record_uid] = {
-            "data_unencrypted": json.dumps(
-                {"custom": [{"label": f.label, "value": f.value} for f in record.custom]}
-            )
-        }
-
-    modules = {
-        "keepercommander.vault": SimpleNamespace(
-            TypedRecord=Record,
-            KeeperRecord=SimpleNamespace(load=lambda p, u: records[u]),
-            TypedField=SimpleNamespace(
-                new_field=lambda t, v, label: SimpleNamespace(type=t, value=[v], label=label)
-            ),
-        ),
-        "keepercommander.record_management": SimpleNamespace(
-            add_record_to_folder=persist, update_record=persist
-        ),
-        "keepercommander.api": SimpleNamespace(sync_down=lambda p: None),
-        "keepercommander.utils": SimpleNamespace(
-            generate_uid=lambda: "UID" + str(len(records)), generate_aes_key=lambda: b"key"
-        ),
-    }
-    original = module.importlib.import_module
-    monkeypatch.setattr(
-        module.importlib,
-        "import_module",
-        lambda name: modules[name] if name in modules else original(name),
-    )
     provider = SimpleNamespace(_folder_uid="SCOPE", _get_keeper_params=lambda: params)
     initial = diff(manifest, {}, manifest_name="mine")
     assert initial and all(c.kind is ChangeKind.CREATE for c in initial)
-    module.apply(provider, Plan("mine", initial), family, False)
+    with pytest.raises(CapabilityError, match="enforcement: false"):
+        module.apply(provider, Plan("mine", initial), family, False)
+    dry = module.apply(provider, Plan("mine", initial), family, True)
+    assert dry and all(
+        o.details["dry_run"] is True and o.details["enforcement"] is False for o in dry
+    )
+    # Seed the stored artifact directly in cache to verify read-only discover/diff roundtrip.
+    from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION
+
+    for idx, ch in enumerate(initial):
+        uid = f"UID{idx}"
+        marker = {
+            "manager": MANAGER_NAME,
+            "version": MARKER_VERSION,
+            "family": family,
+            "resource_type": ch.resource_type,
+            "manifest": "mine",
+            "target_mc": "",
+            "uid_ref": ch.uid_ref,
+            "payload": {"uid_ref": ch.uid_ref, **(ch.after or {})},
+            "enforcement": False,
+        }
+        params.subfolder_record_cache["SCOPE"].add(uid)
+        params.record_owner_cache[uid] = SimpleNamespace(owner=True)
+        params.record_cache[uid] = {
+            "data_unencrypted": json.dumps(
+                {"custom": [{"label": module.LABEL, "value": [json.dumps(marker, sort_keys=True)]}]}
+            )
+        }
     live = discover(provider, manifest)
     replanned = diff(manifest, live, manifest_name="mine")
     assert replanned and all(c.kind is ChangeKind.NOOP for c in replanned)

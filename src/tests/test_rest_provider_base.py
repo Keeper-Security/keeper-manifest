@@ -75,15 +75,23 @@ def test_rest_post_without_commander_raises_capability_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import builtins as _builtins
+    import importlib as _importlib
 
     real_import = _builtins.__import__
+    real_import_module = _importlib.import_module
 
     def guarded_import(name, globals_=None, locals_=None, fromlist=(), level=0):
         if level == 0 and name.partition(".")[0] == "keepercommander":
             raise ImportError("offline test: keepercommander missing")
         return real_import(name, globals_, locals_, fromlist, level)
 
+    def guarded_import_module(name, package=None):
+        if name.partition(".")[0] == "keepercommander":
+            raise ImportError("offline test: keepercommander missing")
+        return real_import_module(name, package)
+
     monkeypatch.setattr(_builtins, "__import__", guarded_import)
+    monkeypatch.setattr(_importlib, "import_module", guarded_import_module)
     provider = KeeperRestProvider(keeper_params=object())
     with pytest.raises(CapabilityError) as ei:
         provider._rest_post("/x", {})

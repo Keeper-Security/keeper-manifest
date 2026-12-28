@@ -446,3 +446,127 @@ def test_km37_broker_audit_provenance_keeps_benign_env_and_metadata_unredacted(
     assert observed_child_env["KEEPER_MANIFEST_IDENTITY"] == "ci-bot"
     assert observed_child_env["KEEPER_MANIFEST_SCOPE"] == "rec.build-secrets"
     assert observed_child_env["KEEPER_MANIFEST_TTL_SECONDS"] == "1800"
+
+
+@pytest.mark.parametrize("secret", ["true", "false", "null", "42"])
+def test_c291_authoritative_extra_secrets_scrubs_short_and_literal_values(
+    tmp_path: Path, secret: str
+) -> None:
+    """C291: explicit extra_secrets are never skipped by length or literal exemptions."""
+    from keeper_manifest.cli._run.audit import build_audit_record, write_audit_record
+    from keeper_manifest.core.redact import redact_command_output
+
+    record = build_audit_record(
+        identity_id="ci-bot",
+        manifest_sha256="abc123",
+        bound_principal="nhi.ci-bot",
+        scope_resolved=["rec.build-secrets"],
+        expires_at=None,
+        child_argv=["/usr/bin/echo", secret, f"val={secret}", "--password", "ignored-flag-val"],
+        extra_secrets=[secret],
+    )
+    assert record["child_argv"][0] == "/usr/bin/echo"
+    assert secret not in record["child_argv"][1]
+    assert secret not in record["child_argv"][2]
+    assert record["child_argv"][4] == "<redacted>"
+
+    if len(secret) <= 2:
+        assert record["child_argv"][2] == "<redacted>"
+
+    scrubbed_diag = redact_command_output(None, f"error={secret}", extra_secrets=[secret])
+    assert secret not in scrubbed_diag
+
+    # Sink-level check: write_audit_record must also scrub explicit extra_secrets.
+    sink_dir = tmp_path / f"audit-{secret}"
+    sink_dir.mkdir(mode=0o700)
+    sink = sink_dir / "audit.jsonl"
+    raw_record = {
+        "ts": "2026-12-26T18:00:00+00:00",
+        "audit_phase": "pre_exec_intent",
+        "identity_id": "ci-bot",
+        "manifest_sha256": "abc123",
+        "bound_principal": None,
+        "scope_resolved": [],
+        "expires_at": None,
+        "child_argv": ["/usr/bin/echo", secret],
+        "exit_code": None,
+        "duration_seconds": None,
+    }
+    write_audit_record(raw_record, sink=str(sink), extra_secrets=[secret])
+    persisted = json.loads(sink.read_text(encoding="utf-8").strip())
+    assert secret not in persisted["child_argv"]
+
+
+def test_c291_sentinel_preserved_with_short_extra_secret_and_benign_control() -> None:
+    from keeper_manifest.core.redact import redact_command_output
+
+    assert redact_command_output(None, "--password=<redacted>", extra_secrets=("ed",)) == (
+        "--password=<redacted>"
+    )
+    assert redact_command_output(["--token", "true"], "status=true") == "status=true"
+
+
+def test_c326_http_audit_sink_error_shows_origin_only_and_scrubs_path_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C326: both _http_post and write_audit_record omit URL paths and scrub full sink URL."""
+    import urllib.error
+
+    import keeper_manifest.cli._run.audit as run_audit
+    from keeper_manifest.cli._run.audit import (
+        AuditSinkError,
+        _http_post,
+        _scrub_url_for_error,
+        build_audit_record,
+        write_audit_record,
+    )
+
+    marker = "kmAuditPathSecret112233"
+    sink_url = f"https://audit.example.com:8443/ingest/{marker}?token=qtok"
+    assert _scrub_url_for_error(sink_url) == "https://audit.example.com:8443"
+
+    monkeypatch.setattr(run_audit, "_require_http_url", lambda _url: False)
+    monkeypatch.setattr(
+        run_audit,
+        "safe_urlopen",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            urllib.error.URLError(f"connection failed to {sink_url}")
+        ),
+    )
+
+    # Layer 1: direct _http_post failure
+    with pytest.raises(RuntimeError) as post_exc:
+        _http_post(sink_url, "{}")
+    post_msg = str(post_exc.value)
+    assert "https://audit.example.com:8443" in post_msg
+    assert marker not in post_msg
+    assert "qtok" not in post_msg
+
+    # Layer 2: outer write_audit_record wrapper
+    record = build_audit_record(
+        identity_id="ci-bot",
+        manifest_sha256="abc123",
+        bound_principal=None,
+        scope_resolved=[],
+        expires_at=None,
+        child_argv=["true"],
+    )
+    with pytest.raises(AuditSinkError) as sink_exc:
+        write_audit_record(record, sink=sink_url)
+    sink_msg = str(sink_exc.value)
+    assert "https://audit.example.com:8443" in sink_msg
+    assert marker not in sink_msg
+    assert "qtok" not in sink_msg
+
+    # Layer 2b: non-URLError nested exception echoing full sink URL is also scrubbed
+    monkeypatch.setattr(
+        run_audit,
+        "safe_urlopen",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError(f"echoed {sink_url}")),
+    )
+    with pytest.raises(AuditSinkError) as generic_exc:
+        write_audit_record(record, sink=sink_url)
+    generic_msg = str(generic_exc.value)
+    assert "https://audit.example.com:8443" in generic_msg
+    assert marker not in generic_msg
+    assert "qtok" not in generic_msg

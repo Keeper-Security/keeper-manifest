@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -33,15 +35,67 @@ from keeper_manifest.cli._report.runner import (  # noqa: E402
 )
 
 
+@contextlib.contextmanager
+def _patch_keeper_bin(path: str | None) -> Iterator[None]:
+    """Patch safe executable lookup (and UserCommandExec audit when present) for unit tests."""
+    with contextlib.ExitStack() as stack:
+        if path is None:
+            stack.enter_context(
+                patch(
+                    "keeper_manifest.cli._report.runner.resolve_safe_keeper_executable",
+                    side_effect=FileNotFoundError("not found"),
+                )
+            )
+            yield
+            return
+        stack.enter_context(
+            patch(
+                "keeper_manifest.cli._report.runner.resolve_safe_keeper_executable",
+                return_value=path,
+            )
+        )
+        stack.enter_context(
+            patch(
+                "keeper_manifest.core.boundaries.exec.UserCommandExec.resolve_and_audit",
+                side_effect=lambda argv, *, cwd=None, search_path=None: SimpleNamespace(
+                    executable=argv[0],
+                    args=tuple(argv[1:]),
+                    cwd=str(cwd) if cwd is not None else None,
+                ),
+            )
+        )
+        stack.enter_context(
+            patch(
+                "keeper_manifest.core.boundaries.exec.UserCommandExec.run",
+                side_effect=lambda cmd, *, env, stdin=None, stdout=None, stderr=None, timeout=None: (
+                    __import__(
+                        "keeper_manifest.cli._report.runner", fromlist=["subprocess"]
+                    ).subprocess.run(
+                        [cmd.executable, *cmd.args],
+                        cwd=cmd.cwd,
+                        env=env,
+                        shell=False,
+                        stdin=stdin,
+                        stdout=stdout,
+                        stderr=stderr,
+                        timeout=timeout,
+                        check=False,
+                    )
+                ),
+            )
+        )
+        yield
+
+
 def test_run_keeper_batch_raises_when_keeper_not_on_path() -> None:
-    with patch("keeper_manifest.cli._report.runner.shutil.which", return_value=None):
-        with pytest.raises(CapabilityError, match="keeper CLI not found on PATH"):
+    with _patch_keeper_bin(None):
+        with pytest.raises(CapabilityError, match="keeper CLI not found.*on PATH"):
             run_keeper_batch(["foo"], keeper_bin=None, config_file=None, password=None)
 
 
 def test_run_keeper_batch_happy_path_returns_stripped_stdout() -> None:
     cp = subprocess.CompletedProcess(args=[], returncode=0, stdout="  out  \n", stderr="")
-    with patch("keeper_manifest.cli._report.runner.shutil.which", return_value="/bin/keeper"):
+    with _patch_keeper_bin("/bin/keeper"):
         with patch("keeper_manifest.cli._report.runner.subprocess.run", return_value=cp) as m_run:
             out = run_keeper_batch(["x"], keeper_bin=None, config_file=None, password=None)
     assert out == "out"
@@ -55,7 +109,7 @@ def test_run_keeper_batch_adds_config_flag_when_config_file_set(
 ) -> None:
     monkeypatch.delenv("KEEPER_CONFIG", raising=False)
     cp = subprocess.CompletedProcess(args=[], returncode=0, stdout="ok", stderr="")
-    with patch("keeper_manifest.cli._report.runner.shutil.which", return_value="/usr/bin/keeper"):
+    with _patch_keeper_bin("/usr/bin/keeper"):
         with patch("keeper_manifest.cli._report.runner.subprocess.run", return_value=cp) as m:
             run_keeper_batch(
                 ["p"],
@@ -72,7 +126,7 @@ def test_run_keeper_batch_adds_config_from_keeper_config_env(
 ) -> None:
     monkeypatch.setenv("KEEPER_CONFIG", "/env/keeper.json")
     cp = subprocess.CompletedProcess(args=[], returncode=0, stdout="ok", stderr="")
-    with patch("keeper_manifest.cli._report.runner.shutil.which", return_value="/k/keeper"):
+    with _patch_keeper_bin("/k/keeper"):
         with patch("keeper_manifest.cli._report.runner.subprocess.run", return_value=cp) as m:
             run_keeper_batch(["p"], keeper_bin=None, config_file=None, password=None)
     cmd = m.call_args[0][0]
@@ -97,7 +151,7 @@ def test_run_keeper_batch_injects_keeper_password_into_subprocess_env(
     if env_pwd:
         monkeypatch.setenv("KEEPER_PASSWORD", env_pwd)
     cp = subprocess.CompletedProcess(args=[], returncode=0, stdout="ok", stderr="")
-    with patch("keeper_manifest.cli._report.runner.shutil.which", return_value="/k/keeper"):
+    with _patch_keeper_bin("/k/keeper"):
         with patch("keeper_manifest.cli._report.runner.subprocess.run", return_value=cp) as m:
             run_keeper_batch(
                 ["p"],
@@ -114,7 +168,7 @@ def test_run_keeper_batch_session_expired_retry_then_success() -> None:
         args=[], returncode=1, stdout="", stderr="session_token_expired"
     )
     second = subprocess.CompletedProcess(args=[], returncode=0, stdout="  ok  \n", stderr="")
-    with patch("keeper_manifest.cli._report.runner.shutil.which", return_value="/k/keeper"):
+    with _patch_keeper_bin("/k/keeper"):
         with patch(
             "keeper_manifest.cli._report.runner.subprocess.run",
             side_effect=[first, second],
@@ -129,7 +183,7 @@ def test_run_keeper_batch_session_expired_retry_exhausted_raises() -> None:
         args=[], returncode=1, stdout="", stderr="session_token_expired"
     )
     fail2 = subprocess.CompletedProcess(args=[], returncode=1, stdout="out2", stderr="err2")
-    with patch("keeper_manifest.cli._report.runner.shutil.which", return_value="/k/keeper"):
+    with _patch_keeper_bin("/k/keeper"):
         with patch(
             "keeper_manifest.cli._report.runner.subprocess.run",
             side_effect=[fail1, fail2],
@@ -143,7 +197,7 @@ def test_run_keeper_batch_session_expired_retry_exhausted_raises() -> None:
 
 def test_run_keeper_batch_non_retryable_rc_fails_without_second_attempt() -> None:
     bad = subprocess.CompletedProcess(args=[], returncode=2, stdout="", stderr="some other failure")
-    with patch("keeper_manifest.cli._report.runner.shutil.which", return_value="/k/keeper"):
+    with _patch_keeper_bin("/k/keeper"):
         with patch("keeper_manifest.cli._report.runner.subprocess.run", return_value=bad) as m:
             with pytest.raises(CapabilityError, match=r"failed \(rc=2\)"):
                 run_keeper_batch(["r"], keeper_bin=None, config_file=None, password=None)
@@ -169,7 +223,7 @@ def test_run_keeper_passthrough_returns_completed_process() -> None:
     from keeper_manifest.cli._report.runner import run_keeper_passthrough
 
     ok = sp.CompletedProcess(args=[], returncode=3, stdout="some output", stderr="")
-    with patch("keeper_manifest.cli._report.runner.shutil.which", return_value="/usr/bin/keeper"):
+    with _patch_keeper_bin("/usr/bin/keeper"):
         with patch("keeper_manifest.cli._report.runner.subprocess.run", return_value=ok):
             result = run_keeper_passthrough(
                 ["list"], keeper_bin=None, config_file=None, password=None
@@ -182,8 +236,8 @@ def test_run_keeper_passthrough_raises_when_keeper_missing() -> None:
     """run_keeper_passthrough raises CapabilityError when keeper not on PATH."""
     from keeper_manifest.cli._report.runner import run_keeper_passthrough
 
-    with patch("keeper_manifest.cli._report.runner.shutil.which", return_value=None):
-        with pytest.raises(CapabilityError, match="not found on PATH"):
+    with _patch_keeper_bin(None):
+        with pytest.raises(CapabilityError, match="not found.*on PATH"):
             run_keeper_passthrough(["r"], keeper_bin=None, config_file=None, password=None)
 
 
@@ -277,7 +331,11 @@ def test_km22_report_runner_reusable_in_process_session_executes_real_sdk_withou
         params.enterprise = _build_enterprise_payload(role_prefix=prefix)
 
     monkeypatch.setattr(kc_api, "query_enterprise", fake_query_enterprise)
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda _b: None)
+    monkeypatch.setattr(
+        runner_mod,
+        "resolve_safe_keeper_executable",
+        lambda _b: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
     monkeypatch.setattr(
         runner_mod.subprocess,
         "run",
@@ -370,7 +428,33 @@ def test_km22_report_runner_in_process_fallback_and_redacted_errors(
 
     # Unsupported command inside an active report session falls back cleanly to subprocess.
     cp = subprocess.CompletedProcess(args=[], returncode=0, stdout='[{"event":"ok"}]', stderr="")
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(runner_mod, "resolve_safe_keeper_executable", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        runner_mod.km_exec.UserCommandExec,
+        "resolve_and_audit",
+        lambda argv, *, cwd=None, search_path=None: SimpleNamespace(
+            executable=argv[0],
+            args=tuple(argv[1:]),
+            cwd=str(cwd) if cwd is not None else None,
+        ),
+    )
+    monkeypatch.setattr(
+        runner_mod.km_exec.UserCommandExec,
+        "run",
+        lambda cmd, *, env, stdin=None, stdout=None, stderr=None, timeout=None: (
+            runner_mod.subprocess.run(
+                [cmd.executable, *cmd.args],
+                cwd=cmd.cwd,
+                env=env,
+                shell=False,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+                timeout=timeout,
+                check=False,
+            )
+        ),
+    )
     with patch("keeper_manifest.cli._report.runner.subprocess.run", return_value=cp) as m_sub:
         with session_cm(params):
             out = run_keeper_batch(
@@ -422,8 +506,10 @@ def test_km21_run_bounded_enforces_5mib_cap_and_records_truncation_telemetry(
     monkeypatch.setattr(runner_mod, "_MAX_KEEPER_OUTPUT_BYTES", 64)
 
     def fake_spool_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        kwargs["stdout"].write(b"A" * 120)
-        kwargs["stderr"].write(b"B" * 20)
+        import os
+
+        os.write(kwargs["stdout"], b"A" * 120)
+        os.write(kwargs["stderr"], b"B" * 20)
         return subprocess.CompletedProcess(cmd, 0, None, None)
 
     monkeypatch.setattr(runner_mod.subprocess, "run", fake_spool_run)
@@ -453,7 +539,33 @@ def test_km21_run_keeper_batch_records_retry_duration_and_redacted_error_telemet
     )
     second = subprocess.CompletedProcess(args=[], returncode=0, stdout='[{"ok":1}]', stderr="")
 
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(runner_mod, "resolve_safe_keeper_executable", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        runner_mod.km_exec.UserCommandExec,
+        "resolve_and_audit",
+        lambda argv, *, cwd=None, search_path=None: SimpleNamespace(
+            executable=argv[0],
+            args=tuple(argv[1:]),
+            cwd=str(cwd) if cwd is not None else None,
+        ),
+    )
+    monkeypatch.setattr(
+        runner_mod.km_exec.UserCommandExec,
+        "run",
+        lambda cmd, *, env, stdin=None, stdout=None, stderr=None, timeout=None: (
+            runner_mod.subprocess.run(
+                [cmd.executable, *cmd.args],
+                cwd=cmd.cwd,
+                env=env,
+                shell=False,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+                timeout=timeout,
+                check=False,
+            )
+        ),
+    )
     with patch(
         "keeper_manifest.cli._report.runner.subprocess.run",
         side_effect=[first, second],
@@ -514,7 +626,11 @@ def test_km22_report_runner_rehydrates_on_mutated_params_across_sessions_and_has
         params.enterprise = _build_enterprise_payload(role_prefix=label)
 
     monkeypatch.setattr(kc_api, "query_enterprise", fake_query_enterprise)
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda _b: None)
+    monkeypatch.setattr(
+        runner_mod,
+        "resolve_safe_keeper_executable",
+        lambda _b: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
 
     raw_secret_token = "tok-secret-session-alpha-01"  # pragma: allowlist secret
     params = SimpleNamespace(
@@ -632,7 +748,11 @@ def test_km22_report_runner_real_sdk_fail_closed_rollback_on_page2_and_keys_erro
         p.forbid_rsa = True
         return p
 
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda _b: None)
+    monkeypatch.setattr(
+        runner_mod,
+        "resolve_safe_keeper_executable",
+        lambda _b: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
 
     # (a) Page 1 writes NODES, Page 2 raises 429 -> must raise CapabilityError, rollback, and retry cleanly.
     page_calls: list[str] = []
@@ -761,7 +881,11 @@ def test_km22_report_runner_real_loader_tree_key_reset_on_inplace_and_cross_lane
         )
         return rs
 
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda _b: None)
+    monkeypatch.setattr(
+        runner_mod,
+        "resolve_safe_keeper_executable",
+        lambda _b: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
 
     # 1. Within & across keeper_report_session: 1001 -> 2002 -> 1001 decrypts RoleA -> RoleB -> RoleA.
     p_runner: Any = KeeperParams()

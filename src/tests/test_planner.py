@@ -426,3 +426,93 @@ def test_km15_r4_generic_prepared_plan_without_gateway_binding_remains_valid() -
         expected_context=ContextIdentity(provider="commander", folder_uid="F1")
     )
     assert prepared.to_plan().changes == plan.changes
+
+
+def test_build_plan_rejects_duplicate_actionable_identities_with_conflict() -> None:
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.core.planner import PreparedPlan
+
+    c1 = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="res.app:attachment:cfg.txt",
+        resource_type="pam_resource_attachment",
+        title="app: cfg.txt",
+        after={"source_sha256": "a" * 64},
+    )
+    c2 = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="res.app:attachment:CFG.TXT",
+        resource_type="pam_resource_attachment",
+        title="app: CFG.TXT",
+        after={"source_sha256": "a" * 64},
+    )
+    distinct = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="res.app",
+        resource_type="pamMachine",
+        title="app",
+        keeper_uid="R" * 22,
+        after={"title": "app"},
+    )
+    plan = build_plan("collision-test", [c1, distinct, c2], ["res.app"])
+    assert not plan.is_clean
+    assert len(plan.creates) == 0
+    assert len(plan.updates) == 1
+    assert plan.updates[0].uid_ref == "res.app"
+    assert len(plan.conflicts) == 1
+    assert "duplicate actionable plan identity" in (plan.conflicts[0].reason or "")
+    with pytest.raises(CapabilityError, match="conflicts"):
+        PreparedPlan.from_plan(plan).assert_ready_for_apply()
+
+
+def test_plan_intent_matches_enforces_multiset_counts() -> None:
+    from keeper_manifest.core.planner import plan_intent_matches
+
+    c1 = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="u.app:script:rot.sh",
+        resource_type="pam_rotation_script",
+        title="dbadmin: rot.sh",
+        after={"source_sha256": "a" * 64},
+    )
+    c2 = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="u.app:script:aux.sh",
+        resource_type="pam_rotation_script",
+        title="dbadmin: aux.sh",
+        after={"source_sha256": "b" * 64},
+    )
+    # Duplicate replay against single expected occurrence must fail.
+    assert not plan_intent_matches(Plan("m", [c1, c1]), Plan("m", [c1]))
+    # Subset plan remains supported.
+    assert plan_intent_matches(Plan("m", [c1]), Plan("m", [c1, c2]))
+    # Exact multiplicity match succeeds.
+    assert plan_intent_matches(Plan("m", [c1, c1]), Plan("m", [c1, c1]))
+    # Idempotent retry against a single NOOP cannot satisfy duplicate CREATEs.
+    noop = Change(
+        kind=ChangeKind.NOOP,
+        uid_ref="u.app:script:rot.sh",
+        resource_type="pam_rotation_script",
+        title="dbadmin: rot.sh",
+        after={"source_sha256": "a" * 64},
+    )
+    expected_noop = Plan(
+        "m",
+        [noop],
+        _source_path="/tmp/m.yaml",
+        _source_digest="1" * 64,
+    )
+    single_create = Plan(
+        "m",
+        [c1],
+        _source_path="/tmp/m.yaml",
+        _source_digest="1" * 64,
+    )
+    dup_create = Plan(
+        "m",
+        [c1, c1],
+        _source_path="/tmp/m.yaml",
+        _source_digest="1" * 64,
+    )
+    assert plan_intent_matches(single_create, expected_noop)
+    assert not plan_intent_matches(dup_create, expected_noop)

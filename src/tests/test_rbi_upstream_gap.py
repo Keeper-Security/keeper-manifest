@@ -21,7 +21,7 @@ def _run(args: list[str]):
 @pytest.fixture
 def commander_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     monkeypatch.setattr(CommanderCliProvider, "discover", lambda self: [])
