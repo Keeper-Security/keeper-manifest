@@ -1,7 +1,7 @@
 //! Live Keeper provider (`KprProvider`) backed directly by `keeper-sdk` (`CacheMode::Memory`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::{fs, io};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,8 +21,10 @@ use zeroize::Zeroizing;
 
 use km_core::{
     ApplyCheckpoint, ApplyOutcome, Change, ChangeKind, LiveRecord, MARKER_FIELD_LABEL, Plan,
-    decode_marker, encode_marker, generate_random_password, redact_str, serialize_marker,
-    utc_timestamp,
+    TrashObservation, decode_marker, encode_marker, extract_field_label_from_map,
+    extract_field_label_strict, field_label_eq, generate_random_password,
+    is_ownership_marker_label, is_primary_marker_label, is_reserved_marker_label, redact_str,
+    serialize_marker, utc_timestamp, validate_field_label,
 };
 use km_schema::{
     KmError, KsmManifestV1, VaultManifestV1, commander_vault_record_type,
@@ -174,6 +176,111 @@ pub struct KprProvider {
     mc_tree_key: Option<Arc<Zeroizing<[u8; 32]>>>,
 }
 
+pub(crate) fn resolve_unique_ksm_app_uid<'a, I>(
+    apps: I,
+    title_trimmed: &str,
+) -> Result<Option<String>, KmError>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut matches: Vec<&str> = Vec::new();
+    for (uid, title) in apps {
+        if title.trim() == title_trimmed && !matches.contains(&uid) {
+            matches.push(uid);
+        }
+    }
+    match matches.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some((*only).to_string())),
+        many => Err(KmError::capability(
+            format!(
+                "ambiguous KSM application title '{title_trimmed}' matches {} applications ({})",
+                many.len(),
+                many.join(", ")
+            ),
+            Some("remove or rename duplicate KSM applications before bootstrapping".to_string()),
+        )),
+    }
+}
+
+/// Fail closed when conflicting Keeper authentication sources/env vars are set simultaneously.
+///
+/// The single allowed multi-flag combination is bootstrapping a not-yet-existing `explicit_kpr`
+/// session file from **one** credential source (`ksm_creds_uid` OR `KEEPER_PASSWORD`+email),
+/// optionally paired with `explicit_cmdr` as the device seed.
+pub fn validate_kpr_auth_env_conflicts(
+    explicit_kpr: Option<&Path>,
+    explicit_cmdr: Option<&Path>,
+    ksm_creds_uid: Option<&str>,
+    has_headless_env: bool,
+    has_service_url: bool,
+) -> Result<(), KmError> {
+    let mut sources: Vec<&'static str> = Vec::new();
+    let kpr_exists = explicit_kpr.is_some_and(|p| p.exists());
+    let same_path = matches!((explicit_kpr, explicit_cmdr), (Some(a), Some(b)) if a == b);
+
+    if has_service_url {
+        sources.push("KEEPER_SERVICE_URL");
+    }
+    if ksm_creds_uid.is_some() {
+        sources.push("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID/--ksm-creds-record-uid");
+    }
+    if has_headless_env {
+        sources.push("KEEPER_PASSWORD");
+    }
+
+    if has_service_url
+        && (explicit_kpr.is_some()
+            || explicit_cmdr.is_some()
+            || ksm_creds_uid.is_some()
+            || has_headless_env)
+    {
+        return Err(KmError::capability(
+            "conflicting Keeper auth configuration: KEEPER_SERVICE_URL cannot be combined with direct config or credential env vars",
+            Some("specify a single authentication source and unset the conflicting KEEPER_* variables".to_string()),
+        ));
+    }
+
+    if ksm_creds_uid.is_some() && has_headless_env {
+        return Err(KmError::capability(
+            "conflicting Keeper auth configuration: KEEPER_MANIFEST_KSM_CREDS_RECORD_UID and KEEPER_PASSWORD cannot both be set",
+            Some("unset one of the conflicting credential sources".to_string()),
+        ));
+    }
+
+    if explicit_kpr.is_some() && explicit_cmdr.is_some() && !same_path && kpr_exists {
+        return Err(KmError::capability(
+            "conflicting Keeper auth configuration: both an existing KEEPER_CONFIG/--config and KEEPER_COMMANDER_CONFIG/--commander-config are set",
+            Some("specify only one config source (or use KEEPER_DEVICE_SEED_CONFIG for bootstrapping)".to_string()),
+        ));
+    }
+
+    if kpr_exists && (ksm_creds_uid.is_some() || has_headless_env) {
+        return Err(KmError::capability(
+            format!(
+                "conflicting Keeper auth configuration: existing KEEPER_CONFIG/--config cannot be combined with {}",
+                sources.join(", ")
+            ),
+            Some("unset the credential env vars or remove --config/KEEPER_CONFIG".to_string()),
+        ));
+    }
+
+    if explicit_kpr.is_none()
+        && explicit_cmdr.is_some()
+        && (ksm_creds_uid.is_some() || has_headless_env)
+    {
+        return Err(KmError::capability(
+            format!(
+                "conflicting Keeper auth configuration: KEEPER_COMMANDER_CONFIG/--commander-config cannot be combined with {}",
+                sources.join(", ")
+            ),
+            Some("use KEEPER_DEVICE_SEED_CONFIG for bootstrapping, or unset one auth source".to_string()),
+        ));
+    }
+
+    Ok(())
+}
+
 impl KprProvider {
     /// Build default SDK options: pure in-memory cache (`CacheMode::Memory`), SQLite disabled.
     pub fn default_sdk_options() -> KeeperOptions {
@@ -229,6 +336,18 @@ impl KprProvider {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
+
+        let has_service_url = std::env::var("KEEPER_SERVICE_URL")
+            .ok()
+            .is_some_and(|s| !s.trim().is_empty());
+
+        validate_kpr_auth_env_conflicts(
+            explicit_kpr.as_deref(),
+            explicit_cmdr.as_deref(),
+            ksm_creds_uid.as_deref(),
+            has_headless_env,
+            has_service_url,
+        )?;
 
         let keeper = if let Some(kpr_path) = explicit_kpr.as_deref() {
             if kpr_path.exists() {
@@ -338,6 +457,17 @@ impl KprProvider {
 
     pub fn folder_uid(&self) -> Option<&str> {
         self.folder_uid.as_deref()
+    }
+
+    /// Return the active `(tenant_id, mc_context_id)` identity derived from this provider session.
+    pub fn active_scope_identity(&self) -> (String, String) {
+        let s = crate::write_gate::derive_provider_scope(
+            &self.keeper,
+            self.folder_uid.as_deref(),
+            self.mc_tree_key_bytes(),
+            false,
+        );
+        (s.tenant_id, s.mc_context_id)
     }
 
     /// Discover read-only live governance telemetry across Enterprise (nodes, users, roles,
@@ -557,12 +687,38 @@ impl KprProvider {
                 next_action: None,
             });
         }
-        self.keeper
-            .vault()
-            .applications()
-            .delete(app_uid)
-            .await
-            .map_err(sdk_to_km_error)?;
+        let scope = crate::write_gate::derive_provider_scope(
+            &self.keeper,
+            self.folder_uid.as_deref(),
+            self.mc_tree_key_bytes(),
+            false,
+        );
+        let ev = crate::write_gate::ProviderWriteEvidence::mint(
+            scope.tenant_id.clone(),
+            scope.mc_context_id.clone(),
+            "ksm_app",
+            app_uid,
+            0,
+            true,
+            crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+        );
+        let intent = serde_json::json!({ "expected_title": expected_title });
+        crate::write_gate::execute_record_delete(
+            &scope,
+            &ev,
+            app_uid,
+            Some(0),
+            &intent,
+            || async {
+                self.keeper
+                    .vault()
+                    .applications()
+                    .delete(app_uid)
+                    .await
+                    .map_err(sdk_to_km_error)
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -969,14 +1125,30 @@ impl KprProvider {
             ));
         }
         let target_folder = target_folder_opt.unwrap_or("");
+        let write_scope = crate::write_gate::derive_provider_scope(
+            &self.keeper,
+            target_folder_opt,
+            self.mc_tree_key_bytes(),
+            false,
+        );
+        crate::write_gate::verify_active_session_scope(
+            &write_scope,
+            &self.keeper,
+            self.mc_tree_key_bytes(),
+            target_folder_opt,
+            None,
+        )?;
 
         let mut outcomes = Vec::new();
 
-        // 1. Reconcile custom v3 record type schemas before creating/updating records.
-        if !manifest.record_types.is_empty() {
+        // 1. Reconcile custom v3 record type schemas explicitly planned for create/update
+        //    before creating/updating records.
+        let planned_record_types =
+            filter_planned_record_types(&manifest.record_types, &plan.changes)?;
+        if !planned_record_types.is_empty() {
             let rt_outcomes = reconcile_vault_record_types(
                 &self.keeper,
-                &manifest.record_types,
+                &planned_record_types,
                 dry_run,
             )
             .await?;
@@ -1097,13 +1269,67 @@ impl KprProvider {
                             .to_string();
                         if !dry_run {
                             if !rec_uid.is_empty() && !file_uid.is_empty() {
-                                self.keeper.vault().files().delete(&rec_uid, &file_uid).await.map_err(sdk_to_km_error)?;
+                                let att_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                                    write_scope.tenant_id.clone(),
+                                    write_scope.mc_context_id.clone(),
+                                    "attachment",
+                                    &file_uid,
+                                    0,
+                                    true,
+                                    crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                                );
+                                let att_intent = serde_json::json!({
+                                    "record_uid": rec_uid,
+                                    "file_uid": file_uid,
+                                });
+                                crate::write_gate::execute_record_delete(
+                                    &write_scope,
+                                    &att_ev,
+                                    &file_uid,
+                                    Some(0),
+                                    &att_intent,
+                                    || async {
+                                        self.keeper
+                                            .vault()
+                                            .files()
+                                            .delete(&rec_uid, &file_uid)
+                                            .await
+                                            .map_err(sdk_to_km_error)
+                                    },
+                                )
+                                .await?;
                             }
                             if !file_uid.is_empty() {
-                                if let Err(err) = self.keeper.vault().records().delete(&file_uid).await {
-        // Tolerate vault delete failure on orphaned attachment record.
-        eprintln!("warning: attachment record delete failed: {}", km_core::redact_str(&err.to_string()));
-    }
+                                let rec_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                                    write_scope.tenant_id.clone(),
+                                    write_scope.mc_context_id.clone(),
+                                    "attachment_record",
+                                    &file_uid,
+                                    0,
+                                    true,
+                                    crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                                );
+                                let rec_intent = serde_json::json!({ "file_uid": file_uid });
+                                if let Err(err) = crate::write_gate::execute_record_delete(
+                                    &write_scope,
+                                    &rec_ev,
+                                    &file_uid,
+                                    Some(0),
+                                    &rec_intent,
+                                    || async {
+                                        self.keeper
+                                            .vault()
+                                            .records()
+                                            .delete(&file_uid)
+                                            .await
+                                            .map_err(sdk_to_km_error)
+                                    },
+                                )
+                                .await
+                                {
+                                    // Tolerate vault delete failure on orphaned attachment record.
+                                    eprintln!("warning: attachment record delete failed: {}", km_core::redact_str(&err.to_string()));
+                                }
                                 deleted_attachment_uids.insert(file_uid.clone());
                             }
                             if let (Some(cp), Some(uref)) =
@@ -1253,35 +1479,14 @@ impl KprProvider {
                     }
 
                     if let Some(customs) = change.after.get("custom").and_then(Value::as_array) {
-                        for c_entry in customs {
-                            if let Some(c_obj) = c_entry.as_object() {
-                                let c_ft = c_obj
-                                    .get("type")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("text");
-                                let c_lbl = c_obj
-                                    .get("label")
-                                    .or_else(|| c_obj.get("key"))
-                                    .or_else(|| c_obj.get("name"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .trim();
-                                if is_vault_marker_label(c_lbl) {
-                                    continue;
-                                }
-                                let c_vals = extract_field_value_vec(c_obj.get("value"));
-                                let seed_val = c_vals
-                                    .first()
-                                    .cloned()
-                                    .unwrap_or_else(|| Value::String(String::new()));
-                                builder = builder.set_custom_field_value(c_ft, c_lbl, seed_val);
-                                if c_vals.len() != 1 {
-                                    multivalue_custom_fields.push((
-                                        c_ft.to_string(),
-                                        c_lbl.to_string(),
-                                        c_vals,
-                                    ));
-                                }
+                        for (c_ft, c_lbl, c_vals) in validate_and_collect_user_custom_entries(customs)? {
+                            let seed_val = c_vals
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| Value::String(String::new()));
+                            builder = builder.set_custom_field_value(&c_ft, &c_lbl, seed_val);
+                            if c_vals.len() != 1 {
+                                multivalue_custom_fields.push((c_ft, c_lbl, c_vals));
                             }
                         }
                     }
@@ -1306,6 +1511,7 @@ impl KprProvider {
                             &created.uid,
                             &multivalue_labeled_fields,
                             &multivalue_custom_fields,
+                            &[],
                         )
                         .await?;
                     }
@@ -1375,6 +1581,7 @@ impl KprProvider {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .or_else(|| (!target_folder.is_empty()).then_some(target_folder));
+                    let mut moved_record = false;
                     if let Some(dest_fld) = desired_folder {
                         let already_in_folder = existing_rec.folder_uid.as_deref()
                             == Some(dest_fld)
@@ -1386,6 +1593,7 @@ impl KprProvider {
                                 .move_record(&keeper_uid, dest_fld)
                                 .await
                                 .map_err(sdk_to_km_error)?;
+                            moved_record = true;
                         }
                     }
 
@@ -1395,6 +1603,9 @@ impl KprProvider {
                         .records()
                         .update(&keeper_uid)
                         .title(&change.title);
+                    if !moved_record {
+                        builder = builder.expect_revision(existing_rec.revision);
+                    }
 
                     if let Some(notes_val) = change.after.get("notes") {
                         builder = builder.notes(notes_val.as_str().unwrap_or(""));
@@ -1476,37 +1687,30 @@ impl KprProvider {
                     );
                     marker.insert("last_applied_at".to_string(), Value::String(utc_timestamp()));
 
+                    let mut preserved_multivalue_markers: Vec<(String, String, Vec<Value>)> =
+                        Vec::new();
                     if let Some(customs) = change.after.get("custom").and_then(Value::as_array) {
+                        let user_customs = validate_and_collect_user_custom_entries(customs)?;
+                        let preserved_markers = collect_preserved_secondary_markers(&existing_rec);
                         builder = builder.clear_custom_fields();
-                        for c_entry in customs {
-                            if let Some(c_obj) = c_entry.as_object() {
-                                let c_ft = c_obj
-                                    .get("type")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("text");
-                                let c_lbl = c_obj
-                                    .get("label")
-                                    .or_else(|| c_obj.get("key"))
-                                    .or_else(|| c_obj.get("name"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .trim();
-                                if is_vault_marker_label(c_lbl) {
-                                    continue;
-                                }
-                                let c_vals = extract_field_value_vec(c_obj.get("value"));
-                                let seed_val = c_vals
-                                    .first()
-                                    .cloned()
-                                    .unwrap_or_else(|| Value::String(String::new()));
-                                builder = builder.set_custom_field_value(c_ft, c_lbl, seed_val);
-                                if c_vals.len() != 1 {
-                                    multivalue_custom_fields.push((
-                                        c_ft.to_string(),
-                                        c_lbl.to_string(),
-                                        c_vals,
-                                    ));
-                                }
+                        for (m_ft, m_lbl, m_vals) in preserved_markers {
+                            let seed_val = m_vals
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| Value::String(String::new()));
+                            builder = builder.set_custom_field_value(&m_ft, &m_lbl, seed_val);
+                            if m_vals.len() != 1 {
+                                preserved_multivalue_markers.push((m_ft, m_lbl, m_vals));
+                            }
+                        }
+                        for (c_ft, c_lbl, c_vals) in user_customs {
+                            let seed_val = c_vals
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| Value::String(String::new()));
+                            builder = builder.set_custom_field_value(&c_ft, &c_lbl, seed_val);
+                            if c_vals.len() != 1 {
+                                multivalue_custom_fields.push((c_ft, c_lbl, c_vals));
                             }
                         }
                     }
@@ -1517,14 +1721,35 @@ impl KprProvider {
                         Value::String(serialize_marker(&marker)),
                     );
 
-                    builder.save().await.map_err(sdk_to_km_error)?;
-                    if !multivalue_labeled_fields.is_empty() || !multivalue_custom_fields.is_empty()
+                    let upd_ev = crate::write_gate::ProviderWriteEvidence::from_sdk_record(
+                        &write_scope,
+                        &existing_rec,
+                        &change.resource_type,
+                    );
+                    let upd_intent = serde_json::json!({
+                        "title": change.title,
+                        "resource_type": change.resource_type,
+                        "moved_record": moved_record,
+                    });
+                    crate::write_gate::execute_record_update(
+                        &write_scope,
+                        &upd_ev,
+                        &keeper_uid,
+                        Some(crate::write_gate::sdk_rev_to_i64(existing_rec.revision)),
+                        &upd_intent,
+                        || async { builder.save().await.map_err(sdk_to_km_error) },
+                    )
+                    .await?;
+                    if !multivalue_labeled_fields.is_empty()
+                        || !multivalue_custom_fields.is_empty()
+                        || !preserved_multivalue_markers.is_empty()
                     {
                         patch_multivalue_v3_record(
                             &self.keeper,
                             &keeper_uid,
                             &multivalue_labeled_fields,
                             &multivalue_custom_fields,
+                            &preserved_multivalue_markers,
                         )
                         .await?;
                     }
@@ -1575,12 +1800,31 @@ impl KprProvider {
                                 next_action: None,
                             });
                         }
-                        self.keeper
-                            .vault()
-                            .records()
-                            .delete(&keeper_uid)
-                            .await
-                            .map_err(sdk_to_km_error)?;
+                        let del_ev = crate::write_gate::ProviderWriteEvidence::from_sdk_record(
+                            &write_scope,
+                            &existing,
+                            &change.resource_type,
+                        );
+                        let del_intent = serde_json::json!({
+                            "resource_type": change.resource_type,
+                            "title": change.title,
+                        });
+                        crate::write_gate::execute_record_delete(
+                            &write_scope,
+                            &del_ev,
+                            &keeper_uid,
+                            Some(crate::write_gate::sdk_rev_to_i64(existing.revision)),
+                            &del_intent,
+                            || async {
+                                self.keeper
+                                    .vault()
+                                    .records()
+                                    .delete(&keeper_uid)
+                                    .await
+                                    .map_err(sdk_to_km_error)
+                            },
+                        )
+                        .await?;
                         if let (Some(cp), Some(uref)) =
                             (checkpoint.as_deref_mut(), change.uid_ref.as_deref())
                         {
@@ -1670,22 +1914,8 @@ impl KprProvider {
             }
         }
 
-        let mut desired_apps_by_name: HashMap<String, String> = HashMap::new();
-        for app in &desired.apps {
-            let n = app.name.trim();
-            if !n.is_empty() && !app.uid_ref.trim().is_empty() {
-                desired_apps_by_name.insert(n.to_lowercase(), app.uid_ref.trim().to_string());
-            }
-        }
-
-        let mut desired_clients_by_key: HashMap<(String, String), &km_schema::KsmClient> =
-            HashMap::new();
-        for cli in &desired.clients {
-            if let Some(name) = cli.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                desired_clients_by_key
-                    .insert((cli.app_uid_ref.trim().to_string(), name.to_lowercase()), cli);
-            }
-        }
+        let desired_apps_by_name = index_desired_ksm_apps(&desired.apps)?;
+        let desired_clients_by_key = index_desired_ksm_clients(&desired.clients)?;
 
         // Index desired share refs so if operator wrote a raw Keeper UID (`keeper-vault:records:<UID>`),
         // readback preserves that exact reference shape alongside marker-based `uid_ref` resolution.
@@ -1964,7 +2194,12 @@ impl KprProvider {
                 }
 
                 let sub_live = match ctx_provider
-                    .discover_single_family(&sub_family, sub_doc, &sub_stem, workdir)
+                    .discover_single_family_inner(
+                        &sub_family,
+                        sub_doc,
+                        &sub_stem,
+                        workdir,
+                    )
                     .await
                 {
                     Ok(v) => v,
@@ -1978,11 +2213,11 @@ impl KprProvider {
             return Ok(Value::Object(out));
         }
 
-        self.discover_single_family(family, doc, manifest_name, workdir)
+        self.discover_single_family_inner(family, doc, manifest_name, workdir)
             .await
     }
 
-    async fn discover_single_family(
+    async fn discover_single_family_inner(
         &self,
         family: &str,
         doc: &Value,
@@ -2096,12 +2331,82 @@ impl KprProvider {
         plan: &Plan,
         dry_run: bool,
         workdir: &Path,
-        mut checkpoint: Option<&mut ApplyCheckpoint>,
+        checkpoint: Option<&mut ApplyCheckpoint>,
     ) -> Result<Vec<ApplyOutcome>, KmError> {
+        let unrestricted = crate::write_gate::derive_provider_scope(
+            &self.keeper,
+            self.folder_uid.as_deref(),
+            self.mc_tree_key_bytes(),
+            false,
+        );
+        self.apply_any_family_scoped(family, doc, plan, dry_run, workdir, checkpoint, &unrestricted)
+            .await
+    }
+
+    /// Unified live plan execution enforcing an immutable [`crate::write_gate::StartupWriteScope`]
+    /// before any folder override, `target_mc` context switch, or mutation dispatch.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn apply_any_family_scoped(
+        &self,
+        family: &str,
+        doc: &Value,
+        plan: &Plan,
+        dry_run: bool,
+        workdir: &Path,
+        mut checkpoint: Option<&mut ApplyCheckpoint>,
+        scope: &crate::write_gate::StartupWriteScope,
+    ) -> Result<Vec<ApplyOutcome>, KmError> {
+        let (active_tenant, active_mc) = self.active_scope_identity();
+        crate::write_gate::validate_apply_scope_before_mutation(
+            scope,
+            doc.get("folder_uid").and_then(Value::as_str),
+            doc.get("target_mc"),
+            &active_tenant,
+            &active_mc,
+        )?;
         km_schema::check_live_family_supported(family)?;
 
         if family == km_core::domains_enterprise_msp::APPLY_ENVELOPE_FAMILY {
+            // Check raw envelope contexts BEFORE schema parsing so cross-folder/cross-MC expansion
+            // always fails closed with an Ownership error prior to any dispatch.
+            if let Some(raw_contexts) = doc.get("contexts").and_then(Value::as_array) {
+                for ctx_val in raw_contexts {
+                    let sub_doc = ctx_val.get("manifest").unwrap_or(&Value::Null);
+                    crate::write_gate::validate_apply_scope_before_mutation(
+                        scope,
+                        ctx_val.get("folder_uid").and_then(Value::as_str),
+                        ctx_val.get("target_mc"),
+                        &active_tenant,
+                        &active_mc,
+                    )?;
+                    crate::write_gate::validate_apply_scope_before_mutation(
+                        scope,
+                        sub_doc.get("folder_uid").and_then(Value::as_str),
+                        sub_doc.get("target_mc"),
+                        &active_tenant,
+                        &active_mc,
+                    )?;
+                }
+            }
             let ordered = km_core::domains_enterprise_msp::ordered_envelope_contexts(doc)?;
+            // Pre-validate every envelope context against startup scope before any mutation or switch.
+            for ctx_val in &ordered {
+                let sub_doc = ctx_val.get("manifest").unwrap_or(&Value::Null);
+                crate::write_gate::validate_apply_scope_before_mutation(
+                    scope,
+                    ctx_val.get("folder_uid").and_then(Value::as_str),
+                    ctx_val.get("target_mc"),
+                    &active_tenant,
+                    &active_mc,
+                )?;
+                crate::write_gate::validate_apply_scope_before_mutation(
+                    scope,
+                    sub_doc.get("folder_uid").and_then(Value::as_str),
+                    sub_doc.get("target_mc"),
+                    &active_tenant,
+                    &active_mc,
+                )?;
+            }
             let is_msp_change = |c: &Change| {
                 matches!(
                     c.resource_type.as_str(),
@@ -2212,6 +2517,7 @@ impl KprProvider {
                         workdir,
                         checkpoint.as_deref_mut(),
                         false,
+                        scope,
                     )
                     .await?;
                 if !dry_run
@@ -2236,7 +2542,7 @@ impl KprProvider {
             return Ok(all_outcomes);
         }
 
-        self.apply_single_family(family, doc, plan, dry_run, workdir, checkpoint, true)
+        self.apply_single_family(family, doc, plan, dry_run, workdir, checkpoint, true, scope)
             .await
     }
 
@@ -2250,7 +2556,16 @@ impl KprProvider {
         workdir: &Path,
         mut checkpoint: Option<&mut ApplyCheckpoint>,
         clear_checkpoint_on_done: bool,
+        scope: &crate::write_gate::StartupWriteScope,
     ) -> Result<Vec<ApplyOutcome>, KmError> {
+        let (active_tenant, active_mc) = self.active_scope_identity();
+        crate::write_gate::validate_apply_scope_before_mutation(
+            scope,
+            doc.get("folder_uid").and_then(Value::as_str),
+            doc.get("target_mc"),
+            &active_tenant,
+            &active_mc,
+        )?;
         km_schema::check_live_family_supported(family)?;
 
         let switched = if let Some(tc) = doc.get("target_mc").filter(|v| !v.is_null()) {
@@ -2644,12 +2959,46 @@ impl KprProvider {
                         })?
                         .to_string();
                     if !dry_run {
-                        self.keeper
+                        let ksm_scope = crate::write_gate::derive_provider_scope(
+                            &self.keeper,
+                            self.folder_uid.as_deref(),
+                            self.mc_tree_key_bytes(),
+                            false,
+                        );
+                        let live_apps = self
+                            .keeper
                             .vault()
                             .applications()
-                            .delete(&app_uid)
+                            .list()
                             .await
                             .map_err(sdk_to_km_error)?;
+                        let exists = live_apps.iter().any(|a| a.uid == app_uid);
+                        let app_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                            ksm_scope.tenant_id.clone(),
+                            ksm_scope.mc_context_id.clone(),
+                            "ksm_app",
+                            &app_uid,
+                            0,
+                            exists,
+                            crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                        );
+                        let app_intent = serde_json::json!({ "title": change.title });
+                        crate::write_gate::execute_record_delete(
+                            &ksm_scope,
+                            &app_ev,
+                            &app_uid,
+                            Some(0),
+                            &app_intent,
+                            || async {
+                                self.keeper
+                                    .vault()
+                                    .applications()
+                                    .delete(&app_uid)
+                                    .await
+                                    .map_err(sdk_to_km_error)
+                            },
+                        )
+                        .await?;
                         if let Some(cp) = checkpoint.as_deref_mut() {
                             cp.record_applied(&ck_key);
                         }
@@ -3641,9 +3990,11 @@ impl KprProvider {
             .await
             .map_err(sdk_to_km_error)?;
 
-        let app_uid = if let Some(existing) = apps.iter().find(|a| a.title.trim() == title_trimmed)
-        {
-            existing.uid.clone()
+        let app_uid = if let Some(existing_uid) = resolve_unique_ksm_app_uid(
+            apps.iter().map(|a| (a.uid.as_str(), a.title.as_str())),
+            title_trimmed,
+        )? {
+            existing_uid
         } else {
             let created = self
                 .keeper
@@ -3914,6 +4265,20 @@ impl KprProvider {
             .collect())
     }
 
+    /// Query classic Vault Trash and return a typed observation that never
+    /// conflates a failed query with an empty Trash bin.
+    pub async fn observe_vault_trash(&self) -> TrashObservation {
+        match self.trash_list().await {
+            Ok(items) => TrashObservation::Verified(
+                items
+                    .into_iter()
+                    .map(|d| (d.uid, d.record_type, d.title, None))
+                    .collect(),
+            ),
+            Err(err) => TrashObservation::Unavailable(redact_str(&err.to_string())),
+        }
+    }
+
     /// Restore one or more records from the classic Vault trash and refresh in-memory cache.
     pub async fn trash_restore(&self, uids: &[String]) -> Result<Vec<String>, KmError> {
         if uids.is_empty() {
@@ -3937,6 +4302,7 @@ impl KprProvider {
             .restore_batch(&refs)
             .await
             .map_err(sdk_to_km_error)?;
+        verify_trash_restore_1to1(&refs, &restored)?;
         if let Err(err) = self.keeper.vault().sync().await {
             // Tolerate sync down failure to allow trash restore loop.
             eprintln!("warning: failed trash restore sync: {}", redact_str(&err.to_string()));
@@ -4287,9 +4653,13 @@ async fn connect_auto_detect_file(path: &Path, opts: &KeeperOptions) -> Result<K
 }
 
 fn is_commander_json_file(path: &Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Ok(raw) = km_schema::read_file_nofollow_bounded(path, 1024 * 1024, "Commander config")
+    else {
         return false;
     };
+    if km_schema::check_json_nesting_depth(&raw, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_err() {
+        return false;
+    }
     let Ok(val) = serde_json::from_str::<Value>(&raw) else {
         return false;
     };
@@ -4316,6 +4686,9 @@ fn sdk_to_km_error(err: keeper_sdk::Error) -> KmError {
         | ErrorKind::SessionExpired => {
             Some("verify Keeper credentials / commander-config.json and write permissions".to_string())
         }
+        ErrorKind::RevisionConflict => {
+            Some("record changed concurrently; re-run plan/apply against the latest revision".to_string())
+        }
         _ => None,
     };
     KmError::Capability {
@@ -4327,10 +4700,75 @@ fn sdk_to_km_error(err: keeper_sdk::Error) -> KmError {
 }
 
 fn is_vault_marker_label(label: &str) -> bool {
-    let trimmed = label.trim();
-    trimmed.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-        || trimmed.eq_ignore_ascii_case("_keeper_manifest")
-        || trimmed.eq_ignore_ascii_case("keeper_manifest")
+    is_reserved_marker_label(label)
+}
+
+/// Collect all existing reserved/internal marker custom fields from `rec`
+/// except the primary `keeper_declarative_manager` marker rewritten on update.
+fn collect_preserved_secondary_markers(rec: &Record) -> Vec<(String, String, Vec<Value>)> {
+    collect_preserved_secondary_markers_from_tuples(
+        rec.custom_fields
+            .iter()
+            .map(|cf| (cf.field_type.as_str(), cf.label.as_str(), cf.value.as_slice())),
+    )
+}
+
+fn collect_preserved_secondary_markers_from_tuples<'a>(
+    fields: impl IntoIterator<Item = (&'a str, &'a str, &'a [Value])>,
+) -> Vec<(String, String, Vec<Value>)> {
+    let mut preserved = Vec::new();
+    for (ft, lbl, vals) in fields {
+        if !(is_vault_marker_label(lbl) || is_vault_marker_label(ft)) {
+            continue;
+        }
+        if is_primary_marker_label(lbl) || is_primary_marker_label(ft) {
+            continue;
+        }
+        preserved.push((ft.to_string(), lbl.to_string(), vals.to_vec()));
+    }
+    preserved
+}
+
+/// Validate declarative user `custom` entries before mutating a record.
+/// Fails closed if any entry is malformed, empty/whitespace, contains
+/// disallowed Unicode control/format chars, is punctuation-only, collides with
+/// another entry, or attempts to supply/overwrite a reserved system marker.
+fn validate_and_collect_user_custom_entries(
+    customs: &[Value],
+) -> Result<Vec<(String, String, Vec<Value>)>, KmError> {
+    let mut seen_keys = HashSet::new();
+    let mut out = Vec::with_capacity(customs.len());
+    for (idx, c_entry) in customs.iter().enumerate() {
+        let ctx = format!("custom[{idx}]");
+        let Some(c_obj) = c_entry.as_object() else {
+            return Err(KmError::schema(format!("{ctx} must be an object")));
+        };
+        let c_ft = c_obj
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("text");
+        if is_vault_marker_label(c_ft) {
+            return Err(KmError::schema(format!(
+                "{ctx}.type '{}' is a reserved system marker label and cannot be supplied by user manifests",
+                c_ft.trim()
+            )));
+        }
+        let Some(raw_lbl) = extract_field_label_strict(c_obj, &ctx)? else {
+            return Err(KmError::schema(format!(
+                "{ctx} must declare a non-empty 'label', 'name', or 'key'"
+            )));
+        };
+        let key = validate_field_label(&raw_lbl, &format!("{ctx}.label"))?;
+        if !seen_keys.insert(key.clone()) {
+            return Err(KmError::schema(format!(
+                "duplicate custom field label '{}' (normalized collision key '{key}')",
+                raw_lbl.trim()
+            )));
+        }
+        let c_vals = extract_field_value_vec(c_obj.get("value"));
+        out.push((c_ft.to_string(), raw_lbl.trim().to_string(), c_vals));
+    }
+    Ok(out)
 }
 
 fn is_pam_or_internal_vault_type(norm_type: &str) -> bool {
@@ -4356,20 +4794,14 @@ fn extract_field_value_vec(val_opt: Option<&Value>) -> Vec<Value> {
     }
 }
 
-async fn patch_multivalue_v3_record(
-    keeper: &Keeper,
-    uid: &str,
+fn apply_multivalue_v3_patch(
+    raw: &mut Value,
     labeled_fields: &[(String, String, Vec<Value>)],
     custom_fields: &[(String, String, Vec<Value>)],
-) -> Result<(), KmError> {
-    let mut raw = keeper
-        .vault()
-        .records()
-        .raw_record_data(uid)
-        .await
-        .map_err(sdk_to_km_error)?;
+    preserved_markers: &[(String, String, Vec<Value>)],
+) {
     let Some(root_obj) = raw.as_object_mut() else {
-        return Ok(());
+        return;
     };
 
     if !labeled_fields.is_empty() {
@@ -4391,7 +4823,7 @@ async fn patch_multivalue_v3_record(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .trim();
-                        if i_ft == *ft && i_lbl.eq_ignore_ascii_case(lbl) {
+                        if i_ft == *ft && field_label_eq(i_lbl, lbl) {
                             obj.insert("value".to_string(), Value::Array(vals.clone()));
                             matched = true;
                             break;
@@ -4409,7 +4841,7 @@ async fn patch_multivalue_v3_record(
         }
     }
 
-    if !custom_fields.is_empty() {
+    if !custom_fields.is_empty() || !preserved_markers.is_empty() {
         let custom_val = root_obj
             .entry("custom".to_string())
             .or_insert_with(|| Value::Array(Vec::new()));
@@ -4418,13 +4850,17 @@ async fn patch_multivalue_v3_record(
                 let mut matched = false;
                 for item in arr.iter_mut() {
                     if let Some(obj) = item.as_object_mut() {
-                        let i_lbl = obj
-                            .get("label")
-                            .or_else(|| obj.get("name"))
+                        let i_ft = obj
+                            .get("type")
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .trim();
-                        if !is_vault_marker_label(i_lbl) && i_lbl.eq_ignore_ascii_case(c_lbl) {
+                        let i_lbl = extract_field_label_from_map(obj)
+                            .unwrap_or("")
+                            .trim();
+                        if !(is_vault_marker_label(i_lbl) || is_vault_marker_label(i_ft))
+                            && field_label_eq(i_lbl, c_lbl)
+                        {
                             obj.insert("value".to_string(), Value::Array(c_vals.clone()));
                             matched = true;
                             break;
@@ -4439,8 +4875,51 @@ async fn patch_multivalue_v3_record(
                     }));
                 }
             }
+            for (m_ft, m_lbl, m_vals) in preserved_markers {
+                let mut matched = false;
+                for item in arr.iter_mut() {
+                    if let Some(obj) = item.as_object_mut() {
+                        let i_ft = obj
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let i_lbl = extract_field_label_from_map(obj)
+                            .unwrap_or("")
+                            .trim();
+                        if field_label_eq(i_ft, m_ft) && field_label_eq(i_lbl, m_lbl) {
+                            obj.insert("value".to_string(), Value::Array(m_vals.clone()));
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if !matched {
+                    arr.push(json!({
+                        "type": m_ft,
+                        "label": m_lbl,
+                        "value": m_vals,
+                    }));
+                }
+            }
         }
     }
+}
+
+async fn patch_multivalue_v3_record(
+    keeper: &Keeper,
+    uid: &str,
+    labeled_fields: &[(String, String, Vec<Value>)],
+    custom_fields: &[(String, String, Vec<Value>)],
+    preserved_markers: &[(String, String, Vec<Value>)],
+) -> Result<(), KmError> {
+    let mut raw = keeper
+        .vault()
+        .records()
+        .raw_record_data(uid)
+        .await
+        .map_err(sdk_to_km_error)?;
+    apply_multivalue_v3_patch(&mut raw, labeled_fields, custom_fields, preserved_markers);
 
     keeper
         .vault()
@@ -4451,6 +4930,75 @@ async fn patch_multivalue_v3_record(
         .await
         .map_err(sdk_to_km_error)?;
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttachmentReconcileDecision {
+    Create,
+    Noop,
+    Replace,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decide_attachment_reconcile(
+    matching_count: usize,
+    existing_size: Option<u64>,
+    expected_size: u64,
+    title_matches: bool,
+    existing_sha256: Option<&str>,
+    expected_sha256: &str,
+    item_name: &str,
+    record_kuid: &str,
+) -> Result<AttachmentReconcileDecision, KmError> {
+    if matching_count == 0 {
+        return Ok(AttachmentReconcileDecision::Create);
+    }
+    if matching_count > 1 {
+        return Err(KmError::capability(
+            format!(
+                "ambiguous duplicate attachment name '{item_name}' on record '{record_kuid}' ({matching_count} matches)"
+            ),
+            Some("remove duplicate attachments with the same filename before re-applying".to_string()),
+        ));
+    }
+    if existing_size == Some(expected_size) && title_matches {
+        let Some(actual_sha) = existing_sha256.filter(|s| !s.is_empty()) else {
+            return Err(KmError::capability(
+                format!(
+                    "missing downloaded content digest for attachment '{item_name}' on record '{record_kuid}'"
+                ),
+                Some("refusing to treat attachment as unchanged without verifying its SHA-256 digest".to_string()),
+            ));
+        };
+        if actual_sha.eq_ignore_ascii_case(expected_sha256) {
+            return Ok(AttachmentReconcileDecision::Noop);
+        }
+    }
+    Ok(AttachmentReconcileDecision::Replace)
+}
+
+fn verify_and_hash_attachment_bytes(
+    obj: &Map<String, Value>,
+    uid_ref: &str,
+    bytes: &[u8],
+) -> Result<String, KmError> {
+    let actual = hex::encode(Sha256::digest(bytes));
+    if let Some(exp_sha) = obj
+        .get("content_sha256")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !actual.eq_ignore_ascii_case(exp_sha) {
+            return Err(KmError::capability(
+                format!(
+                    "attachment '{uid_ref}' content_sha256 mismatch (expected {exp_sha}, got {actual})"
+                ),
+                None,
+            ));
+        }
+    }
+    Ok(actual)
 }
 
 fn attachment_has_source_or_content(obj: &Map<String, Value>) -> bool {
@@ -4572,6 +5120,39 @@ fn parse_record_type_spec(
     Ok((eff_uid_ref, explicit_id, title, description, categories, fields))
 }
 
+fn filter_planned_record_types(
+    record_types: &[Value],
+    plan_changes: &[Change],
+) -> Result<Vec<Value>, KmError> {
+    if record_types.is_empty() {
+        return Ok(Vec::new());
+    }
+    let planned: Vec<&Change> = plan_changes
+        .iter()
+        .filter(|ch| {
+            matches!(
+                ch.resource_type.as_str(),
+                "record_type" | "custom_record_type"
+            ) && matches!(ch.kind, ChangeKind::Create | ChangeKind::Update)
+        })
+        .collect();
+    if planned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut selected = Vec::new();
+    for rt_val in record_types {
+        let (eff_uid_ref, _explicit_id, title, _, _, _) = parse_record_type_spec(rt_val)?;
+        let is_planned = planned.iter().any(|ch| match ch.uid_ref.as_deref() {
+            Some(u) if !u.is_empty() => u == eff_uid_ref,
+            _ => ch.title.eq_ignore_ascii_case(&title),
+        });
+        if is_planned {
+            selected.push(rt_val.clone());
+        }
+    }
+    Ok(selected)
+}
+
 async fn reconcile_vault_record_types(
     keeper: &Keeper,
     record_types: &[Value],
@@ -4606,11 +5187,17 @@ async fn reconcile_vault_record_types(
         .map_err(sdk_to_km_error)?;
 
     for (uid_ref, explicit_id, title, description, categories, fields) in parsed {
-        let matched = existing.iter().find(|rt| {
-            rt.scope == 2
-                && (explicit_id.is_some_and(|id| rt.record_type_id == id)
-                    || rt.id.eq_ignore_ascii_case(&title))
-        });
+        let matched = km_core::identity::select_unique_matching(
+            &existing,
+            |rt| {
+                rt.scope == 2
+                    && (explicit_id.is_some_and(|id| rt.record_type_id == id)
+                        || rt.id.eq_ignore_ascii_case(&title))
+            },
+            "custom record type",
+            &title,
+            "pin an explicit record_type_id or deduplicate record type titles",
+        )?;
 
         let mut details = Map::new();
         details.insert("dry_run".to_string(), Value::Bool(false));
@@ -4721,7 +5308,7 @@ pub(crate) fn resolve_attachment_path(
         )));
     }
 
-    let canon_base = fs::canonicalize(base_dir).map_err(|e| {
+    let canon_base = km_core::boundaries::fs::canonicalize_path(base_dir).map_err(|e| {
         KmError::capability(
             format!(
                 "manifest directory '{}' is not accessible: {}",
@@ -4731,7 +5318,7 @@ pub(crate) fn resolve_attachment_path(
             Some("ensure the manifest resides in an existing local directory".to_string()),
         )
     })?;
-    let base_meta = fs::metadata(&canon_base).map_err(|e| {
+    let base_meta = km_core::boundaries::fs::stat_follow(&canon_base).map_err(|e| {
         KmError::capability(
             format!(
                 "manifest directory '{}' metadata error: {}",
@@ -4751,7 +5338,7 @@ pub(crate) fn resolve_attachment_path(
     let mut cur = canon_base.clone();
     for (idx, seg) in normal_parts.iter().enumerate() {
         cur.push(seg);
-        let meta = fs::symlink_metadata(&cur).map_err(|e| {
+        let meta = km_core::boundaries::fs::stat_nofollow(&cur).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 KmError::capability(
                     format!(
@@ -4774,7 +5361,7 @@ pub(crate) fn resolve_attachment_path(
                 )
             }
         })?;
-        if meta.file_type().is_symlink() {
+        if km_core::boundaries::fs::is_symlink_or_reparse(&meta) {
             return Err(KmError::manifest(format!(
                 "source_path '{}' resolves through a symlink, which is rejected",
                 redact_str(trimmed)
@@ -4796,7 +5383,7 @@ pub(crate) fn resolve_attachment_path(
         }
     }
 
-    let canon_target = fs::canonicalize(&cur).map_err(|e| {
+    let canon_target = km_core::boundaries::fs::canonicalize_path(&cur).map_err(|e| {
         KmError::capability(
             format!(
                 "source_path '{}' canonicalization failed: {}",
@@ -4901,6 +5488,7 @@ async fn reconcile_vault_attachments(
         name: String,
         title: Option<String>,
         mime_type: Option<String>,
+        expected_sha256: String,
         source: AttachmentSource,
     }
 
@@ -4932,77 +5520,34 @@ async fn reconcile_vault_attachments(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
 
-        let (source, fallback_name) = if let Some(b64) = inline_b64 {
+        let (source, expected_sha256, fallback_name) = if let Some(b64) = inline_b64 {
             let bytes = BASE64_STANDARD.decode(b64.trim()).map_err(|e| {
                 KmError::capability(
                     format!("attachment '{uid_ref}' invalid content_base64: {e}"),
                     None,
                 )
             })?;
-            if let Some(exp_sha) = obj
-                .get("content_sha256")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let actual = hex::encode(Sha256::digest(&bytes));
-                if !actual.eq_ignore_ascii_case(exp_sha) {
-                    return Err(KmError::capability(
-                        format!(
-                            "attachment '{uid_ref}' content_sha256 mismatch (expected {exp_sha}, got {actual})"
-                        ),
-                        None,
-                    ));
-                }
-            }
-            (AttachmentSource::InlineBytes(bytes), uid_ref.clone())
+            let digest = verify_and_hash_attachment_bytes(&obj, &uid_ref, &bytes)?;
+            (AttachmentSource::InlineBytes(bytes), digest, uid_ref.clone())
         } else if let Some(txt) = inline_text {
             let bytes = txt.as_bytes().to_vec();
-            if let Some(exp_sha) = obj
-                .get("content_sha256")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let actual = hex::encode(Sha256::digest(&bytes));
-                if !actual.eq_ignore_ascii_case(exp_sha) {
-                    return Err(KmError::capability(
-                        format!(
-                            "attachment '{uid_ref}' content_sha256 mismatch (expected {exp_sha}, got {actual})"
-                        ),
-                        None,
-                    ));
-                }
-            }
-            (AttachmentSource::InlineBytes(bytes), uid_ref.clone())
+            let digest = verify_and_hash_attachment_bytes(&obj, &uid_ref, &bytes)?;
+            (AttachmentSource::InlineBytes(bytes), digest, uid_ref.clone())
         } else if let Some(sp) = raw_path {
             let resolved = resolve_attachment_path(sp, workdir)?;
-            let bytes = std::fs::read(&resolved).map_err(|e| {
-                KmError::capability(
-                    format!(
-                        "attachment '{uid_ref}' failed reading '{}': {}",
-                        redact_str(&resolved.display().to_string()),
-                        redact_str(&e.to_string())
-                    ),
-                    None,
-                )
-            })?;
-            if let Some(exp_sha) = obj
-                .get("content_sha256")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let actual = hex::encode(Sha256::digest(&bytes));
-                if !actual.eq_ignore_ascii_case(exp_sha) {
-                    return Err(KmError::capability(
-                        format!(
-                            "attachment '{uid_ref}' content_sha256 mismatch (expected {exp_sha}, got {actual})"
-                        ),
-                        None,
-                    ));
-                }
-            }
+            let bytes =
+                km_schema::read_bytes_nofollow_bounded(&resolved, 64 * 1024 * 1024, "attachment")
+                    .map_err(|e| {
+                        KmError::capability(
+                            format!(
+                                "attachment '{uid_ref}' failed reading '{}': {}",
+                                redact_str(&resolved.display().to_string()),
+                                redact_str(&e.to_string())
+                            ),
+                            None,
+                        )
+                    })?;
+            let digest = verify_and_hash_attachment_bytes(&obj, &uid_ref, &bytes)?;
             let fname = resolved
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -5010,6 +5555,7 @@ async fn reconcile_vault_attachments(
                 .to_string();
             (
                 AttachmentSource::LocalFile(resolved, bytes.len() as u64),
+                digest,
                 fname,
             )
         } else {
@@ -5045,6 +5591,7 @@ async fn reconcile_vault_attachments(
             name,
             title,
             mime_type,
+            expected_sha256,
             source,
         });
     }
@@ -5078,7 +5625,7 @@ async fn reconcile_vault_attachments(
                 .files()
                 .list(&item.record_kuid)
                 .await
-                .unwrap_or_default();
+                .map_err(sdk_to_km_error)?;
             files_by_record.insert(item.record_kuid.clone(), existing);
         }
         let expected_size = match &item.source {
@@ -5089,7 +5636,15 @@ async fn reconcile_vault_attachments(
             .get(&item.record_kuid)
             .cloned()
             .unwrap_or_default();
-        let same_name = existing_list.iter().find(|f| f.name == item.name);
+        let matching_files: Vec<&keeper_sdk::File> = existing_list
+            .iter()
+            .filter(|f| f.name == item.name)
+            .collect();
+        let same_name = if matching_files.len() == 1 {
+            Some(matching_files[0])
+        } else {
+            None
+        };
 
         let mut details = Map::new();
         details.insert("dry_run".to_string(), Value::Bool(false));
@@ -5099,24 +5654,45 @@ async fn reconcile_vault_attachments(
         );
         details.insert("name".to_string(), Value::String(item.name.clone()));
 
-        if let Some(hit) = same_name {
-            let title_matches = match item.title.as_deref() {
-                Some(t) => hit.title.as_deref() == Some(t),
-                None => true,
-            };
-            if hit.size == expected_size && title_matches {
-                kept_file_uids_by_record
-                    .entry(item.record_kuid.clone())
-                    .or_default()
-                    .insert(hit.uid.clone());
-                outcomes.push(ApplyOutcome {
-                    uid_ref: item.uid_ref,
-                    keeper_uid: hit.uid.clone(),
-                    action: "noop".to_string(),
-                    details,
-                });
-                continue;
+        let title_matches = same_name.is_some_and(|hit| match item.title.as_deref() {
+            Some(t) => hit.title.as_deref() == Some(t),
+            None => true,
+        });
+        let existing_sha256 = match same_name {
+            Some(hit) if hit.size == expected_size && title_matches => {
+                let (existing_bytes, _meta) = keeper
+                    .vault()
+                    .files()
+                    .download(&hit.uid)
+                    .await
+                    .map_err(sdk_to_km_error)?;
+                Some(hex::encode(Sha256::digest(&existing_bytes)))
             }
+            _ => None,
+        };
+        let decision = decide_attachment_reconcile(
+            matching_files.len(),
+            same_name.map(|h| h.size),
+            expected_size,
+            title_matches,
+            existing_sha256.as_deref(),
+            &item.expected_sha256,
+            &item.name,
+            &item.record_kuid,
+        )?;
+        if decision == AttachmentReconcileDecision::Noop {
+            let hit = same_name.expect("single matching attachment required for noop");
+            kept_file_uids_by_record
+                .entry(item.record_kuid.clone())
+                .or_default()
+                .insert(hit.uid.clone());
+            outcomes.push(ApplyOutcome {
+                uid_ref: item.uid_ref,
+                keeper_uid: hit.uid.clone(),
+                action: "noop".to_string(),
+                details,
+            });
+            continue;
         }
 
         let uploaded = match item.source {
@@ -5154,14 +5730,63 @@ async fn reconcile_vault_attachments(
             }
         };
 
+        let att_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
         let action = if let Some(stale_same_name) = same_name {
-            keeper
-                .vault()
-                .files()
-                .delete(&item.record_kuid, &stale_same_name.uid)
-                .await
-                .map_err(sdk_to_km_error)?;
-            if let Err(err) = keeper.vault().records().delete(&stale_same_name.uid).await {
+            let stale_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                att_scope.tenant_id.clone(),
+                att_scope.mc_context_id.clone(),
+                "attachment",
+                &stale_same_name.uid,
+                0,
+                true,
+                crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+            );
+            let stale_intent = serde_json::json!({
+                "record_uid": item.record_kuid,
+                "stale_file_uid": stale_same_name.uid,
+            });
+            crate::write_gate::execute_record_delete(
+                &att_scope,
+                &stale_ev,
+                &stale_same_name.uid,
+                Some(0),
+                &stale_intent,
+                || async {
+                    keeper
+                        .vault()
+                        .files()
+                        .delete(&item.record_kuid, &stale_same_name.uid)
+                        .await
+                        .map_err(sdk_to_km_error)
+                },
+            )
+            .await?;
+            let stale_rec_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                att_scope.tenant_id.clone(),
+                att_scope.mc_context_id.clone(),
+                "attachment_record",
+                &stale_same_name.uid,
+                0,
+                true,
+                crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+            );
+            if let Err(err) = crate::write_gate::execute_record_delete(
+                &att_scope,
+                &stale_rec_ev,
+                &stale_same_name.uid,
+                Some(0),
+                &stale_intent,
+                || async {
+                    keeper
+                        .vault()
+                        .records()
+                        .delete(&stale_same_name.uid)
+                        .await
+                        .map_err(sdk_to_km_error)
+                },
+            )
+            .await
+            {
                 // Tolerate delete failure on orphaned attachment.
                 eprintln!("warning: failed to delete stale attachment {}: {}", stale_same_name.uid, redact_str(&err.to_string()));
             }
@@ -5187,6 +5812,7 @@ async fn reconcile_vault_attachments(
     }
 
     if allow_delete {
+        let att_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
         for (rec_kuid, existing_files) in files_by_record {
             let kept = kept_file_uids_by_record
                 .get(&rec_kuid)
@@ -5196,13 +5822,61 @@ async fn reconcile_vault_attachments(
                 if kept.contains(&f.uid) || already_deleted_uids.contains(&f.uid) {
                     continue;
                 }
-                keeper
-                    .vault()
-                    .files()
-                    .delete(&rec_kuid, &f.uid)
-                    .await
-                    .map_err(sdk_to_km_error)?;
-                if let Err(err) = keeper.vault().records().delete(&f.uid).await {
+                let del_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                    att_scope.tenant_id.clone(),
+                    att_scope.mc_context_id.clone(),
+                    "attachment",
+                    &f.uid,
+                    0,
+                    true,
+                    crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                );
+                let del_intent = serde_json::json!({
+                    "record_uid": rec_kuid,
+                    "file_uid": f.uid,
+                });
+                crate::write_gate::execute_record_delete(
+                    &att_scope,
+                    &del_ev,
+                    &f.uid,
+                    Some(0),
+                    &del_intent,
+                    || async {
+                        keeper
+                            .vault()
+                            .files()
+                            .delete(&rec_kuid, &f.uid)
+                            .await
+                            .map_err(sdk_to_km_error)
+                    },
+                )
+                .await?;
+                let rec_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                    att_scope.tenant_id.clone(),
+                    att_scope.mc_context_id.clone(),
+                    "attachment_record",
+                    &f.uid,
+                    0,
+                    true,
+                    crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                );
+                if let Err(err) = crate::write_gate::execute_record_delete(
+                    &att_scope,
+                    &rec_ev,
+                    &f.uid,
+                    Some(0),
+                    &del_intent,
+                    || async {
+                        keeper
+                            .vault()
+                            .records()
+                            .delete(&f.uid)
+                            .await
+                            .map_err(sdk_to_km_error)
+                    },
+                )
+                .await
+                {
                     // Tolerate delete failure on target attachment.
                     eprintln!("warning: failed to delete matched attachment {}: {}", f.uid, redact_str(&err.to_string()));
                 }
@@ -5351,7 +6025,7 @@ async fn reconcile_ksm_app_admins(
 
 pub(crate) fn extract_marker_from_sdk_record(rec: &Record) -> Option<Map<String, Value>> {
     for cf in &rec.custom_fields {
-        if is_vault_marker_label(&cf.label) || is_vault_marker_label(&cf.field_type) {
+        if is_ownership_marker_label(&cf.label) || is_ownership_marker_label(&cf.field_type) {
             if let Some(raw) = cf.first_value_str() {
                 if let Some(m) = decode_marker(raw) {
                     return Some(m);
@@ -5396,10 +6070,12 @@ fn sdk_record_to_live_record(rec: &Record, preferred_folder_uid: Option<&str>) -
     let mut custom_fields_map = Map::new();
     for cf in &rec.custom_fields {
         if is_vault_marker_label(&cf.label) || is_vault_marker_label(&cf.field_type) {
-            if let Some(raw) = cf.first_value_str() {
-                custom_fields_map
-                    .entry(MARKER_FIELD_LABEL.to_string())
-                    .or_insert_with(|| Value::String(raw.to_string()));
+            if is_ownership_marker_label(&cf.label) || is_ownership_marker_label(&cf.field_type) {
+                if let Some(raw) = cf.first_value_str() {
+                    custom_fields_map
+                        .entry(MARKER_FIELD_LABEL.to_string())
+                        .or_insert_with(|| Value::String(raw.to_string()));
+                }
             }
             continue;
         }
@@ -5717,8 +6393,271 @@ fn classify_already_trashed_purge_target(trimmed: &str, deleted_uids: &[&str]) -
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::items_after_test_module)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_preserves_all_secondary_reserved_markers_and_rejects_user_reserved() {
+        let secondary_labels = [
+            "_keeper_manifest",
+            "__keeper_manifest",
+            "keeper_manifest",
+            "keeper_declarative_payload",
+            "km_policy_payload",
+            "__km_mcp_agent_uid",
+            "keeper_manifest_email",
+            "__email_config__",
+            "keeper_manifest_policy",
+            "keeper_manifest_sha256",
+        ];
+        let mut raw_entries: Vec<(&str, &str, Vec<Value>)> = vec![
+            (
+                "text",
+                MARKER_FIELD_LABEL,
+                vec![json!(r#"{"manager":"keeper-manifest"}"#)],
+            ),
+            ("text", "user_old", vec![json!("old")]),
+        ];
+        for lbl in secondary_labels {
+            raw_entries.push(("text", lbl, vec![json!(format!("val:{lbl}"))]));
+        }
+        // Also ensure a multi-value secondary marker is preserved intact
+        raw_entries.push((
+            "text",
+            "$text:keeper_manifest_policy",
+            vec![json!("p1"), json!("p2")],
+        ));
+
+        let preserved = collect_preserved_secondary_markers_from_tuples(
+            raw_entries
+                .iter()
+                .map(|(ft, lbl, vals)| (*ft, *lbl, vals.as_slice())),
+        );
+        let preserved_labels: Vec<&str> = preserved.iter().map(|(_, l, _)| l.as_str()).collect();
+        for lbl in secondary_labels {
+            assert!(
+                preserved_labels.contains(&lbl),
+                "expected secondary marker '{lbl}' to be preserved"
+            );
+        }
+        assert!(preserved_labels.contains(&"$text:keeper_manifest_policy"));
+        assert!(!preserved_labels.contains(&MARKER_FIELD_LABEL));
+        assert!(!preserved_labels.contains(&"user_old"));
+
+        // User custom entries cannot supply reserved markers (including $type: prefix)
+        assert!(validate_and_collect_user_custom_entries(&[json!({
+            "type": "text",
+            "label": "keeper_declarative_manager",
+            "value": ["spoof"]
+        })])
+        .is_err());
+        assert!(validate_and_collect_user_custom_entries(&[json!({
+            "type": "text",
+            "label": "$text:keeper_declarative_manager",
+            "value": ["spoof"]
+        })])
+        .is_err());
+        assert!(validate_and_collect_user_custom_entries(&[json!({
+            "type": "text",
+            "label": "__keeper_manifest",
+            "value": ["spoof"]
+        })])
+        .is_err());
+        assert!(validate_and_collect_user_custom_entries(&[json!({
+            "type": "text",
+            "label": "---",
+            "value": ["bad"]
+        })])
+        .is_err());
+        assert!(validate_and_collect_user_custom_entries(&[
+            json!({"type": "text", "label": "API-Key", "value": ["a"]}),
+            json!({"type": "text", "label": "api key", "value": ["b"]}),
+        ])
+        .is_err());
+
+        let valid = validate_and_collect_user_custom_entries(&[
+            json!({"type": "text", "label": "秘密", "value": ["s1"]}),
+            json!({"type": "text", "key": "机密", "value": ["s2"]}),
+        ])
+        .expect("distinct non-Latin labels must pass");
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].1, "秘密");
+        assert_eq!(valid[1].1, "机密");
+    }
+
+    #[test]
+    fn multivalue_patch_unifies_key_name_label_unicode_and_preserved_markers() {
+        let mut raw = json!({
+            "fields": [
+                {"type": "text", "label": "Пароль", "value": ["seed"]}
+            ],
+            "custom": [
+                {"type": "text", "key": "env_tags", "value": ["a"]},
+                {"type": "text", "label": "keeper_manifest_policy", "value": ["p1"]}
+            ]
+        });
+        apply_multivalue_v3_patch(
+            &mut raw,
+            &[(
+                "text".to_string(),
+                "пароль".to_string(),
+                vec![json!("v1"), json!("v2")],
+            )],
+            &[(
+                "text".to_string(),
+                "ENV_TAGS".to_string(),
+                vec![json!("a"), json!("b")],
+            )],
+            &[(
+                "text".to_string(),
+                "keeper_manifest_policy".to_string(),
+                vec![json!("p1"), json!("p2")],
+            )],
+        );
+        assert_eq!(
+            raw["fields"][0]["value"],
+            json!(["v1", "v2"]),
+            "Unicode casefold must patch field in place"
+        );
+        assert_eq!(raw["custom"].as_array().unwrap().len(), 2, "must not duplicate");
+        assert_eq!(raw["custom"][0]["value"], json!(["a", "b"]));
+        assert_eq!(raw["custom"][1]["value"], json!(["p1", "p2"]));
+    }
+
+    #[test]
+    fn update_and_create_reject_reserved_aliases_and_fold_nfc_casefold() {
+        let reserved_aliases = [
+            "keeper declarative manager",
+            "keeper-declarative-manager",
+            "keeper.declarative.manager",
+            "KEEPER:DECLARATIVE:MANAGER",
+            "$text:keeper-declarative-manager",
+            "$keeper-declarative-manager:foo",
+            "keeper\u{200b}_declarative_manager",
+            "keeper manifest",
+            "keeper-manifest",
+            "email config",
+            "email-config",
+            "km policy payload",
+            "km-mcp-agent-uid",
+            "keeper-manifest-sha256",
+        ];
+        for alias in reserved_aliases {
+            assert!(
+                validate_and_collect_user_custom_entries(&[json!({
+                    "type": "text",
+                    "label": alias,
+                    "value": ["spoof"]
+                })])
+                .is_err(),
+                "custom label alias {:?} must be rejected",
+                alias
+            );
+            assert!(
+                validate_and_collect_user_custom_entries(&[json!({
+                    "type": alias,
+                    "label": "ok_label",
+                    "value": ["spoof"]
+                })])
+                .is_err(),
+                "custom type alias {:?} must be rejected",
+                alias
+            );
+        }
+
+        // Disallowed Unicode General Categories (Cc/Cf/Co/Cn) must be rejected
+        for bad_label in [
+            "API\u{00AD}Key",
+            "API\u{061C}Key",
+            "API\u{180E}Key",
+            "API\u{200B}Key",
+            "API\u{0378}Key",
+            "API\u{E000}Key",
+            "API\u{0007}Key",
+        ] {
+            assert!(
+                validate_and_collect_user_custom_entries(&[json!({
+                    "type": "text",
+                    "label": bad_label,
+                    "value": ["x"]
+                })])
+                .is_err(),
+                "custom label {:?} must be rejected",
+                bad_label
+            );
+        }
+
+        // Duplicate collision across NFC and full Unicode case folding
+        for (a, b) in [
+            ("Maße", "Masse"),
+            ("Straße", "STRASSE"),
+            ("Café", "Cafe\u{0301}"),
+            ("ﬁle", "file"),
+            ("µs", "μs"),
+            ("Όσος", "όσοσ"),
+        ] {
+            assert!(
+                validate_and_collect_user_custom_entries(&[
+                    json!({"type": "text", "label": a, "value": ["1"]}),
+                    json!({"type": "text", "label": b, "value": ["2"]}),
+                ])
+                .is_err(),
+                "expected collision for ({:?}, {:?})",
+                a,
+                b
+            );
+        }
+
+        // Primary marker aliases are NOT preserved as secondary; secondary aliases ARE preserved
+        let raw_entries: Vec<(&str, &str, Vec<Value>)> = vec![
+            ("text", "keeper-declarative-manager", vec![json!("p1")]),
+            ("text", "$keeper-declarative-manager:foo", vec![json!("p2")]),
+            ("text", "keeper\u{200b}_declarative_manager", vec![json!("p3")]),
+            ("text", "keeper-manifest-policy", vec![json!("sec1")]),
+            ("text", "email-config", vec![json!("sec2")]),
+            ("keeper-manifest-sha256", "sha_alias", vec![json!("sec3")]),
+            ("text", "user_normal", vec![json!("u1")]),
+        ];
+        let preserved = collect_preserved_secondary_markers_from_tuples(
+            raw_entries
+                .iter()
+                .map(|(ft, lbl, vals)| (*ft, *lbl, vals.as_slice())),
+        );
+        let preserved_labels: Vec<&str> = preserved.iter().map(|(_, l, _)| l.as_str()).collect();
+        assert_eq!(
+            preserved_labels,
+            vec!["keeper-manifest-policy", "email-config", "sha_alias"]
+        );
+
+        // apply_multivalue_v3_patch matches NFC + full casefold in place and protects type-stored markers
+        let mut raw = json!({
+            "fields": [
+                {"type": "text", "label": "Cafe\u{0301}", "value": ["old"]}
+            ],
+            "custom": [
+                {"type": "keeper-manifest-policy", "label": "Maße", "value": ["marker"]},
+                {"type": "text", "label": "Straße", "value": ["old"]}
+            ]
+        });
+        apply_multivalue_v3_patch(
+            &mut raw,
+            &[("text".to_string(), "café".to_string(), vec![json!("new")])],
+            &[
+                ("text".to_string(), "MASSE".to_string(), vec![json!("user")]),
+                ("text".to_string(), "STRASSE".to_string(), vec![json!("new_str")]),
+            ],
+            &[],
+        );
+        assert_eq!(raw["fields"][0]["value"], json!(["new"]));
+        assert_eq!(
+            raw["custom"][0]["value"],
+            json!(["marker"]),
+            "marker stored in type must not be overwritten by user custom field"
+        );
+        assert_eq!(raw["custom"][1]["value"], json!(["new_str"]));
+        assert_eq!(raw["custom"].as_array().unwrap().len(), 3);
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "live tenant helper: requires KEEPER_CONFIG, KM_LIVE_DELETE_KSM_APP_UID, and KM_LIVE_DELETE_KSM_APP_TITLE"]
@@ -5842,6 +6781,159 @@ mod tests {
     }
 
     #[test]
+    fn filter_planned_record_types_gates_on_plan_changes() {
+        let record_types = vec![
+            json!({
+                "uid_ref": "rt.alpha",
+                "scope": "enterprise",
+                "content": { "$id": "alphaType" }
+            }),
+            json!({
+                "uid_ref": "rt.beta",
+                "scope": "enterprise",
+                "content": { "$id": "betaType" }
+            }),
+        ];
+
+        // Absent from plan.changes -> zero dispatch
+        assert!(filter_planned_record_types(&record_types, &[]).unwrap().is_empty());
+
+        // Delete/Skip/Noop only -> zero Create/Update dispatch
+        let non_upsert = vec![
+            Change::new(ChangeKind::Delete, Some("rt.alpha".into()), "record_type", "alphaType"),
+            Change::new(ChangeKind::Skip, Some("rt.beta".into()), "record_type", "betaType"),
+            Change::new(ChangeKind::Noop, Some("rt.alpha".into()), "record_type", "alphaType"),
+        ];
+        assert!(filter_planned_record_types(&record_types, &non_upsert).unwrap().is_empty());
+
+        // Single planned Create selects only that record_type
+        let only_alpha = vec![Change::new(
+            ChangeKind::Create,
+            Some("rt.alpha".into()),
+            "record_type",
+            "alphaType",
+        )];
+        let selected = filter_planned_record_types(&record_types, &only_alpha).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["uid_ref"], "rt.alpha");
+
+        // custom_record_type alias with missing uid_ref matches by title
+        let by_title = vec![Change::new(
+            ChangeKind::Update,
+            None,
+            "custom_record_type",
+            "BETATYPE",
+        )];
+        let selected_beta = filter_planned_record_types(&record_types, &by_title).unwrap();
+        assert_eq!(selected_beta.len(), 1);
+        assert_eq!(selected_beta[0]["uid_ref"], "rt.beta");
+    }
+
+    #[tokio::test]
+    async fn apply_vault_record_types_zero_dispatch_when_absent_from_plan() {
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use base64::Engine;
+        use keeper_sdk::{CacheMode, KeeperOptions, SessionData, TlsSettings};
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+        use std::sync::{Arc, Mutex};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let leaf_key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .signed_by(&leaf_key, &ca, &ca_key)
+            .unwrap();
+        let tls_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into()),
+        )
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_cfg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_private_key, public_key) = keeper_crypto::generate_ec_keypair().unwrap();
+        let hits = Arc::new(Mutex::new(0usize));
+        let hits_bg = hits.clone();
+
+        let accept_task = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let hits_bg = hits_bg.clone();
+                tokio::spawn(async move {
+                    if acceptor.accept(tcp).await.is_ok() {
+                        *hits_bg.lock().unwrap() += 1;
+                    }
+                });
+            }
+        });
+
+        let (dev_priv, _) = keeper_crypto::generate_ec_keypair().unwrap();
+        let ca_pem = ca.pem();
+        let opts = KeeperOptions::new()
+            .with_cache_mode(CacheMode::Off)
+            .with_tls(TlsSettings::new().with_ca_cert(ca_pem.clone()));
+        let session = SessionData {
+            username: "rt-test@example.com".to_string(),
+            server: format!("localhost:{port}"),
+            session_token: BASE64.encode([0xAAu8; 32]),
+            data_key: BASE64.encode([0x42u8; 32]),
+            device_token: BASE64.encode([0x11u8; 32]),
+            private_key: BASE64.encode(dev_priv),
+            clone_code: None,
+            rsa_private_key: None,
+            ec_private_key: None,
+            account_uid: None,
+            server_key_id: 7,
+            server_public_key: Some(BASE64.encode(&public_key)),
+            router_url: None,
+            tls: TlsSettings::new().with_ca_cert(ca_pem),
+            session_expires: Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+            message_session_uid: None,
+        };
+        let keeper = Keeper::from_session_with_options(session, &opts)
+            .await
+            .expect("in-memory Keeper session");
+        let provider = KprProvider {
+            keeper: Arc::new(keeper),
+            folder_uid: None,
+            ksm_config_path: None,
+            mc_tree_key: None,
+        };
+        let manifest = VaultManifestV1::from_document(&json!({
+            "schema": "keeper-vault.v1",
+            "record_types": [{
+                "uid_ref": "rt.alpha",
+                "scope": "enterprise",
+                "content": { "$id": "alphaType" }
+            }]
+        }))
+        .expect("valid manifest");
+        let empty_plan = Plan::new("rt-manifest", Vec::new(), Vec::new());
+
+        let outcomes = provider
+            .apply_vault_plan_with_workdir(&manifest, &empty_plan, false, None, None)
+            .await
+            .expect("empty plan must not dispatch record_types");
+        accept_task.abort();
+        assert!(outcomes.is_empty(), "expected zero outcomes, got {outcomes:?}");
+        assert_eq!(
+            *hits.lock().unwrap(),
+            0,
+            "expected zero HTTP connections when record_types are absent from plan.changes"
+        );
+    }
+
+    #[test]
     fn resolve_attachment_path_enforces_manifest_dir_and_rejects_symlinks_and_dot_dot() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let mdir = tmp.path().join("mdir");
@@ -5931,5 +7023,266 @@ mod tests {
         let dbg = format!("{entry:?}");
         assert!(!dbg.contains("SUPERSECRETKEY1234567890"), "Debug leaked OTS key: {dbg}");
         assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn ksm_bootstrap_rejects_duplicate_app_titles() {
+        let dup_apps = [("APP_ATTACKER", "prod-ksm"), ("APP_VICTIM", " prod-ksm ")];
+        let err = resolve_unique_ksm_app_uid(dup_apps.iter().copied(), "prod-ksm")
+            .expect_err("duplicate equal-title KSM apps must fail closed");
+        assert!(err.to_string().contains("ambiguous"), "{err}");
+        assert!(err.to_string().contains("APP_ATTACKER"), "{err}");
+        assert!(err.to_string().contains("APP_VICTIM"), "{err}");
+
+        // Unique match succeeds; zero matches returns None (create path).
+        assert_eq!(
+            resolve_unique_ksm_app_uid(dup_apps[1..].iter().copied(), "prod-ksm").unwrap(),
+            Some("APP_VICTIM".to_string())
+        );
+        assert_eq!(
+            resolve_unique_ksm_app_uid(dup_apps.iter().copied(), "other-app").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn attachment_reconcile_requires_unique_name_and_matching_digest() {
+        let exp = "a".repeat(64);
+        let other = "b".repeat(64);
+
+        // No existing match -> Create.
+        assert_eq!(
+            decide_attachment_reconcile(0, None, 10, false, None, &exp, "f.txt", "REC1").unwrap(),
+            AttachmentReconcileDecision::Create
+        );
+
+        // Duplicate same-name attachments -> Err.
+        assert!(
+            decide_attachment_reconcile(2, Some(10), 10, true, Some(&exp), &exp, "f.txt", "REC1")
+                .is_err()
+        );
+
+        // Same name, same size, different SHA-256 -> Replace (not Noop).
+        assert_eq!(
+            decide_attachment_reconcile(1, Some(10), 10, true, Some(&other), &exp, "f.txt", "REC1")
+                .unwrap(),
+            AttachmentReconcileDecision::Replace
+        );
+
+        // Same name, same size, matching title and SHA-256 -> Noop.
+        assert_eq!(
+            decide_attachment_reconcile(
+                1,
+                Some(10),
+                10,
+                true,
+                Some(&exp.to_ascii_uppercase()),
+                &exp,
+                "f.txt",
+                "REC1"
+            )
+            .unwrap(),
+            AttachmentReconcileDecision::Noop
+        );
+
+        // Title mismatch even with matching size & SHA-256 -> Replace.
+        assert_eq!(
+            decide_attachment_reconcile(1, Some(10), 10, false, Some(&exp), &exp, "f.txt", "REC1")
+                .unwrap(),
+            AttachmentReconcileDecision::Replace
+        );
+
+        // Size mismatch -> Replace without requiring download digest.
+        assert_eq!(
+            decide_attachment_reconcile(1, Some(9), 10, true, None, &exp, "f.txt", "REC1").unwrap(),
+            AttachmentReconcileDecision::Replace
+        );
+
+        // Missing download digest when size and title match -> Err (fail closed).
+        assert!(
+            decide_attachment_reconcile(1, Some(10), 10, true, None, &exp, "f.txt", "REC1")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ksm_desired_indexing_rejects_twin_case_insensitive_names() {
+        let app_a: km_schema::KsmApp = serde_json::from_value(serde_json::json!({
+            "uid_ref": "app.a",
+            "name": "Prod-App"
+        }))
+        .unwrap();
+        let app_b: km_schema::KsmApp = serde_json::from_value(serde_json::json!({
+            "uid_ref": "app.b",
+            "name": "prod-app"
+        }))
+        .unwrap();
+        assert!(index_desired_ksm_apps(&[app_a.clone(), app_b]).is_err());
+        assert_eq!(
+            index_desired_ksm_apps(&[app_a]).unwrap().get("prod-app").map(String::as_str),
+            Some("app.a")
+        );
+
+        let cli_a: km_schema::KsmClient = serde_json::from_value(serde_json::json!({
+            "uid_ref": "cli.a",
+            "app_uid_ref": "keeper-ksm:apps:app.a",
+            "name": "CI-Bot"
+        }))
+        .unwrap();
+        let cli_b: km_schema::KsmClient = serde_json::from_value(serde_json::json!({
+            "uid_ref": "cli.b",
+            "app_uid_ref": "keeper-ksm:apps:app.a",
+            "name": "ci-bot"
+        }))
+        .unwrap();
+        assert!(index_desired_ksm_clients(&[cli_a.clone(), cli_b]).is_err());
+        assert_eq!(
+            index_desired_ksm_clients(&[cli_a])
+                .unwrap()
+                .get(&("keeper-ksm:apps:app.a".to_string(), "ci-bot".to_string()))
+                .map(|c| c.uid_ref.as_str()),
+            Some("cli.a")
+        );
+    }
+
+    #[test]
+    fn trash_restore_1to1_rejects_partial_dup_and_unexpected_uids() {
+        let u1 = "AAAAAAAAAAAAAAAAAAAAAA";
+        let u2 = "BBBBBBBBBBBBBBBBBBBBBB";
+        let u3 = "CCCCCCCCCCCCCCCCCCCCCC";
+        assert!(verify_trash_restore_1to1(&[u1, u2], &[u1.into(), u2.into()]).is_ok());
+        assert!(verify_trash_restore_1to1(&[u1, u2], &[]).is_err());
+        assert!(verify_trash_restore_1to1(&[u1, u2], &[u1.into()]).is_err());
+        assert!(verify_trash_restore_1to1(&[u1, u2], &[u1.into(), u1.into(), u2.into()]).is_err());
+        assert!(verify_trash_restore_1to1(&[u1, u2], &[u1.into(), u2.into(), u3.into()]).is_err());
+        // Unique prefix ref resolves 1:1 to its full 22-char UID.
+        assert!(verify_trash_restore_1to1(&["AAAAAA", "BBBBBB"], &[u1.into(), u2.into()]).is_ok());
+        assert!(verify_trash_restore_1to1(&["AAAAAA", "BBBBBB"], &[u1.into(), u3.into()]).is_err());
+    }
+}
+
+fn index_desired_ksm_apps(apps: &[km_schema::KsmApp]) -> Result<HashMap<String, String>, KmError> {
+    let mut desired_apps_by_name: HashMap<String, String> = HashMap::new();
+    for app in apps {
+        let n = app.name.trim();
+        if !n.is_empty() && !app.uid_ref.trim().is_empty() {
+            km_core::insert_unique(
+                &mut desired_apps_by_name,
+                n.to_lowercase(),
+                app.uid_ref.trim().to_string(),
+                "ksm desired_apps_by_name",
+            )?;
+        }
+    }
+    Ok(desired_apps_by_name)
+}
+
+fn index_desired_ksm_clients(
+    clients: &[km_schema::KsmClient],
+) -> Result<HashMap<(String, String), &km_schema::KsmClient>, KmError> {
+    let mut desired_clients_by_key: HashMap<(String, String), &km_schema::KsmClient> =
+        HashMap::new();
+    for cli in clients {
+        if let Some(name) = cli.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            km_core::insert_unique(
+                &mut desired_clients_by_key,
+                (cli.app_uid_ref.trim().to_string(), name.to_lowercase()),
+                cli,
+                "ksm desired_clients_by_key",
+            )?;
+        }
+    }
+    Ok(desired_clients_by_key)
+}
+
+fn verify_trash_restore_1to1(requested: &[&str], restored: &[String]) -> Result<(), KmError> {
+    let mut unique_req: Vec<&str> = Vec::new();
+    for r in requested {
+        if !unique_req.contains(r) {
+            unique_req.push(*r);
+        }
+    }
+    if unique_req.iter().all(|r| r.len() >= 22) {
+        let expected: std::collections::BTreeSet<String> =
+            unique_req.iter().map(|s| (*s).to_string()).collect();
+        crate::write_gate::verify_batch_uids_1to1(
+            "trash_restore",
+            &expected,
+            restored,
+            None,
+            0,
+        )?;
+        return Ok(());
+    }
+    // Prefix mode: still enforce exact 1:1 bijection with zero duplicates/unexpected/missing.
+    let mut seen_out: HashSet<&str> = HashSet::new();
+    for u in restored {
+        if !seen_out.insert(u.as_str()) {
+            return Err(KmError::capability(
+                format!("trash_restore returned duplicate UID '{u}'"),
+                None,
+            ));
+        }
+        if !unique_req.iter().any(|pref| u.starts_with(pref)) {
+            return Err(KmError::capability(
+                format!("trash_restore returned unexpected UID '{u}'"),
+                None,
+            ));
+        }
+    }
+    if restored.len() != unique_req.len() {
+        return Err(KmError::capability(
+            format!(
+                "trash_restore partial result: expected {} record(s), restored {}",
+                unique_req.len(),
+                restored.len()
+            ),
+            None,
+        ));
+    }
+    for pref in &unique_req {
+        if restored.iter().filter(|u| u.starts_with(pref)).count() != 1 {
+            return Err(KmError::capability(
+                format!("trash_restore did not resolve 1:1 for requested ref '{pref}'"),
+                None,
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)]
+mod auth_env_conflict_tests {
+    use super::*;
+
+    #[test]
+    fn auth_env_conflicts_fail_closed_and_allow_bootstrap() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let existing_kpr = tmp.path().join("kpr.json");
+        std::fs::write(&existing_kpr, "{}").expect("write");
+        let new_kpr = tmp.path().join("new-kpr.json");
+        let cmdr = tmp.path().join("config.json");
+        std::fs::write(&cmdr, "{}").expect("write");
+
+        // Conflicting combos fail closed.
+        assert!(validate_kpr_auth_env_conflicts(None, Some(&cmdr), None, true, false).is_err());
+        assert!(validate_kpr_auth_env_conflicts(None, Some(&cmdr), Some("UID1"), false, false).is_err());
+        assert!(validate_kpr_auth_env_conflicts(None, None, Some("UID1"), true, false).is_err());
+        assert!(validate_kpr_auth_env_conflicts(Some(&existing_kpr), Some(&cmdr), None, false, false).is_err());
+        assert!(validate_kpr_auth_env_conflicts(Some(&existing_kpr), None, None, true, false).is_err());
+        assert!(validate_kpr_auth_env_conflicts(Some(&existing_kpr), None, None, false, true).is_err());
+        assert!(validate_kpr_auth_env_conflicts(None, Some(&cmdr), None, false, true).is_err());
+
+        // Single sources succeed.
+        assert!(validate_kpr_auth_env_conflicts(Some(&existing_kpr), None, None, false, false).is_ok());
+        assert!(validate_kpr_auth_env_conflicts(None, Some(&cmdr), None, false, false).is_ok());
+        assert!(validate_kpr_auth_env_conflicts(None, None, Some("UID1"), false, false).is_ok());
+        assert!(validate_kpr_auth_env_conflicts(None, None, None, true, false).is_ok());
+        assert!(validate_kpr_auth_env_conflicts(None, None, None, false, true).is_ok());
+
+        // Intentional bootstrap (non-existing output session + one source + optional seed) succeeds.
+        assert!(validate_kpr_auth_env_conflicts(Some(&new_kpr), Some(&cmdr), Some("UID1"), false, false).is_ok());
+        assert!(validate_kpr_auth_env_conflicts(Some(&new_kpr), Some(&cmdr), None, true, false).is_ok());
     }
 }

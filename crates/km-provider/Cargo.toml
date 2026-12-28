@@ -10,6 +10,7 @@ nsf = []
 
 [dependencies]
 km-core = { workspace = true }
+km-mock = { workspace = true }
 km-schema = { workspace = true }
 km-proto-ext = { workspace = true }
 keeper-sdk = { workspace = true }

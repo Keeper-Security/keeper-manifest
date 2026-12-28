@@ -35,9 +35,11 @@ use km_core::domains_enterprise_msp::{
     NHI_AGENT_FAMILY, POLICY_FAMILY, SCIM_FAMILY, SIEM_FAMILY,
 };
 use km_core::{
-    ApplyOutcome, Change, ChangeKind, MANAGER_NAME, MARKER_FIELD_LABEL, Plan, decode_marker,
-    encode_marker, redact_str, serialize_marker, stable_uid, utc_timestamp,
+    ApplyOutcome, ChangeKind, MANAGER_NAME, MARKER_FIELD_LABEL, Plan, decode_marker,
+    encode_marker, is_reserved_marker_label, redact_str, serialize_marker, stable_uid,
+    utc_timestamp,
 };
+use crate::kpr_common::{make_outcome, ordered_plan_changes, record_in_scope, sidecar_get_marker};
 use km_schema::{KmError, commander_vault_record_type};
 
 const SLICE2_FAMILIES: &[&str] = &[
@@ -100,6 +102,14 @@ pub async fn apply_slice2_live(
     if !SLICE2_FAMILIES.contains(&family) {
         return Ok(None);
     }
+    let write_scope = crate::write_gate::derive_provider_scope(keeper, folder_uid, None, false);
+    crate::write_gate::validate_apply_scope_before_mutation(
+        &write_scope,
+        folder_uid,
+        doc.get("target_mc"),
+        &write_scope.tenant_id,
+        &write_scope.mc_context_id,
+    )?;
     let outcomes = match family {
         ENTERPRISE_FAMILY => apply_enterprise(keeper, doc, plan, dry_run).await?,
         ENTERPRISE_API_KEY_FAMILY => apply_enterprise_api_keys(keeper, plan, dry_run).await?,
@@ -172,66 +182,6 @@ fn strip_enterprise_ref(raw: &str) -> &str {
     raw
 }
 
-fn ordered_plan_changes(plan: &Plan) -> Vec<Change> {
-    let ordered = plan.ordered();
-    let mut seen = HashSet::new();
-    for c in &ordered {
-        seen.insert((
-            c.kind.as_str(),
-            c.uid_ref.clone(),
-            c.resource_type.clone(),
-            c.title.clone(),
-        ));
-    }
-    let mut out = ordered;
-    for c in &plan.changes {
-        let sig = (
-            c.kind.as_str(),
-            c.uid_ref.clone(),
-            c.resource_type.clone(),
-            c.title.clone(),
-        );
-        if seen.insert(sig) {
-            out.push(c.clone());
-        }
-    }
-    out
-}
-
-fn make_outcome(change: &Change, keeper_uid: String, action: &str, dry_run: bool) -> ApplyOutcome {
-    let mut details = Map::new();
-    if matches!(action, "create" | "update" | "delete") {
-        details.insert("dry_run".to_string(), Value::Bool(dry_run));
-    }
-    if action == "conflict" {
-        details.insert(
-            "reason".to_string(),
-            Value::String(
-                change
-                    .reason
-                    .clone()
-                    .unwrap_or_else(|| "blocked".to_string()),
-            ),
-        );
-    }
-    ApplyOutcome {
-        uid_ref: change.uid_ref.clone().unwrap_or_default(),
-        keeper_uid,
-        action: action.to_string(),
-        details,
-    }
-}
-
-fn record_in_scope(rec: &Record, folder_uid: Option<&str>) -> bool {
-    match folder_uid {
-        None => true,
-        Some(target) => {
-            rec.folder_uid.as_deref() == Some(target)
-                || rec.folder_uids.iter().any(|u| u == target)
-        }
-    }
-}
-
 async fn read_marked_vault_rows(
     keeper: &Keeper,
     folder_uid: Option<&str>,
@@ -257,9 +207,7 @@ async fn read_marked_vault_rows(
             continue;
         }
         let marker = rec.custom_fields.iter().find_map(|cf| {
-            if cf.label.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-                || cf.field_type.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-            {
+            if is_reserved_marker_label(&cf.label) || is_reserved_marker_label(&cf.field_type) {
                 cf.first_value_str().and_then(decode_marker)
             } else {
                 None
@@ -378,12 +326,29 @@ async fn delete_marked_vault_row(keeper: &Keeper, kuid: &str) -> Result<(), KmEr
             next_action: None,
         });
     }
-    keeper
-        .vault()
-        .records()
-        .delete(trimmed)
-        .await
-        .map_err(sdk_to_km_error)?;
+    let scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+    let ev = crate::write_gate::ProviderWriteEvidence::from_sdk_record(
+        &scope,
+        &rec,
+        "marked_vault_row",
+    );
+    let intent = serde_json::json!({ "keeper_uid": trimmed });
+    crate::write_gate::execute_record_delete(
+        &scope,
+        &ev,
+        trimmed,
+        Some(crate::write_gate::sdk_rev_to_i64(rec.revision)),
+        &intent,
+        || async {
+            keeper
+                .vault()
+                .records()
+                .delete(trimmed)
+                .await
+                .map_err(sdk_to_km_error)
+        },
+    )
+    .await?;
     Ok(())
 }
 
@@ -435,17 +400,7 @@ impl EnterpriseSidecarIndex {
     }
 
     fn get_marker(&self, key: &str) -> Option<(String, Map<String, Value>)> {
-        let m = self.entries.get(key)?.clone();
-        let uid_ref = m
-            .get("uid_ref")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        if uid_ref.is_empty() {
-            None
-        } else {
-            Some((uid_ref, m))
-        }
+        sidecar_get_marker(&self.entries, key)
     }
 
     async fn persist(
@@ -611,7 +566,12 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                     .map(|(r, _)| r)
             })
             .unwrap_or_else(|| format!("user.{}", u.enterprise_user_id));
-        user_ref_by_email.insert(u.username.to_lowercase(), uref);
+        km_core::insert_unique(
+            &mut user_ref_by_email,
+            u.username.to_lowercase(),
+            uref,
+            "enterprise user_ref_by_email",
+        )?;
     }
 
     let mut team_ref_by_name: HashMap<String, String> = HashMap::new();
@@ -625,8 +585,13 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                     .map(|(r, _)| r)
             })
             .unwrap_or_else(|| format!("team.{}", t.team_uid));
-        team_ref_by_name.insert(t.name.to_lowercase(), tref.clone());
-        team_ref_by_name.insert(t.team_uid.to_lowercase(), tref);
+        insert_unique_name_and_id(
+            &mut team_ref_by_name,
+            &t.name.to_lowercase(),
+            &t.team_uid.to_lowercase(),
+            tref,
+            "enterprise team_ref_by_name",
+        )?;
     }
 
     let mut role_ref_by_name: HashMap<String, String> = HashMap::new();
@@ -640,8 +605,13 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                     .map(|(r, _)| r)
             })
             .unwrap_or_else(|| format!("role.{}", r.role_id));
-        role_ref_by_name.insert(r.display_name.to_lowercase(), rref.clone());
-        role_ref_by_name.insert(r.role_id.to_string(), rref);
+        insert_unique_name_and_id(
+            &mut role_ref_by_name,
+            &r.display_name.to_lowercase(),
+            &r.role_id.to_string(),
+            rref,
+            "enterprise role_ref_by_name",
+        )?;
     }
 
     let session_user_lc = keeper
@@ -1785,12 +1755,33 @@ async fn apply_enterprise(
                 if !dry_run {
                     match change.resource_type.as_str() {
                         "enterprise_node" if !kuid.is_empty() => {
-                            keeper
-                                .enterprise()
-                                .nodes()
-                                .delete(&kuid, false)
-                                .await
-                                .map_err(sdk_to_km_error)?;
+                            let ent_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+                            let ent_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                                ent_scope.tenant_id.clone(),
+                                ent_scope.mc_context_id.clone(),
+                                "enterprise_node",
+                                &kuid,
+                                0,
+                                true,
+                                crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                            );
+                            let ent_intent = serde_json::json!({ "title": change.title });
+                            crate::write_gate::execute_record_delete(
+                                &ent_scope,
+                                &ent_ev,
+                                &kuid,
+                                Some(0),
+                                &ent_intent,
+                                || async {
+                                    keeper
+                                        .enterprise()
+                                        .nodes()
+                                        .delete(&kuid, false)
+                                        .await
+                                        .map_err(sdk_to_km_error)
+                                },
+                            )
+                            .await?;
                             sidecar.remove(&format!("node:{kuid}"));
                             sidecar_dirty = true;
                         }
@@ -1798,12 +1789,33 @@ async fn apply_enterprise(
                             let email =
                                 non_empty_str(&change.before, "email").unwrap_or(&change.title);
                             if !email.is_empty() {
-                                keeper
-                                    .enterprise()
-                                    .users_api()
-                                    .delete(email)
-                                    .await
-                                    .map_err(sdk_to_km_error)?;
+                                let ent_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+                                let ent_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                                    ent_scope.tenant_id.clone(),
+                                    ent_scope.mc_context_id.clone(),
+                                    "enterprise_user",
+                                    email,
+                                    0,
+                                    true,
+                                    crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                                );
+                                let ent_intent = serde_json::json!({ "email": email });
+                                crate::write_gate::execute_record_delete(
+                                    &ent_scope,
+                                    &ent_ev,
+                                    email,
+                                    Some(0),
+                                    &ent_intent,
+                                    || async {
+                                        keeper
+                                            .enterprise()
+                                            .users_api()
+                                            .delete(email)
+                                            .await
+                                            .map_err(sdk_to_km_error)
+                                    },
+                                )
+                                .await?;
                             }
                             if !kuid.is_empty() {
                                 sidecar.remove(&format!("user:{kuid}"));
@@ -1811,22 +1823,64 @@ async fn apply_enterprise(
                             }
                         }
                         "enterprise_role" if !kuid.is_empty() => {
-                            keeper
-                                .enterprise()
-                                .roles_api()
-                                .delete(&kuid)
-                                .await
-                                .map_err(sdk_to_km_error)?;
+                            let ent_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+                            let ent_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                                ent_scope.tenant_id.clone(),
+                                ent_scope.mc_context_id.clone(),
+                                "enterprise_role",
+                                &kuid,
+                                0,
+                                true,
+                                crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                            );
+                            let ent_intent = serde_json::json!({ "title": change.title });
+                            crate::write_gate::execute_record_delete(
+                                &ent_scope,
+                                &ent_ev,
+                                &kuid,
+                                Some(0),
+                                &ent_intent,
+                                || async {
+                                    keeper
+                                        .enterprise()
+                                        .roles_api()
+                                        .delete(&kuid)
+                                        .await
+                                        .map_err(sdk_to_km_error)
+                                },
+                            )
+                            .await?;
                             sidecar.remove(&format!("role:{kuid}"));
                             sidecar_dirty = true;
                         }
                         "enterprise_team" if !kuid.is_empty() => {
-                            keeper
-                                .enterprise()
-                                .teams_api()
-                                .delete(&kuid)
-                                .await
-                                .map_err(sdk_to_km_error)?;
+                            let ent_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+                            let ent_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                                ent_scope.tenant_id.clone(),
+                                ent_scope.mc_context_id.clone(),
+                                "enterprise_team",
+                                &kuid,
+                                0,
+                                true,
+                                crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                            );
+                            let ent_intent = serde_json::json!({ "title": change.title });
+                            crate::write_gate::execute_record_delete(
+                                &ent_scope,
+                                &ent_ev,
+                                &kuid,
+                                Some(0),
+                                &ent_intent,
+                                || async {
+                                    keeper
+                                        .enterprise()
+                                        .teams_api()
+                                        .delete(&kuid)
+                                        .await
+                                        .map_err(sdk_to_km_error)
+                                },
+                            )
+                            .await?;
                             sidecar.remove(&format!("team:{kuid}"));
                             sidecar_dirty = true;
                         }
@@ -2741,7 +2795,33 @@ async fn apply_enterprise_api_keys(
                                     None,
                                 )
                             })?;
-                        keeper.enterprise().api_keys().revoke(prev).await.map_err(sdk_to_km_error)?;
+                        let key_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+                        let key_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                            key_scope.tenant_id.clone(),
+                            key_scope.mc_context_id.clone(),
+                            "enterprise_api_key",
+                            prev,
+                            0,
+                            true,
+                            crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                        );
+                        let key_intent = serde_json::json!({ "name": name, "rotate": true });
+                        crate::write_gate::execute_record_delete(
+                            &key_scope,
+                            &key_ev,
+                            prev,
+                            Some(0),
+                            &key_intent,
+                            || async {
+                                keeper
+                                    .enterprise()
+                                    .api_keys()
+                                    .revoke(prev)
+                                    .await
+                                    .map_err(sdk_to_km_error)
+                            },
+                        )
+                        .await?;
                     }
                     if roles.len() == 1 && matches!(roles[0].integration_type_id, 1 | 2) {
                         let integ = if roles[0].integration_type_id == 2 {
@@ -2787,12 +2867,33 @@ async fn apply_enterprise_api_keys(
                             None,
                         ));
                     }
-                    keeper
-                        .enterprise()
-                        .api_keys()
-                        .revoke(target)
-                        .await
-                        .map_err(sdk_to_km_error)?;
+                    let key_scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
+                    let key_ev = crate::write_gate::ProviderWriteEvidence::mint(
+                        key_scope.tenant_id.clone(),
+                        key_scope.mc_context_id.clone(),
+                        "enterprise_api_key",
+                        target,
+                        0,
+                        true,
+                        crate::write_gate::DEFAULT_WRITE_LEASE_TTL,
+                    );
+                    let key_intent = serde_json::json!({ "title": change.title });
+                    crate::write_gate::execute_record_delete(
+                        &key_scope,
+                        &key_ev,
+                        target,
+                        Some(0),
+                        &key_intent,
+                        || async {
+                            keeper
+                                .enterprise()
+                                .api_keys()
+                                .revoke(target)
+                                .await
+                                .map_err(sdk_to_km_error)
+                        },
+                    )
+                    .await?;
                 }
                 outcomes.push(make_outcome(&change, kuid, "delete", dry_run));
             }
@@ -2963,8 +3064,12 @@ async fn discover_policy(
                 .into_iter()
                 .map(|e| (e.enforcement_type.to_lowercase(), e.value))
                 .collect();
-            role_enfs.insert(rid_str.clone(), (rid_str.clone(), emap.clone()));
-            role_enfs.insert(r.display_name.to_lowercase(), (rid_str, emap));
+            insert_role_enfs_unique(
+                &mut role_enfs,
+                rid_str,
+                &r.display_name,
+                emap,
+            )?;
         }
     }
 
@@ -3541,7 +3646,12 @@ async fn discover_scim(
             .get(&u.username.to_lowercase())
             .cloned()
             .unwrap_or_else(|| u.username.clone());
-        user_ref_by_email.insert(u.username.to_lowercase(), uref);
+        km_core::insert_unique(
+            &mut user_ref_by_email,
+            u.username.to_lowercase(),
+            uref,
+            "scim user_ref_by_email",
+        )?;
     }
 
     let mut role_ref_by_name: HashMap<String, String> = HashMap::new();
@@ -3550,7 +3660,12 @@ async fn discover_scim(
             .get(&r.display_name.to_lowercase())
             .cloned()
             .unwrap_or_else(|| r.role_id.to_string());
-        role_ref_by_name.insert(r.display_name.to_lowercase(), rref);
+        km_core::insert_unique(
+            &mut role_ref_by_name,
+            r.display_name.to_lowercase(),
+            rref,
+            "scim role_ref_by_name",
+        )?;
     }
 
     let mut team_ref_by_name: HashMap<String, String> = HashMap::new();
@@ -3559,7 +3674,12 @@ async fn discover_scim(
             .get(&t.name.to_lowercase())
             .cloned()
             .unwrap_or_else(|| t.team_uid.clone());
-        team_ref_by_name.insert(t.name.to_lowercase(), tref);
+        km_core::insert_unique(
+            &mut team_ref_by_name,
+            t.name.to_lowercase(),
+            tref,
+            "scim team_ref_by_name",
+        )?;
     }
 
     let mut nodes_out = Vec::new();
@@ -3813,8 +3933,11 @@ async fn apply_scim(
     let mut user_email_by_ref: HashMap<String, String> = HashMap::new();
 
     let mut live_node_by_name: HashMap<String, i64> = HashMap::new();
+    let mut dup_node_names: HashSet<String> = HashSet::new();
     let mut live_role_by_name: HashMap<String, i64> = HashMap::new();
+    let mut dup_role_names: HashSet<String> = HashSet::new();
     let mut live_team_by_name: HashMap<String, String> = HashMap::new();
+    let mut dup_team_names: HashSet<String> = HashSet::new();
     let mut live_user_by_email: HashMap<String, i64> = HashMap::new();
 
     if let Some(arr) = doc.get("users").and_then(Value::as_array) {
@@ -3834,19 +3957,33 @@ async fn apply_scim(
         keeper.enterprise().sync_data().await.map_err(sdk_to_km_error)?;
         let nodes = keeper.enterprise().nodes().list().await.map_err(sdk_to_km_error)?;
         for n in nodes {
-            live_node_by_name.insert(n.display_name.to_lowercase(), n.node_id);
+            let key = n.display_name.to_lowercase();
+            if live_node_by_name.insert(key.clone(), n.node_id).is_some() {
+                dup_node_names.insert(key);
+            }
         }
         let roles = keeper.enterprise().roles_api().list().await.map_err(sdk_to_km_error)?;
         for r in roles {
-            live_role_by_name.insert(r.display_name.to_lowercase(), r.role_id);
+            let key = r.display_name.to_lowercase();
+            if live_role_by_name.insert(key.clone(), r.role_id).is_some() {
+                dup_role_names.insert(key);
+            }
         }
         let teams = keeper.enterprise().teams_api().list().await.map_err(sdk_to_km_error)?;
         for t in teams {
-            live_team_by_name.insert(t.name.to_lowercase(), t.team_uid);
+            let key = t.name.to_lowercase();
+            if live_team_by_name.insert(key.clone(), t.team_uid).is_some() {
+                dup_team_names.insert(key);
+            }
         }
         let users = keeper.enterprise().users_api().list().await.map_err(sdk_to_km_error)?;
         for u in users {
-            live_user_by_email.insert(u.username.to_lowercase(), u.enterprise_user_id);
+            km_core::insert_unique(
+                &mut live_user_by_email,
+                u.username.to_lowercase(),
+                u.enterprise_user_id,
+                "scim live_user_by_email",
+            )?;
         }
     }
 
@@ -3939,6 +4076,14 @@ async fn apply_scim(
                                     )
                                 })?
                                 .to_string();
+                            if let Ok(nid) = target_kuid.parse::<i64>() {
+                                ensure_scim_unique_id(
+                                    &live_node_by_name,
+                                    &name.to_lowercase(),
+                                    &nid,
+                                    "scim_node live_node_by_name",
+                                )?;
+                            }
                             if change.after.contains_key("name")
                                 && change.before.get("name") != change.after.get("name")
                             {
@@ -3951,9 +4096,19 @@ async fn apply_scim(
                             }
                             if let Ok(nid) = target_kuid.parse::<i64>() {
                                 node_id_by_ref.insert(leaf.clone(), nid);
-                                live_node_by_name.insert(name.to_lowercase(), nid);
+                                km_core::insert_unique_or_same(
+                                    &mut live_node_by_name,
+                                    name.to_lowercase(),
+                                    nid,
+                                    "scim_node live_node_by_name",
+                                )?;
                             }
                             target_kuid
+                        } else if dup_node_names.contains(&name.to_lowercase()) {
+                            return Err(KmError::capability(
+                                format!("ambiguous live scim_node name '{name}'; multiple nodes share this name"),
+                                None,
+                            ));
                         } else if let Some(&existing_nid) =
                             live_node_by_name.get(&name.to_lowercase())
                         {
@@ -4002,6 +4157,14 @@ async fn apply_scim(
                                     )
                                 })?
                                 .to_string();
+                            if let Ok(rid) = target_kuid.parse::<i64>() {
+                                ensure_scim_unique_id(
+                                    &live_role_by_name,
+                                    &name.to_lowercase(),
+                                    &rid,
+                                    "scim_role live_role_by_name",
+                                )?;
+                            }
                             if change.after.contains_key("name")
                                 && change.before.get("name") != change.after.get("name")
                             {
@@ -4014,9 +4177,19 @@ async fn apply_scim(
                             }
                             apply_scim_role_enforcements(keeper, &target_kuid, &merged).await?;
                             if let Ok(rid) = target_kuid.parse::<i64>() {
-                                live_role_by_name.insert(name.to_lowercase(), rid);
+                                km_core::insert_unique_or_same(
+                                    &mut live_role_by_name,
+                                    name.to_lowercase(),
+                                    rid,
+                                    "scim_role live_role_by_name",
+                                )?;
                             }
                             target_kuid
+                        } else if dup_role_names.contains(&name.to_lowercase()) {
+                            return Err(KmError::capability(
+                                format!("ambiguous live scim_role name '{name}'; multiple roles share this name"),
+                                None,
+                            ));
                         } else if let Some(&existing_rid) =
                             live_role_by_name.get(&name.to_lowercase())
                         {
@@ -4069,15 +4242,6 @@ async fn apply_scim(
                                 .clone()
                                 .unwrap_or_else(|| stable_uid(&format!("dry-scim-team:{uid_ref}")))
                         } else if !is_create {
-                            if let Err(err) = keeper
-                                .enterprise()
-                                .teams_api()
-                                .approve_all_queued(re, rs, rv)
-                                .await
-                            {
-                                // Tolerate queue approval failure.
-                                eprintln!("warning: failed to approve all queued teams: {}", redact_str(&err.to_string()));
-                            }
                             let target_kuid = change
                                 .keeper_uid
                                 .as_deref()
@@ -4090,6 +4254,12 @@ async fn apply_scim(
                                     )
                                 })?
                                 .to_string();
+                            ensure_scim_unique_id(
+                                &live_team_by_name,
+                                &name.to_lowercase(),
+                                &target_kuid,
+                                "scim_team live_team_by_name",
+                            )?;
                             keeper
                                 .enterprise()
                                 .teams_api()
@@ -4107,20 +4277,21 @@ async fn apply_scim(
                                 &role_id_by_ref,
                             )
                             .await?;
-                            live_team_by_name.insert(name.to_lowercase(), target_kuid.clone());
+                            km_core::insert_unique_or_same(
+                                &mut live_team_by_name,
+                                name.to_lowercase(),
+                                target_kuid.clone(),
+                                "scim_team live_team_by_name",
+                            )?;
                             target_kuid
+                        } else if dup_team_names.contains(&name.to_lowercase()) {
+                            return Err(KmError::capability(
+                                format!("ambiguous live scim_team name '{name}'; multiple teams share this name"),
+                                None,
+                            ));
                         } else if let Some(existing_tuid) =
                             live_team_by_name.get(&name.to_lowercase()).cloned()
                         {
-                            if let Err(err) = keeper
-                                .enterprise()
-                                .teams_api()
-                                .approve_all_queued(re, rs, rv)
-                                .await
-                            {
-                                // Tolerate queue approval failure.
-                                eprintln!("warning: failed to approve all queued teams: {}", redact_str(&err.to_string()));
-                            }
                             keeper
                                 .enterprise()
                                 .teams_api()
@@ -4517,9 +4688,7 @@ fn desired_mc_paused_state(payload: &Map<String, Value>) -> Option<bool> {
 
 fn record_has_km_marker(rec: &Record) -> bool {
     rec.custom_fields.iter().any(|cf| {
-        if cf.label.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-            || cf.field_type.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-        {
+        if is_reserved_marker_label(&cf.label) || is_reserved_marker_label(&cf.field_type) {
             cf.first_value_str()
                 .and_then(decode_marker)
                 .and_then(|m| {
@@ -4644,6 +4813,18 @@ async fn discover_msp_environment(
     Ok(json!({ "managed_companies": out }))
 }
 
+fn resolve_live_mc_state(
+    live_state_by_mc_id: &HashMap<i32, (bool, i32)>,
+    mc_id: i32,
+) -> Result<(bool, i32), KmError> {
+    live_state_by_mc_id.get(&mc_id).copied().ok_or_else(|| {
+        KmError::capability(
+            format!("managed_company {mc_id} absent from live list_companies() response; refusing pause/resume"),
+            None,
+        )
+    })
+}
+
 async fn apply_msp_environment(
     keeper: &Keeper,
     folder_uid: Option<&str>,
@@ -4684,11 +4865,15 @@ async fn apply_msp_environment(
         });
     let mut live_state_by_mc_id: HashMap<i32, (bool, i32)> = HashMap::new();
     if needs_live_pause_map {
-        if let Ok(companies) = keeper.enterprise().msp().list_companies().await {
-            for c in companies {
-                live_state_by_mc_id
-                    .insert(c.mc_enterprise_id, (c.is_expired, c.number_of_seats));
-            }
+        let companies = keeper
+            .enterprise()
+            .msp()
+            .list_companies()
+            .await
+            .map_err(sdk_to_km_error)?;
+        for c in companies {
+            live_state_by_mc_id
+                .insert(c.mc_enterprise_id, (c.is_expired, c.number_of_seats));
         }
     }
 
@@ -4710,10 +4895,8 @@ async fn apply_msp_environment(
                 if let (false, Some(want_paused), Ok(mc_id)) =
                     (dry_run, desired_pause, kuid.parse::<i32>())
                 {
-                    let (currently_paused, live_seats) = live_state_by_mc_id
-                        .get(&mc_id)
-                        .copied()
-                        .unwrap_or((!want_paused, 1));
+                    let (currently_paused, live_seats) =
+                        resolve_live_mc_state(&live_state_by_mc_id, mc_id)?;
                     if want_paused && !currently_paused {
                         keeper
                             .enterprise()
@@ -5032,6 +5215,91 @@ fn extract_bootstrap_target_mc_spec(
     None
 }
 
+fn resolve_bootstrap_entity_by_spec<Id: Copy + Eq + std::fmt::Display + std::str::FromStr>(
+    entries: &[(Id, &str)],
+    spec: &str,
+    entity_label: &str,
+    not_found_msg: String,
+    not_found_hint: Option<String>,
+) -> Result<Id, KmError> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(KmError::capability(not_found_msg, not_found_hint));
+    }
+    let parsed_id = (!trimmed.starts_with('+'))
+        .then(|| trimmed.parse::<Id>().ok())
+        .flatten();
+
+    let id_matches: Vec<(Id, &str)> = entries
+        .iter()
+        .copied()
+        .filter(|(id, _)| parsed_id.is_some_and(|want| *id == want))
+        .collect();
+    let name_matches: Vec<(Id, &str)> = entries
+        .iter()
+        .copied()
+        .filter(|(_, name)| name.trim().eq_ignore_ascii_case(trimmed))
+        .collect();
+
+    if id_matches.len() == 1 {
+        let (matched_id, _) = id_matches[0];
+        if let Some((other_id, other_name)) = name_matches.iter().find(|(id, _)| *id != matched_id) {
+            return Err(KmError::capability(
+                format!(
+                    "ambiguous {entity_label} '{trimmed}': numeric ID {matched_id} collides with {entity_label} '{other_name}' (ID {other_id})"
+                ),
+                Some(format!(
+                    "rename the colliding {entity_label} or remove the duplicate identifier"
+                )),
+            ));
+        }
+        return Ok(matched_id);
+    }
+    if id_matches.len() > 1 {
+        return Err(KmError::capability(
+            format!("ambiguous {entity_label} '{trimmed}': multiple entries share numeric ID"),
+            None,
+        ));
+    }
+    if name_matches.len() == 1 {
+        return Ok(name_matches[0].0);
+    }
+    if name_matches.len() > 1 {
+        let ids = name_matches
+            .iter()
+            .map(|(id, _)| id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(KmError::capability(
+            format!("ambiguous {entity_label} '{trimmed}': duplicate name matches IDs [{ids}]"),
+            Some(format!("specify an unambiguous numeric {entity_label} ID")),
+        ));
+    }
+    Err(KmError::capability(not_found_msg, not_found_hint))
+}
+
+fn resolve_bootstrap_mc(companies: &[(i32, &str)], spec: &str) -> Result<i32, KmError> {
+    let trimmed = spec.trim();
+    resolve_bootstrap_entity_by_spec(
+        companies,
+        trimmed,
+        "managed company",
+        format!("managed company '{trimmed}' not found under parent MSP"),
+        Some("create the managed company first via msp-environment.v1".into()),
+    )
+}
+
+fn resolve_bootstrap_role(roles: &[(i64, &str)], spec: &str) -> Result<i64, KmError> {
+    let trimmed = spec.trim();
+    resolve_bootstrap_entity_by_spec(
+        roles,
+        trimmed,
+        "bootstrap role",
+        format!("requested bootstrap role '{trimmed}' not found in target Managed Company"),
+        None,
+    )
+}
+
 /// Resolve the target Managed Company `Keeper` session when `keeper` is an unswitched
 /// parent MSP session, or reuse `keeper` directly when already scoped to the target MC.
 async fn resolve_bootstrap_mc_keeper(
@@ -5045,27 +5313,24 @@ async fn resolve_bootstrap_mc_keeper(
     if spec.eq_ignore_ascii_case("msp") {
         return Ok((None, None));
     }
-    let parsed_id = spec.parse::<i32>().ok();
+    let parsed_id = (!spec.trim().starts_with('+'))
+        .then(|| spec.trim().parse::<i32>().ok())
+        .flatten();
 
     match keeper.enterprise().msp().list_companies().await {
         Ok(companies) => {
-            let matched = companies.into_iter().find(|c| {
-                parsed_id.is_some_and(|id| c.mc_enterprise_id == id)
-                    || c.name.trim().eq_ignore_ascii_case(&spec)
-            });
-            let Some(mc) = matched else {
-                return Err(KmError::capability(
-                    format!("managed company '{spec}' not found under parent MSP"),
-                    Some("create the managed company first via msp-environment.v1".into()),
-                ));
-            };
+            let mc_entries: Vec<(i32, &str)> = companies
+                .iter()
+                .map(|c| (c.mc_enterprise_id, c.name.as_str()))
+                .collect();
+            let mc_id = resolve_bootstrap_mc(&mc_entries, &spec)?;
             let mc_keeper = keeper
                 .enterprise()
                 .msp()
-                .login_to_mc(mc.mc_enterprise_id)
+                .login_to_mc(mc_id)
                 .await
                 .map_err(sdk_to_km_error)?;
-            Ok((Some(mc_keeper), Some(mc.mc_enterprise_id)))
+            Ok((Some(mc_keeper), Some(mc_id)))
         }
         Err(err)
             if matches!(
@@ -5143,12 +5408,14 @@ async fn grant_bootstrap_admin_role(
     }
 
     let chosen_role = if let Some(spec) = desired_role_spec {
+        let role_entries: Vec<(i64, &str)> = roles
+            .iter()
+            .map(|r| (r.role_id, r.display_name.as_str()))
+            .collect();
+        let chosen_id = resolve_bootstrap_role(&role_entries, spec)?;
         roles
             .iter()
-            .find(|r| {
-                r.role_id.to_string() == spec
-                    || r.display_name.trim().eq_ignore_ascii_case(spec)
-            })
+            .find(|r| r.role_id == chosen_id)
             .cloned()
             .ok_or_else(|| {
                 KmError::capability(
@@ -5209,25 +5476,94 @@ async fn grant_bootstrap_admin_role(
     Ok((true, Some(role_name), Some(role_id_str)))
 }
 
+fn insert_unique_name_and_id(
+    map: &mut HashMap<String, String>,
+    name_lc: &str,
+    id_key: &str,
+    uref: String,
+    context: &str,
+) -> Result<(), KmError> {
+    km_core::insert_unique(map, name_lc.to_string(), uref.clone(), context)?;
+    if id_key != name_lc {
+        km_core::insert_unique(map, id_key.to_string(), uref, context)?;
+    }
+    Ok(())
+}
+
+fn insert_role_enfs_unique(
+    role_enfs: &mut HashMap<String, (String, HashMap<String, String>)>,
+    rid_str: String,
+    display_name: &str,
+    emap: HashMap<String, String>,
+) -> Result<(), KmError> {
+    let disp_lc = display_name.to_lowercase();
+    km_core::insert_unique(
+        role_enfs,
+        rid_str.clone(),
+        (rid_str.clone(), emap.clone()),
+        "policy role_enfs (role_id)",
+    )?;
+    if disp_lc != rid_str {
+        km_core::insert_unique(
+            role_enfs,
+            disp_lc,
+            (rid_str, emap),
+            "policy role_enfs (display_name)",
+        )?;
+    }
+    Ok(())
+}
+
+fn ensure_scim_unique_id<V: PartialEq>(
+    map: &HashMap<String, V>,
+    key: &str,
+    id: &V,
+    context: &str,
+) -> Result<(), KmError> {
+    if let Some(existing) = map.get(key) {
+        if existing != id {
+            return Err(KmError::Collision {
+                reason: format!("conflicting duplicate key {:?} in {context}", key),
+                uid_ref: None,
+                next_action: Some(
+                    "disambiguate conflicting live resource names and retry".to_string(),
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn insert_bootstrap_stash_email(
+    by_email: &mut HashMap<String, String>,
+    email: &str,
+    rec_uid: String,
+) -> Result<(), KmError> {
+    km_core::insert_unique(
+        by_email,
+        email.to_lowercase(),
+        rec_uid,
+        "bootstrap_stash by_email",
+    )
+}
+
 /// Read existing Vault credential stash records in `parent_keeper` indexed by
 /// `(lowercase_email -> record_uid, uid_ref -> record_uid)`.
 async fn read_bootstrap_stash_index(
     parent_keeper: &Keeper,
     folder_uid: Option<&str>,
-) -> (HashMap<String, String>, HashMap<String, String>) {
+) -> Result<(HashMap<String, String>, HashMap<String, String>), KmError> {
     let mut by_email = HashMap::new();
     let mut by_ref = HashMap::new();
     let Ok(records) = parent_keeper.vault().records().list().await else {
-        return (by_email, by_ref);
+        return Ok((by_email, by_ref));
     };
     for rec in &records {
         if !rec.owner || !record_in_scope(rec, folder_uid) {
             continue;
         }
         let marker = rec.custom_fields.iter().find_map(|cf| {
-            if cf.label.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-                || cf.field_type.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-            {
+            if is_reserved_marker_label(&cf.label) || is_reserved_marker_label(&cf.field_type) {
                 cf.first_value_str().and_then(decode_marker)
             } else {
                 None
@@ -5248,17 +5584,17 @@ async fn read_bootstrap_stash_index(
             by_ref.insert(uref.to_string(), rec.uid.clone());
         }
         if let Some(login) = rec.login.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            by_email.insert(login.to_lowercase(), rec.uid.clone());
+            insert_bootstrap_stash_email(&mut by_email, login, rec.uid.clone())?;
         } else if let Some(em) = rec
             .notes
             .as_deref()
             .and_then(|n| serde_json::from_str::<Value>(n).ok())
             .and_then(|v| v.get("email").and_then(Value::as_str).map(ToOwned::to_owned))
         {
-            by_email.insert(em.to_lowercase(), rec.uid.clone());
+            insert_bootstrap_stash_email(&mut by_email, &em, rec.uid.clone())?;
         }
     }
-    (by_email, by_ref)
+    Ok((by_email, by_ref))
 }
 
 /// Create or update the parent MSP Vault `login` credential stash record for a
@@ -5290,7 +5626,7 @@ async fn persist_bootstrap_stash_record(
             // Tolerate sync error
             eprintln!("warning: failed to sync parent keeper vault: {}", redact_str(&err.to_string()));
         }
-        let (by_email, by_ref) = read_bootstrap_stash_index(parent_keeper, clean_folder).await;
+        let (by_email, by_ref) = read_bootstrap_stash_index(parent_keeper, clean_folder).await?;
         resolved_existing = by_ref
             .get(uid_ref)
             .cloned()
@@ -5379,7 +5715,7 @@ async fn delete_bootstrap_stash_records(
     explicit_stash_uid: Option<&str>,
     uid_ref: &str,
     email: &str,
-) -> bool {
+) -> Result<bool, KmError> {
     let mut to_delete: BTreeSet<String> = BTreeSet::new();
     if let Some(uid) = explicit_stash_uid.map(str::trim).filter(|s| !s.is_empty()) {
         to_delete.insert(uid.to_string());
@@ -5389,7 +5725,7 @@ async fn delete_bootstrap_stash_records(
             // Tolerate sync error
             eprintln!("warning: failed to sync parent keeper vault: {}", redact_str(&err.to_string()));
         }
-        let (by_email, by_ref) = read_bootstrap_stash_index(parent_keeper, folder_uid).await;
+        let (by_email, by_ref) = read_bootstrap_stash_index(parent_keeper, folder_uid).await?;
         if !uid_ref.is_empty() {
             if let Some(u) = by_ref.get(uid_ref) {
                 to_delete.insert(u.clone());
@@ -5407,7 +5743,7 @@ async fn delete_bootstrap_stash_records(
             deleted_any = true;
         }
     }
-    deleted_any
+    Ok(deleted_any)
 }
 
 async fn discover_msp_bootstrap(
@@ -5470,7 +5806,7 @@ async fn discover_msp_bootstrap(
         // Tolerate sync error to allow offline discovery from local cache.
         eprintln!("warning: failed to sync vault before reading marked rows: {}", redact_str(&err.to_string()));
     }
-        read_bootstrap_stash_index(keeper, folder_uid).await.0
+        read_bootstrap_stash_index(keeper, folder_uid).await?.0
     } else {
         HashMap::new()
     };
@@ -5782,7 +6118,7 @@ async fn apply_msp_bootstrap(
                             &uid_ref,
                             resolved_email.as_deref().unwrap_or(&raw_email),
                         )
-                        .await;
+                        .await?;
                     }
                 }
 
@@ -7383,12 +7719,18 @@ async fn apply_nhi_agent(
 
                         let prev_short = non_empty_str(&change.before, "ksm_client_id_short")
                             .map(ToOwned::to_owned);
-                        let existing_cli = detail.clients.iter().find(|c| {
-                            c.id.trim() == client_label
-                                || prev_short
-                                    .as_deref()
-                                    .is_some_and(|ps| !ps.is_empty() && c.client_id_short == ps)
-                        });
+                        let existing_cli = km_core::identity::select_unique_matching(
+                            &detail.clients,
+                            |c| {
+                                c.id.trim() == client_label
+                                    || prev_short
+                                        .as_deref()
+                                        .is_some_and(|ps| !ps.is_empty() && c.client_id_short == ps)
+                            },
+                            "KSM application client",
+                            &client_label,
+                            "pin an explicit ksm_client_id_short or deduplicate client labels",
+                        )?;
 
                         let mut resolved_short_id = String::new();
                         let need_add_client = if let Some(existing) = existing_cli {
@@ -7454,9 +7796,14 @@ async fn apply_nhi_agent(
                         }
 
                         for sec_uid in &scope_uids {
-                            if let Some(existing_share) =
-                                detail.shares.iter().find(|s| s.secret_uid == *sec_uid)
-                            {
+                            if let Some(existing_share) = km_core::identity::select_unique_by_key(
+                                &detail.shares,
+                                |s| s.secret_uid.as_str(),
+                                sec_uid,
+                                "KSM application share",
+                                "duplicate share entry returned for secret_uid",
+                                false,
+                            )? {
                                 if existing_share.editable != is_editable {
                                     keeper
                                         .vault()
@@ -7670,6 +8017,7 @@ fn is_nhi_ksm_not_found(err: &keeper_sdk::Error) -> bool {
 mod tests {
     use super::*;
     use keeper_sdk::enterprise::AuditAlertRecipient;
+    use km_core::Change;
 
     #[test]
     fn slice2_family_membership_covers_all_ten_families() {
@@ -8098,5 +8446,94 @@ mod tests {
             "expected 0 actionable drift after KSM discovery, got: {:?}",
             plan.changes
         );
+    }
+
+    #[test]
+    fn rt58_resolve_live_mc_state_fails_closed_when_missing() {
+        let mut map = HashMap::new();
+        map.insert(42, (true, 25));
+        assert_eq!(resolve_live_mc_state(&map, 42).unwrap(), (true, 25));
+        assert!(resolve_live_mc_state(&map, 99).is_err());
+    }
+
+    #[test]
+    fn bootstrap_mc_and_role_resolution_rejects_collisions_and_duplicates() {
+        // MC: unambiguous numeric ID regardless of list order.
+        let mcs_a = [(10, "Acme"), (123, "Beta")];
+        let mcs_b = [(123, "Beta"), (10, "Acme")];
+        assert_eq!(resolve_bootstrap_mc(&mcs_a, "123").unwrap(), 123);
+        assert_eq!(resolve_bootstrap_mc(&mcs_b, " 123 ").unwrap(), 123);
+
+        // MC: distinct entry named "123" colliding with ID 123 fails closed in both orderings.
+        let mc_collide_1 = [(999, "123"), (123, "Real MC")];
+        let mc_collide_2 = [(123, "Real MC"), (999, "123")];
+        assert!(resolve_bootstrap_mc(&mc_collide_1, "123").is_err());
+        assert!(resolve_bootstrap_mc(&mc_collide_2, "123").is_err());
+
+        // MC: same entry having both ID 123 and name "123" is unambiguous.
+        let mc_self = [(123, "123"), (10, "Acme")];
+        assert_eq!(resolve_bootstrap_mc(&mc_self, "123").unwrap(), 123);
+
+        // MC: duplicate names fail closed; unique case-insensitive trimmed name succeeds.
+        let mc_dup = [(1, "Shared"), (2, " shared ")];
+        assert!(resolve_bootstrap_mc(&mc_dup, "SHARED").is_err());
+        assert_eq!(resolve_bootstrap_mc(&mcs_a, " acme ").unwrap(), 10);
+        assert!(resolve_bootstrap_mc(&mcs_a, "missing").is_err());
+        assert!(resolve_bootstrap_mc(&mcs_a, "+123").is_err());
+
+        // Role (i64): unambiguous numeric ID, collision in both orderings, duplicate names, missing.
+        let roles_a = [(100_i64, "Keeper Administrator"), (123_i64, "Ops Admin")];
+        let roles_b = [(123_i64, "Ops Admin"), (100_i64, "Keeper Administrator")];
+        assert_eq!(resolve_bootstrap_role(&roles_a, "123").unwrap(), 123);
+        assert_eq!(resolve_bootstrap_role(&roles_b, "123").unwrap(), 123);
+
+        let role_collide_1 = [(999_i64, "123"), (123_i64, "Real Role")];
+        let role_collide_2 = [(123_i64, "Real Role"), (999_i64, "123")];
+        assert!(resolve_bootstrap_role(&role_collide_1, "123").is_err());
+        assert!(resolve_bootstrap_role(&role_collide_2, "123").is_err());
+
+        let role_self = [(123_i64, "123"), (100_i64, "Other")];
+        assert_eq!(resolve_bootstrap_role(&role_self, "123").unwrap(), 123);
+
+        let role_dup = [(1_i64, "Auditor"), (2_i64, " auditor ")];
+        assert!(resolve_bootstrap_role(&role_dup, "auditor").is_err());
+        assert_eq!(
+            resolve_bootstrap_role(&roles_a, "  keeper administrator ").unwrap(),
+            100
+        );
+        assert!(resolve_bootstrap_role(&roles_a, "no-such-role").is_err());
+        assert!(resolve_bootstrap_role(&roles_a, "+123").is_err());
+    }
+
+    #[test]
+    fn enterprise_policy_scim_and_stash_reject_twin_key_collisions() {
+        // #8/#9: team/role name+id index rejects duplicate names and cross-entity name==id,
+        // while allowing a single entity whose name equals its own id.
+        let mut refs = HashMap::new();
+        insert_unique_name_and_id(&mut refs, "ops", "101", "role.a".into(), "test").unwrap();
+        assert!(insert_unique_name_and_id(&mut refs, "ops", "102", "role.b".into(), "test").is_err());
+        assert!(insert_unique_name_and_id(&mut refs, "101", "103", "role.c".into(), "test").is_err());
+        let mut self_refs = HashMap::new();
+        assert!(insert_unique_name_and_id(&mut self_refs, "101", "101", "role.self".into(), "test").is_ok());
+
+        // #10: role_enfs rejects two roles with the same case-insensitive display_name.
+        let mut enfs = HashMap::new();
+        insert_role_enfs_unique(&mut enfs, "1".into(), "Admin", HashMap::new()).unwrap();
+        assert!(insert_role_enfs_unique(&mut enfs, "2".into(), "admin", HashMap::new()).is_err());
+        // Single role whose display_name equals its role_id succeeds.
+        let mut self_enfs = HashMap::new();
+        assert!(insert_role_enfs_unique(&mut self_enfs, "99".into(), "99", HashMap::new()).is_ok());
+
+        // #15/#17/#19: SCIM update collision check rejects renaming onto another live ID,
+        // while allowing idempotent self-update.
+        let mut live_nodes = HashMap::new();
+        live_nodes.insert("hq".to_string(), 10_i64);
+        assert!(ensure_scim_unique_id(&live_nodes, "hq", &10, "scim_node").is_ok());
+        assert!(ensure_scim_unique_id(&live_nodes, "hq", &20, "scim_node").is_err());
+
+        // #22: bootstrap stash by_email rejects case-colliding twin records.
+        let mut stash = HashMap::new();
+        insert_bootstrap_stash_email(&mut stash, "Admin@Acme.com", "REC1".into()).unwrap();
+        assert!(insert_bootstrap_stash_email(&mut stash, "admin@acme.com", "REC2".into()).is_err());
     }
 }
