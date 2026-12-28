@@ -23,8 +23,36 @@ spec:
             - -c
             - |
               set -euo pipefail
+              umask 077
+              PLAN_DIR="$(mktemp -d)"
+              PLAN_FILE="$PLAN_DIR/prepared-plan.json"
+              trap 'rm -f -- "$PLAN_FILE"; rmdir -- "$PLAN_DIR" 2>/dev/null || true' EXIT
               keeper-manifest validate /manifests/environment.yaml
-              keeper-manifest apply /manifests/environment.yaml --provider commander --auto-approve
+              PLAN_EXIT=0
+              PLAN_JSON="$(keeper-manifest plan --provider commander --json --out "$PLAN_FILE" -- /manifests/environment.yaml)" || PLAN_EXIT=$?
+              if [ "$PLAN_EXIT" -eq 0 ]; then
+                echo "No changes."
+                exit 0
+              fi
+              if [ "$PLAN_EXIT" -ne 2 ]; then
+                exit "$PLAN_EXIT"
+              fi
+              PLAN_SHA="$(python3 -I - "$PLAN_FILE" "$PLAN_JSON" <<'PY'
+              import hashlib, json, re, stat, os, sys
+              st = os.lstat(sys.argv[1])
+              if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o077) != 0:
+                  raise SystemExit("invalid prepared plan file or permissions")
+              digest = json.loads(sys.argv[2]).get("plan_sha256", "")
+              if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                  raise SystemExit("invalid plan_sha256")
+              payload = json.load(open(sys.argv[1], encoding="utf-8"))
+              canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+              if hashlib.sha256(canonical.encode("utf-8")).hexdigest() != digest:
+                  raise SystemExit("canonical plan_sha256 mismatch")
+              print(digest, end="")
+              PY
+              )"
+              keeper-manifest apply --provider commander --plan "$PLAN_FILE" --expected-plan-sha256 "$PLAN_SHA" --auto-approve -- /manifests/environment.yaml
           resources:
             requests: {cpu: 100m, memory: 256Mi}
             limits: {cpu: "1", memory: 512Mi}

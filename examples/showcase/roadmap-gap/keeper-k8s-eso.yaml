@@ -25,10 +25,10 @@ external_secrets:
     store_ref: keeper-acme-prod
     target_k8s_secret: payments-api-db
     data:
-      - keeper_uid_ref: keeper-vault:records:rec.acme.payments-db
+      - keeper_uid_ref: AAAAAAAAAAAAAAAAAAAAAQ
         remote_key: username
         property: login
-      - keeper_uid_ref: keeper-vault:records:rec.acme.payments-db
+      - keeper_uid_ref: AAAAAAAAAAAAAAAAAAAAAQ
         remote_key: password
         property: password
 
@@ -36,6 +36,6 @@ external_secrets:
     store_ref: keeper-acme-prod
     target_k8s_secret: platform-release-signing
     data:
-      - keeper_uid_ref: keeper-vault:records:rec.acme.release-signing-key
+      - keeper_uid_ref: BBBBBBBBBBBBBBBBBBBBBQ
         remote_key: private_key
         property: privateKey

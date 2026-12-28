@@ -169,11 +169,13 @@ def _write_target_config(path: Path, payload: dict[str, str], sidecar: dict[str,
 
 
 def _write_json_exclusive(path: Path, payload: dict[str, str]) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")
-    os.chmod(path, 0o600)
 
 
 def _tail(text: str, limit: int = 800) -> str:

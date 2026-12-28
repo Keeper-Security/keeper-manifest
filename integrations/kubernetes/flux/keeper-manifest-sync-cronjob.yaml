@@ -26,7 +26,7 @@ spec:
                 - /bin/sh
                 - -c
                 - |
-                  set -euo pipefail
+                  set -eu
                   case "$GIT_REPO_URL" in
                     https://*) ;;
                     *) echo "GIT_REPO_URL must start with https://" >&2; exit 1 ;;
@@ -37,10 +37,17 @@ spec:
                     echo "GIT_REF must be set to a pinned tag or commit SHA" >&2
                     exit 1
                   fi
-                  git clone --no-checkout "$GIT_REPO_URL" /git-repo
-                  git -C /git-repo checkout --detach -- "$GIT_REF"
-                  cd /git-repo
-                  bash /scripts/sync.sh manifests/ --dry-run
+                  git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null -c filter.lfs.clean=false -c filter.lfs.smudge=false -c filter.lfs.process=false -c filter.lfs.required=false clone --no-checkout -- "$GIT_REPO_URL" /git-repo
+                  git -C /git-repo -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null -c filter.lfs.clean=false -c filter.lfs.smudge=false -c filter.lfs.process=false -c filter.lfs.required=false checkout --detach -- "$GIT_REF"
+                  # Run keeper-manifest from a neutral working directory (never `cd /git-repo`
+                  # or execute repo-supplied scripts while Keeper credentials are in env).
+                  WORK_DIR="$(mktemp -d /tmp/km-gitops-XXXXXX)"
+                  trap 'rm -rf "$WORK_DIR"' EXIT
+                  cd "$WORK_DIR"
+                  for manifest in /git-repo/manifests/*.yaml /git-repo/manifests/*.yml; do
+                    [ -f "$manifest" ] && [ ! -L "$manifest" ] || continue
+                    keeper-manifest plan --provider commander --json -- "$manifest"
+                  done
               resources:
                 requests: {cpu: 100m, memory: 256Mi}
                 limits: {cpu: "1", memory: 512Mi}
@@ -48,6 +55,7 @@ spec:
                 runAsNonRoot: true
                 runAsUser: 1000
                 allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
                 capabilities: {drop: [ALL]}
               env:
                 # Restrict git to the https transport only. This blocks git's ext:: (and other
@@ -57,6 +65,10 @@ spec:
                 # replaced an earlier one (YAML last-key-wins), which had been dropping this var.
                 - name: GIT_ALLOW_PROTOCOL
                   value: "https"
+                - name: GIT_CONFIG_NOSYSTEM
+                  value: "1"
+                - name: GIT_CONFIG_GLOBAL
+                  value: "/dev/null"
                 - name: KEEPER_MANIFEST_PROVIDER
                   value: "commander"
                 - name: GIT_REPO_URL
@@ -90,13 +102,12 @@ spec:
                       name: keeper-credentials-totp
                       key: totpSecret
               volumeMounts:
-                - name: scripts
-                  mountPath: /scripts
+                - name: git-repo
+                  mountPath: /git-repo
+                - name: tmp
+                  mountPath: /tmp
           volumes:
-            - name: scripts
-              configMap:
-                name: keeper-manifest-scripts
-                items:
-                  - key: sync.sh
-                    path: sync.sh
-                    mode: 0755
+            - name: git-repo
+              emptyDir: {}
+            - name: tmp
+              emptyDir: {}
