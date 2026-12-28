@@ -622,7 +622,7 @@ def test_share_folder_default_collision_raises() -> None:
     )
 
     with pytest.raises(ValueError, match="duplicate manifest share_folder key"):
-        compute_sharing_diff(manifest, live_share_folders=[])
+        compute_sharing_diff(manifest, live_share_folders=[], manifest_name="vault-sharing")
 
 
 def test_mixed_sharing_manifest_round_trips_clean() -> None:

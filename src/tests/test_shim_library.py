@@ -351,7 +351,7 @@ def _km29_r3_live_service_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     from keeper_manifest import shim
     from keeper_manifest.core.interfaces import ContextIdentity
     from keeper_manifest.providers.commander_service import CommanderServiceProvider
-    from tests.test_commander_service_contract import RecordService, create
+    from tests.test_commander_service_contract import RecordService
 
     manifest = tmp_path / "r3-service.yaml"
     manifest.write_text(
@@ -365,8 +365,9 @@ def _km29_r3_live_service_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(cli, "_make_provider", lambda *_args, **_kwargs: provider)
     full = shim.plan(manifest, provider="service", folder_uid="FOLDER")
     assert {change.uid_ref for change in full.creates} == {"res.new"}
-    # Supply the supported record subset through the public prebuilt-plan boundary.
-    origin = Plan(full.manifest_name, [create("res.new", "New")], ["res.new"])
+    # Supply the exact record subset derived from the live plan (C327 strict intent match).
+    selected = next(change for change in full.creates if change.uid_ref == "res.new")
+    origin = Plan(full.manifest_name, [selected], ["res.new"])
     ctx = ContextIdentity(provider="service", folder_uid="FOLDER")
     assert provider.prepare_plan(origin).context == ctx
     assert client.records == {}
@@ -467,6 +468,33 @@ def test_km29_discover_preserves_folder_uid_in_root_context(
     assert output.exists()
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"output": "--json"}, "must not start with '-'"),
+        ({"output": " --json"}, "must not start with '-'"),
+        ({"output": "out\n.yaml"}, "control characters"),
+        ({"output": "out.yaml", "folder_uid": "--provider"}, "must not start with '-'"),
+        ({"output": "out.yaml", "provider": "-m"}, "must not start with '-'"),
+        ({"output": "out.yaml", "input_path": "--evil"}, "must not start with '-'"),
+        ({"output": "out.yaml", "name": "--help"}, "must not start with '-'"),
+        ({"output": "out.yaml", "name": "bad\x00name"}, "control characters"),
+    ],
+)
+def test_discover_rejects_leading_dash_and_control_chars(
+    kwargs: dict[str, str],
+    match: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.shim import _discover
+
+    called: list[list[str]] = []
+    monkeypatch.setattr(_discover, "_run_keeper_manifest_main", called.append)
+    with pytest.raises(ValueError, match=match):
+        _discover.discover(**kwargs)
+    assert called == []
+
+
 @pytest.mark.parametrize("module_name", ["shim", "api"])
 def test_km29_diff_exposes_context_options_and_honors_seeded_state(
     tmp_path: Path,
@@ -525,7 +553,7 @@ def _p3a_public_service_target(tmp_path, monkeypatch):
     import importlib
 
     from keeper_manifest.providers.commander_service import CommanderServiceProvider
-    from tests.test_commander_service_contract import RecordService, create
+    from tests.test_commander_service_contract import RecordService
 
     source = tmp_path / "public-service.yaml"
     source.write_text(
@@ -541,7 +569,8 @@ def _p3a_public_service_target(tmp_path, monkeypatch):
     cli = importlib.import_module("keeper_manifest.cli.main")
     monkeypatch.setattr(cli, "_make_provider", lambda *a, **k: provider)
     full = plan(source, provider="service", folder_uid="FOLDER")
-    supplied = Plan(full.manifest_name, [create("res.new", "New")], ["res.new"])
+    selected = next(change for change in full.creates if change.uid_ref == "res.new")
+    supplied = Plan(full.manifest_name, [selected], ["res.new"])
     client.commands.clear()
     return source, supplied, provider, client
 
@@ -564,8 +593,16 @@ def test_p3a_shim_apply_lock_journal_parity(tmp_path, monkeypatch):
         return original(command, filedata)
 
     monkeypatch.setattr(client, "_post_async", post)
+    from keeper_manifest.core.planner import ContextIdentity, PreparedPlan
+
     result = apply(
-        supplied, manifest_path=source, provider="service", folder_uid="FOLDER", auto_approve=True
+        PreparedPlan.from_plan(
+            supplied, context=ContextIdentity(provider="service", folder_uid="FOLDER")
+        ),
+        manifest_path=source,
+        provider="service",
+        folder_uid="FOLDER",
+        auto_approve=True,
     )
     assert result.exit_code == 0, result.stderr
     assert writes == [True]
@@ -627,7 +664,7 @@ def test_p3a_r3_prepared_native_bridge_guards_context_and_targets(tmp_path, monk
     elif case == "missing-context":
         prepared = PreparedPlan.from_plan(plan)
     elif case == "origin-mutation":
-        plan.changes[0].after["fields"]["login"] = "mutated-after-prepare"
+        plan.changes[0].after["fields"][0]["value"][0] = "mutated-after-prepare"
     else:
         assert prepared.changes[0].bound_target_uid == "EXISTING1"
         rows[0] = replace(rows[0], keeper_uid="REPLACED1")

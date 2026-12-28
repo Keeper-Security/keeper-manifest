@@ -23,7 +23,7 @@ UID = "MTIzNDU2Nzg5MGFiY2RlZg"
 ACCOUNT = b"native-account"
 
 
-def _case(monkeypatch, *, shared=False, raw_owner=ACCOUNT):
+def _case(monkeypatch, *, shared=False, raw_owner=ACCOUNT, folder_uid: str | None = "META"):
     from keepercommander import api, rest_api
     from keepercommander.commands.folder import FolderRenameCommand
     from keepercommander.commands.register import ShareFolderCommand
@@ -38,6 +38,7 @@ def _case(monkeypatch, *, shared=False, raw_owner=ACCOUNT):
     metadata = UserFolderNode()
     metadata.uid, metadata.name, metadata.parent_uid = "META", "Metadata", ""
     params.folder_cache = {UID: target, "META": metadata}
+    params.subfolder_record_cache = {"META": {"SIDE"}, UID: set()}
     params.shared_folder_cache = (
         {
             UID: {
@@ -59,7 +60,10 @@ def _case(monkeypatch, *, shared=False, raw_owner=ACCOUNT):
         )
     sync = Mock()
     raw_read = Mock(return_value=snapshot)
+    from keeper_manifest.providers import _commander_facade
+
     monkeypatch.setattr(api, "sync_down", sync)
+    monkeypatch.setattr(_commander_facade, "keeper_api_module", lambda: api)
     monkeypatch.setattr(api, "communicate_rest", raw_read)
     monkeypatch.setattr(rest_api, "execute_rest", lambda *a, **k: pytest.fail("live transport"))
     rtype = "sharing_shared_folder" if shared else "sharing_folder"
@@ -77,23 +81,38 @@ def _case(monkeypatch, *, shared=False, raw_owner=ACCOUNT):
         "SIDE",
         "Sidecar",
         "login",
-        "META",
+        folder_uid,
         {_SHARING_PAYLOAD_FIELD_LABEL: json.dumps(payload)},
         marker,
     )
     writes = Mock(return_value="")
-    monkeypatch.setattr(
-        FolderRenameCommand, "execute", lambda self, active, **kw: writes(active, kw)
-    )
-    monkeypatch.setattr(
-        ShareFolderCommand, "execute", lambda self, active, **kw: writes(active, kw)
-    )
+
+    def _apply_rename(_self, active, **kw):
+        node = active.folder_cache.get(kw.get("folder"))
+        if node is not None:
+            if kw.get("name") is not None:
+                node.name = kw["name"]
+            if kw.get("color") is not None:
+                node.color = kw["color"]
+        return writes(active, kw)
+
+    def _apply_share(_self, active, **kw):
+        sf = active.shared_folder_cache.get((kw.get("folder") or [None])[0])
+        if isinstance(sf, dict) and kw.get("record") == ["*"]:
+            if kw.get("can_edit") is not None:
+                sf["default_can_edit"] = kw["can_edit"] == "on"
+            if kw.get("can_share") is not None:
+                sf["default_can_share"] = kw["can_share"] == "on"
+        return writes(active, kw)
+
+    monkeypatch.setattr(FolderRenameCommand, "execute", _apply_rename)
+    monkeypatch.setattr(ShareFolderCommand, "execute", _apply_share)
     owner = SimpleNamespace(
         _get_keeper_params=lambda: params, _with_keeper_session_refresh=lambda fn: fn()
     )
     handler = SharingHandler(
         run_cmd=Mock(side_effect=lambda args: pytest.fail("unverified generic command path")),
-        get_folder_uid=lambda: "META",
+        get_folder_uid=lambda: folder_uid,
         ensure_operator_project_folder=Mock(),
         create_user_folder=Mock(return_value=UID),
         create_shared_folder=Mock(return_value=UID),
@@ -202,7 +221,7 @@ def test_mutation_revalidates_instead_of_trusting_prior_payload(monkeypatch, kin
 
 
 def test_personal_update_uses_pinned_uid_edit_not_mkdir(monkeypatch):
-    handler, params, change, writes, sync, raw = _case(monkeypatch)
+    handler, params, change, writes, sync, raw = _case(monkeypatch, folder_uid=None)
     handler._sharing_apply_create_or_update(change)
     assert writes.call_args.args == (
         params,
@@ -218,7 +237,7 @@ def test_native_folder_rename_sends_exact_uid_folder_update(monkeypatch):
     from keepercommander.enforcement import MasterPasswordReentryEnforcer
 
     real_execute = folder.FolderRenameCommand.execute
-    handler, params, change, writes, sync, raw = _case(monkeypatch)
+    handler, params, change, writes, sync, raw = _case(monkeypatch, folder_uid=None)
     monkeypatch.setattr(folder.FolderRenameCommand, "execute", real_execute)
     params.subfolder_cache = {UID: {"type": "user_folder", "folder_key_unencrypted": b"\x01" * 32}}
     monkeypatch.setattr(MasterPasswordReentryEnforcer, "check_and_enforce", lambda *args: True)
@@ -226,7 +245,17 @@ def test_native_folder_rename_sends_exact_uid_folder_update(monkeypatch):
         folder, "try_resolve_path", lambda *args, **kwargs: pytest.fail("path-based edit")
     )
     posts = []
-    monkeypatch.setattr(folder.api, "communicate", lambda p, request: posts.append(request))
+
+    def _fake_comm(p, request):
+        posts.append(request)
+        if (
+            request.get("command") == "folder_update"
+            and request.get("folder_uid") in p.folder_cache
+        ):
+            p.folder_cache[request["folder_uid"]].name = "Renamed"
+            p.folder_cache[request["folder_uid"]].color = "blue"
+
+    monkeypatch.setattr(folder.api, "communicate", _fake_comm)
 
     change.after = {"path": "Renamed", "color": "blue"}
     handler._sharing_apply_create_or_update(change)
@@ -257,7 +286,7 @@ def test_shared_owner_unavailable_or_wrong_identity_refuses_without_effects(monk
 
 
 def test_shared_owned_update_preserved_with_raw_owner_proof(monkeypatch):
-    handler, params, change, writes, sync, raw = _case(monkeypatch, shared=True)
+    handler, params, change, writes, sync, raw = _case(monkeypatch, shared=True, folder_uid=None)
     keys = ("manage_records", "manage_users", "can_edit", "can_share")
     for key in keys:
         params.shared_folder_cache[UID]["default_" + key] = False
@@ -315,7 +344,7 @@ def test_duplicate_raw_folder_uid_never_proves_owner(monkeypatch):
 
 @pytest.mark.parametrize("path", ["Renamed", "New Parent/Existing"])
 def test_personal_rename_is_uid_bound_and_parent_move_refuses(monkeypatch, path):
-    handler, params, change, writes, sync, raw = _case(monkeypatch)
+    handler, params, change, writes, sync, raw = _case(monkeypatch, folder_uid=None)
     change.after = {"path": path}
     if "/" in path:
         with pytest.raises(CapabilityError, match="parent moves"):
@@ -470,7 +499,13 @@ def test_create_binds_real_pinned_command_response_uid_to_owned_cache(monkeypatc
         params.folder_cache[new_uid] = node
         params.root_folder.subfolders.append(new_uid)
         if shared:
-            params.shared_folder_cache[new_uid] = {"shared_folder_uid": new_uid}
+            params.shared_folder_cache[new_uid] = {
+                "shared_folder_uid": new_uid,
+                "default_manage_records": bool(request.get("manage_records", False)),
+                "default_manage_users": bool(request.get("manage_users", False)),
+                "default_can_edit": bool(request.get("can_edit", False)),
+                "default_can_share": bool(request.get("can_share", False)),
+            }
             raw.return_value.sharedFolders.add(
                 sharedFolderUid=b"abcdefghijklmnop", ownerAccountUid=ACCOUNT
             )
@@ -739,7 +774,7 @@ def test_owned_folder_or_acl_command_failure_is_never_implicitly_replayed(monkey
 
     from keeper_manifest.providers._commander.provider_helpers import _KeeperSessionExpiredError
 
-    handler, params, change, writes, sync, raw = _case(monkeypatch, shared=shared)
+    handler, params, change, writes, sync, raw = _case(monkeypatch, shared=shared, folder_uid=None)
     attempts = Mock(side_effect=_KeeperSessionExpiredError("expired after native write"))
     refresh_retries = []
 
@@ -783,7 +818,7 @@ def test_real_pinned_folder_delete_sends_only_owned_uid_and_requires_absence(mon
     from keepercommander import api
     from keepercommander.enforcement import MasterPasswordReentryEnforcer
 
-    handler, params, change, writes, sync, raw = _case(monkeypatch, shared=shared)
+    handler, params, change, writes, sync, raw = _case(monkeypatch, shared=shared, folder_uid=None)
     change.kind = ChangeKind.DELETE
     params.current_folder = ""
     params.subfolder_record_cache = {UID: set()}
@@ -803,6 +838,7 @@ def test_real_pinned_folder_delete_sends_only_owned_uid_and_requires_absence(mon
             }
         assert request == {"command": "delete", "pre_delete_token": "OFFLINE"}
         params.folder_cache.pop(UID)
+        params.shared_folder_cache.pop(UID, None)
         params.root_folder.subfolders.remove(UID)
         return {"result": "success"}
 
@@ -824,7 +860,7 @@ def test_real_pinned_folder_delete_sends_only_owned_uid_and_requires_absence(mon
 def test_folder_delete_nonempty_or_missing_absence_never_removes_sidecar(monkeypatch):
     from keepercommander.commands.folder import FolderRemoveCommand
 
-    handler, params, change, writes, sync, raw = _case(monkeypatch)
+    handler, params, change, writes, sync, raw = _case(monkeypatch, folder_uid=None)
     change.kind = ChangeKind.DELETE
     params.subfolder_record_cache = {UID: {"RECORD"}}
     native_delete = Mock()
@@ -844,7 +880,7 @@ def test_native_sole_owner_revoke_defers_only_for_pending_parent_delete(monkeypa
     from keepercommander.commands.register import ShareFolderCommand
     from keepercommander.error import CommandError
 
-    handler, params, change, writes, sync, raw = _case(monkeypatch, shared=True)
+    handler, params, change, writes, sync, raw = _case(monkeypatch, shared=True, folder_uid=None)
     message = (
         "Cannot remove yourself from this shared folder: no other participant "
         "has manage users and manage records permission."

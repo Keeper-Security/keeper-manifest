@@ -38,7 +38,9 @@ def _provider_no_folder(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider
     The vault mixin's ``_ensure_operator_project_folder`` is stubbed to leave
     ``_folder_uid`` None so the sharing gate's bootstrap branch is exercised.
     """
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(
         commander_cli, "_ensure_keepercommander_version_for_apply", lambda **_kw: None
     )
@@ -111,6 +113,22 @@ def test_record_share_only_live_apply_skips_sidecar(
         record_owner_cache={rec_uid: SimpleNamespace(owner=True)},
     )
     monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+    monkeypatch.setattr(
+        "keepercommander.api.get_record_shares",
+        lambda p, uids: p.record_cache[rec_uid].__setitem__(
+            "shares",
+            {
+                "user_permissions": [
+                    {
+                        "username": "demoview@example.com",
+                        "editable": False,
+                        "shareable": False,
+                        "owner": False,
+                    }
+                ]
+            },
+        ),
+    )
     calls: list[list[str]] = []
     sidecar_calls: list[str] = []
 
@@ -192,16 +210,42 @@ def test_record_share_only_plan_with_folder_writes_sidecar(
     from types import SimpleNamespace
 
     rec_uid = "REC_DEMOVIEW_AAAAAAAAA"
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(
         commander_cli, "_ensure_keepercommander_version_for_apply", lambda **_kw: None
     )
+    from keeper_manifest.providers import _commander_facade
+
     provider = CommanderCliProvider(folder_uid="OPERATOR_PROJECT_FOLDER")
     provider._keeper_params = SimpleNamespace(
         record_cache={rec_uid: {"record_uid": rec_uid}},
         record_owner_cache={rec_uid: SimpleNamespace(owner=True)},
+        subfolder_record_cache={"OPERATOR_PROJECT_FOLDER": {rec_uid}},
     )
     monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _p: None),
+    )
+    monkeypatch.setattr(
+        "keepercommander.api.get_record_shares",
+        lambda p, uids: p.record_cache[rec_uid].__setitem__(
+            "shares",
+            {
+                "user_permissions": [
+                    {
+                        "username": "demoview@example.com",
+                        "editable": False,
+                        "shareable": False,
+                        "owner": False,
+                    }
+                ]
+            },
+        ),
+    )
     monkeypatch.setattr(provider, "_run_cmd", lambda args: "")
     monkeypatch.setattr(
         provider,

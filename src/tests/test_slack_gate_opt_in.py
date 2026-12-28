@@ -666,37 +666,33 @@ def test_slack_gate_rejects_bad_quorum_before_posting(
 
 
 def test_slack_poll_reactions_rejection_beats_quorum(monkeypatch: pytest.MonkeyPatch) -> None:
-    import sys
-    import types
+    import json
 
     from keeper_manifest.integrations import slack_gate
 
     class _Resp:
         headers: dict[str, str] = {}
 
-        def raise_for_status(self) -> None:
-            return None
+        def __enter__(self) -> _Resp:
+            return self
 
-        def json(self) -> dict[str, object]:
-            return {
-                "ok": True,
-                "message": {
-                    "reactions": [
-                        {"name": "white_check_mark", "users": ["U1", "U2"], "count": 2},
-                        {"name": "x", "users": ["U2"], "count": 1},
-                    ]
-                },
-            }
+        def __exit__(self, *args: object) -> bool:
+            return False
 
-    class _FakeSession:
-        trust_env = True
+        def read(self, _n: int = -1) -> bytes:
+            return json.dumps(
+                {
+                    "ok": True,
+                    "message": {
+                        "reactions": [
+                            {"name": "white_check_mark", "users": ["U1", "U2"], "count": 2},
+                            {"name": "x", "users": ["U2"], "count": 1},
+                        ]
+                    },
+                }
+            ).encode("utf-8")
 
-        def get(self, *a: object, **kw: object) -> _Resp:
-            assert kw.get("allow_redirects") is False
-            return _Resp()
-
-    fake_requests = types.SimpleNamespace(Session=_FakeSession)
-    monkeypatch.setitem(sys.modules, "requests", fake_requests)
+    monkeypatch.setattr(slack_gate, "safe_urlopen", lambda *_a, **_kw: _Resp())
     assert (
         slack_gate._poll_reactions(
             "C1", "1.0", "tok", 1, "block", approver_ids={"U1", "U2"}, quorum=1
@@ -708,59 +704,90 @@ def test_slack_poll_reactions_rejection_beats_quorum(monkeypatch: pytest.MonkeyP
 def test_slack_poll_reactions_handles_ratelimited_and_raises_other_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import sys
-    import types
+    import json
 
     from keeper_manifest.integrations import slack_gate
 
     sleeps: list[float] = []
     monkeypatch.setattr(slack_gate.time, "sleep", lambda s: sleeps.append(s))
 
+    class _Resp:
+        def __init__(self, body: dict[str, object], headers: dict[str, str] | None = None) -> None:
+            self._body = json.dumps(body).encode("utf-8")
+            self.headers = headers or {}
+
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def read(self, _n: int = -1) -> bytes:
+            return self._body
+
     responses = iter(
         [
-            types.SimpleNamespace(
-                headers={"Retry-After": "2"},
-                raise_for_status=lambda: None,
-                json=lambda: {"ok": False, "error": "ratelimited"},
-            ),
-            types.SimpleNamespace(
-                headers={},
-                raise_for_status=lambda: None,
-                json=lambda: {
+            _Resp({"ok": False, "error": "ratelimited"}, headers={"Retry-After": "2"}),
+            _Resp(
+                {
                     "ok": True,
                     "message": {
                         "reactions": [{"name": "white_check_mark", "users": ["U1"], "count": 1}]
                     },
-                },
+                }
             ),
         ]
     )
 
-    class _RespSession:
-        trust_env = True
-
-        def get(self, *a: object, **kw: object) -> object:
-            assert kw.get("allow_redirects") is False
-            return next(responses)
-
-    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(Session=_RespSession))
+    monkeypatch.setattr(slack_gate, "safe_urlopen", lambda *_a, **_kw: next(responses))
     assert (
         slack_gate._poll_reactions("C1", "1.0", "tok", 1, "block", approver_ids={"U1"}, quorum=1)
         is True
     )
     assert sleeps == [2.0]
 
-    class _ErrSession:
-        trust_env = True
-
-        def get(self, *a: object, **kw: object) -> object:
-            assert kw.get("allow_redirects") is False
-            return types.SimpleNamespace(
-                headers={},
-                raise_for_status=lambda: None,
-                json=lambda: {"ok": False, "error": "channel_not_found"},
-            )
-
-    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(Session=_ErrSession))
+    monkeypatch.setattr(
+        slack_gate,
+        "safe_urlopen",
+        lambda *_a, **_kw: _Resp({"ok": False, "error": "channel_not_found"}),
+    )
     with pytest.raises(slack_gate.SlackGateError, match="channel_not_found"):
         slack_gate._poll_reactions("C1", "1.0", "tok", 1, "block", approver_ids={"U1"}, quorum=1)
+
+
+def test_slack_poll_reactions_timeout_always_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.integrations import slack_gate
+
+    with pytest.raises(slack_gate.SlackGateError, match="timed out"):
+        slack_gate._poll_reactions("C1", "1.0", "tok", 0, "block", approver_ids={"U1"}, quorum=1)
+
+    with pytest.raises(slack_gate.SlackGateError, match="auto-approve disabled"):
+        slack_gate._poll_reactions(
+            "C1", "1.0", "tok", 0, "auto_approve", approver_ids={"U1"}, quorum=1
+        )
+
+    assert (
+        slack_gate._poll_reactions(
+            "C1", "1.0", "tok", 0, "auto_reject", approver_ids={"U1"}, quorum=1
+        )
+        is False
+    )
+
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test-token")  # pragma: allowlist secret
+    monkeypatch.setenv("SLACK_APPROVER_IDS", "U1")
+    monkeypatch.setattr(slack_gate, "_post_approval_request", lambda *a, **kw: "1.0")
+    import itertools
+
+    ticks = itertools.chain([100.0], itertools.repeat(200.0))
+    monkeypatch.setattr(slack_gate.time, "time", lambda: next(ticks))
+    with pytest.raises(slack_gate.SlackGateError, match="auto-approve disabled"):
+        slack_gate.check_slack_gate(
+            "prod",
+            "my-manifest",
+            "C123",
+            timeout_minutes=1,
+            on_timeout="auto_approve",
+            require_explicit_approval_opt_in=True,
+        )

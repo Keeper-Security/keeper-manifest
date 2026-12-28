@@ -68,7 +68,7 @@ def _only(changes: list[Change]) -> Change:
 
 
 def test_attachment_diff_empty_manifest_and_live_has_no_changes() -> None:
-    changes = compute_vault_diff(_manifest(), [], live_attachments=[])
+    changes = compute_vault_diff(_manifest(), [], live_attachments=[], manifest_name="demo")
 
     assert changes == []
 
@@ -168,7 +168,7 @@ def test_attachment_diff_missing_record_uid_ref_raises_value_error() -> None:
     attachment.pop("record_uid_ref")
 
     with pytest.raises(ValueError, match="record_uid_ref"):
-        compute_vault_diff(_manifest(attachment), [], live_attachments=[])
+        compute_vault_diff(_manifest(attachment), [], live_attachments=[], manifest_name="demo")
 
 
 def test_attachment_diff_duplicate_record_and_name_in_manifest_raises_value_error() -> None:
@@ -180,6 +180,7 @@ def test_attachment_diff_duplicate_record_and_name_in_manifest_raises_value_erro
             ),
             [],
             live_attachments=[],
+            manifest_name="demo",
         )
 
 
