@@ -14,7 +14,10 @@ from keeper_manifest.shim._descriptor import build_descriptor
 def _keeper_manifest_version() -> str:
     pyproject_path = Path(__file__).resolve().parents[2] / "pyproject.toml"
     if pyproject_path.exists():
-        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+        with km_fs.WorkspaceRoot(pyproject_path.parent, label="pyproject") as root:
+            data = tomllib.loads(km_fs.read_text(root, pyproject_path.name, label="pyproject.toml"))
         return str(data["project"]["version"])
     try:
         return metadata.version("keeper-manifest")
