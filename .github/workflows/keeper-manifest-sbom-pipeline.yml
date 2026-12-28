@@ -106,7 +106,7 @@ jobs:
               echo "::error::Checked-out tag commit ($actual_sha) does not match authorized tag ($expected_sha)"; exit 1;
             }
           fi
-          python3 - <<'PY'
+          python3 -I -P - <<'PY'
           import os
           import re
           import subprocess
@@ -146,6 +146,18 @@ jobs:
           ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
           path: source
 
+      - name: Verify SBOM source commit matches authorized version
+        env:
+          AUTHORIZED_VERSION: ${{ needs.version.outputs.version }}
+          AUTHORIZED_SHA: ${{ needs.version.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          checked_sha="$(git -C source rev-parse HEAD)"
+          [[ "$checked_sha" =~ ^[0-9a-f]{40}$ && "$AUTHORIZED_SHA" =~ ^[0-9a-f]{40}$ && "$checked_sha" == "$AUTHORIZED_SHA" ]] || {
+            echo "::error::SBOM checkout commit (${checked_sha}) diverged from authorized commit (${AUTHORIZED_SHA})"
+            exit 1
+          }
+
       - name: Check out SBOM actions
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -160,18 +172,6 @@ jobs:
           component: keeper-manifest
           path: source
           version: ${{ needs.version.outputs.version }}
-
-      - name: Verify SBOM source commit matches authorized version
-        env:
-          AUTHORIZED_VERSION: ${{ needs.version.outputs.version }}
-          AUTHORIZED_SHA: ${{ needs.version.outputs.commit_sha }}
-        run: |
-          set -euo pipefail
-          checked_sha="$(git -C source rev-parse HEAD)"
-          [[ "$checked_sha" =~ ^[0-9a-f]{40}$ && "$AUTHORIZED_SHA" =~ ^[0-9a-f]{40}$ && "$checked_sha" == "$AUTHORIZED_SHA" ]] || {
-            echo "::error::SBOM checkout commit (${checked_sha}) diverged from authorized commit (${AUTHORIZED_SHA})"
-            exit 1
-          }
 
   # Privileged: holds the Manifest key. Checks out only .github/actions (sparse, at the workflow's own SHA) for the vendored action; never the source tree.
   publish:

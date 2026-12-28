@@ -116,6 +116,7 @@ runs:
         INPUT_MANIFEST_PATH: ${{ inputs.manifest_path }}
         INPUT_PROVIDER: ${{ inputs.provider }}
         INPUT_ALLOW_DELETE: ${{ inputs.allow_delete }}
+        INPUT_ALLOW_PLAINTEXT_CREDENTIALS: ${{ inputs.allow_plaintext_credentials }}
       shell: bash
       run: |
         set -euo pipefail
@@ -125,8 +126,9 @@ runs:
         base_manifest="$(mktemp)"
         trap 'rm -f "$plan_json" "$plan_stderr" "$base_manifest"' EXIT
         [ "$INPUT_PROVIDER" = mock ] || { echo "::error::PR review action is mock-only"; exit 1; }
-        plan_cmd=(keeper-manifest --provider mock plan "$INPUT_MANIFEST_PATH" --json)
+        plan_cmd=(keeper-manifest --provider mock plan --json)
         if [ "$INPUT_ALLOW_DELETE" = true ]; then plan_cmd+=(--allow-delete); fi
+        plan_cmd+=(-- "$INPUT_MANIFEST_PATH")
         set +e
         "${plan_cmd[@]}" > "$plan_json" 2> "$plan_stderr"
         plan_exit=$?
@@ -136,7 +138,7 @@ runs:
           *) echo "::error::Plan failed; details suppressed"; exit 1 ;;
         esac
 
-        counts="$(python3 - "$plan_json" <<'PYCOUNTS'
+        counts="$(python3 -I -P - "$plan_json" <<'PYCOUNTS'
         import json
         import sys
         try:
@@ -166,7 +168,7 @@ runs:
             base_state=present
           fi
         fi
-        review="$(python3 - "$INPUT_MANIFEST_PATH" "$base_manifest" "$base_state" <<'PYREVIEW'
+        review="$(python3 -I -P - "$INPUT_MANIFEST_PATH" "$base_manifest" "$base_state" <<'PYREVIEW'
         import json
         import sys
         from pathlib import Path
@@ -231,8 +233,13 @@ runs:
         )" || { echo "::error::Could not compare the manifest with the base branch; details suppressed"; exit 1; }
         read -r rows_added rows_removed rows_changed plaintext_count <<< "$review"
         if [ "$plaintext_count" = - ]; then
-          echo "::warning::Could not scan the manifest for plain-text credentials"
-          plaintext_count=0
+          if [ "${INPUT_ALLOW_PLAINTEXT_CREDENTIALS:-false}" = true ]; then
+            echo "::warning::Could not scan the manifest for plain-text credentials"
+            plaintext_count=0
+          else
+            echo "::error::Plain-text credential scanner unavailable; refusing to proceed"
+            exit 1
+          fi
         fi
         base_json=null
         if [ "$rows_added" != - ]; then

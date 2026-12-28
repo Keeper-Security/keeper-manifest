@@ -79,9 +79,9 @@ runs:
         trap 'rm -f "$OUTPUT_FILE" "$ERROR_FILE"' EXIT
         set +e
         if [[ "$INPUT_COMMAND" == "plan" ]]; then
-          keeper-manifest --provider mock plan "$INPUT_MANIFEST_PATH" --json > "$OUTPUT_FILE" 2> "$ERROR_FILE"
+          keeper-manifest --provider mock plan --json -- "$INPUT_MANIFEST_PATH" > "$OUTPUT_FILE" 2> "$ERROR_FILE"
         else
-          keeper-manifest --provider mock "$INPUT_COMMAND" "$INPUT_MANIFEST_PATH" > "$OUTPUT_FILE" 2> "$ERROR_FILE"
+          keeper-manifest --provider mock "$INPUT_COMMAND" -- "$INPUT_MANIFEST_PATH" > "$OUTPUT_FILE" 2> "$ERROR_FILE"
         fi
         EXIT_CODE=$?
         set -e
@@ -91,7 +91,7 @@ runs:
             echo "::error::Offline Keeper Manifest plan failed (exit $EXIT_CODE); details suppressed"
             exit "$EXIT_CODE"
           fi
-          SUMMARY="$(python3 - "$OUTPUT_FILE" <<'PY'
+          SUMMARY="$(python3 -I -P - "$OUTPUT_FILE" <<'PY'
         import json
         import sys
         try:

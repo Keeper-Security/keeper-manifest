@@ -18,8 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from keeper_manifest.core.boundaries.untrusted_input import parse_yaml_bounded
 from keeper_manifest.core.capabilities import (
     DISPATCH_ATTR_TO_FAMILY,
     FAMILY_DESCRIPTORS,
@@ -37,6 +36,8 @@ from keeper_manifest.core.discover_gap import (
 from keeper_manifest.core.discover_gap import (
     build_discover_gap_report,
 )
+from keeper_manifest.core.path_guard import atomic_write_text
+from keeper_manifest.core.safe_subprocess import scrubbed_env
 from keeper_manifest.core.schema import SCHEMA_RESOURCE_BY_FAMILY
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -151,14 +152,8 @@ def _mcp_isolated_introspection() -> tuple[int, bool, tuple[str, ...]]:
     mcp_src = str(REPO_ROOT / "src" / "keeper-manifest-mcp-server")
     main_src = str(REPO_ROOT / "src")
     py_parts = [mcp_src, main_src]
-    existing_py = os.environ.get("PYTHONPATH", "")
-    if existing_py:
-        py_parts.extend(p for p in existing_py.split(os.pathsep) if p and p not in py_parts)
-    child_env = {
-        **os.environ,
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONPATH": os.pathsep.join(py_parts),
-    }
+    child_env = scrubbed_env(extra={"PYTHONDONTWRITEBYTECODE": "1"})
+    child_env["PYTHONPATH"] = os.pathsep.join(py_parts)
     child_code = (
         "import json, sys\n"
         "from keeper_manifest_mcp_server.safety import APPLY_BLOCKED\n"
@@ -173,6 +168,7 @@ def _mcp_isolated_introspection() -> tuple[int, bool, tuple[str, ...]]:
     proc = subprocess.run(
         [sys.executable, "-c", child_code],
         env=child_env,
+        shell=False,
         capture_output=True,
         text=True,
         check=True,
@@ -295,9 +291,12 @@ def example_schema_coverage(examples_root: Path = EXAMPLES_ROOT) -> dict[str, An
     """Return example coverage by parsing YAML document ``schema`` fields."""
     by_family: defaultdict[str, list[str]] = defaultdict(list)
     for path in sorted([*examples_root.rglob("*.yaml"), *examples_root.rglob("*.yml")]):
-        for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")):
-            if isinstance(doc, dict) and isinstance(doc.get("schema"), str):
-                by_family[doc["schema"]].append(_rel(path))
+        doc = parse_yaml_bounded(
+            path.read_text(encoding="utf-8"),
+            label=f"example manifest {path.name}",
+        )
+        if isinstance(doc, dict) and isinstance(doc.get("schema"), str):
+            by_family[doc["schema"]].append(_rel(path))
 
     canonical = set(SCHEMA_RESOURCE_BY_FAMILY)
     covered = set(by_family)
@@ -520,11 +519,11 @@ def _render_doc_fragment(counts: dict[str, int]) -> str:
 def write_doc_fragment(output_file: Path, report: dict[str, Any] | None = None) -> dict[str, int]:
     report = report or build_report()
     counts = _doc_fragment_counts(report)
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-    output_file.write_text(_render_doc_fragment(counts), encoding="utf-8")
-    output_file.with_suffix(".json").write_text(
+    atomic_write_text(output_file, _render_doc_fragment(counts), mode=0o644)
+    atomic_write_text(
+        output_file.with_suffix(".json"),
         json.dumps(counts, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
+        mode=0o644,
     )
     return counts
 

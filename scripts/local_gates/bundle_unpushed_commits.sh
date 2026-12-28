@@ -2,13 +2,19 @@
 # Pack local commits on `main` that are not on `origin/main` into a git bundle
 # (for handoff to a machine with GitHub write access when `git push` is unavailable here).
 # Usage: bundle_unpushed_commits.sh [OUTPUT_BUNDLE]
-#   OUTPUT_BUNDLE defaults to /tmp/keeper-manifest-unpushed.bundle
+#   OUTPUT_BUNDLE defaults to a private mktemp directory under $TMPDIR
 # On the receiving clone (at the same `origin/main` as this machine had when the bundle
 # was created):  git pull /path/to/bundle main  &&  git push origin main
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
-OUT="${1:-/tmp/keeper-manifest-unpushed.bundle}"
+if [[ $# -ge 1 && -n "$1" ]]; then
+  OUT="$1"
+else
+  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/keeper-manifest-unpushed.XXXXXX")"
+  chmod 700 "$OUT_DIR"
+  OUT="${OUT_DIR}/keeper-manifest-unpushed.bundle"
+fi
 if ! git rev-parse --verify origin/main >/dev/null 2>&1; then
   echo "error: need origin/main - run: git fetch origin" >&2
   exit 1

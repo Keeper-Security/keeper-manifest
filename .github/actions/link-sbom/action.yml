@@ -56,7 +56,7 @@ runs:
 
         while IFS= read -r entry; do
           id=$(jq -r .id <<< "$entry"); name=$(jq -r .name <<< "$entry"); nonce=$(jq -r .nonce <<< "$entry")
-          [[ $id =~ $ID_RE && $name =~ $ID_RE && $nonce =~ ^[0-9a-f]{32}$ ]] || die "invalid entry: $entry"
+          [[ $id =~ $ID_RE && $id != "." && $id != ".." && $id != *..* && $name =~ $ID_RE && $name != "." && $name != ".." && $name != *..* && $nonce =~ ^[0-9a-f]{32}$ ]] || die "invalid entry: $entry"
           # Same match rules as publish-sbom: the asset ID and the per-run nonce identify the record.
           # The name is not compared: Manifest names the asset after the SBOM component ("backend"),
           # not the sbomName given to publish ("AppSec-backend").

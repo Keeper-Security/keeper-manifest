@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import ctypes
 import hashlib
 import io
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -766,9 +768,128 @@ print(json.dumps({"mcp_tool_count": len(TOOL_SPECS), "family_count": len(familie
 """
 
 
+def _query_win32_system_dir(func: object) -> str | None:
+    """Query a Win32 directory API safely; fail closed on errors or invalid paths."""
+    if not callable(func):
+        return None
+    try:
+        func.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]  # type: ignore[attr-defined]
+        func.restype = ctypes.c_uint  # type: ignore[attr-defined]
+    except (AttributeError, TypeError):
+        pass
+    bufsize = 260
+    for _ in range(2):
+        buf = ctypes.create_unicode_buffer(bufsize)
+        try:
+            length = int(func(buf, bufsize))
+        except (OSError, TypeError, ValueError):
+            return None
+        if length <= 0:
+            return None
+        if length < bufsize:
+            raw = buf.value
+            if not raw or "\x00" in raw or raw.startswith(("\\\\", "//")) or not os.path.isabs(raw):
+                return None
+            return raw
+        if length > 32768:
+            return None
+        bufsize = length + 1
+    return None
+
+
+def _windows_os_system_dirs() -> tuple[str, ...]:
+    """Return existing, non-symlink/non-reparse Windows system dirs via Win32 OS APIs."""
+    windll = getattr(ctypes, "windll", None)
+    kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+    if kernel32 is None:
+        return ()
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    dirs: list[str] = []
+    seen: set[str] = set()
+    for api_name in ("GetSystemDirectoryW", "GetWindowsDirectoryW"):
+        raw = _query_win32_system_dir(getattr(kernel32, api_name, None))
+        if not raw:
+            continue
+        abs_dir = os.path.abspath(raw)
+        norm = os.path.normcase(abs_dir)
+        if norm in seen:
+            continue
+        try:
+            lst = os.lstat(abs_dir)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(lst.st_mode) or stat.S_ISLNK(lst.st_mode):
+            continue
+        if int(getattr(lst, "st_file_attributes", 0) or 0) & reparse_flag:
+            continue
+        try:
+            if os.path.normcase(os.path.realpath(abs_dir)) != norm:
+                continue
+        except OSError:
+            continue
+        seen.add(norm)
+        dirs.append(abs_dir)
+    return tuple(dirs)
+
+
+def _trusted_system_path() -> str:
+    """Return a fixed allowlisted PATH of non-symlink, owner-trusted, non-writable system dirs."""
+    if os.name == "nt":
+        return os.pathsep.join(_windows_os_system_dirs())
+
+    euid = os.geteuid() if hasattr(os, "geteuid") else None
+    if euid is None:
+        return ""
+    allowed = {0, euid}
+    darwin_prefixes = (
+        Path("/opt/homebrew"),
+        Path("/usr/local"),
+        Path("/Library/Frameworks/Python.framework"),
+    )
+    trusted: list[str] = []
+    for raw_dir in (
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/home/linuxbrew/.linuxbrew/bin",
+    ):
+        abs_dir = os.path.abspath(raw_dir)
+        try:
+            lst = os.lstat(abs_dir)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(lst.st_mode) or stat.S_ISLNK(lst.st_mode):
+            continue
+        try:
+            if os.path.normcase(os.path.realpath(abs_dir)) != os.path.normcase(abs_dir):
+                continue
+        except OSError:
+            continue
+        if lst.st_uid not in allowed or (lst.st_mode & 0o002):
+            continue
+        if lst.st_mode & 0o020:
+            if not (
+                sys.platform == "darwin"
+                and lst.st_gid in {0, 80}
+                and any(
+                    Path(abs_dir) == p or Path(abs_dir).is_relative_to(p) for p in darwin_prefixes
+                )
+            ):
+                continue
+        trusted.append(abs_dir)
+    return os.pathsep.join(trusted)
+
+
 def _build_smoke_env(py_path: Path, temp_dir: Path) -> dict[str, str]:
+    safe_sys_path = _trusted_system_path()
+    smoke_path = (
+        f"{py_path.parent}{os.pathsep}{safe_sys_path}" if safe_sys_path else str(py_path.parent)
+    )
     env: dict[str, str] = {
-        "PATH": f"{py_path.parent}{os.pathsep}{os.environ.get('PATH', '')}",
+        "PATH": smoke_path,
         "HOME": str(temp_dir),
         "TMPDIR": str(temp_dir),
         "PYTHONDONTWRITEBYTECODE": "1",

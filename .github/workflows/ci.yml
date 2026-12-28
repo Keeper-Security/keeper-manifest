@@ -43,6 +43,9 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
+      - run: uv sync --all-packages --extra dev
+      - name: Verify checkout module origins
+        run: uv run --all-packages python scripts/security/check_checkout_origin.py --checkout .
       # Bandit was a declared dev dependency but no workflow ran it, so its
       # coverage was advertised and never enforced. Fail the build on any finding;
       # triaged classes are listed in [tool.bandit].skips with justifications, and
@@ -57,8 +60,23 @@ jobs:
             src/keeper-manifest-drift-watch/keeper_manifest_drift_watch \
             integrations \
             scripts
+      - name: Security gate self-tests
+        run: >-
+          uv run --all-packages pytest -q
+          src/tests/test_checkout_origin_guard.py
+          src/tests/test_boundary_guard.py
+          src/tests/test_core_boundary_gate.py
+          src/tests/security/test_b1_gate_entrypoint.py
       - name: Execution and dynamic-import surface inventory
         run: python3 scripts/security/execution_surface.py --check
+      - name: Trust-boundary ratchet guard
+        run: python3 scripts/security/boundary_guard.py --check
+      - name: Core boundary completeness gate
+        run: python3 scripts/security/core_boundary_gate.py --root . --manifest scripts/security/migrated_modules.json --legacy-policy scripts/security/legacy_non_core_policy.json --print-summary
+      - name: Schema field disposition bijection gate
+        run: python3 scripts/security/check_schema_field_dispositions.py --root .
+      - name: Gateway routes and contracts gate
+        run: uv run --all-packages python scripts/security/check_routes_and_contracts.py
 
   capability-audit:
     name: capability-audit (drift)
@@ -174,7 +192,9 @@ jobs:
         run: |
           set -euo pipefail
           uv run pytest -q src/tests/test_docs_hygiene.py src/tests/test_capability_audit.py
-          uv run mkdocs build --strict -d /tmp/km-ci-mkdocs
+          SITE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SITE_DIR"' EXIT
+          uv run mkdocs build --strict -d "$SITE_DIR"
 
   examples:
     name: examples (recursive validate + mock-plan)
@@ -345,7 +365,9 @@ jobs:
           python-version: "3.12"
       - run: uv sync --all-packages --extra dev
       - name: Build all three distributions
-        run: uv build --all-packages --out-dir "${{ github.workspace }}/dist"
+        env:
+          DIST_DIR: ${{ github.workspace }}/dist
+        run: uv build --all-packages --out-dir "$DIST_DIR"
       - name: Audit release bundle completeness and sibling compatibility
         run: uv run python -B scripts/coverage/release_artifact_audit.py --verify-completeness dist/*.whl dist/*.tar.gz
       - name: Twine metadata check

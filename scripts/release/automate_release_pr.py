@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -39,6 +43,270 @@ TIMEOUT = 45 * 60
 WORKFLOWS = ("ci.yml", "secret-scan.yml")
 SYNC_PATHS = frozenset((*PYPROJECTS.values(), "uv.lock"))
 MAX_PAYLOAD = 8_000_000
+_ALLOWED_GH_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "APPDATA",
+        "COMSPEC",
+        "GH_CONFIG_DIR",
+        "GH_HOST",
+        "GH_REPO",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LOCALAPPDATA",
+        "LOGNAME",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "TEMP",
+        "TERM",
+        "TMP",
+        "TMPDIR",
+        "TZ",
+        "USER",
+        "USERPROFILE",
+        "WINDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+    }
+)
+_TRUSTED_SYSTEM_PATH_DIRS_POSIX: tuple[str, ...] = (
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+)
+_DARWIN_TRUSTED_PREFIXES: tuple[Path, ...] = (
+    Path("/opt/homebrew"),
+    Path("/usr/local"),
+    Path("/Library/Frameworks/Python.framework"),
+)
+_DARWIN_ADMIN_GIDS: frozenset[int] = frozenset({0, 80})
+_MAX_SYMLINK_HOPS = 40
+
+
+def _euid() -> int | None:
+    if hasattr(os, "geteuid"):
+        return os.geteuid()
+    if hasattr(os, "getuid"):
+        return os.getuid()
+    return None
+
+
+def _is_mode_writable_untrusted(path: str, st: os.stat_result) -> bool:
+    if st.st_mode & 0o002:
+        return True
+    if st.st_mode & 0o020:
+        if sys.platform == "darwin" and st.st_gid in _DARWIN_ADMIN_GIDS:
+            cand = Path(os.path.abspath(path))
+            if any(cand == p or cand.is_relative_to(p) for p in _DARWIN_TRUSTED_PREFIXES):
+                return False
+        return True
+    return False
+
+
+def _query_win32_system_dir(func: object) -> str | None:
+    """Query a Win32 directory API safely; fail closed on errors or invalid paths."""
+    if not callable(func):
+        return None
+    try:
+        func.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]  # type: ignore[attr-defined]
+        func.restype = ctypes.c_uint  # type: ignore[attr-defined]
+    except (AttributeError, TypeError):
+        pass
+    bufsize = 260
+    for _ in range(2):
+        buf = ctypes.create_unicode_buffer(bufsize)
+        try:
+            length = int(func(buf, bufsize))
+        except (OSError, TypeError, ValueError):
+            return None
+        if length <= 0:
+            return None
+        if length < bufsize:
+            raw = buf.value
+            if not raw or "\x00" in raw or raw.startswith(("\\\\", "//")) or not os.path.isabs(raw):
+                return None
+            return raw
+        if length > 32768:
+            return None
+        bufsize = length + 1
+    return None
+
+
+def _windows_os_system_dirs() -> tuple[str, ...]:
+    """Return existing, non-symlink/non-reparse Windows system dirs via Win32 OS APIs."""
+    windll = getattr(ctypes, "windll", None)
+    kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+    if kernel32 is None:
+        return ()
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    dirs: list[str] = []
+    seen: set[str] = set()
+    for api_name in ("GetSystemDirectoryW", "GetWindowsDirectoryW"):
+        raw = _query_win32_system_dir(getattr(kernel32, api_name, None))
+        if not raw:
+            continue
+        abs_dir = os.path.abspath(raw)
+        norm = os.path.normcase(abs_dir)
+        if norm in seen:
+            continue
+        try:
+            lst = os.lstat(abs_dir)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(lst.st_mode) or stat.S_ISLNK(lst.st_mode):
+            continue
+        if int(getattr(lst, "st_file_attributes", 0) or 0) & reparse_flag:
+            continue
+        try:
+            if os.path.normcase(os.path.realpath(abs_dir)) != norm:
+                continue
+        except OSError:
+            continue
+        seen.add(norm)
+        dirs.append(abs_dir)
+    return tuple(dirs)
+
+
+def _trusted_system_path_dirs() -> tuple[str, ...]:
+    if os.name == "nt":
+        return _windows_os_system_dirs()
+    euid = _euid()
+    if euid is None:
+        return ()
+    allowed = {0, euid}
+    dirs: list[str] = []
+    seen: set[str] = set()
+    for raw_dir in _TRUSTED_SYSTEM_PATH_DIRS_POSIX:
+        abs_dir = os.path.abspath(raw_dir)
+        norm = os.path.normcase(abs_dir)
+        if norm in seen:
+            continue
+        try:
+            lst = os.lstat(abs_dir)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(lst.st_mode) or stat.S_ISLNK(lst.st_mode):
+            continue
+        try:
+            if os.path.normcase(os.path.realpath(abs_dir)) != norm:
+                continue
+        except OSError:
+            continue
+        if lst.st_uid in allowed and not _is_mode_writable_untrusted(abs_dir, lst):
+            seen.add(norm)
+            dirs.append(abs_dir)
+    return tuple(dirs)
+
+
+def _trusted_system_path() -> str:
+    return os.pathsep.join(_trusted_system_path_dirs())
+
+
+def _resolve_trusted_executable(name: str) -> str:
+    """Resolve bare *name* strictly from fixed trusted system directories (never ambient PATH)."""
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or any(c in name for c in ("\x00", "\n", "\r"))
+    ):
+        raise Rejected("invalid executable name")
+    if name.startswith("-") or os.sep in name or (os.altsep and os.altsep in name) or ":" in name:
+        raise Rejected("invalid bare executable name")
+    search_dirs = _trusted_system_path_dirs()
+    if not search_dirs:
+        raise Rejected(f"no trusted PATH directories available for {name!r}")
+    found = shutil.which(name, path=os.pathsep.join(search_dirs))
+    if not found:
+        raise Rejected(f"{name!r} not found in trusted system directories")
+    euid = _euid()
+    if euid is None and os.name != "nt":
+        raise Rejected(f"cannot verify executable trust for {name!r}")
+    temp_roots = tuple(
+        v
+        for raw in ("/tmp", "/var/tmp", "/private/tmp", tempfile.gettempdir())  # nosec B108
+        if raw and os.path.isabs(raw)
+        for v in (os.path.abspath(raw), os.path.realpath(raw))
+        if os.path.dirname(v) != v
+    )
+    abs_found = os.path.abspath(found)
+    if euid is not None:
+        allowed = {0, euid}
+        pending = [abs_found]
+        seen: set[str] = set()
+        checked_dirs: set[str] = set()
+        hops = 0
+        while pending:
+            cur = os.path.abspath(pending.pop(0))
+            norm = os.path.normcase(cur)
+            if norm in seen:
+                continue
+            seen.add(norm)
+            for troot in temp_roots:
+                try:
+                    if os.path.commonpath([norm, os.path.normcase(troot)]) == os.path.normcase(
+                        troot
+                    ):
+                        raise Rejected(f"{name!r} resides in temp directory")
+                except ValueError:
+                    continue
+            try:
+                lst = os.lstat(cur)
+                fst = os.stat(cur) if stat.S_ISLNK(lst.st_mode) else lst
+            except OSError as exc:
+                raise Rejected(f"cannot inspect {name!r}") from exc
+            if (
+                lst.st_uid not in allowed
+                or fst.st_uid not in allowed
+                or not stat.S_ISREG(fst.st_mode)
+                or not os.access(cur, os.X_OK)
+                or _is_mode_writable_untrusted(
+                    os.path.realpath(cur) if stat.S_ISLNK(lst.st_mode) else cur, fst
+                )
+            ):
+                raise Rejected(f"untrusted executable: {name!r}")
+            d = os.path.dirname(cur)
+            while d:
+                dn = os.path.normcase(d)
+                if dn not in checked_dirs:
+                    checked_dirs.add(dn)
+                    try:
+                        dst = os.stat(d)
+                    except OSError as exc:
+                        raise Rejected(f"cannot inspect ancestor dir for {name!r}") from exc
+                    if dst.st_uid not in allowed or _is_mode_writable_untrusted(d, dst):
+                        raise Rejected(f"untrusted ancestor dir for {name!r}")
+                parent = os.path.dirname(d)
+                if parent == d:
+                    break
+                d = parent
+            if stat.S_ISLNK(lst.st_mode):
+                hops += 1
+                if hops > _MAX_SYMLINK_HOPS:
+                    raise Rejected(f"symlink chain too deep for {name!r}")
+                link_target = os.readlink(cur)
+                pending.append(
+                    os.path.abspath(link_target)
+                    if os.path.isabs(link_target)
+                    else os.path.abspath(os.path.join(os.path.dirname(cur), link_target))
+                )
+    return abs_found
+
+
+def _scrubbed_gh_env() -> dict[str, str]:
+    """Build an allowlisted environment for ``gh`` free of ambient loader/secret/PATH vars."""
+    env = {key: os.environ[key] for key in _ALLOWED_GH_ENV_KEYS if key in os.environ}
+    safe_path = _trusted_system_path()
+    if safe_path:
+        env["PATH"] = safe_path
+    return env
 
 
 class Rejected(RuntimeError):
@@ -173,9 +441,12 @@ class Automation:
         return remaining
 
     def gh(self, *args: str, input_data: str | None = None) -> str:
+        gh_bin = _resolve_trusted_executable("gh")
         try:
             result = subprocess.run(
-                ["gh", *args],
+                [gh_bin, *args],
+                env=_scrubbed_gh_env(),
+                shell=False,
                 check=True,
                 capture_output=True,
                 text=True,

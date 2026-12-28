@@ -4,8 +4,13 @@
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PYTHON="${REPO_ROOT}/.venv-e2e/bin/python"
-EVIDENCE_DIR="${1:-/tmp/km-dogfood-evidence-$(date -u +%Y%m%dT%H%M%SZ)}"
-mkdir -p "${EVIDENCE_DIR}"
+if [[ $# -ge 1 && -n "$1" ]]; then
+  EVIDENCE_DIR="$1"
+  mkdir -p "${EVIDENCE_DIR}"
+else
+  EVIDENCE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/km-dogfood-evidence.XXXXXX")"
+fi
+chmod 700 "${EVIDENCE_DIR}"
 
 if [[ ! -x "${PYTHON}" ]]; then
   echo "missing ${PYTHON}; create .venv-e2e first" >&2

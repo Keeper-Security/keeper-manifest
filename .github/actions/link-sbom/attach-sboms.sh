@@ -35,9 +35,9 @@ read -r -a IDS <<< "$ASSET_IDS"
 read -r -a NAMES <<< "$ASSET_NAMES"
 [ "${#IDS[@]}" -gt 0 ] || die "no asset IDs to attach"
 [ "${#NAMES[@]}" -gt 0 ] || die "no asset names to keep current"
-[[ $PRODUCT_ID =~ $ID_RE ]] || die "invalid product ID: $PRODUCT_ID"
-for id in "${IDS[@]}"; do [[ $id =~ $ID_RE ]] || die "invalid asset ID: $id"; done
-for name in "${NAMES[@]}"; do [[ $name =~ $ID_RE ]] || die "invalid asset name: $name"; done
+[[ $PRODUCT_ID =~ $ID_RE && $PRODUCT_ID != "." && $PRODUCT_ID != ".." && $PRODUCT_ID != *..* ]] || die "invalid product ID: $PRODUCT_ID"
+for id in "${IDS[@]}"; do [[ $id =~ $ID_RE && $id != "." && $id != ".." && $id != *..* ]] || die "invalid asset ID: $id"; done
+for name in "${NAMES[@]}"; do [[ $name =~ $ID_RE && $name != "." && $name != ".." && $name != *..* ]] || die "invalid asset name: $name"; done
 
 # Keep the key out of the process list: curl reads the headers from a private file.
 HEADERS=$(mktemp)
