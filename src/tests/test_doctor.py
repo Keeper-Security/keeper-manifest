@@ -152,14 +152,14 @@ def test_c2b_cap02_doctor_reports_unimportable_sdk_when_metadata_exists_but_impo
     from keeper_manifest.providers import commander_version
 
     assert metadata.version("keepercommander") == "18.2.1"
-    real_import = commander_version.import_module
+    real_import = commander_version.import_commander_module
 
     def _broken_import(name: str):
         if name == "keepercommander" or name.startswith("keepercommander."):
             raise ImportError("broken C extension")
         return real_import(name)
 
-    monkeypatch.setattr(commander_version, "import_module", _broken_import)
+    monkeypatch.setattr(commander_version, "import_commander_module", _broken_import)
     broken_profile = commander_version.build_commander_capability_profile("commander")
     assert "sdk_installed" not in broken_profile.sdk_capabilities
     assert broken_profile.supports_family("keeper-vault.v1", "plan") is False

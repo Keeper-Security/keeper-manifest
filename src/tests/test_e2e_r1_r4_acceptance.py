@@ -23,8 +23,6 @@ import os
 import stat
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -468,9 +466,11 @@ def test_t1_f10_outbound_url_validation_and_safe_urlopen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F10: Verify validate_outbound_url and safe_urlopen preserve HTTPS hostname/SNI and allow localhost when opted in."""
-    url_guard = importlib.import_module("keeper_manifest.core.url_guard")
-    validate_outbound_url = getattr(url_guard, "validate_outbound_url", None)
-    assert callable(validate_outbound_url), "url_guard.validate_outbound_url must exist (F10)"
+    net_boundary = importlib.import_module("keeper_manifest.core.boundaries.net")
+    validate_outbound_url = getattr(net_boundary, "validate_outbound_url", None)
+    assert callable(validate_outbound_url), (
+        "core.boundaries.net.validate_outbound_url must exist (F10)"
+    )
 
     monkeypatch.setattr(
         "socket.getaddrinfo",
@@ -479,29 +479,47 @@ def test_t1_f10_outbound_url_validation_and_safe_urlopen(
     parsed = validate_outbound_url("https://hooks.example.com/webhook")
     assert parsed is not None
 
-    opened_requests: list[urllib.request.Request] = []
+    km_net = importlib.import_module("keeper_manifest.core.boundaries.net")
+    opened_targets: list[tuple[str, str, int, str]] = []
 
-    class DummyResponse:
-        def __enter__(self) -> DummyResponse:
-            return self
+    class DummyConn:
+        def __init__(self, target: object) -> None:
+            self._target = target
 
-        def __exit__(self, *args: object) -> None:
+        def request(self, *_a: object, **_kw: object) -> None:
+            opened_targets.append(
+                (
+                    self._target.scheme,  # type: ignore[attr-defined]
+                    self._target.host,  # type: ignore[attr-defined]
+                    self._target.port,  # type: ignore[attr-defined]
+                    self._target.pinned_ip,  # type: ignore[attr-defined]
+                )
+            )
+
+        def getresponse(self) -> object:
+            class DummyResponse:
+                status = 200
+                reason = "OK"
+                headers: dict[str, str] = {}
+
+                def read(self, *_a: object) -> bytes:
+                    return b'{"ok": true}'
+
+                def close(self) -> None:
+                    pass
+
+            return DummyResponse()
+
+        def close(self) -> None:
             pass
 
-        def read(self) -> bytes:
-            return b'{"ok": true}'
+    monkeypatch.setattr(km_net, "_open_pinned_connection", lambda target, **_kw: DummyConn(target))
 
-    def _fake_open(req: urllib.request.Request, timeout: float = 10.0) -> DummyResponse:
-        opened_requests.append(req)
-        return DummyResponse()
-
-    monkeypatch.setattr(url_guard._SAFE_URL_OPENER, "open", _fake_open)
-
-    url_guard.safe_urlopen("https://hooks.example.com/webhook", timeout=5.0)
-    assert len(opened_requests) == 1
+    with net_boundary.safe_urlopen("https://hooks.example.com/webhook", timeout=5.0) as resp:
+        assert resp.read() == b'{"ok": true}'
+    assert len(opened_targets) == 1
     # HTTPS hostname must remain intact so TLS SNI / cert hostname verification succeeds
-    req_sent = opened_requests[0]
-    assert urllib.parse.urlparse(req_sent.full_url).hostname == "hooks.example.com"
+    assert opened_targets[0] == ("https", "hooks.example.com", 443, "93.184.216.34")
 
 
 def test_t1_f11_eso_and_secret_scanner_bridge_hardening(
@@ -568,20 +586,11 @@ def test_t1_f11_eso_and_secret_scanner_bridge_hardening(
     finally:
         scoped_path.unlink(missing_ok=True)
 
-    run_kwargs: list[dict[str, Any]] = []
-
-    def fake_run(_cmd: list[str], **kwargs: Any) -> MagicMock:
-        run_kwargs.append(kwargs)
-        res = MagicMock()
-        res.returncode = 0
-        res.stderr = ""
-        return res
-
-    monkeypatch.setattr(scanner_bridge.subprocess, "run", fake_run)
-    rot_res = scanner_bridge.trigger_rotation("res.aws-prod-iam", str(manifest_file))
-    assert rot_res["triggered"] is True
-    assert len(run_kwargs) == 1
-    assert run_kwargs[0].get("timeout") is not None and run_kwargs[0]["timeout"] > 0
+    with patch("subprocess.run") as mock_run:
+        rot_res = scanner_bridge.trigger_rotation("res.aws-prod-iam", str(manifest_file))
+    assert rot_res["triggered"] is False
+    assert rot_res["supported"] is False
+    mock_run.assert_not_called()
 
 
 def test_t1_f12_credential_seed_and_checkpoint_0600_permissions(tmp_path: Path) -> None:
@@ -1118,11 +1127,11 @@ def test_t2_f9_nsf_convert_force_enforcement_and_version_gate(
 def test_t2_f10_ssrf_imds_private_ip_and_dns_rebinding_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Tier 2 (F10): Reject IMDS (169.254.169.254, fd00:ec2::254), private IPs, and DNS rebinding across url_guard and audit.py."""
+    """Tier 2 (F10): Reject IMDS (169.254.169.254, fd00:ec2::254), private IPs, and DNS rebinding across core.boundaries.net and audit.py."""
     import keeper_manifest.cli._run.audit as audit_mod
 
-    url_guard = importlib.import_module("keeper_manifest.core.url_guard")
-    validate_outbound_url = getattr(url_guard, "validate_outbound_url")
+    net_boundary = importlib.import_module("keeper_manifest.core.boundaries.net")
+    validate_outbound_url = getattr(net_boundary, "validate_outbound_url")
 
     unsafe_urls = (
         "http://169.254.169.254/latest/meta-data/",
@@ -1137,7 +1146,7 @@ def test_t2_f10_ssrf_imds_private_ip_and_dns_rebinding_rejected(
         with pytest.raises(ValueError):
             validate_outbound_url(bad_url)
         with pytest.raises(ValueError):
-            url_guard.safe_urlopen(bad_url, timeout=1.0)
+            net_boundary.safe_urlopen(bad_url, timeout=1.0)
         with pytest.raises((ValueError, RuntimeError)):
             audit_mod._http_post(bad_url, '{"event":"test"}')
 
@@ -1418,7 +1427,7 @@ def test_t2_f20_docs_backtick_paths_and_anchor_integrity() -> None:
     ), "docs/families/vault-sharing.md must contain #design-notes anchor"
 
     demo_bundle = (REPO_ROOT / "docs" / "DEMO_BUNDLE.md").read_text(encoding="utf-8")
-    assert "`src/keeper_manifest/core/url_guard.py`" in demo_bundle
+    assert "`src/keeper_manifest/core/boundaries/net.py`" in demo_bundle
     assert "`src/keeper_manifest/core/lock.py`" in demo_bundle
 
 
@@ -1689,7 +1698,7 @@ def test_t3_f9_f14_vault_nsf_convert_through_transport_helpers(
 def test_t3_f10_f18_f19_online_validate_and_webhook_hardening(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Tier 3 (F10+F18+F19): Verify plan_output._maybe_notify_webhook rejects IMDS/private URLs via url_guard and logs redacted warning."""
+    """Tier 3 (F10+F18+F19): Verify plan_output._maybe_notify_webhook rejects IMDS/private URLs via core.boundaries.net and logs redacted warning."""
     from keeper_manifest.cli.plan_output import _maybe_notify_webhook
 
     _maybe_notify_webhook({"changes": []}, "http://169.254.169.254/latest/meta-data/")
@@ -1716,6 +1725,18 @@ def test_t3_f11_f12_scanner_and_eso_temp_file_permissions(
         res.stderr = ""
         return res
 
+    monkeypatch.setattr(
+        "keeper_manifest.providers.k8s_eso_provider.resolve_safe_keeper_executable",
+        lambda _name: "kubectl",
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers.k8s_eso_provider.km_exec.UserCommandExec.resolve_and_audit",
+        lambda argv, **_k: argv,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers.k8s_eso_provider.km_exec.UserCommandExec.run",
+        lambda argv, **kw: fake_kubectl_run(argv, **kw),
+    )
     monkeypatch.setattr("subprocess.run", fake_kubectl_run)
 
     eso_manifest = K8sEsoManifestV1.model_validate(
@@ -1736,7 +1757,7 @@ def test_t3_f11_f12_scanner_and_eso_temp_file_permissions(
                     "target_k8s_secret": "app-db-creds",  # pragma: allowlist secret
                     "data": [
                         {
-                            "keeper_uid_ref": "res.db",
+                            "keeper_uid_ref": "ESO_TestRecUid0000000Q",
                             "remote_key": "DB_PASSWORD",
                             "property": "password",
                         }
@@ -1748,7 +1769,7 @@ def test_t3_f11_f12_scanner_and_eso_temp_file_permissions(
     eso_provider = K8sEsoProvider()
     eso_plan = K8sEsoProvider.offline_plan(eso_manifest)
     eso_provider.apply(eso_plan, dry_run=True)
-    assert observed_eso_modes == [0o600]
+    assert observed_eso_modes == [0o600, 0o600]
 
 
 def test_t3_f12_f17_split_sealed_export_and_vault_sharing_diff(tmp_path: Path) -> None:
@@ -2030,11 +2051,10 @@ def test_t4_scenario_zero_trust_bridges_and_mcp_inspection_workflow(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Tier 4 Scenario 3: End-to-end zero-trust workflow across secret scanner webhook, ESO bridge, and MCP inspection."""
+    import keeper_manifest.integrations.secret_scanner_bridge as scanner_bridge
     from keeper_manifest_mcp_server.tools.blast_radius import blast_radius
     from keeper_manifest_mcp_server.tools.manifest_inspect import list_records
     from keeper_manifest_mcp_server.tools.plan_propose import propose_rotation
-
-    import keeper_manifest.integrations.secret_scanner_bridge as scanner_bridge
 
     # 1. Signed GitHub secret scanning alert triggers scoped 0o600 rotation with timeout
     secret = "webhook-hmac-secret-32-characters-long!!"  # pragma: allowlist secret
@@ -2074,10 +2094,10 @@ def test_t4_scenario_zero_trust_bridges_and_mcp_inspection_workflow(
             "keeper_uid_ref": "res.aws-prod-iam",
             "severity": "critical",
             "auto_rotate": True,
+            "repositories": ["acme/repo"],
         }
     ]
-    fake_proc = MagicMock(returncode=0, stderr="")
-    with patch("subprocess.run", return_value=fake_proc) as mock_run:
+    with patch("subprocess.run") as mock_run:
         alert_res = scanner_bridge.handle_alert(
             payload_bytes,
             sig,
@@ -2085,10 +2105,12 @@ def test_t4_scenario_zero_trust_bridges_and_mcp_inspection_workflow(
             dry_run=False,
             manifest_path=str(rot_manifest),
             delivery_id="e2e-delivery-42",
+            manifest_repos=["acme/repo"],
         )
-    assert alert_res["action"] == "rotate"
-    assert alert_res["rotation"]["triggered"] is True
-    assert mock_run.call_args[1].get("timeout") is not None
+    assert alert_res["action"] == "rotation_unsupported"
+    assert alert_res["rotation"]["triggered"] is False
+    assert alert_res["rotation"]["supported"] is False
+    mock_run.assert_not_called()
 
     # 2. MCP operator workflow: list records -> blast radius -> propose rotation
     _clean_keepercommander_from_sys_modules(monkeypatch)
@@ -2139,11 +2161,11 @@ def test_t4_scenario_release_readiness_and_repo_hygiene_pipeline() -> None:
 
 def test_t5_wb1_url_guard_ipv4_mapped_ipv6_imds_blocked_when_private_allowed() -> None:
     """Tier 5 (WB1): Verify IPv4-mapped IPv6 IMDS (::ffff:169.254.169.254) is caught by is_imds_host and rejected even when allow_private_targets=True."""
-    url_guard = importlib.import_module("keeper_manifest.core.url_guard")
-    assert url_guard.is_imds_host("::ffff:169.254.169.254") is True
-    assert url_guard.is_imds_host("::ffff:100.100.100.200") is True
+    net_boundary = importlib.import_module("keeper_manifest.core.boundaries.net")
+    assert net_boundary.is_imds_host("::ffff:169.254.169.254") is True
+    assert net_boundary.is_imds_host("::ffff:100.100.100.200") is True
     with pytest.raises(ValueError, match="IMDS"):
-        url_guard.validate_outbound_url(
+        net_boundary.validate_outbound_url(
             "https://[::ffff:169.254.169.254]/latest/meta-data/",
             allow_private_targets=True,
         )

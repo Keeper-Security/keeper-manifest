@@ -163,7 +163,7 @@ def test_auto_apply_still_blocked_without_preview(
 
 def test_git_working_tree_is_clean_returns_true_on_clean(monkeypatch) -> None:
     def fake_run(cmd, **kwargs):
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert _git_working_tree_is_clean() is True
@@ -171,7 +171,9 @@ def test_git_working_tree_is_clean_returns_true_on_clean(monkeypatch) -> None:
 
 def test_git_working_tree_is_clean_returns_false_on_dirty(monkeypatch) -> None:
     def fake_run(cmd, **kwargs):
-        return subprocess.CompletedProcess(cmd, 0, stdout=" M keeper_manifest/foo.py\n", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=b" M keeper_manifest/foo.py\n", stderr=b""
+        )
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert _git_working_tree_is_clean() is False
@@ -221,9 +223,8 @@ def test_tampered_or_corrupt_persisted_state_never_authorizes_auto_apply_or_bypa
     from unittest.mock import patch
 
     pytest.importorskip("keeper_manifest_drift_watch")
-    from keeper_manifest_drift_watch.drift_watch import DriftResult, WatchConfig, watch_loop
-
     from keeper_manifest.core.lock import FileLock
+    from keeper_manifest_drift_watch.drift_watch import DriftResult, WatchConfig, watch_loop
 
     mf = tmp_path / "vault.yaml"
     mf.write_text(

@@ -31,6 +31,7 @@ def _provider() -> CommanderCliProvider:
     provider._config = None
     provider._password = None
     provider._bin = "keeper"
+    provider._bin_path = "keeper"
     provider._service_timeout = 1
     provider._can_attempt_in_process_login = lambda: False
     return provider

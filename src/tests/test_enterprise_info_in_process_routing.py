@@ -95,7 +95,7 @@ def _install_fake_enterprise_info_command(
 
 def _make_provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     return CommanderCliProvider(folder_uid="fld")

@@ -316,7 +316,9 @@ def test_py11_enterprise_ownership_sidecar_enables_allow_delete(
         rec.record_uid = "ENT_SIDECAR_UID"
         p.record_owner_cache[rec.record_uid] = RecordOwner(True, "self-account")
         p.record_cache["ENT_SIDECAR_UID"] = {
-            "data_unencrypted": json.dumps({"title": rec.title, "notes": rec.notes})
+            "data_unencrypted": json.dumps(
+                {"type": "general", "title": rec.title, "notes": rec.notes}
+            )
         }
 
     rm_mod.add_record_to_folder = fake_add  # type: ignore[attr-defined]

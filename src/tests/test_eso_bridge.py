@@ -7,6 +7,7 @@ import os
 import sys
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -60,6 +61,7 @@ def test_handler_rejects_missing_bridge_token() -> None:
 
 
 def test_resolve_uid_ref_parses_fields(monkeypatch) -> None:
+    from keeper_manifest.integrations import eso_bridge
     from keeper_manifest.integrations.eso_bridge import _resolve_uid_ref
 
     monkeypatch.delenv("KSM_CONFIG_FILE", raising=False)
@@ -73,8 +75,14 @@ def test_resolve_uid_ref_parses_fields(monkeypatch) -> None:
             ],
         }
     )
-    with patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0, stdout=fake_output, stderr="")
+    with (
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(
+            eso_bridge.UserCommandExec,
+            "run",
+            side_effect=_mock_user_exec_run(0, stdout=fake_output),
+        ),
+    ):
         result = _resolve_uid_ref("AAAAAAAAAAAAAAAAAAAAAA")
     assert result is not None
     assert result.get("password") == "s3cr3t"
@@ -191,19 +199,64 @@ def test_resolve_via_ksm_no_config_returns_none(monkeypatch: pytest.MonkeyPatch)
     assert result is None
 
 
+def _mock_user_exec_run(
+    returncode: int = 0,
+    stdout: str = "",
+    stderr: str = "",
+    *,
+    capture_cwd: list[str] | None = None,
+    capture_cmd: list[list[str]] | None = None,
+    side_effect: Any | None = None,
+) -> Any:
+    def _runner(
+        command: Any,
+        *,
+        env: dict[str, str],
+        stdin: int | None = None,
+        stdout_fd: int | None = None,
+        stderr_fd: int | None = None,
+        timeout: float | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        _ = (env, stdin)
+        if capture_cwd is not None:
+            capture_cwd.append(command.cwd)
+        if capture_cmd is not None:
+            capture_cmd.append([command.executable, *command.args])
+        if side_effect is not None:
+            return side_effect(command, timeout=timeout, **kwargs)
+        out_fd = kwargs.get("stdout", stdout_fd)
+        err_fd = kwargs.get("stderr", stderr_fd)
+        if isinstance(out_fd, int) and stdout:
+            os.write(out_fd, stdout.encode("utf-8"))
+        if isinstance(err_fd, int) and stderr:
+            os.write(err_fd, stderr.encode("utf-8"))
+        return MagicMock(returncode=returncode, stdout=b"", stderr=b"")
+
+    return _runner
+
+
 def test_resolve_via_commander_malformed_json_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    from keeper_manifest.integrations import eso_bridge
     from keeper_manifest.integrations.eso_bridge import _resolve_via_commander
 
     monkeypatch.delenv("KSM_CONFIG_FILE", raising=False)
     monkeypatch.delenv("KEEPER_CREDENTIAL", raising=False)
-    with patch("keeper_manifest.integrations.eso_bridge.subprocess.run") as run:
-        run.return_value = MagicMock(returncode=0, stdout="not-json", stderr="")
+    with (
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(
+            eso_bridge.UserCommandExec,
+            "run",
+            side_effect=_mock_user_exec_run(0, stdout="not-json"),
+        ),
+    ):
         assert _resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") is None
 
 
 def test_resolve_via_commander_timeout_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
 
+    from keeper_manifest.integrations import eso_bridge
     from keeper_manifest.integrations.eso_bridge import (
         _COMMANDER_TIMEOUT_SECONDS,
         _resolve_via_commander,
@@ -212,17 +265,21 @@ def test_resolve_via_commander_timeout_returns_none(monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv("KSM_CONFIG_FILE", raising=False)
     monkeypatch.delenv("KEEPER_CREDENTIAL", raising=False)
 
-    def timeout_run(*_args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+    def timeout_run(_command: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         assert kwargs["timeout"] == _COMMANDER_TIMEOUT_SECONDS
         raise subprocess.TimeoutExpired(cmd=["keeper", "get"], timeout=_COMMANDER_TIMEOUT_SECONDS)
 
-    with patch("keeper_manifest.integrations.eso_bridge.subprocess.run", side_effect=timeout_run):
+    with (
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(eso_bridge.UserCommandExec, "run", side_effect=timeout_run),
+    ):
         assert _resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") is None
 
 
 def test_resolve_via_commander_accepts_at_json_byte_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from keeper_manifest.integrations import eso_bridge
     from keeper_manifest.integrations.eso_bridge import _resolve_via_commander
 
     payload = json.dumps(
@@ -231,19 +288,26 @@ def test_resolve_via_commander_accepts_at_json_byte_cap(
             "fields": [{"type": "password", "value": ["secret"]}],
         }
     )
+    seen_cwds: list[str] = []
     monkeypatch.setenv("KEEPER_MANIFEST_ESO_BRIDGE_MAX_RECORD_JSON_BYTES", str(len(payload)))
-    with patch("keeper_manifest.integrations.eso_bridge.subprocess.run") as run:
-        run.return_value = MagicMock(returncode=0, stdout=payload, stderr="")
-
+    with (
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(
+            eso_bridge.UserCommandExec,
+            "run",
+            side_effect=_mock_user_exec_run(0, stdout=payload, capture_cwd=seen_cwds),
+        ),
+    ):
         assert _resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") == {"password": "secret"}
-        cwd = run.call_args.kwargs["cwd"]
-        assert cwd != os.getcwd()
-        assert not Path(cwd).exists()
+        assert seen_cwds
+        assert seen_cwds[0] != os.getcwd()
+        assert not Path(seen_cwds[0]).exists()
 
 
 def test_resolve_via_commander_rejects_just_over_json_byte_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from keeper_manifest.integrations import eso_bridge
     from keeper_manifest.integrations.eso_bridge import _resolve_via_commander
 
     payload = json.dumps(
@@ -253,9 +317,14 @@ def test_resolve_via_commander_rejects_just_over_json_byte_cap(
         }
     )
     monkeypatch.setenv("KEEPER_MANIFEST_ESO_BRIDGE_MAX_RECORD_JSON_BYTES", str(len(payload) - 1))
-    with patch("keeper_manifest.integrations.eso_bridge.subprocess.run") as run:
-        run.return_value = MagicMock(returncode=0, stdout=payload, stderr="")
-
+    with (
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(
+            eso_bridge.UserCommandExec,
+            "run",
+            side_effect=_mock_user_exec_run(0, stdout=payload),
+        ),
+    ):
         assert _resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") is None
 
 
@@ -412,7 +481,6 @@ def _eso_reap_pids(pids: list[int]) -> None:
 def _start_live_bridge(monkeypatch: pytest.MonkeyPatch, *, token: str = _TEST_BRIDGE_TOKEN):
     import contextlib
     import threading
-    from typing import Any
 
     @contextlib.contextmanager
     def _ctx():
@@ -723,6 +791,8 @@ def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget
     ksm_pkg_dir = ksm_site / "keeper_secrets_manager_core"
     ksm_pkg_dir.mkdir(parents=True)
     ksm_meta_file = tmp_path / "ksm_worker_meta.json"
+    ksm_mode_file = tmp_path / "ksm_worker_mode.txt"
+    ksm_mode_file.write_text("hang", encoding="utf-8")
     (ksm_pkg_dir / "__init__.py").write_text(
         "import json, os, pathlib, sys, time\n"
         "class SecretsManager:\n"
@@ -730,7 +800,8 @@ def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget
         "        self.kwargs = kwargs\n"
         "    def get_secrets(self, uids):\n"
         f"        meta = pathlib.Path({str(ksm_meta_file)!r})\n"
-        "        mode = os.environ.get('FAKE_KSM_BEHAVIOR', 'hang')\n"
+        f"        mode_p = pathlib.Path({str(ksm_mode_file)!r})\n"
+        "        mode = mode_p.read_text(encoding='utf-8').strip() if mode_p.exists() else 'hang'\n"
         "        meta.write_text(json.dumps({'pid': os.getpid(), 'argv': list(sys.argv)}))\n"
         "        if mode == 'hang':\n"
         "            time.sleep(2.2)\n"
@@ -769,12 +840,15 @@ def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget
     )
     keeper_bin.chmod(keeper_bin.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(
+        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: str(keeper_bin)
+    )
 
     worker_pids: list[int] = []
     try:
         with _start_live_bridge(monkeypatch) as (_host, port):
             # 1. Hanging KSM worker is killed/reaped at 1.20s -> 504, 0 argv secrets, 0 fallback.
-            monkeypatch.setenv("FAKE_KSM_BEHAVIOR", "hang")
+            ksm_mode_file.write_text("hang", encoding="utf-8")
             started = time.monotonic()
             st1, hdrs1, body1 = _http_request(
                 port, "GET", "/secrets/UID22CHARACTERS0000001", timeout=2.8
@@ -800,7 +874,7 @@ def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget
 
             # 2. Opted-in Commander fallback shares the remaining monotonic request budget
             #    when KSM backend actually fails AND ESO_BRIDGE_CLIENT_SCOPES is configured.
-            monkeypatch.setenv("FAKE_KSM_BEHAVIOR", "fast_fail")
+            ksm_mode_file.write_text("fast_fail", encoding="utf-8")
             monkeypatch.setenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", "1")
             monkeypatch.setenv(
                 "ESO_BRIDGE_CLIENT_SCOPES",
@@ -864,18 +938,27 @@ def test_km25_commander_v2_v3_and_ksm_fields_with_strict_missing_field_404(
         }
     )
 
-    def _fake_cmd_run(cmd: list[str], **_kwargs: object) -> MagicMock:
-        uid = cmd[-1]
+    def _fake_cmd_run(command: Any, **kwargs: Any) -> MagicMock:
+        uid = command.args[-1]
         mapping = {
             "AAAAAAAAAAAAAAAAAAAAAA": v2_full,
             "BBBBBBBBBBBBBBBBBBBBBQ": v2_pw_only,
             "CCCCCCCCCCCCCCCCCCCCCA": v3_record,
         }
+        out_fd = kwargs.get("stdout")
+        err_fd = kwargs.get("stderr")
         if uid not in mapping:
-            return MagicMock(returncode=1, stdout="", stderr="not found")
-        return MagicMock(returncode=0, stdout=mapping[uid], stderr="")
+            if isinstance(err_fd, int):
+                os.write(err_fd, b"not found")
+            return MagicMock(returncode=1, stdout=b"", stderr=b"")
+        if isinstance(out_fd, int):
+            os.write(out_fd, mapping[uid].encode("utf-8"))
+        return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(eso_bridge.subprocess, "run", _fake_cmd_run)
+    monkeypatch.setattr(
+        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: "/usr/bin/true"
+    )
+    monkeypatch.setattr(eso_bridge.UserCommandExec, "run", _fake_cmd_run)
 
     with _start_live_bridge(monkeypatch) as (_host, port):
         # Commander v2 whole-record default password, username alias, custom_fields, and ?field= query.
@@ -944,8 +1027,10 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
     ksm_site = tmp_path / "ksm_site_502"
     ksm_pkg_dir = ksm_site / "keeper_secrets_manager_core"
     ksm_pkg_dir.mkdir(parents=True)
+    ksm_502_mode_file = tmp_path / "ksm_502_mode.txt"
+    ksm_502_mode_file.write_text("raise", encoding="utf-8")
     (ksm_pkg_dir / "__init__.py").write_text(
-        "import os\n"
+        "import pathlib\n"
         "class _Rec:\n"
         "    def __init__(self, raw_json):\n"
         "        self.raw_json = raw_json\n"
@@ -953,7 +1038,8 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
         "    def __init__(self, **kwargs):\n"
         "        self.kwargs = kwargs\n"
         "    def get_secrets(self, uids):\n"
-        "        mode = os.environ.get('FAKE_KSM_502_MODE', 'raise')\n"
+        f"        mode_p = pathlib.Path({str(ksm_502_mode_file)!r})\n"
+        "        mode = mode_p.read_text(encoding='utf-8').strip() if mode_p.exists() else 'raise'\n"
         "        if mode == 'raise':\n"
         "            raise RuntimeError('upstream KSM API HTTP 500')\n"
         "        if mode == 'bad_json':\n"
@@ -978,23 +1064,39 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
             monkeypatch.delitem(sys.modules, mod_name, raising=False)
 
     cmd_calls: list[str] = []
+    real_user_run = eso_bridge.UserCommandExec.run
 
-    def _fake_cmd_run(cmd: list[str], **_kwargs: object) -> MagicMock:
-        uid = cmd[-1]
+    def _fake_cmd_run(command: Any, **kwargs: Any) -> Any:
+        if command.args[:4] == ("-S", "-P", "-B", "-c"):
+            return real_user_run(command, **kwargs)
+        uid = command.args[-1]
         cmd_calls.append(uid)
+        out_fd = kwargs.get("stdout")
+        err_fd = kwargs.get("stderr")
         if uid == "DDDDDDDDDDDDDDDDDDDDDQ":
-            return MagicMock(
-                returncode=0,
-                stdout=json.dumps({"record_uid": uid, "password": "cmd-fallback-value"}),
-                stderr="",
-            )
-        return MagicMock(returncode=1, stdout="", stderr="not found")
+            if isinstance(out_fd, int):
+                os.write(
+                    out_fd,
+                    json.dumps(
+                        {
+                            "record_uid": uid,
+                            "password": "cmd-fallback-value",  # pragma: allowlist secret
+                        }
+                    ).encode("utf-8"),
+                )
+            return MagicMock(returncode=0, stdout=b"", stderr=b"")
+        if isinstance(err_fd, int):
+            os.write(err_fd, b"not found")
+        return MagicMock(returncode=1, stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(eso_bridge.subprocess, "run", _fake_cmd_run)
+    monkeypatch.setattr(
+        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: "/usr/bin/true"
+    )
+    monkeypatch.setattr(eso_bridge.UserCommandExec, "run", _fake_cmd_run)
 
     with _start_live_bridge(monkeypatch) as (_host, port):
         # 1. Subprocess KSM exception without fallback opt-in -> 502 + no-store + 0 Commander calls.
-        monkeypatch.setenv("FAKE_KSM_502_MODE", "raise")
+        ksm_502_mode_file.write_text("raise", encoding="utf-8")
         st_err, hdrs_err, body_err = _http_request(port, "GET", "/secrets/uid-ksm-err")
         assert st_err == 502, f"expected 502 on KSM backend failure, got {st_err} ({body_err})"
         assert body_err == {"error": "upstream secret backend error"}
@@ -1003,7 +1105,7 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
         assert cred_canary not in json.dumps(body_err)
 
         # 2. Malformed KSM record JSON without fallback opt-in -> 502 + 0 Commander calls.
-        monkeypatch.setenv("FAKE_KSM_502_MODE", "bad_json")
+        ksm_502_mode_file.write_text("bad_json", encoding="utf-8")
         st_bad, hdrs_bad, body_bad = _http_request(port, "GET", "/secrets/uid-ksm-badjson")
         assert st_bad == 502
         assert body_bad == {"error": "upstream secret backend error"}
@@ -1011,7 +1113,7 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
         assert cmd_calls == []
 
         # 3. Genuine empty KSM lookup (`[]`) -> 404 (never conflated with 502).
-        monkeypatch.setenv("FAKE_KSM_502_MODE", "empty")
+        ksm_502_mode_file.write_text("empty", encoding="utf-8")
         st_empty, hdrs_empty, body_empty = _http_request(port, "GET", "/secrets/uid-ksm-missing")
         assert st_empty == 404, f"expected 404 on empty KSM result, got {st_empty} ({body_empty})"
         assert "not found" in body_empty.get("error", "").lower()
@@ -1021,7 +1123,7 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
         # 4. Explicit fallback opt-in (`ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK=1`) recovers via Commander
         #    ONLY when KSM fails AND ESO_BRIDGE_CLIENT_SCOPES is configured
         #    (200 on Commander hit, 404 on Commander miss rather than stale 502).
-        monkeypatch.setenv("FAKE_KSM_502_MODE", "raise")
+        ksm_502_mode_file.write_text("raise", encoding="utf-8")
         monkeypatch.setenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", "1")
         monkeypatch.setenv(
             "ESO_BRIDGE_CLIENT_SCOPES",
@@ -1133,7 +1235,6 @@ def test_km25_prefetch_401_and_403_do_not_read_backend_credential_env_vars(
     import logging
     import os
     from types import SimpleNamespace
-    from typing import Any
 
     caplog.set_level(logging.WARNING, logger="keeper_manifest.integrations.eso_bridge")
     scoped_tok = "scoped-prefetch-bridge-token-0123456789ab"  # pragma: allowlist secret
@@ -1205,10 +1306,11 @@ def test_commander_rejects_wrong_native_record_before_extracting_fields(
         "password": "wrong-record-secret-canary",  # pragma: allowlist secret
     }
     with (
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
         patch.object(
-            eso_bridge.subprocess,
+            eso_bridge.UserCommandExec,
             "run",
-            return_value=MagicMock(returncode=0, stdout=json.dumps(payload), stderr=""),
+            side_effect=_mock_user_exec_run(0, stdout=json.dumps(payload)),
         ),
         patch.object(eso_bridge, "_extract_record_fields") as extract,
     ):
@@ -1218,7 +1320,7 @@ def test_commander_rejects_wrong_native_record_before_extracting_fields(
 
 
 def test_commander_rejects_logical_title_without_subprocess() -> None:
-    with patch.object(eso_bridge.subprocess, "run") as run:
+    with patch.object(eso_bridge.UserCommandExec, "run") as run:
         assert eso_bridge._resolve_via_commander("database_password") is None
     run.assert_not_called()
 
@@ -1226,10 +1328,13 @@ def test_commander_rejects_logical_title_without_subprocess() -> None:
 def test_commander_accepts_exact_native_record_uid() -> None:
     uid = "AAAAAAAAAAAAAAAAAAAAAA"
     payload = {"record_uid": uid, "fields": [{"type": "password", "value": ["expected"]}]}
-    with patch.object(
-        eso_bridge.subprocess,
-        "run",
-        return_value=MagicMock(returncode=0, stdout=json.dumps(payload), stderr=""),
+    with (
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(
+            eso_bridge.UserCommandExec,
+            "run",
+            side_effect=_mock_user_exec_run(0, stdout=json.dumps(payload)),
+        ),
     ):
         assert eso_bridge._resolve_via_commander(uid) == {
             "password": "expected",  # pragma: allowlist secret
@@ -1274,14 +1379,20 @@ def test_commander_sdk_projection_cannot_forge_native_identity(
     # Native cache loading and SDK JSON rendering remain real; there is no network.
     assert vault.KeeperRecord.load(params, actual).record_uid == actual
 
-    def run_sdk(cmd: list[str], **_kwargs: object) -> MagicMock:
-        parsed = vars(RecordGetUidCommand().get_parser().parse_args(cmd[2:]))
+    def run_sdk(command: Any, **kwargs: Any) -> MagicMock:
+        parsed = vars(RecordGetUidCommand().get_parser().parse_args(list(command.args[1:])))
         output = StringIO()
         with redirect_stdout(output):
             RecordGetUidCommand().execute(params, **parsed)
-        return MagicMock(returncode=0, stdout=output.getvalue(), stderr="")
+        out_fd = kwargs.get("stdout")
+        if isinstance(out_fd, int):
+            os.write(out_fd, output.getvalue().encode("utf-8"))
+        return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(eso_bridge.subprocess, "run", run_sdk)
+    monkeypatch.setattr(
+        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: "/usr/bin/true"
+    )
+    monkeypatch.setattr(eso_bridge.UserCommandExec, "run", run_sdk)
     result = eso_bridge._resolve_via_commander(requested)
     if foreign:
         assert result is None
@@ -1312,7 +1423,9 @@ def test_commander_native_identity_checked_on_owned_subprocess(
         encoding="utf-8",
     )
     keeper.chmod(keeper.stat().st_mode | stat.S_IXUSR)
-    monkeypatch.setattr(eso_bridge.shutil, "which", lambda *_a, **_kw: str(keeper))
+    monkeypatch.setattr(
+        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: str(keeper)
+    )
     result = eso_bridge._resolve_via_commander(uid)
     expected = {"password": "subprocess-canary"}  # pragma: allowlist secret
     assert result == (expected if returned_uid == uid else None)
@@ -1329,3 +1442,308 @@ def test_commander_subprocess_env_preserves_keeper_ssl_cert_file(
         "/etc/ssl/certs/custom-ca.pem"
     )
     assert langchain._sanitized_env()["KEEPER_SSL_CERT_FILE"] == "/etc/ssl/certs/custom-ca.pem"
+
+
+# ── B7 ESO negative contract & hardening tests ─────────────────────────────
+
+
+def test_b7_sanitize_log_and_404_scrub_primary_and_scoped_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Primary and scoped tokens from both scope env vars are redacted in logs and 401/403/404."""
+    import logging
+
+    caplog.set_level(logging.DEBUG, logger="keeper_manifest.integrations.eso_bridge")
+    primary_tok = "b7-primary-bridge-token-0123456789abcdef"  # pragma: allowlist secret
+    scoped_tok_a = "b7-scoped-alpha-token-0123456789abcdef01"  # pragma: allowlist secret
+    scoped_tok_b = "b7-scoped-beta-token-fedcba9876543210987"  # pragma: allowlist secret
+
+    monkeypatch.setenv("ESO_BRIDGE_TOKEN", primary_tok)
+    monkeypatch.setenv(
+        "ESO_BRIDGE_CLIENT_SCOPES",
+        json.dumps(
+            {
+                scoped_tok_a: {
+                    scoped_tok_a: ["password"],
+                    "rec-alpha": ["login", scoped_tok_b],
+                }
+            }
+        ),
+    )
+    monkeypatch.setenv(
+        "KEEPER_ESO_CLIENT_SCOPES",
+        json.dumps({scoped_tok_b: {"rec-beta": ["login"]}}),
+    )
+
+    cleaned = eso_bridge._sanitize_log(
+        f"ref={scoped_tok_a} alt={scoped_tok_b} prim={primary_tok}",
+        extra_secrets=(primary_tok,),
+    )
+    assert scoped_tok_a not in cleaned
+    assert scoped_tok_b not in cleaned
+    assert primary_tok not in cleaned
+    assert "***REDACTED***" in cleaned
+
+    monkeypatch.setattr(
+        eso_bridge,
+        "_resolve_uid_ref",
+        lambda uid: {"login": "alice"} if uid == "rec-alpha" else None,
+    )
+    with _start_live_bridge(monkeypatch, token=primary_tok) as (_host, port):
+        # Positive control: authorized scoped read succeeds.
+        st_ok, hdrs_ok, body_ok = _http_request(
+            port, "GET", "/secrets/rec-alpha/login", token=scoped_tok_a
+        )
+        assert st_ok == 200
+        assert body_ok == {"value": "alice"}
+        assert "no-store" in hdrs_ok.get("cache-control", "").lower()
+
+        # Negative controls: 404 uid_ref miss and 404 field miss must not echo scoped tokens.
+        st_uid, hdrs_uid, body_uid = _http_request(
+            port, "GET", f"/secrets/{scoped_tok_a}", token=scoped_tok_a
+        )
+        assert st_uid == 404
+        assert "no-store" in hdrs_uid.get("cache-control", "").lower()
+        assert scoped_tok_a not in json.dumps(body_uid)
+        assert "***REDACTED***" in body_uid["error"]
+
+        st_fld, hdrs_fld, body_fld = _http_request(
+            port, "GET", f"/secrets/rec-alpha/{scoped_tok_b}", token=scoped_tok_a
+        )
+        assert st_fld == 404
+        assert "no-store" in hdrs_fld.get("cache-control", "").lower()
+        assert scoped_tok_b not in json.dumps(body_fld)
+        assert "***REDACTED***" in body_fld["error"]
+
+        # Pre-fetch 401/403 logs must not echo another scoped token either.
+        st_401, _, _ = _http_request(
+            port, "GET", f"/secrets/{scoped_tok_b}", token="wrong-bearer-token"
+        )
+        assert st_401 == 401
+        st_403, _, _ = _http_request(port, "GET", f"/secrets/{scoped_tok_b}", token=scoped_tok_a)
+        assert st_403 == 403
+
+    # Primary token non-echo check when client scopes are unset.
+    monkeypatch.delenv("ESO_BRIDGE_CLIENT_SCOPES", raising=False)
+    monkeypatch.delenv("KEEPER_ESO_CLIENT_SCOPES", raising=False)
+    with _start_live_bridge(monkeypatch, token=primary_tok) as (_host, port):
+        st_p, hdrs_p, body_p = _http_request(
+            port, "GET", f"/secrets/{primary_tok}", token=primary_tok
+        )
+        assert st_p == 404
+        assert "no-store" in hdrs_p.get("cache-control", "").lower()
+        assert primary_tok not in json.dumps(body_p)
+        assert "***REDACTED***" in body_p["error"]
+
+    assert scoped_tok_a not in caplog.text
+    assert scoped_tok_b not in caplog.text
+    assert primary_tok not in caplog.text
+
+
+def test_b7_missing_default_password_returns_404_while_explicit_empty_returns_200(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Absent default 'password' fails closed with 404; explicit empty string stays 200."""
+    monkeypatch.delenv("ESO_BRIDGE_CLIENT_SCOPES", raising=False)
+    monkeypatch.delenv("KEEPER_ESO_CLIENT_SCOPES", raising=False)
+    monkeypatch.setattr(
+        eso_bridge,
+        "_resolve_uid_ref",
+        lambda uid: (
+            {"username": "alice"}
+            if uid == "rec-no-pw"
+            else {"password": ""}
+            if uid == "rec-empty-pw"
+            else None
+        ),
+    )
+    with _start_live_bridge(monkeypatch) as (_host, port):
+        st_miss, hdrs_miss, body_miss = _http_request(port, "GET", "/secrets/rec-no-pw")
+        assert st_miss == 404
+        assert "no-store" in hdrs_miss.get("cache-control", "").lower()
+        assert "application/json" in hdrs_miss.get("content-type", "").lower()
+        assert "password" in body_miss["error"].lower()
+        assert "not found" in body_miss["error"].lower()
+        assert "value" not in body_miss
+
+        st_empty, hdrs_empty, body_empty = _http_request(port, "GET", "/secrets/rec-empty-pw")
+        assert st_empty == 200
+        assert "no-store" in hdrs_empty.get("cache-control", "").lower()
+        assert body_empty == {"value": ""}
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "/secrets/foo%252fbar",
+        "/secrets/..%252fsecret",
+        "/secrets/rec-ok/..%252fpasswd",
+        "/secrets/rec-ok/..%25252fpasswd",
+        "/secrets/rec-ok?field=..%252fpasswd",
+        "/secrets/rec-ok?field=login&field=password",
+        "/secrets/rec-ok?field=login&field=login",
+        "/secrets/rec-ok/username?field=password",
+        "/secrets/rec-ok?field=password&extra=1",
+    ],
+)
+def test_b7_double_encoded_and_duplicate_or_conflicting_field_rejected_400(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_path: str,
+) -> None:
+    """Double-encoded segments and duplicate/conflicting ?field= params fail with 400 before fetch."""
+    monkeypatch.delenv("ESO_BRIDGE_CLIENT_SCOPES", raising=False)
+    monkeypatch.delenv("KEEPER_ESO_CLIENT_SCOPES", raising=False)
+    called: list[str] = []
+    monkeypatch.setattr(
+        eso_bridge,
+        "_resolve_uid_ref",
+        lambda uid: (
+            called.append(uid),
+            {"password": "pw", "username": "alice"},  # pragma: allowlist secret
+        )[  # pragma: allowlist secret
+            1
+        ],  # pragma: allowlist secret
+    )
+    with _start_live_bridge(monkeypatch) as (_host, port):
+        st, hdrs, body = _http_request(port, "GET", bad_path)
+        assert st == 400, f"expected 400 for {bad_path!r}, got {st} ({body})"
+        assert "no-store" in hdrs.get("cache-control", "").lower()
+        assert "application/json" in hdrs.get("content-type", "").lower()
+        assert "error" in body
+        assert called == []
+        # Positive control: valid field lookup still resolves normally.
+        st_ok, _, body_ok = _http_request(port, "GET", "/secrets/rec-ok/username")
+        assert st_ok == 200
+        assert body_ok == {"value": "alice"}
+    assert called == ["rec-ok"]
+
+
+@pytest.mark.parametrize("env_name", ["ESO_BRIDGE_CLIENT_SCOPES", "KEEPER_ESO_CLIENT_SCOPES"])
+def test_b7_malformed_client_scopes_fails_closed_500_without_secret_leak(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    env_name: str,
+) -> None:
+    """Malformed scope env vars fail closed with 500 JSON, no-store, and zero secret leak."""
+    import logging
+
+    caplog.set_level(logging.DEBUG, logger="keeper_manifest.integrations.eso_bridge")
+    canary_tok = "b7-malformed-scope-canary-secret-9999"  # pragma: allowlist secret
+    monkeypatch.delenv("ESO_BRIDGE_CLIENT_SCOPES", raising=False)
+    monkeypatch.delenv("KEEPER_ESO_CLIENT_SCOPES", raising=False)
+    called: list[str] = []
+    monkeypatch.setattr(
+        eso_bridge,
+        "_resolve_uid_ref",
+        lambda uid: (called.append(uid), {"password": "pw"})[1],  # pragma: allowlist secret
+    )
+
+    with _start_live_bridge(monkeypatch) as (_host, port):
+        for raw_scopes in (
+            f"{{bad-json-{canary_tok}",
+            json.dumps([canary_tok]),
+            json.dumps({canary_tok: "not-a-map"}),
+            json.dumps({"short": {"rec-1": ["password"]}}),
+            json.dumps({canary_tok: {"..%252fbad": ["password"]}}),
+        ):
+            monkeypatch.setenv(env_name, raw_scopes)
+            st, hdrs, body = _http_request(port, "GET", "/secrets/rec-1")
+            assert st == 500, f"expected 500 for {raw_scopes!r}, got {st}"
+            assert "no-store" in hdrs.get("cache-control", "").lower()
+            assert body == {"error": "invalid bridge client scope configuration"}
+            assert canary_tok not in json.dumps(body)
+            assert canary_tok not in eso_bridge._sanitize_log("benign message")
+
+    assert called == []
+    assert canary_tok not in caplog.text
+
+
+def test_b7_trace_connect_unknown_method_and_malformed_http_emit_generic_json_no_store(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """TRACE, CONNECT, unknown verbs, and malformed HTTP lines never emit stdlib HTML or echoes."""
+    import logging
+    import socket
+
+    caplog.set_level(logging.DEBUG, logger="keeper_manifest.integrations.eso_bridge")
+    canary = "b7-raw-http-line-token-canary-987654321"  # pragma: allowlist secret
+    monkeypatch.delenv("ESO_BRIDGE_CLIENT_SCOPES", raising=False)
+    monkeypatch.delenv("KEEPER_ESO_CLIENT_SCOPES", raising=False)
+    monkeypatch.setattr(
+        eso_bridge,
+        "_resolve_uid_ref",
+        lambda uid: {"password": "pw-ok"} if uid == "rec-ok" else None,  # pragma: allowlist secret
+    )
+
+    def _raw_send(port: int, payload: bytes) -> tuple[str, dict[str, str], str]:
+        with socket.create_connection(("127.0.0.1", port), timeout=2.0) as sock:
+            sock.sendall(payload)
+            chunks: list[bytes] = []
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        raw = b"".join(chunks).decode("latin-1")
+        head, sep, body = raw.partition("\r\n\r\n")
+        assert sep == "\r\n\r\n", f"expected HTTP headers for {payload!r}, got {raw!r}"
+        lines = head.split("\r\n")
+        hdrs: dict[str, str] = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                hdrs[k.strip().lower()] = v.strip()
+        return lines[0], hdrs, body
+
+    with _start_live_bridge(monkeypatch, token=canary) as (_host, port):
+        # 1. TRACE and CONNECT -> 405 generic JSON + no-store.
+        for method, target in (("TRACE", f"/secrets/{canary}"), ("CONNECT", "127.0.0.1:443")):
+            status_line, hdrs, body = _raw_send(
+                port,
+                f"{method} {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode("latin-1"),
+            )
+            assert status_line.startswith(("HTTP/1.0 405", "HTTP/1.1 405")), status_line
+            assert "application/json" in hdrs.get("content-type", "").lower()
+            assert "no-store" in hdrs.get("cache-control", "").lower()
+            assert "<html" not in body.lower()
+            assert canary not in body
+            assert json.loads(body) == {"error": "method not allowed"}
+
+        # 2. Unknown HTTP method -> 501 generic JSON + no-store (no echoed method name).
+        status_line, hdrs, body = _raw_send(
+            port,
+            f"PROPFIND /secrets/{canary} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode("latin-1"),
+        )
+        assert status_line.startswith(("HTTP/1.0 501", "HTTP/1.1 501")), status_line
+        assert "application/json" in hdrs.get("content-type", "").lower()
+        assert "no-store" in hdrs.get("cache-control", "").lower()
+        assert "PROPFIND" not in body
+        assert "<html" not in body.lower()
+        assert canary not in body
+        assert "error" in json.loads(body)
+
+        # 3. Malformed HTTP request line & bad HTTP version -> JSON + no-store, no echo/HTML.
+        for wire_payload, expected_code in (
+            (f"BAD-{canary}\r\n\r\n".encode("latin-1"), "400"),
+            (f"GET /secrets/{canary} NOTHTTP/1.1\r\n\r\n".encode("latin-1"), "400"),
+            (f"GET /secrets/{canary} HTTP/9.9\r\n\r\n".encode("latin-1"), "505"),
+        ):
+            status_line, hdrs, body = _raw_send(port, wire_payload)
+            assert status_line.startswith(
+                (f"HTTP/1.0 {expected_code}", f"HTTP/1.1 {expected_code}")
+            ), status_line
+            assert "application/json" in hdrs.get("content-type", "").lower()
+            assert "no-store" in hdrs.get("cache-control", "").lower()
+            assert "error" in json.loads(body)
+            assert canary not in body
+            assert "<html" not in body.lower()
+
+        # 4. Positive control: valid authorized GET still succeeds.
+        st_pos, hdrs_pos, body_pos = _http_request(port, "GET", "/secrets/rec-ok", token=canary)
+        assert st_pos == 200
+        assert "no-store" in hdrs_pos.get("cache-control", "").lower()
+        assert body_pos == {"value": "pw-ok"}
+
+    assert canary not in caplog.text

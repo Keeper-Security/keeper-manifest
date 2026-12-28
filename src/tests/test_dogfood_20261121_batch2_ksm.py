@@ -85,7 +85,12 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
         "data_unencrypted": json.dumps({"type": "app", "title": "App 1"}).encode(),
     }
     mc_params.record_owner_cache[app_uid] = RecordOwner(True, b"current-account")
-    handler = _make_handler(target_mc="dogfood-20261121-py", mc_calls=mc_calls, mc_params=mc_params)
+    handler = _make_handler(
+        target_mc="dogfood-20261121-py",
+        mc_calls=mc_calls,
+        mc_params=mc_params,
+        write_marker_result=True,
+    )
     api = SimpleNamespace(sync_down=lambda _params: None)
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_handlers.ksm.keeper_api_module", lambda: api
@@ -96,7 +101,8 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
         handler,
         "ksm_client_add",
         lambda app_uid, **kw: (
-            seen_tags.append(("client_create", handler._get_keeper_params().tag)) or []
+            seen_tags.append(("client_create", handler._get_keeper_params().tag))
+            or [{"oneTimeToken": "US:tok-stub", "deviceToken": "dev-stub"}]
         ),
     )
     monkeypatch.setattr(
@@ -141,7 +147,9 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
     class _FakeKsmCmd:
         @staticmethod
         def update_app(params: Any, app_uid_or_name: str, new_name: str) -> None:
-            assert params.record_cache.get(app_uid_or_name)
+            record = params.record_cache.get(app_uid_or_name)
+            assert record
+            record["data_unencrypted"] = json.dumps({"type": "app", "title": new_name}).encode()
             seen_tags.append(("app_update", params.tag))
 
         @staticmethod
@@ -168,6 +176,10 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_handlers.ksm._commander_api_or_none",
         lambda: api,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers._ksm_helpers._ksm_save_sidecar_markers",
+        lambda *_a, **_kw: False,
     )
 
     plan = Plan("dogfood-ksm", [], [])
@@ -330,9 +342,12 @@ def test_py14_ksm_sidecar_marker_written_and_scopes_warnings(
     rm_mod = types.ModuleType("keepercommander.record_management")
 
     def fake_add_record(p: Any, rec: Any) -> None:
+        rec.record_uid = "SIDECAR_UID_1"
         stored_notes[rec.title] = rec.notes
         p.record_cache["SIDECAR_UID_1"] = {
-            "data_unencrypted": json.dumps({"title": rec.title, "notes": rec.notes})
+            "data_unencrypted": json.dumps(
+                {"type": "general", "title": rec.title, "notes": rec.notes}
+            )
         }
         p.record_owner_cache["SIDECAR_UID_1"] = RecordOwner(True, b"current-account")
 

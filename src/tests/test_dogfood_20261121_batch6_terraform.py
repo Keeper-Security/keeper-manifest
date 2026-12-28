@@ -51,13 +51,33 @@ def _run_bridge_isolated(
     query: dict[str, str],
     *,
     env: dict[str, str] | None = None,
+    resolved_bin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     run_env = os.environ.copy()
     run_env.pop("PYTHONPATH", None)
     if env:
         run_env.update(env)
+    if resolved_bin is None:
+        return subprocess.run(
+            [sys.executable, "-I", str(_BRIDGE_PATH)],
+            input=json.dumps(query),
+            capture_output=True,
+            text=True,
+            env=run_env,
+            timeout=30,
+        )
+    # Run under `python3 -I`, stubbing only `_resolve_safe_km_bin` so protocol tests
+    # can execute a tmp_path stub without weakening RT-23 path-separator/tempdir checks.
+    runner = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('tf_bridge', {str(_BRIDGE_PATH)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        f"mod._resolve_safe_km_bin = lambda _name: {resolved_bin!r}\n"
+        "mod.main()\n"
+    )
     return subprocess.run(
-        [sys.executable, "-I", str(_BRIDGE_PATH)],
+        [sys.executable, "-I", "-c", runner],
         input=json.dumps(query),
         capture_output=True,
         text=True,
@@ -102,8 +122,8 @@ def test_tf04_bridge_is_stdlib_only_and_runs_under_python_isolated_mode(
         {
             "manifest_path": str(tmp_path / "manifest.yaml"),
             "provider": "mock",
-            "keeper_manifest_bin": str(stub),
-        }
+        },
+        resolved_bin=str(stub),
     )
     assert proc.returncode == 0, f"stderr={proc.stderr} stdout={proc.stdout}"
     data = json.loads(proc.stdout)
@@ -176,8 +196,8 @@ def test_tf07_bridge_validate_command_and_missing_binary_and_conflicts(
         {
             "manifest_path": str(tmp_path / "m.yaml"),
             "provider": "mock",
-            "keeper_manifest_bin": str(tmp_path / "missing-bin" / "keeper-manifest"),
-        }
+        },
+        env={"PATH": str(tmp_path / "missing-bin")},
     )
     assert missing.returncode == 1
     assert "Traceback" not in missing.stderr
@@ -193,8 +213,8 @@ def test_tf07_bridge_validate_command_and_missing_binary_and_conflicts(
         {
             "manifest_path": str(tmp_path / "m.yaml"),
             "command": "validate",
-            "keeper_manifest_bin": str(ok_validate_stub),
-        }
+        },
+        resolved_bin=str(ok_validate_stub),
     )
     assert ok_val.returncode == 0, ok_val.stdout
 
@@ -207,8 +227,8 @@ def test_tf07_bridge_validate_command_and_missing_binary_and_conflicts(
         {
             "manifest_path": str(tmp_path / "m.yaml"),
             "command": "validate",
-            "keeper_manifest_bin": str(bad_validate_stub),
-        }
+        },
+        resolved_bin=str(bad_validate_stub),
     )
     assert bad_val.returncode == 2
 
@@ -225,18 +245,18 @@ def test_tf07_bridge_validate_command_and_missing_binary_and_conflicts(
     c_fail = _run_bridge_isolated(
         {
             "manifest_path": str(tmp_path / "m.yaml"),
-            "keeper_manifest_bin": str(conflict_stub),
             "fail_on_conflict": "true",
-        }
+        },
+        resolved_bin=str(conflict_stub),
     )
     assert c_fail.returncode == 4
 
     c_pass = _run_bridge_isolated(
         {
             "manifest_path": str(tmp_path / "m.yaml"),
-            "keeper_manifest_bin": str(conflict_stub),
             "fail_on_conflict": "false",
-        }
+        },
+        resolved_bin=str(conflict_stub),
     )
     assert c_pass.returncode == 0
     assert json.loads(c_pass.stdout)["exit_code"] == "4"
@@ -256,7 +276,8 @@ def test_tf07_plan_digest_ignores_volatile_stderr_and_changes_on_remote_drift(
             ),
         )
         proc = _run_bridge_isolated(
-            {"manifest_path": str(tmp_path / "m.yaml"), "keeper_manifest_bin": str(stub)}
+            {"manifest_path": str(tmp_path / "m.yaml")},
+            resolved_bin=str(stub),
         )
         assert proc.returncode == 0
         return json.loads(proc.stdout)["plan_digest"]
@@ -324,7 +345,7 @@ def test_tf09_plan_diffs_hcl_before_invoking_terraform_plan(
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", run_mock)
     monkeypatch.setattr(
         "keeper_manifest.providers.terraform_provider._resolve_terraform_bin",
-        lambda _workdir: "/usr/local/bin/terraform",
+        lambda _workdir: "/usr/bin/true",
     )
 
     provider = TerraformProvider(workdir=tmp_path, allow_execution=True)
@@ -374,16 +395,20 @@ def test_tf10_apply_terraform_manifest_with_commander_provider_needs_no_keeper_a
 
     def _fake_tf_run(cmd, **kwargs):
         tf_calls.append(list(cmd))
+        for arg in cmd:
+            if isinstance(arg, str) and arg.startswith("-out="):
+                Path(arg.removeprefix("-out=")).write_bytes(b"saved-plan")
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(
         "keeper_manifest.providers.terraform_provider._resolve_terraform_bin",
-        lambda _workdir: "/usr/bin/terraform",
+        lambda _workdir: "/usr/bin/true",
     )
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", _fake_tf_run)
 
     runner = CliRunner()
-    res = runner.invoke(
+    # Unbound live --auto-approve fails closed before touching Keeper auth.
+    unbound = runner.invoke(
         cli_main,
         [
             "--provider",
@@ -395,10 +420,30 @@ def test_tf10_apply_terraform_manifest_with_commander_provider_needs_no_keeper_a
         ],
         catch_exceptions=False,
     )
+    assert unbound.exit_code == 5, unbound.output
+    assert "live --auto-approve requires --plan" in unbound.output
+    # Interactive confirmation runs local keeper-terraform.v1 apply with zero Keeper auth.
+    res = runner.invoke(
+        cli_main,
+        [
+            "--provider",
+            "commander",
+            "apply",
+            str(manifest_path),
+            "--allow-terraform-execution",
+        ],
+        input="y\n",
+        catch_exceptions=False,
+    )
     assert res.exit_code == 0, res.output
     assert (tmp_path / GENERATED_TF).is_file()
-    assert ["/usr/bin/terraform", "plan"] in tf_calls
-    assert ["/usr/bin/terraform", "apply", "-auto-approve"] in tf_calls
+    real_tf_calls = [c for c in tf_calls if c and c[0] == "/usr/bin/true"]
+    assert len(real_tf_calls) == 2
+    assert real_tf_calls[0][:2] == ["/usr/bin/true", "plan"]
+    assert real_tf_calls[0][2].startswith("-out=")
+    saved_plan = real_tf_calls[0][2].removeprefix("-out=")
+    assert real_tf_calls[1] == ["/usr/bin/true", "apply", saved_plan]
+    assert "-auto-approve" not in real_tf_calls[1]
 
 
 # ── TF-12: examples & docs updated to real Keeper TF provider types ──────────

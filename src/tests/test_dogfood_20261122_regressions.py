@@ -13,7 +13,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import stat
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -96,40 +95,46 @@ def test_tf_new_01_bridge_rejects_mismatched_destroy_manifest_name(tmp_path: Pat
         "schema: keeper-vault.v1\nname: km-coexist\nrecords: []\n", encoding="utf-8"
     )
 
-    bad_proc = subprocess.run(
-        [sys.executable, "-I", str(_BRIDGE_PY)],
-        input=json.dumps(
-            {
-                "manifest_path": str(tmp_path / "km-coexist.yaml"),
-                "keeper_manifest_bin": str(stub),
-                "destroy_behavior": "apply_destroy_manifest",
-                "destroy_manifest_path": str(bad_destroy),
-            }
-        ),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert bad_proc.returncode == 1
-    assert "does not match" in bad_proc.stderr
-    assert "does not match" in json.loads(bad_proc.stdout)["json_parse_error"]
+    def _run_bridge_with_stub(destroy_path: Path) -> tuple[int, str, str]:
+        import io
 
-    good_proc = subprocess.run(
-        [sys.executable, "-I", str(_BRIDGE_PY)],
-        input=json.dumps(
+        spec = importlib.util.spec_from_file_location("km_tf_bridge_test", _BRIDGE_PY)
+        assert spec is not None and spec.loader is not None
+        bridge_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge_mod)
+        bridge_mod._resolve_safe_km_bin = lambda _b: str(stub)  # type: ignore[attr-defined]
+        payload = json.dumps(
             {
                 "manifest_path": str(tmp_path / "km-coexist.yaml"),
-                "keeper_manifest_bin": str(stub),
+                "keeper_manifest_bin": stub.name,
                 "destroy_behavior": "apply_destroy_manifest",
-                "destroy_manifest_path": str(good_destroy),
+                "destroy_manifest_path": str(destroy_path),
             }
-        ),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert good_proc.returncode == 0, good_proc.stderr
-    assert json.loads(good_proc.stdout)["manifest_name"] == "km-coexist"
+        )
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        old_stdin, old_stdout, old_stderr = sys.stdin, sys.stdout, sys.stderr
+        rc = 0
+        try:
+            sys.stdin = io.StringIO(payload)
+            sys.stdout = stdout_buf
+            sys.stderr = stderr_buf
+            try:
+                bridge_mod.main()
+            except SystemExit as exc:
+                rc = int(exc.code) if isinstance(exc.code, int) else 1
+        finally:
+            sys.stdin, sys.stdout, sys.stderr = old_stdin, old_stdout, old_stderr
+        return rc, stdout_buf.getvalue(), stderr_buf.getvalue()
+
+    bad_rc, bad_out, bad_err = _run_bridge_with_stub(bad_destroy)
+    assert bad_rc == 1
+    assert "does not match" in bad_err
+    assert "does not match" in json.loads(bad_out)["json_parse_error"]
+
+    good_rc, good_out, good_err = _run_bridge_with_stub(good_destroy)
+    assert good_rc == 0, good_err
+    assert json.loads(good_out)["manifest_name"] == "km-coexist"
 
 
 # ── PY-NEW-01 ────────────────────────────────────────────────────────────────
@@ -502,7 +507,11 @@ def test_py_07_auth_as_user_retries_sync_down_after_session_refresh(
     login_passwords: list[str] = []
     sync_calls = {"n": 0}
 
-    monkeypatch.setattr(auth_as_user, "_pre_approve_devices_for_user", lambda _p, _e: None)
+    monkeypatch.setattr(
+        auth_as_user,
+        "_pre_approve_devices_for_user",
+        lambda _p, _e, *, device_id=None, **_kw: None,
+    )
     monkeypatch.setattr(
         auth_as_user,
         "_generate_permanent_password",
@@ -973,6 +982,15 @@ def test_py_new_02_apply_json_includes_mismatch_outcome_on_exit_5(
     )
 
     class _FakeEnterpriseProvider:
+        def _context_identity_for_params(self, _params: Any = None) -> Any:
+            from keeper_manifest.core.planner import ContextIdentity
+
+            return ContextIdentity(
+                provider="commander",
+                tenant_id="https://synthetic.example",
+                principal="synthetic@example.invalid",
+            )
+
         def discover_enterprise(self) -> dict[str, Any]:
             return {
                 "nodes": [{"uid_ref": "node.1001", "keeper_uid": "1001", "name": "Root"}],
@@ -1006,9 +1024,12 @@ def test_py_new_02_apply_json_includes_mismatch_outcome_on_exit_5(
 
     monkeypatch.setattr(cli_main, "_make_provider", lambda *a, **kw: _FakeEnterpriseProvider())
 
+    import click
+
+    monkeypatch.setattr(click, "confirm", lambda *a, **kw: True)
     res = CliRunner().invoke(
         cli_main.main,
-        ["--provider", "commander", "apply", "--yes", "--json", str(manifest_file)],
+        ["--provider", "commander", "apply", "--json", str(manifest_file)],
         catch_exceptions=False,
     )
     assert res.exit_code == 5, res.output

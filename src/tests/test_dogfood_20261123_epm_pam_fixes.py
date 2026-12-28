@@ -516,7 +516,6 @@ def test_msp_flat_rate_addons_zero_live_seats_produce_zero_drift() -> None:
             "name": "msp-test",
             "managed_companies": [
                 {
-                    "uid_ref": "mc.dogfood",
                     "name": "epm-dogfood-20261123",
                     "plan": "enterprise_plus",
                     "seats": 25,

@@ -161,7 +161,15 @@ def test_policy_check_surfaces_refusals_and_four_state_external_contract(
     )
     opa_caps = MagicMock(returncode=0, stderr="", stdout='{"builtins": []}')
     monkeypatch.setattr(
-        "keeper_manifest.policy.engine.subprocess.run",
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: name,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.subprocess.run",
         lambda cmd, *a, **k: (
             opa_caps if isinstance(cmd, list) and cmd[:2] == ["opa", "capabilities"] else opa_proc
         ),

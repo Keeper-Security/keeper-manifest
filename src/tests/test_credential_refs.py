@@ -933,9 +933,8 @@ def test_credential_ref_keys_exhaustive():
 
 
 def test_credential_ref_keys_in_both_non_secret_sets():
-    from keeper_manifest_mcp_server.redact import _NON_SECRET_KEYS as mcp_keys
-
     from keeper_manifest.core.redact import _NON_SECRET_KEYS as core_keys
+    from keeper_manifest_mcp_server.redact import _NON_SECRET_KEYS as mcp_keys
 
     for key in CREDENTIAL_REF_KEYS:
         assert key in core_keys, f"{key} missing from core _NON_SECRET_KEYS"
