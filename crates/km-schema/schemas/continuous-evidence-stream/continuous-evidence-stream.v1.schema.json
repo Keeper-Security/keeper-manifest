@@ -11,7 +11,7 @@
   },
   "type": "object",
   "required": ["schema", "name"],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
@@ -45,8 +45,17 @@
     },
     "storage": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
+        "url": {
+          "type": ["string", "null"]
+        },
+        "webhook_url": {
+          "type": ["string", "null"]
+        },
+        "webhook_token": {
+          "type": ["string", "null"]
+        },
         "backend": {
           "enum": ["s3", "gcs", "azure_blob", "local"],
           "default": "local"
@@ -81,8 +90,26 @@
       "items": {
         "type": "object",
         "required": ["control_id", "description", "report", "evidence_file_prefix"],
-        "additionalProperties": true,
+        "additionalProperties": false,
         "properties": {
+          "webhook_url": {
+            "type": ["string", "null"]
+          },
+          "destination_url": {
+            "type": ["string", "null"]
+          },
+          "webhook_token": {
+            "type": ["string", "null"]
+          },
+          "destination": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "webhook_url": { "type": ["string", "null"] },
+              "url": { "type": ["string", "null"] },
+              "webhook_token": { "type": ["string", "null"] }
+            }
+          },
           "control_id": {
             "type": "string"
           },
@@ -117,6 +144,38 @@
     "alert_on_failure": {
       "type": "boolean",
       "default": true
+    },
+    "webhook_url": {
+      "type": ["string", "null"]
+    },
+    "destination_url": {
+      "type": ["string", "null"]
+    },
+    "alert_webhook_url": {
+      "type": ["string", "null"]
+    },
+    "webhook_token": {
+      "type": ["string", "null"]
+    },
+    "webhook": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "webhook_url": { "type": ["string", "null"] },
+        "url": { "type": ["string", "null"] },
+        "webhook_token": { "type": ["string", "null"] },
+        "token": { "type": ["string", "null"] }
+      }
+    },
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "webhook_url": { "type": ["string", "null"] },
+        "url": { "type": ["string", "null"] },
+        "webhook_token": { "type": ["string", "null"] },
+        "token": { "type": ["string", "null"] }
+      }
     }
   }
 }

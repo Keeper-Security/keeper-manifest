@@ -1,5 +1,6 @@
 #![allow(clippy::await_holding_lock)]
 //! WI-7 Regression Suite: Attachment & Keeper Drive `source_path` containment beneath manifest directory.
+#![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

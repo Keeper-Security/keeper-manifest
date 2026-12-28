@@ -17,6 +17,7 @@
 //!    an isolated MC session token and MC enterprise state (`Child Tenant 42`)
 //!    while parent MSP `Keeper` retains its own MSP session and enterprise tree
 //!    (`Acme MSP Parent`).
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use base64::{
     engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD},

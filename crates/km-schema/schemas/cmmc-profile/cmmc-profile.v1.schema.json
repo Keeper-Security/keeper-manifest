@@ -11,7 +11,7 @@
   },
   "type": "object",
   "required": ["schema", "name"],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
@@ -46,7 +46,7 @@
       "items": {
         "type": "object",
         "required": ["practice_id", "domain", "description", "status"],
-        "additionalProperties": true,
+        "additionalProperties": false,
         "properties": {
           "practice_id": {
             "type": "string"

@@ -1,6 +1,5 @@
 //! Provider implementations (`MockProvider` and `KprProvider` backed by `keeper-sdk`).
 
-use std::io::Write;
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -22,20 +21,21 @@ use km_core as _;
 use km_schema as _;
 
 pub mod kpr;
+mod kpr_common;
 pub mod kpr_enterprise_msp;
 pub mod kpr_pam_workflow;
 pub mod kpr_proto_workflows;
 pub mod kpr_vault_sharing_drive;
 pub mod ksm_client;
-pub mod mock;
-pub mod mock_families;
+pub mod write_gate;
+
+pub use km_mock::mock::{self, MockProvider, plan_generic_mock_document};
+pub use km_mock::mock_families::{self, MockFamilyStore};
 
 pub use kpr::{
     KprConnectConfig, KprProvider, NsfTrashEntry, OtsCreatedEntry, OtsShareEntry,
     PushWaitOutcome, RecordRevisionEntry, TrashRecordEntry,
 };
-pub use mock::{MockProvider, plan_generic_mock_document};
-pub use mock_families::MockFamilyStore;
 
 /// Verify that an authenticated [`Keeper`] session persisted any rotated
 /// single-use clone code cleanly.
@@ -79,7 +79,12 @@ pub async fn login_from_commander_config_with_options(
     let target = keeper_sdk::config_lock::resolve_write_target(path)
         .unwrap_or_else(|_| path.to_path_buf());
 
-    let raw_text = tokio::fs::read_to_string(&target).await.map_err(|e| {
+    let raw_text = km_schema::read_file_nofollow_bounded(
+        &target,
+        1024 * 1024,
+        "Commander config",
+    )
+    .map_err(|e| {
         Error::new(
             ErrorKind::ConfigNotFound,
             format!("Could not read Commander config '{}': {e}", target.display()),
@@ -118,6 +123,12 @@ fn parse_commander_config_value(
     text: &str,
     server_public_key: Option<String>,
 ) -> Result<(serde_json::Value, SessionData), Error> {
+    km_schema::check_json_nesting_depth(text, km_schema::DEFAULT_MAX_PARSE_DEPTH).map_err(|e| {
+        Error::new(
+            ErrorKind::Config,
+            format!("Commander config nesting depth rejected: {e}"),
+        )
+    })?;
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| {
         Error::new(
             ErrorKind::Config,
@@ -195,16 +206,22 @@ fn normalize_commander_server(raw: &str) -> Result<String, Error> {
             "Commander config 'server' must not be empty",
         ));
     }
-    if trimmed.to_ascii_lowercase().starts_with("http://") {
+    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
         return Err(Error::new(
             ErrorKind::Config,
             "Commander config 'server' must use https:// (plaintext http:// is forbidden)",
         ));
     }
-    let without_scheme = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("HTTPS://"))
-        .unwrap_or(trimmed);
+    let without_scheme = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        &trimmed[8..]
+    } else if trimmed.contains("://") {
+        return Err(Error::new(
+            ErrorKind::Config,
+            "Commander config 'server' must use https:// (non-HTTPS scheme is forbidden)",
+        ));
+    } else {
+        trimmed
+    };
     let host_part = without_scheme.trim_end_matches('/');
     if host_part.is_empty()
         || host_part.contains(['@', '/', '\\', '?', '#'])
@@ -238,20 +255,6 @@ fn persist_commander_clone_code_atomic(
     mut doc: serde_json::Value,
     new_clone_code: &[u8],
 ) -> Result<(), Error> {
-    // Fail closed if the target file itself is read-only (e.g. chmod 0400), because
-    // POSIX rename(2) checks parent directory permissions rather than target mode.
-    if let Ok(meta) = std::fs::metadata(target) {
-        if meta.permissions().readonly() {
-            return Err(Error::new(
-                ErrorKind::Config,
-                format!(
-                    "Commander config '{}' is read-only; cannot persist rotated clone_code",
-                    target.display()
-                ),
-            ));
-        }
-    }
-
     if let Some(obj) = doc.as_object_mut() {
         obj.insert(
             "clone_code".to_string(),
@@ -271,58 +274,17 @@ fn persist_commander_clone_code_atomic(
         )
     })?);
 
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("commander-config.json");
-    let tmp_path = parent.join(format!(
-        ".{file_name}.tmp.{}.{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    ));
-
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-
-    let mut tmp_file = opts.open(&tmp_path).map_err(|e| {
-        Error::new(
-            ErrorKind::Config,
-            format!(
-                "Could not create temporary Commander config in '{}': {e}",
-                parent.display()
-            ),
-        )
-    })?;
-
-    if let Err(e) = tmp_file
-        .write_all(serialized.as_bytes())
-        .and_then(|()| tmp_file.sync_all())
-    {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(Error::new(
-            ErrorKind::Config,
-            format!("Failed writing rotated Commander config '{}': {e}", tmp_path.display()),
-        ));
-    }
-    drop(tmp_file);
-
-    if let Err(e) = std::fs::rename(&tmp_path, target) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(Error::new(
-            ErrorKind::Config,
-            format!(
-                "Failed atomically replacing Commander config '{}': {e}",
-                target.display()
-            ),
-        ));
-    }
-    Ok(())
+    km_core::boundaries::fs::write_atomic_file_0600(
+        target,
+        serialized.as_bytes(),
+        km_core::boundaries::fs::AtomicWriteOptions {
+            refuse_readonly_target: true,
+            create_parents: false,
+            fsync_parent: true,
+        },
+        "Commander config",
+    )
+    .map_err(|e| Error::new(ErrorKind::Config, e.to_string()))
 }
 
 struct HeadlessEnvLoginUi {
@@ -451,7 +413,13 @@ pub async fn login_headless_with_credentials(
     let mut device_private_key = None;
 
     if let Some(seed_path) = device_seed_commander_path {
-        if let Ok(raw) = tokio::fs::read_to_string(seed_path).await {
+        if let Ok(raw) = km_schema::read_file_nofollow_bounded(
+            seed_path,
+            1024 * 1024,
+            "device seed config",
+        ) {
+            if km_schema::check_json_nesting_depth(&raw, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_ok()
+            {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                 if let Some(storage) = v.get("config_storage").and_then(|s| s.as_str()) {
                     if storage != "file"
@@ -485,6 +453,7 @@ pub async fn login_headless_with_credentials(
                         server = norm;
                     }
                 }
+            }
             }
         }
     }
@@ -572,8 +541,25 @@ mod tests {
             "keepersecurity.eu"
         );
         assert!(normalize_commander_server("http://keepersecurity.com").is_err());
+        assert!(normalize_commander_server("HtTp://keepersecurity.com").is_err());
+        assert!(normalize_commander_server("file:///etc/passwd").is_err());
+        assert!(normalize_commander_server("ftp://keepersecurity.com").is_err());
+        assert_eq!(
+            normalize_commander_server("HtTpS://keepersecurity.com/").unwrap(),
+            "keepersecurity.com"
+        );
         assert!(normalize_commander_server("https://user:pass@keepersecurity.com").is_err()); // pragma: allowlist secret
         assert!(normalize_commander_server("keepersecurity.com/extra").is_err());
         assert!(normalize_commander_server("   ").is_err());
+    }
+
+    #[test]
+    fn rt56_parse_commander_config_rejects_deep_json() {
+        let deep = format!(
+            "{}1{}",
+            "[".repeat(km_schema::DEFAULT_MAX_PARSE_DEPTH + 5),
+            "]".repeat(km_schema::DEFAULT_MAX_PARSE_DEPTH + 5)
+        );
+        assert!(super::parse_commander_config_value(&deep, None).is_err());
     }
 }

@@ -11,7 +11,7 @@
   },
   "type": "object",
   "required": ["schema", "name"],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
@@ -38,7 +38,7 @@
     },
     "scope": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "manifest_paths": {
           "type": "array",
@@ -58,7 +58,7 @@
       "items": {
         "type": "object",
         "required": ["control_id", "description", "report", "evidence_file"],
-        "additionalProperties": true,
+        "additionalProperties": false,
         "properties": {
           "control_id": {
             "type": "string"
@@ -97,7 +97,7 @@
       "items": {
         "type": "object",
         "required": ["uid_ref", "title"],
-        "additionalProperties": true,
+        "additionalProperties": false,
         "properties": {
           "uid_ref": {
             "type": "string"
@@ -128,7 +128,7 @@
     },
     "state": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "last_generated_at": {
           "type": ["string", "null"],

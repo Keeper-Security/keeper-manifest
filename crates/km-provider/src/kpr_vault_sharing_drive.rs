@@ -18,10 +18,14 @@ use serde_json::{Map, Value, json};
 
 use km_core::{
     ApplyOutcome, Change, ChangeKind, MANAGER_NAME, MARKER_FIELD_LABEL, MARKER_VERSION, Plan,
-    decode_marker, encode_marker, is_supported_marker_manager_name, redact_str, serialize_marker,
-    stable_uid, utc_timestamp,
+    decode_marker, encode_marker, field_label_eq, is_ownership_marker_label,
+    is_supported_marker_manager_name, redact_str, serialize_marker, stable_uid, utc_timestamp,
 };
+use crate::kpr_common::{make_outcome, ordered_plan_changes, record_in_scope, sidecar_get_marker};
 use km_schema::{KmError, commander_vault_record_type};
+use km_core::domains_vault_sharing_drive::drive_leaf_uid;
+#[cfg(any(feature = "nsf", test))]
+use km_core::domains_vault_sharing_drive::DriveRefIndex;
 
 const SLICE1_FAMILIES: &[&str] = &[
     "keeper-vault-sharing.v1",
@@ -91,6 +95,14 @@ pub async fn apply_slice1_live(
     if !SLICE1_FAMILIES.contains(&family) {
         return Ok(None);
     }
+    let scope = crate::write_gate::derive_provider_scope(keeper, folder_uid, None, false);
+    crate::write_gate::verify_active_session_scope(
+        &scope,
+        keeper,
+        None,
+        folder_uid,
+        doc.get("target_mc"),
+    )?;
     let outcomes = match family {
         "keeper-vault-sharing.v1" => {
             apply_vault_sharing(keeper, folder_uid, doc, plan, dry_run).await?
@@ -142,16 +154,9 @@ fn non_empty_str<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> 
         .filter(|s| !s.is_empty())
 }
 
-fn is_cross_engine_marker_label(label: &str) -> bool {
-    let trimmed = label.trim();
-    trimmed.eq_ignore_ascii_case(MARKER_FIELD_LABEL)
-        || trimmed.eq_ignore_ascii_case("_keeper_manifest")
-        || trimmed.eq_ignore_ascii_case("keeper_manifest")
-}
-
 fn extract_marker_from_sdk_record(rec: &Record) -> Option<Map<String, Value>> {
     for cf in &rec.custom_fields {
-        if is_cross_engine_marker_label(&cf.label) || is_cross_engine_marker_label(&cf.field_type) {
+        if is_ownership_marker_label(&cf.label) || is_ownership_marker_label(&cf.field_type) {
             if let Some(raw) = cf.first_value_str() {
                 if let Some(m) = decode_marker(raw) {
                     return Some(m);
@@ -169,66 +174,6 @@ fn extract_marker_from_sdk_record(rec: &Record) -> Option<Map<String, Value>> {
         }
     }
     None
-}
-
-fn record_in_scope(rec: &Record, folder_uid: Option<&str>) -> bool {
-    match folder_uid {
-        None => true,
-        Some(target) => {
-            rec.folder_uid.as_deref() == Some(target)
-                || rec.folder_uids.iter().any(|u| u == target)
-        }
-    }
-}
-
-fn ordered_plan_changes(plan: &Plan) -> Vec<Change> {
-    let ordered = plan.ordered();
-    let mut seen = HashSet::new();
-    for c in &ordered {
-        seen.insert((
-            c.kind.as_str(),
-            c.uid_ref.clone(),
-            c.resource_type.clone(),
-            c.title.clone(),
-        ));
-    }
-    let mut out = ordered;
-    for c in &plan.changes {
-        let sig = (
-            c.kind.as_str(),
-            c.uid_ref.clone(),
-            c.resource_type.clone(),
-            c.title.clone(),
-        );
-        if seen.insert(sig) {
-            out.push(c.clone());
-        }
-    }
-    out
-}
-
-fn make_outcome(change: &Change, keeper_uid: String, action: &str, dry_run: bool) -> ApplyOutcome {
-    let mut details = Map::new();
-    if matches!(action, "create" | "update" | "delete") {
-        details.insert("dry_run".to_string(), Value::Bool(dry_run));
-    }
-    if action == "conflict" {
-        details.insert(
-            "reason".to_string(),
-            Value::String(
-                change
-                    .reason
-                    .clone()
-                    .unwrap_or_else(|| "blocked".to_string()),
-            ),
-        );
-    }
-    ApplyOutcome {
-        uid_ref: change.uid_ref.clone().unwrap_or_default(),
-        keeper_uid,
-        action: action.to_string(),
-        details,
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -272,17 +217,7 @@ impl SidecarState {
     }
 
     fn get_marker(&self, key: &str) -> Option<(String, Map<String, Value>)> {
-        let m = self.entries.get(key)?.clone();
-        let uid_ref = m
-            .get("uid_ref")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        if uid_ref.is_empty() {
-            None
-        } else {
-            Some((uid_ref, m))
-        }
+        sidecar_get_marker(&self.entries, key)
     }
 
     async fn persist(
@@ -426,15 +361,11 @@ fn sharing_accepted_manifest_names(doc: &Value, manifest_name: &str) -> Vec<Stri
     if let Some(explicit) = explicit_sharing_manifest_name(doc) {
         return vec![explicit.to_string()];
     }
-    let mut out = Vec::new();
     let trimmed = manifest_name.trim();
     if !trimmed.is_empty() {
-        out.push(trimmed.to_string());
+        return vec![trimmed.to_string()];
     }
-    if !out.iter().any(|m| m == SHARING_DEFAULT_MANIFEST_NAME) {
-        out.push(SHARING_DEFAULT_MANIFEST_NAME.to_string());
-    }
-    out
+    vec![SHARING_DEFAULT_MANIFEST_NAME.to_string()]
 }
 
 fn sharing_project_folder_name() -> String {
@@ -942,12 +873,49 @@ async fn delete_py_sharing_marker_records(
     resource_type: &str,
     uid_ref: &str,
 ) -> Result<(), KmError> {
+    let scope = crate::write_gate::derive_provider_scope(keeper, None, None, false);
     let rec_uids = ownership.take_marker_record_uids(key, resource_type, uid_ref);
     for ruid in rec_uids {
-        if let Err(err) = keeper.vault().records().delete(&ruid).await {
+        let rec = match keeper.vault().records().get(&ruid).await {
+            Ok(r) => r,
+            Err(err) => {
+                let msg = err.to_string().to_ascii_lowercase();
+                if msg.contains("not found") || msg.contains("does not exist") {
+                    continue;
+                }
+                return Err(sdk_to_km_error(err));
+            }
+        };
+        let ev = crate::write_gate::ProviderWriteEvidence::from_sdk_record(
+            &scope,
+            &rec,
+            "sharing_marker_record",
+        );
+        let intent = serde_json::json!({
+            "key": key,
+            "resource_type": resource_type,
+            "uid_ref": uid_ref,
+        });
+        if let Err(err) = crate::write_gate::execute_record_delete(
+            &scope,
+            &ev,
+            &ruid,
+            Some(crate::write_gate::sdk_rev_to_i64(rec.revision)),
+            &intent,
+            || async {
+                keeper
+                    .vault()
+                    .records()
+                    .delete(&ruid)
+                    .await
+                    .map_err(sdk_to_km_error)
+            },
+        )
+        .await
+        {
             let msg = err.to_string().to_ascii_lowercase();
             if !msg.contains("not found") && !msg.contains("does not exist") {
-                return Err(sdk_to_km_error(err));
+                return Err(err);
             }
         }
     }
@@ -1406,8 +1374,12 @@ async fn discover_vault_sharing(
             .unwrap_or_else(|| format!("keeper-vault:records:{ruid}"));
         for up in &shares.user_permissions {
             if up.owner {
-                record_owner_emails
-                    .insert(rec_ref.clone(), Value::String(up.username.to_lowercase()));
+                km_core::insert_unique_json(
+                    &mut record_owner_emails,
+                    rec_ref.clone(),
+                    Value::String(up.username.to_lowercase()),
+                    "vault sharing record_owner_emails",
+                )?;
                 continue;
             }
             let email_lower = up.username.to_lowercase();
@@ -1453,6 +1425,14 @@ async fn apply_vault_sharing(
     dry_run: bool,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
     let (records, folders, _) = keeper.vault().sync().await.map_err(sdk_to_km_error)?;
+    let write_scope = crate::write_gate::derive_provider_scope(keeper, folder_uid, None, false);
+    crate::write_gate::verify_active_session_scope(
+        &write_scope,
+        keeper,
+        None,
+        folder_uid,
+        doc.get("target_mc"),
+    )?;
     let eff_manifest_name = explicit_sharing_manifest_name(doc).unwrap_or(&plan.manifest_name);
     let marker_manifest = sharing_marker_manifest_name(doc, eff_manifest_name);
 
@@ -1487,6 +1467,22 @@ async fn apply_vault_sharing(
     let sf_name_by_uid: HashMap<String, String> = sf_list
         .iter()
         .map(|s| (s.uid.clone(), s.name.clone()))
+        .collect();
+    let mut sf_state_rev_by_uid: HashMap<String, i64> = sf_list
+        .iter()
+        .map(|s| {
+            let rev = crate::write_gate::shared_folder_state_revision(
+                &s.uid,
+                &s.name,
+                s.default_manage_users,
+                s.default_manage_records,
+                s.default_can_edit,
+                s.default_can_share,
+                s.user_count,
+                s.record_count,
+            );
+            (s.uid.clone(), rev)
+        })
         .collect();
 
     let mut ownership = SharingOwnershipIndex::build(
@@ -1775,6 +1771,19 @@ async fn apply_vault_sharing(
                                 b = b.parent(p);
                             }
                             let created = b.save().await.map_err(sdk_to_km_error)?;
+                            sf_state_rev_by_uid.insert(
+                                created.uid.clone(),
+                                crate::write_gate::shared_folder_state_revision(
+                                    &created.uid,
+                                    &clean_name,
+                                    mu,
+                                    mr,
+                                    ce,
+                                    cs,
+                                    0,
+                                    0,
+                                ),
+                            );
                             created.uid
                         } else {
                             let kuid = change.keeper_uid.clone().ok_or_else(|| {
@@ -1783,29 +1792,90 @@ async fn apply_vault_sharing(
                                     None,
                                 )
                             })?;
-                            if change.after.contains_key("name") || change.after.contains_key("path")
-                            {
-                                keeper
-                                    .vault()
-                                    .shared_folders()
-                                    .rename(&kuid, &clean_name)
-                                    .await
-                                    .map_err(sdk_to_km_error)?;
-                            }
-                            keeper
+                            let expected_rev = sf_state_rev_by_uid.get(&kuid).copied().unwrap_or(-1);
+                            let fresh_sfs = keeper
                                 .vault()
                                 .shared_folders()
-                                .update_defaults(
-                                    &kuid,
-                                    DefaultPermissions {
-                                        manage_users: Some(mu),
-                                        manage_records: Some(mr),
-                                        can_edit: Some(ce),
-                                        can_share: Some(cs),
-                                    },
-                                )
+                                .list()
                                 .await
                                 .map_err(sdk_to_km_error)?;
+                            let observed_rev = fresh_sfs
+                                .iter()
+                                .find(|s| s.uid == kuid)
+                                .map(|s| {
+                                    crate::write_gate::shared_folder_state_revision(
+                                        &s.uid,
+                                        &s.name,
+                                        s.default_manage_users,
+                                        s.default_manage_records,
+                                        s.default_can_edit,
+                                        s.default_can_share,
+                                        s.user_count,
+                                        s.record_count,
+                                    )
+                                })
+                                .unwrap_or(-1);
+                            let sf_owned = ownership.entries.contains_key(&format!("sf:{kuid}"));
+                            crate::write_gate::execute_shared_folder_mutation_with_precheck(
+                                &write_scope,
+                                &kuid,
+                                expected_rev,
+                                observed_rev,
+                                sf_owned,
+                                &write_scope.tenant_id,
+                                &write_scope.mc_context_id,
+                                |_precheck| async {
+                                    if change.after.contains_key("name")
+                                        || change.after.contains_key("path")
+                                    {
+                                        keeper
+                                            .vault()
+                                            .shared_folders()
+                                            .rename(&kuid, &clean_name)
+                                            .await
+                                            .map_err(sdk_to_km_error)?;
+                                    }
+                                    keeper
+                                        .vault()
+                                        .shared_folders()
+                                        .update_defaults(
+                                            &kuid,
+                                            DefaultPermissions {
+                                                manage_users: Some(mu),
+                                                manage_records: Some(mr),
+                                                can_edit: Some(ce),
+                                                can_share: Some(cs),
+                                            },
+                                        )
+                                        .await
+                                        .map_err(sdk_to_km_error)
+                                },
+                            )
+                            .await?;
+                            if let Ok(after_sfs) = keeper.vault().shared_folders().list().await {
+                                if let Some(s) = km_core::identity::select_unique_by_key(
+                                    &after_sfs,
+                                    |s| s.uid.as_str(),
+                                    &kuid,
+                                    "shared folder",
+                                    "duplicate shared folder UID returned by Vault",
+                                    false,
+                                )? {
+                                    sf_state_rev_by_uid.insert(
+                                        kuid.clone(),
+                                        crate::write_gate::shared_folder_state_revision(
+                                            &s.uid,
+                                            &s.name,
+                                            s.default_manage_users,
+                                            s.default_manage_records,
+                                            s.default_can_edit,
+                                            s.default_can_share,
+                                            s.user_count,
+                                            s.record_count,
+                                        ),
+                                    );
+                                }
+                            }
                             kuid
                         };
                         if !dry_run {
@@ -1930,19 +2000,80 @@ async fn apply_vault_sharing(
                             let cs = lookup_bool("can_share", false);
                             let out_kuid = format!("{sf_uid}|record|{rec_uid}");
                             if !dry_run {
-                                keeper
+                                let expected_rev = sf_state_rev_by_uid.get(&sf_uid).copied().unwrap_or(-1);
+                                let fresh_sfs = keeper
                                     .vault()
                                     .shared_folders()
-                                    .add_record(
-                                        &sf_uid,
-                                        &rec_uid,
-                                        RecordPermissions {
-                                            can_edit: Some(ce),
-                                            can_share: Some(cs),
-                                        },
-                                    )
+                                    .list()
                                     .await
                                     .map_err(sdk_to_km_error)?;
+                                let observed_rev = fresh_sfs
+                                    .iter()
+                                    .find(|s| s.uid == sf_uid)
+                                    .map(|s| {
+                                        crate::write_gate::shared_folder_state_revision(
+                                            &s.uid,
+                                            &s.name,
+                                            s.default_manage_users,
+                                            s.default_manage_records,
+                                            s.default_can_edit,
+                                            s.default_can_share,
+                                            s.user_count,
+                                            s.record_count,
+                                        )
+                                    })
+                                    .unwrap_or(-1);
+                                let rec_or_sf_owned = ownership.entries.contains_key(&format!("sf:{sf_uid}"))
+                                    || records.iter().any(|r| r.uid == rec_uid && r.owner);
+                                crate::write_gate::execute_shared_folder_mutation_with_precheck(
+                                    &write_scope,
+                                    &sf_uid,
+                                    expected_rev,
+                                    observed_rev,
+                                    rec_or_sf_owned,
+                                    &write_scope.tenant_id,
+                                    &write_scope.mc_context_id,
+                                    |_precheck| async {
+                                        keeper
+                                            .vault()
+                                            .shared_folders()
+                                            .add_record(
+                                                &sf_uid,
+                                                &rec_uid,
+                                                RecordPermissions {
+                                                    can_edit: Some(ce),
+                                                    can_share: Some(cs),
+                                                },
+                                            )
+                                            .await
+                                            .map_err(sdk_to_km_error)
+                                    },
+                                )
+                                .await?;
+                                if let Ok(after_sfs) = keeper.vault().shared_folders().list().await {
+                                    if let Some(s) = km_core::identity::select_unique_by_key(
+                                        &after_sfs,
+                                        |s| s.uid.as_str(),
+                                        &sf_uid,
+                                        "shared folder",
+                                        "duplicate shared folder UID returned by Vault",
+                                        false,
+                                    )? {
+                                        sf_state_rev_by_uid.insert(
+                                            sf_uid.clone(),
+                                            crate::write_gate::shared_folder_state_revision(
+                                                &s.uid,
+                                                &s.name,
+                                                s.default_manage_users,
+                                                s.default_manage_records,
+                                                s.default_can_edit,
+                                                s.default_can_share,
+                                                s.user_count,
+                                                s.record_count,
+                                            ),
+                                        );
+                                    }
+                                }
                                 let mf_uid = ensure_sharing_marker_folder(
                                     keeper,
                                     folder_uid,
@@ -2005,12 +2136,73 @@ async fn apply_vault_sharing(
                                 let email_lower = email.to_lowercase();
                                 let out_kuid = format!("{sf_uid}|user|{email_lower}");
                                 if !dry_run {
-                                    keeper
+                                    let expected_rev = sf_state_rev_by_uid.get(&sf_uid).copied().unwrap_or(-1);
+                                    let fresh_sfs = keeper
                                         .vault()
                                         .shared_folders()
-                                        .add_user(&sf_uid, &email, uperms)
+                                        .list()
                                         .await
                                         .map_err(sdk_to_km_error)?;
+                                    let observed_rev = fresh_sfs
+                                        .iter()
+                                        .find(|s| s.uid == sf_uid)
+                                        .map(|s| {
+                                            crate::write_gate::shared_folder_state_revision(
+                                                &s.uid,
+                                                &s.name,
+                                                s.default_manage_users,
+                                                s.default_manage_records,
+                                                s.default_can_edit,
+                                                s.default_can_share,
+                                                s.user_count,
+                                                s.record_count,
+                                            )
+                                        })
+                                        .unwrap_or(-1);
+                                    let sf_owned = ownership.entries.contains_key(&format!("sf:{sf_uid}"))
+                                        || ownership.entries.contains_key(&format!("sf_user:{sf_uid}:{email_lower}"));
+                                    crate::write_gate::execute_shared_folder_mutation_with_precheck(
+                                        &write_scope,
+                                        &sf_uid,
+                                        expected_rev,
+                                        observed_rev,
+                                        sf_owned,
+                                        &write_scope.tenant_id,
+                                        &write_scope.mc_context_id,
+                                        |_precheck| async {
+                                            keeper
+                                                .vault()
+                                                .shared_folders()
+                                                .add_user(&sf_uid, &email, uperms)
+                                                .await
+                                                .map_err(sdk_to_km_error)
+                                        },
+                                    )
+                                    .await?;
+                                    if let Ok(after_sfs) = keeper.vault().shared_folders().list().await {
+                                        if let Some(s) = km_core::identity::select_unique_by_key(
+                                            &after_sfs,
+                                            |s| s.uid.as_str(),
+                                            &sf_uid,
+                                            "shared folder",
+                                            "duplicate shared folder UID returned by Vault",
+                                            false,
+                                        )? {
+                                            sf_state_rev_by_uid.insert(
+                                                sf_uid.clone(),
+                                                crate::write_gate::shared_folder_state_revision(
+                                                    &s.uid,
+                                                    &s.name,
+                                                    s.default_manage_users,
+                                                    s.default_manage_records,
+                                                    s.default_can_edit,
+                                                    s.default_can_share,
+                                                    s.user_count,
+                                                    s.record_count,
+                                                ),
+                                            );
+                                        }
+                                    }
                                     let mf_uid = ensure_sharing_marker_folder(
                                         keeper,
                                         folder_uid,
@@ -2072,12 +2264,73 @@ async fn apply_vault_sharing(
                                     })?;
                                 let out_kuid = format!("{sf_uid}|team|{team}");
                                 if !dry_run {
-                                    keeper
+                                    let expected_rev = sf_state_rev_by_uid.get(&sf_uid).copied().unwrap_or(-1);
+                                    let fresh_sfs = keeper
                                         .vault()
                                         .shared_folders()
-                                        .add_team(&sf_uid, &team, uperms)
+                                        .list()
                                         .await
                                         .map_err(sdk_to_km_error)?;
+                                    let observed_rev = fresh_sfs
+                                        .iter()
+                                        .find(|s| s.uid == sf_uid)
+                                        .map(|s| {
+                                            crate::write_gate::shared_folder_state_revision(
+                                                &s.uid,
+                                                &s.name,
+                                                s.default_manage_users,
+                                                s.default_manage_records,
+                                                s.default_can_edit,
+                                                s.default_can_share,
+                                                s.user_count,
+                                                s.record_count,
+                                            )
+                                        })
+                                        .unwrap_or(-1);
+                                    let sf_owned = ownership.entries.contains_key(&format!("sf:{sf_uid}"))
+                                        || ownership.entries.contains_key(&format!("sf_team:{sf_uid}:{team}"));
+                                    crate::write_gate::execute_shared_folder_mutation_with_precheck(
+                                        &write_scope,
+                                        &sf_uid,
+                                        expected_rev,
+                                        observed_rev,
+                                        sf_owned,
+                                        &write_scope.tenant_id,
+                                        &write_scope.mc_context_id,
+                                        |_precheck| async {
+                                            keeper
+                                                .vault()
+                                                .shared_folders()
+                                                .add_team(&sf_uid, &team, uperms)
+                                                .await
+                                                .map_err(sdk_to_km_error)
+                                        },
+                                    )
+                                    .await?;
+                                    if let Ok(after_sfs) = keeper.vault().shared_folders().list().await {
+                                        if let Some(s) = km_core::identity::select_unique_by_key(
+                                            &after_sfs,
+                                            |s| s.uid.as_str(),
+                                            &sf_uid,
+                                            "shared folder",
+                                            "duplicate shared folder UID returned by Vault",
+                                            false,
+                                        )? {
+                                            sf_state_rev_by_uid.insert(
+                                                sf_uid.clone(),
+                                                crate::write_gate::shared_folder_state_revision(
+                                                    &s.uid,
+                                                    &s.name,
+                                                    s.default_manage_users,
+                                                    s.default_manage_records,
+                                                    s.default_can_edit,
+                                                    s.default_can_share,
+                                                    s.user_count,
+                                                    s.record_count,
+                                                ),
+                                            );
+                                        }
+                                    }
                                     let mf_uid = ensure_sharing_marker_folder(
                                         keeper,
                                         folder_uid,
@@ -2176,12 +2429,49 @@ async fn apply_vault_sharing(
                                     None,
                                 ));
                             }
-                            keeper
+                            let expected_rev = sf_state_rev_by_uid.get(&kuid).copied().unwrap_or(-1);
+                            let fresh_sfs = keeper
                                 .vault()
                                 .shared_folders()
-                                .delete(&kuid)
+                                .list()
                                 .await
                                 .map_err(sdk_to_km_error)?;
+                            let observed_rev = fresh_sfs
+                                .iter()
+                                .find(|s| s.uid == kuid)
+                                .map(|s| {
+                                    crate::write_gate::shared_folder_state_revision(
+                                        &s.uid,
+                                        &s.name,
+                                        s.default_manage_users,
+                                        s.default_manage_records,
+                                        s.default_can_edit,
+                                        s.default_can_share,
+                                        s.user_count,
+                                        s.record_count,
+                                    )
+                                })
+                                .unwrap_or(-1);
+                            let sf_owned = ownership.entries.contains_key(&format!("sf:{kuid}"));
+                            crate::write_gate::execute_shared_folder_mutation_with_precheck(
+                                &write_scope,
+                                &kuid,
+                                expected_rev,
+                                observed_rev,
+                                sf_owned,
+                                &write_scope.tenant_id,
+                                &write_scope.mc_context_id,
+                                |_precheck| async {
+                                    keeper
+                                        .vault()
+                                        .shared_folders()
+                                        .delete(&kuid)
+                                        .await
+                                        .map_err(sdk_to_km_error)
+                                },
+                            )
+                            .await?;
+                            sf_state_rev_by_uid.remove(&kuid);
                             delete_py_sharing_marker_records(
                                 keeper,
                                 &mut ownership,
@@ -2231,43 +2521,136 @@ async fn apply_vault_sharing(
                                 ));
                             }
                             let (sf_uid, sub_kind, target) = (parts[0], parts[1], parts[2]);
+                            let expected_rev = sf_state_rev_by_uid.get(sf_uid).copied().unwrap_or(-1);
+                            let fresh_sfs = keeper
+                                .vault()
+                                .shared_folders()
+                                .list()
+                                .await
+                                .map_err(sdk_to_km_error)?;
+                            let observed_rev = fresh_sfs
+                                .iter()
+                                .find(|s| s.uid == sf_uid)
+                                .map(|s| {
+                                    crate::write_gate::shared_folder_state_revision(
+                                        &s.uid,
+                                        &s.name,
+                                        s.default_manage_users,
+                                        s.default_manage_records,
+                                        s.default_can_edit,
+                                        s.default_can_share,
+                                        s.user_count,
+                                        s.record_count,
+                                    )
+                                })
+                                .unwrap_or(-1);
                             let marker_key = match sub_kind {
                                 "user" => {
-                                    keeper
-                                        .vault()
-                                        .shared_folders()
-                                        .remove_user(sf_uid, target)
-                                        .await
-                                        .map_err(sdk_to_km_error)?;
-                                    format!("sf_user:{sf_uid}:{target}")
+                                    let mk = format!("sf_user:{sf_uid}:{target}");
+                                    let owned = ownership.entries.contains_key(&format!("sf:{sf_uid}"))
+                                        || ownership.entries.contains_key(&mk);
+                                    crate::write_gate::execute_shared_folder_mutation_with_precheck(
+                                        &write_scope,
+                                        sf_uid,
+                                        expected_rev,
+                                        observed_rev,
+                                        owned,
+                                        &write_scope.tenant_id,
+                                        &write_scope.mc_context_id,
+                                        |_precheck| async {
+                                            keeper
+                                                .vault()
+                                                .shared_folders()
+                                                .remove_user(sf_uid, target)
+                                                .await
+                                                .map_err(sdk_to_km_error)
+                                        },
+                                    )
+                                    .await?;
+                                    mk
                                 }
                                 "team" => {
-                                        keeper
-                                            .vault()
-                                            .shared_folders()
-                                            .remove_team(sf_uid, target)
-                                            .await
-                                            .map_err(sdk_to_km_error)?;
-                                        format!("sf_team:{sf_uid}:{target}")
-                                    }
-                                    "record" => {
-                                        keeper
-                                            .vault()
-                                            .shared_folders()
-                                            .remove_record(sf_uid, target)
-                                            .await
-                                            .map_err(sdk_to_km_error)?;
-                                        format!("sf_rec:{sf_uid}:{target}")
-                                    }
-                                    other => {
-                                        return Err(KmError::capability(
-                                            format!(
-                                                "unsupported sharing_share_folder delete target kind '{other}'"
-                                            ),
-                                            None,
-                                        ));
-                                    }
-                                };
+                                    let mk = format!("sf_team:{sf_uid}:{target}");
+                                    let owned = ownership.entries.contains_key(&format!("sf:{sf_uid}"))
+                                        || ownership.entries.contains_key(&mk);
+                                    crate::write_gate::execute_shared_folder_mutation_with_precheck(
+                                        &write_scope,
+                                        sf_uid,
+                                        expected_rev,
+                                        observed_rev,
+                                        owned,
+                                        &write_scope.tenant_id,
+                                        &write_scope.mc_context_id,
+                                        |_precheck| async {
+                                            keeper
+                                                .vault()
+                                                .shared_folders()
+                                                .remove_team(sf_uid, target)
+                                                .await
+                                                .map_err(sdk_to_km_error)
+                                        },
+                                    )
+                                    .await?;
+                                    mk
+                                }
+                                "record" => {
+                                    let mk = format!("sf_rec:{sf_uid}:{target}");
+                                    let owned = ownership.entries.contains_key(&format!("sf:{sf_uid}"))
+                                        || ownership.entries.contains_key(&mk)
+                                        || records.iter().any(|r| r.uid == target && r.owner);
+                                    crate::write_gate::execute_shared_folder_mutation_with_precheck(
+                                        &write_scope,
+                                        sf_uid,
+                                        expected_rev,
+                                        observed_rev,
+                                        owned,
+                                        &write_scope.tenant_id,
+                                        &write_scope.mc_context_id,
+                                        |_precheck| async {
+                                            keeper
+                                                .vault()
+                                                .shared_folders()
+                                                .remove_record(sf_uid, target)
+                                                .await
+                                                .map_err(sdk_to_km_error)
+                                        },
+                                    )
+                                    .await?;
+                                    mk
+                                }
+                                other => {
+                                    return Err(KmError::capability(
+                                        format!(
+                                            "unsupported sharing_share_folder delete target kind '{other}'"
+                                        ),
+                                        None,
+                                    ));
+                                }
+                            };
+                            if let Ok(after_sfs) = keeper.vault().shared_folders().list().await {
+                                if let Some(s) = km_core::identity::select_unique_by_key(
+                                    &after_sfs,
+                                    |s| s.uid.as_str(),
+                                    sf_uid,
+                                    "shared folder",
+                                    "duplicate shared folder UID returned by Vault",
+                                    false,
+                                )? {
+                                    sf_state_rev_by_uid.insert(
+                                        sf_uid.to_string(),
+                                        crate::write_gate::shared_folder_state_revision(
+                                            &s.uid,
+                                            &s.name,
+                                            s.default_manage_users,
+                                            s.default_manage_records,
+                                            s.default_can_edit,
+                                            s.default_can_share,
+                                            s.user_count,
+                                            s.record_count,
+                                        ),
+                                    );
+                                }
+                            }
                             delete_py_sharing_marker_records(
                                 keeper,
                                 &mut ownership,
@@ -2301,8 +2684,37 @@ async fn apply_vault_sharing(
 #[cfg(feature = "nsf")]
 const DRIVE_SIDECAR_PREFIX: &str = "__km_drive_state:";
 
-fn drive_leaf_uid(raw_ref: &str) -> &str {
-    raw_ref.rsplit(':').next().unwrap_or(raw_ref)
+#[cfg(any(feature = "nsf", test))]
+fn resolve_drive_file_delete_folder_uid(
+    kuid: &str,
+    change: &Change,
+    file_folder_by_kuid: &HashMap<String, String>,
+    folder_kuid_by_ref: &DriveRefIndex<String>,
+) -> Result<String, KmError> {
+    if let Some(fld) = file_folder_by_kuid
+        .get(kuid)
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Ok(fld.clone());
+    }
+    if let Some(fr) = non_empty_str(&change.before, "folder_uid_ref") {
+        if let Some(fld) = folder_kuid_by_ref
+            .resolve_or_err(fr, "folder")?
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Ok(fld.clone());
+        }
+    }
+    Err(KmError::Ownership {
+        reason: format!(
+            "cannot delete keeper_drive_file '{}' (record_uid '{kuid}'): parent folder_uid could not be resolved; refusing to drop sidecar marker without remote delete",
+            change.title
+        ),
+        uid_ref: change.uid_ref.clone(),
+        next_action: Some(
+            "verify the file's parent folder membership in Keeper Drive and re-run plan before deleting".to_string(),
+        ),
+    })
 }
 
 #[cfg(feature = "nsf")]
@@ -2618,7 +3030,15 @@ async fn apply_keeper_drive(
     dry_run: bool,
     workdir: Option<&Path>,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
-    let mut doc_file_source_by_leaf: HashMap<String, String> = HashMap::new();
+    let drive_scope = crate::write_gate::derive_provider_scope(keeper, folder_uid, None, false);
+    crate::write_gate::validate_apply_scope_before_mutation(
+        &drive_scope,
+        folder_uid,
+        doc.get("target_mc"),
+        &drive_scope.tenant_id,
+        &drive_scope.mc_context_id,
+    )?;
+    let mut doc_file_source_by_ref: DriveRefIndex<String> = DriveRefIndex::new();
     if let Some(arr) = doc.get("files").and_then(Value::as_array) {
         for item in arr {
             if let Some(m) = item.as_object() {
@@ -2626,7 +3046,7 @@ async fn apply_keeper_drive(
                     non_empty_str(m, "uid_ref"),
                     m.get("source_path").and_then(Value::as_str),
                 ) {
-                    doc_file_source_by_leaf.insert(drive_leaf_uid(u).to_string(), sp.to_string());
+                    doc_file_source_by_ref.insert(u, sp.to_string());
                 }
             }
         }
@@ -2637,12 +3057,12 @@ async fn apply_keeper_drive(
             && change.resource_type == "keeper_drive_file"
         {
             let uid_ref = change.uid_ref.as_deref().unwrap_or_default();
-            let leaf = drive_leaf_uid(uid_ref);
-            let preflight_sp = change
-                .after
-                .get("source_path")
-                .and_then(Value::as_str)
-                .or_else(|| doc_file_source_by_leaf.get(leaf).map(String::as_str));
+            let preflight_sp = match change.after.get("source_path").and_then(Value::as_str) {
+                Some(sp) => Some(sp),
+                None => doc_file_source_by_ref
+                    .resolve_or_err(uid_ref, "file")?
+                    .map(String::as_str),
+            };
             if let Some(sp) = preflight_sp {
                 crate::kpr::resolve_attachment_path(sp, workdir)?;
             }
@@ -2664,9 +3084,10 @@ async fn apply_keeper_drive(
     let mut sidecar_dirty = false;
 
     let nsf = keeper.vault().nsf();
-    let mut folder_kuid_by_leaf: HashMap<String, String> = HashMap::new();
+    let mut folder_kuid_by_ref: DriveRefIndex<String> = DriveRefIndex::new();
+    let mut folder_kuid_by_name: HashMap<String, Vec<String>> = HashMap::new();
     let mut folder_kuid_set: HashSet<String> = HashSet::new();
-    let mut file_kuid_by_leaf: HashMap<String, String> = HashMap::new();
+    let mut file_kuid_by_ref: DriveRefIndex<String> = DriveRefIndex::new();
     let mut file_folder_by_kuid: HashMap<String, String> = HashMap::new();
 
     if !dry_run {
@@ -2674,9 +3095,12 @@ async fn apply_keeper_drive(
             for f in existing_folders {
                 let kuid = f.uid.to_base64();
                 folder_kuid_set.insert(kuid.clone());
-                folder_kuid_by_leaf.insert(f.name.to_lowercase(), kuid.clone());
+                folder_kuid_by_name
+                    .entry(f.name.to_lowercase())
+                    .or_default()
+                    .push(kuid.clone());
                 if let Some((u, _)) = sidecar.get_marker(&format!("drive_fld:{kuid}")) {
-                    folder_kuid_by_leaf.insert(drive_leaf_uid(&u).to_string(), kuid);
+                    folder_kuid_by_ref.insert(&u, kuid);
                 }
             }
         }
@@ -2687,7 +3111,7 @@ async fn apply_keeper_drive(
                     file_folder_by_kuid.insert(view.uid.clone(), fuid.clone());
                 }
                 if let Some((u, _)) = sidecar.get_marker(&format!("drive_file:{}", view.uid)) {
-                    file_kuid_by_leaf.insert(drive_leaf_uid(&u).to_string(), view.uid);
+                    file_kuid_by_ref.insert(&u, view.uid);
                 }
             }
         }
@@ -2695,14 +3119,13 @@ async fn apply_keeper_drive(
 
     for c in &plan.changes {
         if let (Some(u), Some(kuid)) = (&c.uid_ref, &c.keeper_uid) {
-            let leaf = drive_leaf_uid(u).to_string();
             match c.resource_type.as_str() {
                 "keeper_drive_folder" => {
                     folder_kuid_set.insert(kuid.clone());
-                    folder_kuid_by_leaf.insert(leaf, kuid.clone());
+                    folder_kuid_by_ref.insert(u, kuid.clone());
                 }
                 "keeper_drive_file" => {
-                    file_kuid_by_leaf.insert(leaf, kuid.clone());
+                    file_kuid_by_ref.insert(u, kuid.clone());
                 }
                 _ => {}
             }
@@ -2733,22 +3156,24 @@ async fn apply_keeper_drive(
                 let is_update = change.kind == ChangeKind::Update;
                 let action = if is_update { "update" } else { "create" };
                 let uid_ref = change.uid_ref.clone().unwrap_or_default();
-                let leaf = drive_leaf_uid(&uid_ref).to_string();
                 match change.resource_type.as_str() {
                     "keeper_drive_folder" => {
                         let name = non_empty_str(&change.after, "name")
                             .unwrap_or(&change.title)
                             .to_string();
                         let color = non_empty_str(&change.after, "color").map(ToOwned::to_owned);
-                        let parent_kuid =
-                            non_empty_str(&change.after, "parent_folder_uid_ref").and_then(|pr| {
-                                folder_kuid_by_leaf.get(drive_leaf_uid(pr)).cloned()
-                            });
-                        let existing_uid = change
-                            .keeper_uid
-                            .clone()
-                            .filter(|s| !s.trim().is_empty())
-                            .or_else(|| folder_kuid_by_leaf.get(&leaf).cloned());
+                        let parent_kuid = match non_empty_str(&change.after, "parent_folder_uid_ref")
+                        {
+                            Some(pr) => folder_kuid_by_ref.resolve_or_err(pr, "folder")?.cloned(),
+                            None => None,
+                        };
+                        let existing_uid =
+                            match change.keeper_uid.clone().filter(|s| !s.trim().is_empty()) {
+                                Some(k) => Some(k),
+                                None => folder_kuid_by_ref
+                                    .resolve_or_err(&uid_ref, "folder")?
+                                    .cloned(),
+                            };
                         let kuid = if dry_run {
                             existing_uid
                                 .unwrap_or_else(|| stable_uid(&format!("dry-drive-fld:{uid_ref}")))
@@ -2780,16 +3205,21 @@ async fn apply_keeper_drive(
                             created_uid
                         };
                         folder_kuid_set.insert(kuid.clone());
-                        folder_kuid_by_leaf.insert(leaf, kuid.clone());
+                        folder_kuid_by_ref.insert(&uid_ref, kuid.clone());
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
                     "keeper_drive_file" => {
-                        let source_path_opt = change
+                        let source_path_opt = match change
                             .after
                             .get("source_path")
                             .and_then(Value::as_str)
                             .map(ToOwned::to_owned)
-                            .or_else(|| doc_file_source_by_leaf.get(&leaf).cloned());
+                        {
+                            Some(sp) => Some(sp),
+                            None => doc_file_source_by_ref
+                                .resolve_or_err(&uid_ref, "file")?
+                                .cloned(),
+                        };
                         let resolved_source_path = match source_path_opt.as_deref() {
                             Some(sp) => Some(crate::kpr::resolve_attachment_path(sp, workdir)?),
                             None => None,
@@ -2800,16 +3230,31 @@ async fn apply_keeper_drive(
                         let folder_ref = non_empty_str(&change.after, "folder_uid_ref")
                             .unwrap_or("")
                             .to_string();
-                        let target_fld = folder_kuid_by_leaf
-                            .get(drive_leaf_uid(&folder_ref))
+                        let target_fld = match folder_kuid_by_ref
+                            .resolve_or_err(&folder_ref, "folder")?
                             .cloned()
-                            .unwrap_or_else(|| drive_leaf_uid(&folder_ref).to_string());
+                        {
+                            Some(k) => k,
+                            None => {
+                                let cname = drive_leaf_uid(&folder_ref).to_lowercase();
+                                match folder_kuid_by_name.get(&cname).map(Vec::as_slice) {
+                                    Some([only]) => only.clone(),
+                                    Some(many) if many.len() > 1 => {
+                                        return Err(KmError::schema(format!(
+                                            "ambiguous KeeperDrive folder name '{folder_ref}': matches {} folders",
+                                            many.len()
+                                        )));
+                                    }
+                                    _ => drive_leaf_uid(&folder_ref).to_string(),
+                                }
+                            }
+                        };
                         let notes = serde_json::to_string(&change.after).unwrap_or_default();
-                        let existing_uid = change
-                            .keeper_uid
-                            .clone()
-                            .filter(|s| !s.trim().is_empty())
-                            .or_else(|| file_kuid_by_leaf.get(&leaf).cloned());
+                        let existing_uid =
+                            match change.keeper_uid.clone().filter(|s| !s.trim().is_empty()) {
+                                Some(k) => Some(k),
+                                None => file_kuid_by_ref.resolve_or_err(&uid_ref, "file")?.cloned(),
+                            };
                         let kuid = if dry_run {
                             existing_uid
                                 .unwrap_or_else(|| stable_uid(&format!("dry-drive-file:{uid_ref}")))
@@ -2848,7 +3293,10 @@ async fn apply_keeper_drive(
 
                             if let Some(local_path) = resolved_source_path.as_deref() {
                                 let local_len =
-                                    std::fs::metadata(local_path).ok().map(|m| m.len());
+                                    km_core::boundaries::fs::stat_nofollow(local_path)
+                                        .ok()
+                                        .filter(|m| m.is_file() && !km_core::boundaries::fs::is_symlink_or_reparse(m))
+                                        .map(|m| m.len());
                                 let mut already_uploaded = false;
                                 if is_update {
                                     if let Ok(existing_files) =
@@ -2886,7 +3334,7 @@ async fn apply_keeper_drive(
                             }
                             record_uid
                         };
-                        file_kuid_by_leaf.insert(leaf, kuid.clone());
+                        file_kuid_by_ref.insert(&uid_ref, kuid.clone());
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
                     "keeper_drive_share" => {
@@ -2896,12 +3344,29 @@ async fn apply_keeper_drive(
                             .or_else(|| non_empty_str(&change.before, "file_uid_ref"))
                             .unwrap_or("");
                         let target_ref = folder_ref_opt.unwrap_or(file_ref);
-                        let target_leaf = drive_leaf_uid(target_ref);
-                        let is_folder_share = folder_ref_opt.is_some()
-                            || target_ref.contains(":folders:")
-                            || (folder_kuid_by_leaf.contains_key(target_leaf)
-                                && !file_kuid_by_leaf.contains_key(target_leaf))
-                            || folder_kuid_set.contains(target_leaf);
+                        let target_canonical = drive_leaf_uid(target_ref);
+                        let explicit_folder =
+                            folder_ref_opt.is_some() || target_ref.contains(":folders:");
+                        let explicit_file = !explicit_folder && target_ref.contains(":files:");
+                        let resolved_folder_kuid = if explicit_file {
+                            None
+                        } else {
+                            folder_kuid_by_ref
+                                .resolve_or_err(target_ref, "folder")?
+                                .cloned()
+                        };
+                        let resolved_file_kuid = if explicit_folder {
+                            None
+                        } else {
+                            file_kuid_by_ref
+                                .resolve_or_err(target_ref, "file")?
+                                .cloned()
+                        };
+                        let is_folder_share = explicit_folder
+                            || (!explicit_file
+                                && resolved_folder_kuid.is_some()
+                                && resolved_file_kuid.is_none())
+                            || (!explicit_file && folder_kuid_set.contains(target_canonical));
                         let grantee = non_empty_str(&change.after, "grantee")
                             .or_else(|| non_empty_str(&change.before, "grantee"))
                             .ok_or_else(|| {
@@ -2911,10 +3376,8 @@ async fn apply_keeper_drive(
                         let perm = non_empty_str(&change.after, "permission").unwrap_or("read");
                         let role = drive_permission_to_nsf_role(perm);
                         let kuid = if is_folder_share {
-                            let fld_kuid = folder_kuid_by_leaf
-                                .get(target_leaf)
-                                .cloned()
-                                .unwrap_or_else(|| target_leaf.to_string());
+                            let fld_kuid = resolved_folder_kuid
+                                .unwrap_or_else(|| target_canonical.to_string());
                             if !dry_run {
                                 nsf.share_folder(&fld_kuid, &grantee, role, None)
                                     .await
@@ -2929,10 +3392,8 @@ async fn apply_keeper_drive(
                             }
                             format!("{fld_kuid}|{}", grantee.to_lowercase())
                         } else {
-                            let file_kuid = file_kuid_by_leaf
-                                .get(target_leaf)
-                                .cloned()
-                                .unwrap_or_else(|| target_leaf.to_string());
+                            let file_kuid = resolved_file_kuid
+                                .unwrap_or_else(|| target_canonical.to_string());
                             if !dry_run {
                                 nsf.records()
                                     .share_with_role(&file_kuid, &grantee, role, None)
@@ -2980,25 +3441,20 @@ async fn apply_keeper_drive(
                             sidecar_dirty = true;
                         }
                         "keeper_drive_file" => {
-                            let fld_uid = file_folder_by_kuid
-                                .get(&kuid)
-                                .cloned()
-                                .or_else(|| {
-                                    non_empty_str(&change.before, "folder_uid_ref").and_then(|fr| {
-                                        folder_kuid_by_leaf.get(drive_leaf_uid(fr)).cloned()
-                                    })
-                                })
-                                .unwrap_or_default();
-                            if !fld_uid.is_empty() {
-                                nsf.records()
-                                    .delete(
-                                        std::slice::from_ref(&kuid),
-                                        &fld_uid,
-                                        keeper_sdk::NsfRecordDeleteOperation::Trash,
-                                    )
-                                    .await
-                                    .map_err(sdk_to_km_error)?;
-                            }
+                            let fld_uid = resolve_drive_file_delete_folder_uid(
+                                &kuid,
+                                &change,
+                                &file_folder_by_kuid,
+                                &folder_kuid_by_ref,
+                            )?;
+                            nsf.records()
+                                .delete(
+                                    std::slice::from_ref(&kuid),
+                                    &fld_uid,
+                                    keeper_sdk::NsfRecordDeleteOperation::Trash,
+                                )
+                                .await
+                                .map_err(sdk_to_km_error)?;
                             sidecar.remove(&format!("drive_file:{kuid}"));
                             sidecar_dirty = true;
                         }
@@ -3098,7 +3554,7 @@ fn custom_field_first_str<'a>(rec: &'a Record, labels: &[&str]) -> Option<&'a st
         let ftype = cf.field_type.trim();
         if labels
             .iter()
-            .any(|target| lbl.eq_ignore_ascii_case(target) || ftype.eq_ignore_ascii_case(target))
+            .any(|target| field_label_eq(lbl, target) || field_label_eq(ftype, target))
         {
             if let Some(s) = cf.first_value_str().map(str::trim).filter(|s| !s.is_empty()) {
                 return Some(s);
@@ -3114,14 +3570,24 @@ fn has_cross_engine_policy_fields(rec: &Record) -> bool {
 
 fn parse_json_or_yaml_object(raw: &str) -> Option<Map<String, Value>> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.len() > km_schema::DEFAULT_MAX_MANIFEST_BYTES {
         return None;
     }
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-        return Some(map);
+    if km_schema::check_json_nesting_depth(trimmed, km_schema::DEFAULT_MAX_PARSE_DEPTH).is_ok() {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+            return Some(map);
+        }
     }
-    if let Ok(Value::Object(map)) = serde_yaml::from_str::<Value>(trimmed) {
-        return Some(map);
+    if km_schema::check_yaml_alias_budget(trimmed).is_ok() {
+        if let Ok(val) = serde_yaml::from_str::<Value>(trimmed) {
+            if km_schema::check_value_nesting_depth(&val, km_schema::DEFAULT_MAX_PARSE_DEPTH)
+                .is_ok()
+            {
+                if let Value::Object(map) = val {
+                    return Some(map);
+                }
+            }
+        }
     }
     None
 }
@@ -3393,6 +3859,14 @@ async fn apply_marked_vault_collection(
     plan: &Plan,
     dry_run: bool,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
+    let col_scope = crate::write_gate::derive_provider_scope(keeper, folder_uid, None, false);
+    crate::write_gate::validate_apply_scope_before_mutation(
+        &col_scope,
+        folder_uid,
+        None,
+        &col_scope.tenant_id,
+        &col_scope.mc_context_id,
+    )?;
     let mut outcomes = Vec::new();
     for change in ordered_plan_changes(plan) {
         match change.kind {
@@ -3499,8 +3973,12 @@ async fn discover_mcp_secrets_binding(
         Ok(snapshot) => {
             for agent in snapshot.agents {
                 if agent.status != "revoked" {
-                    active_agents_by_name
-                        .insert(agent.client_name.to_lowercase(), agent.agent_uid.clone());
+                    km_core::insert_unique(
+                        &mut active_agents_by_name,
+                        agent.client_name.to_lowercase(),
+                        agent.agent_uid.clone(),
+                        "mcp active_agents_by_name",
+                    )?;
                     active_agents.push(agent);
                 }
             }
@@ -3627,6 +4105,14 @@ async fn apply_mcp_secrets_binding(
     plan: &Plan,
     dry_run: bool,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
+    let mcp_scope = crate::write_gate::derive_provider_scope(keeper, folder_uid, None, false);
+    crate::write_gate::validate_apply_scope_before_mutation(
+        &mcp_scope,
+        folder_uid,
+        None,
+        &mcp_scope.tenant_id,
+        &mcp_scope.mc_context_id,
+    )?;
     let mut outcomes = Vec::new();
     for change in ordered_plan_changes(plan) {
         match change.kind {
@@ -3877,6 +4363,140 @@ mod tests {
             "rec.db"
         );
         assert_eq!(drive_leaf_uid("keeper-drive:folders:eng"), "eng");
+        assert_eq!(
+            drive_leaf_uid("keeper-drive:folders:alpha:shared"),
+            "alpha:shared"
+        );
+        assert_eq!(
+            drive_leaf_uid("keeper-drive:files:beta:shared"),
+            "beta:shared"
+        );
+        assert_eq!(
+            drive_leaf_uid("keeper-drive:shares:alpha:sh"),
+            "alpha:sh"
+        );
+    }
+
+    #[test]
+    fn keeper_drive_file_delete_fails_closed_when_folder_uid_missing_or_ambiguous() {
+        let mut folders = DriveRefIndex::new();
+        folders.insert("alpha:shared", "F_ALPHA".to_string());
+        folders.insert("beta:shared", "F_BETA".to_string());
+
+        let mut file_folders: HashMap<String, String> = HashMap::new();
+        file_folders.insert("REC_LIVE".to_string(), "F_LIVE".to_string());
+        file_folders.insert("REC_BLANK".to_string(), "   ".to_string());
+
+        // 1. Live folder mapping wins when present and non-empty
+        let ch_live = Change::new(
+            ChangeKind::Delete,
+            Some("alpha:doc".into()),
+            "keeper_drive_file",
+            "doc.txt",
+        );
+        assert_eq!(
+            resolve_drive_file_delete_folder_uid("REC_LIVE", &ch_live, &file_folders, &folders)
+                .unwrap(),
+            "F_LIVE"
+        );
+
+        // 2. Canonical folder_uid_ref resolves cleanly without colon collision
+        let mut ch_alpha = Change::new(
+            ChangeKind::Delete,
+            Some("alpha:doc".into()),
+            "keeper_drive_file",
+            "doc-a.txt",
+        );
+        ch_alpha.before.insert(
+            "folder_uid_ref".to_string(),
+            Value::String("keeper-drive:folders:alpha:shared".to_string()),
+        );
+        assert_eq!(
+            resolve_drive_file_delete_folder_uid("REC_A", &ch_alpha, &file_folders, &folders)
+                .unwrap(),
+            "F_ALPHA"
+        );
+
+        let mut ch_beta = Change::new(
+            ChangeKind::Delete,
+            Some("beta:doc".into()),
+            "keeper_drive_file",
+            "doc-b.txt",
+        );
+        ch_beta.before.insert(
+            "folder_uid_ref".to_string(),
+            Value::String("keeper-drive:folders:beta:shared".to_string()),
+        );
+        assert_eq!(
+            resolve_drive_file_delete_folder_uid("REC_B", &ch_beta, &file_folders, &folders)
+                .unwrap(),
+            "F_BETA"
+        );
+
+        // 3. Empty/blank folder mapping with no fallback fails closed with Ownership error
+        let ch_missing = Change::new(
+            ChangeKind::Delete,
+            Some("orphan:doc".into()),
+            "keeper_drive_file",
+            "orphan.txt",
+        );
+        let err = resolve_drive_file_delete_folder_uid(
+            "REC_BLANK",
+            &ch_missing,
+            &file_folders,
+            &folders,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, KmError::Ownership { .. }),
+            "expected Ownership error when folder_uid is missing, got: {err:?}"
+        );
+
+        // 4. Unknown prefixed folder_uid_ref fails closed with Ownership error
+        let mut ch_unknown = Change::new(
+            ChangeKind::Delete,
+            Some("gamma:doc".into()),
+            "keeper_drive_file",
+            "gamma.txt",
+        );
+        ch_unknown.before.insert(
+            "folder_uid_ref".to_string(),
+            Value::String("keeper-drive:folders:gamma:shared".to_string()),
+        );
+        let err_unknown = resolve_drive_file_delete_folder_uid(
+            "REC_G",
+            &ch_unknown,
+            &file_folders,
+            &folders,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err_unknown, KmError::Ownership { .. }),
+            "expected Ownership error for unknown folder_uid_ref, got: {err_unknown:?}"
+        );
+
+        // 5. Ambiguous bare short leaf folder_uid_ref fails closed
+        let mut ch_ambig = Change::new(
+            ChangeKind::Delete,
+            Some("doc".into()),
+            "keeper_drive_file",
+            "doc.txt",
+        );
+        ch_ambig.before.insert(
+            "folder_uid_ref".to_string(),
+            Value::String("keeper-drive:folders:shared".to_string()),
+        );
+        let err_ambig = resolve_drive_file_delete_folder_uid(
+            "REC_X",
+            &ch_ambig,
+            &file_folders,
+            &folders,
+        )
+        .unwrap_err();
+        assert!(
+            err_ambig.to_string().to_lowercase().contains("ambiguous"),
+            "expected ambiguous error, got: {err_ambig}"
+        );
     }
 
     #[test]
@@ -3925,10 +4545,11 @@ mod tests {
 
     #[test]
     fn cross_engine_marker_and_json_yaml_policy_helpers_work() {
-        assert!(is_cross_engine_marker_label(MARKER_FIELD_LABEL));
-        assert!(is_cross_engine_marker_label("_keeper_manifest"));
-        assert!(is_cross_engine_marker_label("keeper_manifest"));
-        assert!(!is_cross_engine_marker_label("unrelated_field"));
+        use km_core::is_reserved_marker_label;
+        assert!(is_reserved_marker_label(MARKER_FIELD_LABEL));
+        assert!(is_reserved_marker_label("_keeper_manifest"));
+        assert!(is_reserved_marker_label("keeper_manifest"));
+        assert!(!is_reserved_marker_label("unrelated_field"));
         assert!(is_supported_marker_manager(Some(MANAGER_NAME)));
         assert!(is_supported_marker_manager(Some("keeper-manifest")));
         assert!(!is_supported_marker_manager(Some("other")));
@@ -4157,7 +4778,8 @@ mod tests {
         let records = vec![rec_fld, rec_sf, rec_foreign];
         let rec_uid_by_ref = HashMap::new();
 
-        // 1. Unnamed manifest with filename stem "sharing_py" matches canonical "vault-sharing"
+        // 1. Unnamed manifest with explicit stem "sharing_py" is isolated from "vault-sharing"
+        // while stem "vault-sharing" (or empty stem) matches legacy canonical markers.
         let unnamed_doc = json!({
             "schema": "keeper-vault-sharing.v1",
             "folders": [{ "uid_ref": "tfnew02-py-folder", "path": "/reval-tfnew02-py-folder" }],
@@ -4165,7 +4787,7 @@ mod tests {
         });
         assert_eq!(sharing_marker_manifest_name(&unnamed_doc, "sharing_py"), "sharing_py");
         assert_eq!(sharing_marker_manifest_name(&unnamed_doc, ""), "vault-sharing");
-        let mut idx = SharingOwnershipIndex::build(
+        let isolated_idx = SharingOwnershipIndex::build(
             &records,
             &folders,
             &sf_uids,
@@ -4173,6 +4795,20 @@ mod tests {
             None,
             &unnamed_doc,
             "sharing_py",
+            &rec_uid_by_ref,
+        );
+        assert!(
+            isolated_idx.get_marker("folder:FLD_PY_UID").is_none(),
+            "distinct file stem 'sharing_py' must not claim 'vault-sharing' markers"
+        );
+        let mut idx = SharingOwnershipIndex::build(
+            &records,
+            &folders,
+            &sf_uids,
+            &sf_names,
+            None,
+            &unnamed_doc,
+            "vault-sharing",
             &rec_uid_by_ref,
         );
         let (f_uref, f_marker) = idx
@@ -4268,7 +4904,7 @@ mod tests {
             "PY_MARKER_REC",
             "KM_PROJ_UID",
             "keeper-manifest",
-            "vault-sharing",
+            "sharing_mix",
             "py-new",
             "sharing_folder",
             json!({
@@ -4306,5 +4942,46 @@ mod tests {
             "removing entry from legacy sidecar must mark it dirty for cleanup"
         );
         assert!(idx.legacy_sidecars[0].1.entries.is_empty());
+    }
+
+    #[test]
+    fn sharing_owners_and_mcp_agents_reject_twin_key_collisions() {
+        // #23: duplicate rec_ref in record_owner_emails fails closed.
+        let mut owners = Map::new();
+        km_core::insert_unique_json(
+            &mut owners,
+            "keeper-vault:records:rec.dup".into(),
+            Value::String("alice@acme.com".into()),
+            "vault sharing record_owner_emails",
+        )
+        .unwrap();
+        assert!(
+            km_core::insert_unique_json(
+                &mut owners,
+                "keeper-vault:records:rec.dup".into(),
+                Value::String("bob@acme.com".into()),
+                "vault sharing record_owner_emails",
+            )
+            .is_err()
+        );
+
+        // #24: duplicate active MCP agent client_name fails closed.
+        let mut agents = HashMap::new();
+        km_core::insert_unique(
+            &mut agents,
+            "demo-agent".to_string(),
+            "AGT1".to_string(),
+            "mcp active_agents_by_name",
+        )
+        .unwrap();
+        assert!(
+            km_core::insert_unique(
+                &mut agents,
+                "demo-agent".to_string(),
+                "AGT2".to_string(),
+                "mcp active_agents_by_name",
+            )
+            .is_err()
+        );
     }
 }

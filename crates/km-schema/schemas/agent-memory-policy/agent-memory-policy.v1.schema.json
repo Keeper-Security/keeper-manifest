@@ -3,6 +3,8 @@
   "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/agent-memory-policy/agent-memory-policy.v1.schema.json",
   "title": "agent-memory-policy.v1",
   "description": "Agent memory policy \u2014 declare retention, scope, and erasure rules for AI agent session memory. Validation offline; Commander apply awaits Keeper AI policy API GA.",
+  "deprecated": true,
+  "x-keeper-deprecation-note": "Candidate for retirement: no native agent memory-governance API exists. Use keeper-policy.v1 AI Agent Access or epm-policy.v1 for enforced controls.",
   "x-keeper-live-proof": {
     "status": "upstream-gap",
     "evidence": "memo:agent-memory-policy.v1-schema",
@@ -11,14 +13,142 @@
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "agent-memory-policy.v1",
       "description": "Must be 'agent-memory-policy.v1'"
+    },
+    "name": {
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "policies": {
+      "items": {
+        "$ref": "#/$defs/MemoryPolicyEntry"
+      },
+      "title": "Policies",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "MemoryIsolationMode": {
+      "description": "How agent memory is isolated between sessions and identities.",
+      "enum": [
+        "session",
+        "agent",
+        "role",
+        "global_"
+      ],
+      "title": "MemoryIsolationMode",
+      "type": "string"
+    },
+    "MemoryPolicyEntry": {
+      "additionalProperties": false,
+      "description": "One memory policy scoped by uid_ref and optional agent bindings.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "applies_to_agent_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Applies To Agent Refs",
+          "type": "array"
+        },
+        "isolation_mode": {
+          "$ref": "#/$defs/MemoryIsolationMode",
+          "default": "session"
+        },
+        "max_context_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Context Tokens"
+        },
+        "allow_cross_session_recall": {
+          "default": false,
+          "title": "Allow Cross Session Recall",
+          "type": "boolean"
+        },
+        "allow_tool_output_in_memory": {
+          "default": true,
+          "title": "Allow Tool Output In Memory",
+          "type": "boolean"
+        },
+        "allow_file_content_in_memory": {
+          "default": true,
+          "title": "Allow File Content In Memory",
+          "type": "boolean"
+        },
+        "allow_web_content_in_memory": {
+          "default": false,
+          "title": "Allow Web Content In Memory",
+          "type": "boolean"
+        },
+        "sanitize_html": {
+          "default": true,
+          "title": "Sanitize Html",
+          "type": "boolean"
+        },
+        "sanitize_markdown_links": {
+          "default": true,
+          "title": "Sanitize Markdown Links",
+          "type": "boolean"
+        },
+        "goal_lock_enabled": {
+          "default": false,
+          "title": "Goal Lock Enabled",
+          "type": "boolean"
+        },
+        "max_instruction_depth": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Instruction Depth"
+        },
+        "tags": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "object"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "title": "MemoryPolicyEntry",
+      "type": "object"
     }
   }
 }

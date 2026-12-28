@@ -1,4 +1,5 @@
 //! WI-2 Regression Suite: Live mutation error propagation & redacted tolerated warnings.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::sync::{Arc, Mutex};
 

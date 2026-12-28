@@ -16,7 +16,7 @@ use keeper_api::tls::TlsConfig;
 use keeper_crypto::{
     decrypt_aes_v1, decrypt_aes_v2, decrypt_ec, encrypt_aes_v2, generate_ec_keypair,
 };
-use km_core::redact_str;
+use km_core::{extract_field_label, field_label_eq, redact_str};
 use km_schema::KmError;
 use p256::pkcs8::DecodePrivateKey;
 use serde_json::{json, Value};
@@ -140,6 +140,158 @@ fn normalize_ksm_hostname(raw: &str) -> String {
     }
 }
 
+fn env_flag_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .is_some_and(|val| matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+fn validate_ksm_config_hostname(raw: &str, allow_custom_host: bool) -> Result<String, KmError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(KmError::capability(
+            "KSM config 'hostname' must not be empty",
+            None,
+        ));
+    }
+
+    // Reject explicit non-HTTPS schemes (including `http://`).
+    if trimmed.contains("://") {
+        let is_https = trimmed
+            .as_bytes()
+            .get(..8)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"https://"));
+        if !is_https {
+            return Err(KmError::capability(
+                format!("refusing non-HTTPS KSM hostname scheme: '{trimmed}'"),
+                Some("use a Keeper cloud hostname or https:// URL".to_string()),
+            ));
+        }
+    }
+
+    if let Some(known) = normalize_valid_keeper_server(trimmed) {
+        return Ok(known);
+    }
+
+    if !allow_custom_host {
+        return Err(KmError::capability(
+            format!("refusing untrusted KSM hostname '{trimmed}' (not in known Keeper hosts)"),
+            Some("use a Keeper cloud region/host or set KEEPER_ALLOW_CUSTOM_KSM_HOST=1 only for trusted self-hosted/test endpoints".to_string()),
+        ));
+    }
+
+    let rest = if trimmed
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"https://"))
+    {
+        &trimmed[8..]
+    } else {
+        trimmed
+    };
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("").trim();
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_ascii_control())
+    {
+        return Err(KmError::capability(
+            format!("invalid custom KSM hostname '{trimmed}'"),
+            None,
+        ));
+    }
+
+    let (host_part, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_bracket.split_once(']') else {
+            return Err(KmError::capability(
+                format!("invalid IPv6 KSM hostname '{trimmed}'"),
+                None,
+            ));
+        };
+        let port = if let Some(p_str) = tail.strip_prefix(':') {
+            let p = p_str.parse::<u16>().ok().filter(|&n| n > 0).ok_or_else(|| {
+                KmError::capability(format!("invalid port in KSM hostname '{trimmed}'"), None)
+            })?;
+            Some(p)
+        } else if tail.is_empty() {
+            None
+        } else {
+            return Err(KmError::capability(
+                format!("invalid custom KSM hostname '{trimmed}'"),
+                None,
+            ));
+        };
+        (format!("[{ipv6}]"), port)
+    } else if let Some((h, p_str)) = authority.split_once(':') {
+        if p_str.is_empty() || !p_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(KmError::capability(
+                format!("invalid port in KSM hostname '{trimmed}'"),
+                None,
+            ));
+        }
+        let p = p_str.parse::<u16>().ok().filter(|&n| n > 0).ok_or_else(|| {
+            KmError::capability(format!("invalid port in KSM hostname '{trimmed}'"), None)
+        })?;
+        (h.to_ascii_lowercase(), Some(p))
+    } else {
+        (authority.to_ascii_lowercase(), None)
+    };
+
+    let bare_ip_str = host_part
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&host_part);
+    if let Ok(ip) = bare_ip_str.parse::<std::net::IpAddr>() {
+        let is_blocked_ip = match ip {
+            std::net::IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_unspecified()
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+                    || v6
+                        .to_ipv4_mapped()
+                        .is_some_and(|v4| v4.is_link_local() || v4.is_unspecified())
+            }
+        };
+        if is_blocked_ip {
+            return Err(KmError::capability(
+                format!("refusing link-local/IMDS or unspecified KSM IP '{ip}'"),
+                None,
+            ));
+        }
+    } else {
+        if host_part.is_empty()
+            || host_part.starts_with('.')
+            || host_part.ends_with('.')
+            || host_part.contains("..")
+        {
+            return Err(KmError::capability(
+                format!("invalid custom KSM hostname '{trimmed}'"),
+                None,
+            ));
+        }
+        for label in host_part.split('.') {
+            if label.is_empty()
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                return Err(KmError::capability(
+                    format!("invalid custom KSM hostname '{trimmed}'"),
+                    None,
+                ));
+            }
+        }
+    }
+
+    Ok(match port {
+        Some(p) => format!("{host_part}:{p}"),
+        None => host_part,
+    })
+}
+
 fn normalize_valid_keeper_server(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -232,6 +384,18 @@ fn normalize_valid_keeper_server(raw: &str) -> Option<String> {
 const MAX_KSM_CONFIG_BYTES: usize = 1024 * 1024;
 const MAX_CA_FILE_BYTES: usize = 2 * 1024 * 1024;
 
+/// Returns `false` when `KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY` is explicitly
+/// set to a falsy value (`0`, `false`, `no`, `off`).
+fn ksm_config_autodiscovery_allowed() -> bool {
+    match std::env::var("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY") {
+        Ok(val) => !matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        Err(_) => true,
+    }
+}
+
 fn resolve_raw_ksm_config_input(
     explicit_path: Option<&Path>,
 ) -> Result<(String, Zeroizing<String>, bool), KmError> {
@@ -298,27 +462,39 @@ fn resolve_raw_ksm_config_input(
         }
     }
 
-    let home_dir = std::env::var_os("HOME")
-        .filter(|v| !v.to_string_lossy().trim().is_empty())
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .filter(|v| !v.to_string_lossy().trim().is_empty())
-        })
-        .map(PathBuf::from);
-    if let Some(home) = home_dir {
-        let candidates = [
-            home.join(".config/keeper/ksm-config.json"),
-            home.join(".keeper/ksm-config.json"),
-        ];
-        for cand in candidates {
-            if cand.is_file() {
-                if let Ok(text) =
-                    km_schema::read_file_nofollow_bounded(&cand, MAX_KSM_CONFIG_BYTES, "KSM config")
-                {
-                    return Ok((format!("file:{}", cand.display()), Zeroizing::new(text), true));
+    if ksm_config_autodiscovery_allowed() {
+        let home_dir = std::env::var_os("HOME")
+            .filter(|v| !v.to_string_lossy().trim().is_empty())
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .filter(|v| !v.to_string_lossy().trim().is_empty())
+            })
+            .map(PathBuf::from);
+        if let Some(home) = home_dir {
+            let candidates = [
+                home.join(".config/keeper/ksm-config.json"),
+                home.join(".keeper/ksm-config.json"),
+            ];
+            for cand in candidates {
+                if cand.is_file() {
+                    if let Ok(text) = km_schema::read_file_nofollow_bounded(
+                        &cand,
+                        MAX_KSM_CONFIG_BYTES,
+                        "KSM config",
+                    ) {
+                        return Ok((format!("file:{}", cand.display()), Zeroizing::new(text), true));
+                    }
                 }
             }
         }
+    } else {
+        return Err(KmError::capability(
+            "no explicit KSM configuration provided and KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY=0 disables implicit config probing",
+            Some(
+                "pass --ksm-config <path> (or set KEEPER_MANIFEST_KSM_CONFIG / KSM_CONFIG) pointing to a bound ksm-config.json"
+                    .to_string(),
+            ),
+        ));
     }
 
     Err(KmError::capability(
@@ -331,6 +507,13 @@ fn resolve_raw_ksm_config_input(
 }
 
 fn load_ksm_config(explicit_path: Option<&Path>) -> Result<ParsedKsmConfig, KmError> {
+    load_ksm_config_inner(explicit_path, true)
+}
+
+fn load_ksm_config_inner(
+    explicit_path: Option<&Path>,
+    enforce_host_allowlist: bool,
+) -> Result<ParsedKsmConfig, KmError> {
     let (source_label, raw_text, is_auto_discovered) = resolve_raw_ksm_config_input(explicit_path)?;
     let v: Value = serde_json::from_str(&raw_text).map_err(|e| {
         KmError::capability(
@@ -394,12 +577,21 @@ fn load_ksm_config(explicit_path: Option<&Path>) -> Result<ParsedKsmConfig, KmEr
     let mut app_key = Zeroizing::new([0u8; 32]);
     app_key.copy_from_slice(&app_key_vec);
 
-    let hostname = v
+    let allow_custom_host = env_flag_truthy("KEEPER_ALLOW_CUSTOM_KSM_HOST");
+    let raw_hostname_opt = v
         .get("hostname")
         .or_else(|| v.get("server"))
-        .and_then(Value::as_str)
-        .map(normalize_ksm_hostname)
-        .unwrap_or_else(|| "keepersecurity.com".to_string());
+        .and_then(Value::as_str);
+    let hostname = if enforce_host_allowlist {
+        match raw_hostname_opt {
+            Some(raw) => validate_ksm_config_hostname(raw, allow_custom_host)?,
+            None => "keepersecurity.com".to_string(),
+        }
+    } else {
+        raw_hostname_opt
+            .map(normalize_ksm_hostname)
+            .unwrap_or_else(|| "keepersecurity.com".to_string())
+    };
 
     let raw_kid = v
         .get("serverPublicKeyId")
@@ -495,7 +687,7 @@ pub fn has_explicit_or_env_ksm_config(explicit_path: Option<&Path>) -> bool {
 
 /// Inspect whether a bound KSM configuration is discoverable (zero secret material returned).
 pub fn discover_ksm_config_source(explicit_path: Option<&Path>) -> Option<KsmConfigSummary> {
-    let cfg = load_ksm_config(explicit_path).ok()?;
+    let cfg = load_ksm_config_inner(explicit_path, false).ok()?;
     Some(KsmConfigSummary {
         source: cfg.source_label,
         hostname: cfg.hostname,
@@ -690,10 +882,10 @@ fn extract_ksm_field_str(record_json: &Value, field_types: &[&str], custom_label
         if let Some(arr) = record_json.get(section).and_then(Value::as_array) {
             for item in arr {
                 let ft = item.get("type").and_then(Value::as_str).unwrap_or("");
-                let lbl = item.get("label").and_then(Value::as_str).unwrap_or("");
+                let lbl = extract_field_label(item).unwrap_or("");
                 let type_match = field_types.iter().any(|t| ft.eq_ignore_ascii_case(t));
                 let label_match = !lbl.is_empty()
-                    && custom_labels.iter().any(|l| lbl.eq_ignore_ascii_case(l));
+                    && custom_labels.iter().any(|l| field_label_eq(lbl, l));
                 if type_match || label_match {
                     if let Some(val_arr) = item.get("value").and_then(Value::as_array) {
                         for v in val_arr {
@@ -766,9 +958,10 @@ pub async fn fetch_ksm_keeper_credentials(
     )
     .map(Zeroizing::new);
 
+    let allow_custom_host = env_flag_truthy("KEEPER_ALLOW_CUSTOM_KSM_HOST");
     let server = std::env::var("KEEPER_SERVER")
         .ok()
-        .map(|s| normalize_ksm_hostname(&s))
+        .and_then(|s| validate_ksm_config_hostname(&s, allow_custom_host).ok())
         .filter(|s| !s.is_empty())
         .or_else(|| {
             extract_ksm_field_str(&rec_json, &["url"], &["server", "keeper_server"])
@@ -827,8 +1020,8 @@ pub fn extract_ksm_secret_field(
             for section in ["custom", "fields"] {
                 if let Some(arr) = record_json.get(section).and_then(Value::as_array) {
                     for item in arr {
-                        let item_lbl = item.get("label").and_then(Value::as_str).unwrap_or("");
-                        if item_lbl.eq_ignore_ascii_case(target_lbl) {
+                        let item_lbl = extract_field_label(item).unwrap_or("");
+                        if field_label_eq(item_lbl, target_lbl) {
                             if let Some(val) = item.get("value").and_then(scalar_value_to_string) {
                                 return Ok(val);
                             }
@@ -843,10 +1036,10 @@ pub fn extract_ksm_secret_field(
             if let Some(arr) = record_json.get(section).and_then(Value::as_array) {
                 for item in arr {
                     let item_ft = item.get("type").and_then(Value::as_str).unwrap_or("");
-                    let item_lbl = item.get("label").and_then(Value::as_str).unwrap_or("");
+                    let item_lbl = extract_field_label(item).unwrap_or("");
                     let ft_ok = item_ft.eq_ignore_ascii_case(ft_norm);
                     let lbl_ok = match lbl_norm {
-                        Some(l) => item_lbl.eq_ignore_ascii_case(l),
+                        Some(l) => field_label_eq(item_lbl, l),
                         None => true,
                     };
                     if ft_ok && lbl_ok {
@@ -862,8 +1055,8 @@ pub fn extract_ksm_secret_field(
             for section in ["custom", "fields"] {
                 if let Some(arr) = record_json.get(section).and_then(Value::as_array) {
                     for item in arr {
-                        let item_lbl = item.get("label").and_then(Value::as_str).unwrap_or("");
-                        if !item_lbl.is_empty() && item_lbl.eq_ignore_ascii_case(ft_norm) {
+                        let item_lbl = extract_field_label(item).unwrap_or("");
+                        if !item_lbl.is_empty() && field_label_eq(item_lbl, ft_norm) {
                             if let Some(val) = item.get("value").and_then(scalar_value_to_string) {
                                 return Ok(val);
                             }
@@ -977,6 +1170,7 @@ pub fn seal_mock_ksm_get_secret_response(
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 
@@ -1099,5 +1293,121 @@ mod tests {
         let pem = extract_ksm_secret_field(&ssh_rec, "privatePEMKey", None)
             .expect("must extract privateKey from sshKeys keyPair object");
         assert!(pem.starts_with("-----BEGIN RSA PRIVATE KEY-----"));
+    }
+
+    #[test]
+    fn rt27_ksm_config_hostname_rejects_untrusted_http_and_imds_targets() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let write_cfg = |host: &str| {
+            let p = tmp.path().join("ksm.json");
+            let doc = json!({
+                "hostname": host,
+                "clientId": URL_SAFE_NO_PAD.encode([0x11_u8; 32]),
+                "privateKey": URL_SAFE_NO_PAD.encode([0x22_u8; 32]),
+                "appKey": URL_SAFE_NO_PAD.encode([0x33_u8; 32]),
+                "serverPublicKeyId": "10",
+            });
+            std::fs::write(&p, serde_json::to_string(&doc).unwrap()).unwrap();
+            p
+        };
+
+        // Untrusted host, IMDS IP, loopback without opt-in, and plaintext http:// are rejected.
+        for bad in [
+            "attacker.example.com",
+            "169.254.169.254",
+            "127.0.0.1:8443",
+            "http://keepersecurity.com",
+            "https://keepersecurity.com.evil.invalid",
+            "https://keepersecurity.com@evil.invalid",
+        ] {
+            let p = write_cfg(bad);
+            assert!(
+                load_ksm_config_inner(Some(&p), true).is_err(),
+                "expected rejection for hostname={bad:?}"
+            );
+            assert!(
+                validate_ksm_config_hostname(bad, false).is_err(),
+                "expected validate rejection for hostname={bad:?}"
+            );
+        }
+
+        // Canonical Keeper regions and hosts pass without opt-in.
+        for (raw, expected) in [
+            ("US", "keepersecurity.com"),
+            ("EU", "keepersecurity.eu"),
+            ("https://keepersecurity.com.au", "keepersecurity.com.au"),
+            ("govcloud.keepersecurity.us", "govcloud.keepersecurity.us"),
+        ] {
+            assert_eq!(
+                validate_ksm_config_hostname(raw, false).ok().as_deref(),
+                Some(expected)
+            );
+        }
+
+        // Even with allow_custom_host=true, IMDS, unspecified, and http:// stay blocked.
+        for still_bad in [
+            "169.254.169.254",
+            "0.0.0.0:443",
+            "[fe80::1]:443",
+            "http://127.0.0.1:8443",
+        ] {
+            assert!(
+                validate_ksm_config_hostname(still_bad, true).is_err(),
+                "expected rejection even with opt-in for {still_bad:?}"
+            );
+        }
+        assert_eq!(
+            validate_ksm_config_hostname("127.0.0.1:8443", true)
+                .ok()
+                .as_deref(),
+            Some("127.0.0.1:8443")
+        );
+    }
+
+    #[test]
+    fn ksm_config_autodiscovery_respects_env_opt_out() {
+        let prev = std::env::var_os("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY");
+        let prev_home = std::env::var_os("HOME");
+        let prev_ksm = std::env::var_os("KEEPER_MANIFEST_KSM_CONFIG");
+        let prev_ksm2 = std::env::var_os("KSM_CONFIG");
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_dir = tmp.path().join(".config/keeper");
+        std::fs::create_dir_all(&cfg_dir).expect("mkdir");
+        let cfg_path = cfg_dir.join("ksm-config.json");
+        std::fs::write(&cfg_path, "{}").expect("write");
+
+        std::env::set_var("HOME", tmp.path());
+        std::env::remove_var("KEEPER_MANIFEST_KSM_CONFIG");
+        std::env::remove_var("KSM_CONFIG");
+        std::env::set_var("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY", "0");
+
+        let blocked = resolve_raw_ksm_config_input(None);
+        assert!(blocked.is_err(), "autodiscovery must fail closed when =0");
+        assert!(
+            blocked
+                .unwrap_err()
+                .to_string()
+                .contains("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY=0")
+        );
+        // Explicit path still works even when autodiscovery=0.
+        assert!(resolve_raw_ksm_config_input(Some(&cfg_path)).is_ok());
+
+        match prev {
+            Some(v) => std::env::set_var("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY", v),
+            None => std::env::remove_var("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY"),
+        }
+        match prev_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        match prev_ksm {
+            Some(v) => std::env::set_var("KEEPER_MANIFEST_KSM_CONFIG", v),
+            None => std::env::remove_var("KEEPER_MANIFEST_KSM_CONFIG"),
+        }
+        match prev_ksm2 {
+            Some(v) => std::env::set_var("KSM_CONFIG", v),
+            None => std::env::remove_var("KSM_CONFIG"),
+        }
     }
 }

@@ -1,6 +1,7 @@
 #![allow(clippy::await_holding_lock)]
 //! WI-9 Regression Suite: KSM client config discovery, USERPROFILE fallback, exact Keeper host
 //! suffix validation, multi-byte UTF-8 boundary safety, and stderr warning when TLS verification is disabled.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -23,6 +24,7 @@ const TRACKED_ENV_KEYS: &[&str] = &[
     "KEEPER_MANIFEST_KSM_CONFIG",
     "KSM_CONFIG",
     "KEEPER_INSECURE_SKIP_TLS_VERIFY",
+    "KEEPER_ALLOW_CUSTOM_KSM_HOST",
     "KEEPER_SERVER",
     "KEEPER_CA_FILE",
 ];
@@ -219,6 +221,7 @@ fn wi9_dev_profile_paths_ignored_userprofile_fallback_and_utf8_hostname_safe() {
     #[allow(clippy::await_holding_lock)]
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let _snap = EnvSnapshot::capture_and_clear();
+    std::env::set_var("KEEPER_ALLOW_CUSTOM_KSM_HOST", "1");
     let tmp = tempfile::tempdir().unwrap();
 
     // 1. Removed developer paths `.config/dsk/profiles/lab/ksm-config.json` and
@@ -357,6 +360,7 @@ async fn wi9_loopback_ksm_rejects_spoofed_and_multibyte_utf8_urls_and_accepts_ca
     #[allow(clippy::await_holding_lock)]
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let _snap = EnvSnapshot::capture_and_clear();
+    std::env::set_var("KEEPER_ALLOW_CUSTOM_KSM_HOST", "1");
 
     for (uid, spoof_url) in &spoofed_and_utf8_cases {
         let creds = fetch_ksm_keeper_credentials(uid, Some(&cfg_path))

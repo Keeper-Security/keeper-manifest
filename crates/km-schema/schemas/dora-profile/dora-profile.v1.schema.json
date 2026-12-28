@@ -11,7 +11,7 @@
   },
   "type": "object",
   "required": ["schema", "name"],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
@@ -41,7 +41,7 @@
       "items": {
         "type": "object",
         "required": ["article", "control_description", "status"],
-        "additionalProperties": true,
+        "additionalProperties": false,
         "properties": {
           "article": {
             "enum": ["art-5", "art-9", "art-10", "art-11", "art-12", "art-16", "art-28"]
@@ -85,7 +85,7 @@
     },
     "reporting": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "output_dir": {
           "type": "string",
