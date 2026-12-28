@@ -18,7 +18,15 @@ ROCKY_HOST="${ROCKY_HOST:-REPLACE_WITH_ROCKY_HOST}"
 ROCKY_USER="${ROCKY_USER:-ec2-user}"
 FIX=false
 VPC_DNS="${KEEPER_GW_DOCKER_DNS_PRIMARY:-REPLACE_WITH_VPC_DNS}"
-DOCKER_DNS="$(printf '{"dns": ["%s", "1.1.1.1"]}' "$VPC_DNS")"
+if [[ "$VPC_DNS" == "REPLACE_WITH_VPC_DNS" ]]; then
+  echo "ERROR: set KEEPER_GW_DOCKER_DNS_PRIMARY before running" >&2
+  exit 78
+fi
+if ! python3 -I -c "import ipaddress, sys; ipaddress.ip_address(sys.argv[1])" "$VPC_DNS" 2>/dev/null; then
+  echo "ERROR: KEEPER_GW_DOCKER_DNS_PRIMARY must be a valid IP address" >&2
+  exit 78
+fi
+DOCKER_DNS="$(python3 -I -c "import json, sys; print(json.dumps({'dns': [sys.argv[1], '1.1.1.1']}))" "$VPC_DNS")"
 GW_CONTAINER_NAME="${GW_CONTAINER_NAME:-keeper-gateway}"
 # Pin an immutable image digest instead of :latest.
 GW_IMAGE="${GW_IMAGE:-keepersecurity/keeper-gateway@sha256:REPLACE_WITH_VERIFIED_GATEWAY_DIGEST}"
@@ -71,13 +79,13 @@ fi
 # ── 3. Docker DNS config ───────────────────────────────────────────────────
 log "CHECK: Docker DNS (/etc/docker/daemon.json)"
 CURRENT_DNS=$("${SSH[@]}" "cat /etc/docker/daemon.json 2>/dev/null || echo '{}'" )
-if echo "$CURRENT_DNS" | python3 -c "import json,sys; d = json.load(sys.stdin); dns = d.get('dns', []); sys.exit(0 if sys.argv[1] in dns and '1.1.1.1' in dns else 1)" "$VPC_DNS" 2>/dev/null; then
+if echo "$CURRENT_DNS" | python3 -I -c "import json,sys; d = json.load(sys.stdin); dns = d.get('dns', []); sys.exit(0 if sys.argv[1] in dns and '1.1.1.1' in dns else 1)" "$VPC_DNS" 2>/dev/null; then
   ok "Docker DNS configured (${VPC_DNS}, 1.1.1.1)"
 else
   warn "Docker DNS missing or wrong (got: ${CURRENT_DNS})"
   if $FIX; then
     fix "Writing /etc/docker/daemon.json"
-    printf '%s\n' "$DOCKER_DNS" | "${SSH[@]}" "sudo mkdir -p /etc/docker && sudo tee /etc/docker/daemon.json > /dev/null"
+    printf '%s\n' "$DOCKER_DNS" | "${SSH[@]}" "set -euo pipefail; sudo mkdir -p /etc/docker; t=\$(sudo mktemp /etc/docker/.daemon.json.XXXXXX); sudo tee \"\$t\" > /dev/null; sudo chmod 0644 \"\$t\"; sudo mv -f \"\$t\" /etc/docker/daemon.json"
     fix "Restarting Docker"
     "${SSH[@]}" "sudo systemctl restart docker"
     sleep 5
@@ -90,9 +98,9 @@ if "${SSH[@]}" "sudo docker run --rm ${REMOTE_PROBE_IMAGE} nslookup connect.keep
   ok "Docker DNS resolves keepersecurity.com"
 else
   warn "Docker DNS cannot resolve keepersecurity.com"
-  if $FIX && ! "${SSH[@]}" "cat /etc/docker/daemon.json 2>/dev/null" | grep -qF "$VPC_DNS"; then
+  if $FIX && ! "${SSH[@]}" "cat /etc/docker/daemon.json 2>/dev/null" | grep -qF -- "$VPC_DNS"; then
     fix "DNS not yet fixed - re-applying daemon.json patch"
-    printf '%s\n' "$DOCKER_DNS" | "${SSH[@]}" "sudo mkdir -p /etc/docker && sudo tee /etc/docker/daemon.json > /dev/null && sudo systemctl restart docker"
+    printf '%s\n' "$DOCKER_DNS" | "${SSH[@]}" "set -euo pipefail; sudo mkdir -p /etc/docker; t=\$(sudo mktemp /etc/docker/.daemon.json.XXXXXX); sudo tee \"\$t\" > /dev/null; sudo chmod 0644 \"\$t\"; sudo mv -f \"\$t\" /etc/docker/daemon.json && sudo systemctl restart docker"
     sleep 5
   fi
 fi
@@ -122,7 +130,7 @@ log "INFO: Gateway container recent logs"
 
 # ── 7. Check Keeper gateway online via Commander ──────────────────────────
 log "CHECK: Keeper gateway status (keeper pam gateway list)"
-GW_LIST=$(keeper pam gateway list 2>/dev/null | grep -i "${GW_CONTAINER_NAME}" | head -3 || true)
+GW_LIST=$(keeper pam gateway list 2>/dev/null | grep -iF -- "${GW_CONTAINER_NAME}" | head -3 || true)
 if echo "$GW_LIST" | grep -qi "online\|connected"; then
   ok "Keeper reports gateway ONLINE"
 elif [[ -n "$GW_LIST" ]]; then

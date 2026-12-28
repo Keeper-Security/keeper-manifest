@@ -28,8 +28,10 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -46,10 +48,16 @@ from keeper_manifest.auth.helper import (  # noqa: E402
     KsmLoginHelper,
     load_keeper_login_from_ksm,
 )
+from keeper_manifest.core.boundaries import fs as km_fs  # noqa: E402
+from keeper_manifest.core.boundaries import untrusted_input as km_untrusted  # noqa: E402
 from keeper_manifest.core.metadata import (  # noqa: E402
     MARKER_FIELD_LABEL,
     encode_marker,
     serialize_marker,
+)
+from keeper_manifest.core.path_guard import (  # noqa: E402
+    atomic_write_text,
+    write_text_exclusive,
 )
 
 VICTIM_RECORD_UID_ENV = "KEEPER_LIVE_VICTIM_KSM_RECORD_UID"
@@ -58,6 +66,7 @@ KSM_CONFIG_PATH_ENV = "KEEPER_MANIFEST_KSM_CONFIG"
 KSM_CONFIG_RAW_ENV = "KSM_CONFIG"
 DEFAULT_COLLISION_FOLDER_NAME = "keeper-manifest"
 MIN_GENERATED_PASSWORD_LEN = 12
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class AdversarialSmokeError(RuntimeError):
@@ -112,9 +121,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _write_report(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-    path.write_text(rendered, encoding="utf-8")
+    atomic_write_text(path, rendered, mode=0o600)
 
 
 def _validate_ksm_env(*, dry_run: bool) -> dict[str, bool]:
@@ -161,14 +169,12 @@ def _materialize_ksm_config(workdir: Path) -> Path:
         raise AdversarialSmokeError(f"{KSM_CONFIG_PATH_ENV} or {KSM_CONFIG_RAW_ENV} must be set")
 
     cfg_path = workdir / "ksm-bootstrap.json"
-    fd = os.open(cfg_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(raw_cfg)
-    except Exception:
-        with contextlib.suppress(OSError):
-            cfg_path.unlink()
-        raise
+        write_text_exclusive(cfg_path, raw_cfg, mode=0o600)
+    except FileExistsError as exc:
+        raise AdversarialSmokeError(
+            f"Refusing to overwrite existing KSM bootstrap file: {cfg_path}"
+        ) from exc
     return cfg_path
 
 
@@ -308,9 +314,9 @@ def _build_sanitized_subprocess_env(
     server: str,
     pinned_folder_uid: str | None = None,
 ) -> dict[str, str]:
-    env = dict(os.environ)
-    for var in ("KEEPER_EMAIL", "KEEPER_PASSWORD", "KEEPER_TOTP_SECRET", "KEEPER_CONFIG"):
-        env.pop(var, None)
+    from keeper_manifest.core.safe_subprocess import scrubbed_env
+
+    env = scrubbed_env()
     env["KEEPER_MANIFEST_LOGIN_HELPER"] = "ksm"
     env["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] = victim_record_uid
     env["KEEPER_MANIFEST_KSM_CONFIG"] = str(ksm_config_path)
@@ -336,8 +342,118 @@ def _run_cli(args: list[str], *, env: dict[str, str]) -> subprocess.CompletedPro
     )
 
 
+def _cleanup_plan_file(plan_path: Path) -> None:
+    """Best-effort removal of a saved PreparedPlan artifact via WorkspaceRoot."""
+    with contextlib.suppress(OSError, ValueError):
+        with km_fs.WorkspaceRoot(plan_path.parent) as plan_root:
+            km_fs.unlink_if_exists(plan_root, plan_path.name, label="prepared plan")
+
+
+def _read_verified_plan_sha256(plan_path: Path, plan_stdout: str) -> str | None:
+    """Read a saved 0600 PreparedPlan JSON file and return its verified canonical SHA-256.
+
+    Returns ``None`` when the plan artifact was not created. Raises
+    ``AdversarialSmokeError`` when the artifact exists with unsafe permissions,
+    is not a regular non-symlink file, contains invalid JSON, or disagrees with
+    the ``plan_sha256`` emitted on ``plan --json --out`` stdout.
+    """
+    try:
+        with km_fs.WorkspaceRoot(plan_path.parent) as plan_root:
+            raw, st = km_fs.read_bytes_with_stat(
+                plan_root,
+                plan_path.name,
+                reject_hardlinks=True,
+                label="prepared plan",
+            )
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        raise AdversarialSmokeError(f"Prepared plan is not a regular file: {plan_path.name}")
+    if (st.st_mode & 0o077) != 0:
+        raise AdversarialSmokeError(
+            f"Prepared plan permissions too broad ({oct(stat.S_IMODE(st.st_mode))}): "
+            f"{plan_path.name}"
+        )
+    try:
+        payload = km_untrusted.json_loads_limited(
+            raw,
+            max_bytes=km_untrusted.DEFAULT_MAX_BYTES,
+            max_depth=km_untrusted.DEFAULT_MAX_DEPTH,
+            label="prepared plan",
+            byte_limit_name="MAX_READ_BYTES",
+            depth_limit_name="MAX_JSON_DEPTH",
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise AdversarialSmokeError(f"Prepared plan JSON invalid ({type(exc).__name__})") from exc
+    if not isinstance(payload, dict):
+        raise AdversarialSmokeError("Prepared plan JSON root must be an object")
+    actual_sha256 = km_untrusted.compute_canonical_sha256(payload)
+    if not _SHA256_HEX_RE.fullmatch(actual_sha256):
+        raise AdversarialSmokeError("Computed prepared plan SHA-256 is not valid 64-hex")
+    if plan_stdout.strip():
+        try:
+            stdout_payload = km_untrusted.json_loads_limited(
+                plan_stdout,
+                max_bytes=km_untrusted.DEFAULT_MAX_BYTES,
+                max_depth=km_untrusted.DEFAULT_MAX_DEPTH,
+                label="plan JSON output",
+                byte_limit_name="MAX_READ_BYTES",
+                depth_limit_name="MAX_JSON_DEPTH",
+            )
+        except ValueError as exc:
+            raise AdversarialSmokeError(
+                f"plan --json --out stdout invalid ({type(exc).__name__})"
+            ) from exc
+        if isinstance(stdout_payload, dict) and "plan_sha256" in stdout_payload:
+            reported_sha256 = stdout_payload["plan_sha256"]
+            if not isinstance(reported_sha256, str) or reported_sha256 != actual_sha256:
+                raise AdversarialSmokeError(
+                    "Prepared plan SHA-256 mismatch between artifact and plan JSON output"
+                )
+    return actual_sha256
+
+
+def _plan_and_apply_saved(
+    *,
+    manifest_path: Path,
+    plan_path: Path,
+    env: dict[str, str],
+    allow_apply_on_plan_exit_codes: frozenset[int],
+) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str] | None, bool]:
+    """Run ``plan --json --out`` then ``apply --yes --plan --expected-plan-sha256``.
+
+    Always removes ``plan_path`` in ``finally``.
+    Returns ``(plan_res, apply_res_or_none, plan_sha256_verified)``.
+    """
+    try:
+        plan_res = _run_cli(
+            ["plan", "--json", "--out", str(plan_path), str(manifest_path)],
+            env=env,
+        )
+        if plan_res.returncode not in allow_apply_on_plan_exit_codes:
+            return plan_res, None, False
+        plan_sha256 = _read_verified_plan_sha256(plan_path, plan_res.stdout)
+        if plan_sha256 is None:
+            return plan_res, None, False
+        apply_res = _run_cli(
+            [
+                "apply",
+                "--yes",
+                "--plan",
+                str(plan_path),
+                "--expected-plan-sha256",
+                plan_sha256,
+                str(manifest_path),
+            ],
+            env=env,
+        )
+        return plan_res, apply_res, True
+    finally:
+        _cleanup_plan_file(plan_path)
+
+
 def _write_yaml(path: Path, data: dict[str, Any]) -> None:
-    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    atomic_write_text(path, yaml.safe_dump(data, sort_keys=False), mode=0o600)
 
 
 def _extract_record_title_and_password_len(params: Any, record_uid: str) -> tuple[str, int]:
@@ -547,11 +663,22 @@ def _run_live_checks(*, server: str) -> tuple[list[CheckResult], list[str]]:
             server=server,
             pinned_folder_uid=shared_folder_uid,
         )
-        forged_apply = _run_cli(["apply", "--yes", str(forged_manifest)], env=env_shared)
+        forged_plan_path = workdir / "forged-plan.json"
+        forged_plan, forged_apply, forged_sha_ok = _plan_and_apply_saved(
+            manifest_path=forged_manifest,
+            plan_path=forged_plan_path,
+            env=env_shared,
+            allow_apply_on_plan_exit_codes=frozenset({2, 4}),
+        )
         attacker_title_after, _ = _extract_record_title_and_password_len(
             attacker_params, forged_record_uid
         )
-        forged_refused = forged_apply.returncode != 0 and attacker_title_after == forged_title
+        if forged_apply is not None:
+            forged_refused = forged_apply.returncode != 0 and attacker_title_after == forged_title
+        else:
+            forged_refused = (
+                forged_plan.returncode not in (0, 2) and attacker_title_after == forged_title
+            )
         results.append(
             CheckResult(
                 name="forged_marker_shared_record_refusal",
@@ -562,7 +689,9 @@ def _run_live_checks(*, server: str) -> tuple[list[CheckResult], list[str]]:
                     else "UNEXPECTED: forged marker apply succeeded or altered attacker record"
                 ),
                 metrics={
-                    "apply_exit_code": forged_apply.returncode,
+                    "plan_exit_code": forged_plan.returncode,
+                    "apply_exit_code": forged_apply.returncode if forged_apply is not None else -1,
+                    "plan_sha256_verified": forged_sha_ok,
                     "attacker_title_unchanged": attacker_title_after == forged_title,
                 },
             )
@@ -598,7 +727,13 @@ def _run_live_checks(*, server: str) -> tuple[list[CheckResult], list[str]]:
             server=server,
             pinned_folder_uid=victim_folder_uid,
         )
-        gen_apply = _run_cli(["apply", "--yes", str(gen_manifest)], env=env_victim)
+        gen_plan_path = workdir / "generate-plan.json"
+        gen_plan, gen_apply, gen_sha_ok = _plan_and_apply_saved(
+            manifest_path=gen_manifest,
+            plan_path=gen_plan_path,
+            env=env_victim,
+            allow_apply_on_plan_exit_codes=frozenset({2}),
+        )
         _sync_down(victim_params)
         gen_record_uids = _find_records_in_folder(victim_params, victim_folder_uid)
         for ruid in gen_record_uids:
@@ -606,12 +741,20 @@ def _run_live_checks(*, server: str) -> tuple[list[CheckResult], list[str]]:
                 created.victim_record_uids.append(ruid)
 
         pw_len = 0
-        if gen_apply.returncode == 0 and len(gen_record_uids) == 1:
+        if (
+            gen_apply is not None
+            and gen_apply.returncode == 0
+            and gen_sha_ok
+            and len(gen_record_uids) == 1
+        ):
             _title, pw_len = _extract_record_title_and_password_len(
                 victim_params, gen_record_uids[0]
             )
         gen_ok = (
-            gen_apply.returncode == 0
+            gen_plan.returncode == 2
+            and gen_sha_ok
+            and gen_apply is not None
+            and gen_apply.returncode == 0
             and len(gen_record_uids) == 1
             and pw_len >= MIN_GENERATED_PASSWORD_LEN
         )
@@ -625,7 +768,9 @@ def _run_live_checks(*, server: str) -> tuple[list[CheckResult], list[str]]:
                     else "generate: true record missing or password length below threshold"
                 ),
                 metrics={
-                    "apply_exit_code": gen_apply.returncode,
+                    "plan_exit_code": gen_plan.returncode,
+                    "apply_exit_code": gen_apply.returncode if gen_apply is not None else -1,
+                    "plan_sha256_verified": gen_sha_ok,
                     "created_record_count": len(gen_record_uids),
                     "password_present": pw_len > 0,
                     "password_length": pw_len,

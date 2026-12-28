@@ -13,6 +13,8 @@ from typing import Any
 import identity
 import sandbox
 
+from keeper_manifest.core.path_guard import write_text_exclusive
+
 ROOT = Path(__file__).resolve().parents[2]
 LOCK_FILE_VERSION = 1
 
@@ -135,10 +137,9 @@ def acquire(
     list_active_locks()
     path = _lock_path(tenant_fqdn, str(profile.id))
     payload = _lock_payload(profile, tenant_fqdn, sandbox_config, project_name)
+    rendered = json.dumps(payload, sort_keys=True) + "\n"
     try:
-        with path.open("x", encoding="utf-8") as fh:
-            json.dump(payload, fh, sort_keys=True)
-            fh.write("\n")
+        write_text_exclusive(path, rendered, mode=0o600)
     except FileExistsError as exc:
         raise GuardError(f"parallel profile lock already exists: {path}") from exc
     except OSError as exc:

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from keeper_manifest.core.resource_limits import ResourceLimitError
+from keeper_manifest.core.safe_subprocess import resolve_trusted_executable, scrubbed_env
 from scripts.sync.utils import (
     _ensure_sync_text_within_limit,
     _json_loads_sync,
@@ -160,9 +161,18 @@ def extract_commander_pin(commander_path: Path) -> dict[str, str]:
 
     def _run(args: Sequence[str]) -> str:
         try:
+            git_bin = resolve_trusted_executable("git")
             out = subprocess.run(
-                ["git", *args],
+                [git_bin, *args],
                 cwd=str(commander_path),
+                env=scrubbed_env(
+                    extra={
+                        "GIT_CONFIG_NOSYSTEM": "1",
+                        "GIT_ATTR_NOSYSTEM": "1",
+                        "GIT_TERMINAL_PROMPT": "0",
+                    }
+                ),
+                shell=False,
                 check=True,
                 capture_output=True,
                 text=True,

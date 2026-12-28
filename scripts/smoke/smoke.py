@@ -265,10 +265,21 @@ def main(argv: list[str] | None = None) -> int:
                     cleanup_env["KEEPER_CONFIG"] = admin_config_path
                     cleanup_env["KEEPER_DECLARATIVE_FOLDER"] = state.get("sf_uid", "")
                     cleanup_env["KEEPER_PASSWORD"] = admin_password
+                    fresh_cleanup_params = identity.admin_login(profile=context.profile)
+                    pre_folder_uids = state.get("pre_folder_uids")
+                    folder_cache_now = getattr(fresh_cleanup_params, "folder_cache", None)
+                    expected_uids = (
+                        {str(uid) for uid in folder_cache_now} - set(pre_folder_uids)
+                        if isinstance(folder_cache_now, dict) and isinstance(pre_folder_uids, set)
+                        else None
+                    )
                     _remove_project_tree(
                         ["keeper", "--config", admin_config_path],
                         env=cleanup_env,
                         project_name=context.project_name,
+                        admin_params=fresh_cleanup_params,
+                        expected_folder_uids=expected_uids,
+                        fresh_params_factory=lambda: identity.admin_login(profile=context.profile),
                     )
                 except Exception as cleanup_exc:
                     print(f"project cleanup failed: {cleanup_exc}", file=sys.stderr)

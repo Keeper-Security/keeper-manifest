@@ -15,10 +15,12 @@ from __future__ import annotations
 import argparse
 import base64
 import collections
+import ctypes
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,403 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name as _canonicalize_name
 from packaging.version import InvalidVersion, Version
+
+_SAFE_SUBPROCESS_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "APPDATA",
+        "COMSPEC",
+        "HOME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LOCALAPPDATA",
+        "LOGNAME",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "TEMP",
+        "TERM",
+        "TMP",
+        "TMPDIR",
+        "TZ",
+        "USER",
+        "USERPROFILE",
+        "WINDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+    }
+)
+_TRUSTED_SYSTEM_PATH_DIRS_POSIX: tuple[str, ...] = (
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+)
+_DARWIN_TRUSTED_PREFIXES: tuple[Path, ...] = (
+    Path("/opt/homebrew"),
+    Path("/usr/local"),
+    Path("/Library/Frameworks/Python.framework"),
+)
+_DARWIN_ADMIN_GIDS: frozenset[int] = frozenset({0, 80})
+_MAX_SYMLINK_HOPS = 40
+_SAFE_TOOL_EXTRA_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "CARGO_HOME",
+        "CURL_CA_BUNDLE",
+        "PIP_CACHE_DIR",
+        "PIP_INDEX_URL",
+        "REQUESTS_CA_BUNDLE",
+        "SSL_CERT_DIR",
+        "SSL_CERT_FILE",
+        "UV_CACHE_DIR",
+        "UV_INDEX_URL",
+        "UV_NO_SYNC",
+        "VIRTUAL_ENV",
+    }
+)
+
+
+def _euid() -> int | None:
+    if hasattr(os, "geteuid"):
+        return os.geteuid()
+    if hasattr(os, "getuid"):
+        return os.getuid()
+    return None
+
+
+def _is_mode_writable_untrusted(path: str, st: os.stat_result) -> bool:
+    if st.st_mode & 0o002:
+        return True
+    if st.st_mode & 0o020:
+        if sys.platform == "darwin" and st.st_gid in _DARWIN_ADMIN_GIDS:
+            cand = Path(os.path.abspath(path))
+            if any(cand == p or cand.is_relative_to(p) for p in _DARWIN_TRUSTED_PREFIXES):
+                return False
+        return True
+    return False
+
+
+def _is_trusted_dir(raw_dir: str, *, allowed_owners: set[int]) -> bool:
+    if not os.path.isabs(raw_dir):
+        return False
+    abs_dir = os.path.abspath(raw_dir)
+    try:
+        lst = os.lstat(abs_dir)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(lst.st_mode) or stat.S_ISLNK(lst.st_mode):
+        return False
+    try:
+        if os.path.normcase(os.path.realpath(abs_dir)) != os.path.normcase(abs_dir):
+            return False
+    except OSError:
+        return False
+    return lst.st_uid in allowed_owners and not _is_mode_writable_untrusted(abs_dir, lst)
+
+
+def _query_win32_system_dir(func: object) -> str | None:
+    """Query a Win32 directory API safely; fail closed on errors or invalid paths."""
+    if not callable(func):
+        return None
+    try:
+        func.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]  # type: ignore[attr-defined]
+        func.restype = ctypes.c_uint  # type: ignore[attr-defined]
+    except (AttributeError, TypeError):
+        pass
+    bufsize = 260
+    for _ in range(2):
+        buf = ctypes.create_unicode_buffer(bufsize)
+        try:
+            length = int(func(buf, bufsize))
+        except (OSError, TypeError, ValueError):
+            return None
+        if length <= 0:
+            return None
+        if length < bufsize:
+            raw = buf.value
+            if not raw or "\x00" in raw or raw.startswith(("\\\\", "//")) or not os.path.isabs(raw):
+                return None
+            return raw
+        if length > 32768:
+            return None
+        bufsize = length + 1
+    return None
+
+
+def _windows_os_system_dirs() -> tuple[str, ...]:
+    """Return existing, non-symlink/non-reparse Windows system dirs via Win32 OS APIs."""
+    windll = getattr(ctypes, "windll", None)
+    kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+    if kernel32 is None:
+        return ()
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    dirs: list[str] = []
+    seen: set[str] = set()
+    for api_name in ("GetSystemDirectoryW", "GetWindowsDirectoryW"):
+        raw = _query_win32_system_dir(getattr(kernel32, api_name, None))
+        if not raw:
+            continue
+        abs_dir = os.path.abspath(raw)
+        norm = os.path.normcase(abs_dir)
+        if norm in seen:
+            continue
+        try:
+            lst = os.lstat(abs_dir)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(lst.st_mode) or stat.S_ISLNK(lst.st_mode):
+            continue
+        if int(getattr(lst, "st_file_attributes", 0) or 0) & reparse_flag:
+            continue
+        try:
+            if os.path.normcase(os.path.realpath(abs_dir)) != norm:
+                continue
+        except OSError:
+            continue
+        seen.add(norm)
+        dirs.append(abs_dir)
+    return tuple(dirs)
+
+
+def _trusted_system_path_dirs() -> tuple[str, ...]:
+    if os.name == "nt":
+        return _windows_os_system_dirs()
+    euid = _euid()
+    if euid is None:
+        return ()
+    allowed = {0, euid}
+    dirs: list[str] = []
+    seen: set[str] = set()
+    for raw_dir in _TRUSTED_SYSTEM_PATH_DIRS_POSIX:
+        abs_dir = os.path.abspath(raw_dir)
+        norm = os.path.normcase(abs_dir)
+        if norm not in seen and _is_trusted_dir(abs_dir, allowed_owners=allowed):
+            seen.add(norm)
+            dirs.append(abs_dir)
+    return tuple(dirs)
+
+
+def _trusted_system_path() -> str:
+    return os.pathsep.join(_trusted_system_path_dirs())
+
+
+def _passwd_user_local_bin() -> str | None:
+    """Return passwd-DB ``~/.local/bin`` (never ambient ``HOME``) if it passes trust checks."""
+    if os.name != "posix":
+        return None
+    euid = _euid()
+    if euid is None:
+        return None
+    try:
+        import pwd
+
+        pw_dir = pwd.getpwuid(euid).pw_dir
+    except (ImportError, KeyError, OSError):
+        return None
+    if not pw_dir or not os.path.isabs(pw_dir):
+        return None
+    cand = os.path.join(pw_dir, ".local", "bin")
+    return os.path.abspath(cand) if _is_trusted_dir(cand, allowed_owners={0, euid}) else None
+
+
+def _collect_temp_roots() -> tuple[str, ...]:
+    roots: list[str] = []
+    for raw in ("/tmp", "/var/tmp", "/private/tmp", tempfile.gettempdir()):  # nosec B108
+        if raw and os.path.isabs(raw):
+            for variant in (os.path.abspath(raw), os.path.realpath(raw)):
+                if variant not in roots and os.path.dirname(variant) != variant:
+                    roots.append(variant)
+    return tuple(roots)
+
+
+def _check_trusted_file_and_ancestors(name: str, candidate: str) -> str:
+    """Validate regular executable, symlink chain, owner, non-writability, and non-temp path."""
+    abs_cand = os.path.abspath(candidate)
+    if not os.path.isfile(abs_cand) or not os.access(abs_cand, os.X_OK):
+        raise FileNotFoundError(f"Executable not found or not executable: {name!r}")
+    euid = _euid()
+    if euid is None and os.name != "nt":
+        raise FileNotFoundError(f"Executable {name!r} trust could not be verified")
+    temp_roots = _collect_temp_roots()
+    if euid is not None:
+        allowed_owners = {0, euid}
+        pending = [abs_cand]
+        seen: set[str] = set()
+        checked_dirs: set[str] = set()
+        hops = 0
+        while pending:
+            cur = os.path.abspath(pending.pop(0))
+            norm = os.path.normcase(cur)
+            if norm in seen:
+                continue
+            seen.add(norm)
+            for troot in temp_roots:
+                try:
+                    if os.path.commonpath([norm, os.path.normcase(troot)]) == os.path.normcase(
+                        troot
+                    ):
+                        raise FileNotFoundError(f"Executable {name!r} resides in temp dir: {troot}")
+                except ValueError:
+                    continue
+            try:
+                lst = os.lstat(cur)
+                fst = os.stat(cur) if stat.S_ISLNK(lst.st_mode) else lst
+            except OSError as exc:
+                raise FileNotFoundError(f"Executable {name!r} cannot be inspected: {cur}") from exc
+            if lst.st_uid not in allowed_owners or fst.st_uid not in allowed_owners:
+                raise FileNotFoundError(f"Executable {name!r} has untrusted owner: {cur}")
+            if not stat.S_ISREG(fst.st_mode) or not os.access(cur, os.X_OK):
+                raise FileNotFoundError(f"Executable {name!r} is not a regular executable: {cur}")
+            target = os.path.realpath(cur) if stat.S_ISLNK(lst.st_mode) else cur
+            if _is_mode_writable_untrusted(target, fst):
+                raise FileNotFoundError(f"Executable {name!r} is group/world-writable: {cur}")
+            d = os.path.dirname(cur)
+            while d:
+                dn = os.path.normcase(d)
+                if dn not in checked_dirs:
+                    checked_dirs.add(dn)
+                    try:
+                        dst = os.stat(d)
+                    except OSError as exc:
+                        raise FileNotFoundError(
+                            f"Executable {name!r} ancestor dir cannot be inspected: {d}"
+                        ) from exc
+                    if dst.st_uid not in allowed_owners or _is_mode_writable_untrusted(d, dst):
+                        raise FileNotFoundError(
+                            f"Executable {name!r} has untrusted ancestor dir: {d}"
+                        )
+                parent = os.path.dirname(d)
+                if parent == d:
+                    break
+                d = parent
+            if stat.S_ISLNK(lst.st_mode):
+                hops += 1
+                if hops > _MAX_SYMLINK_HOPS:
+                    raise FileNotFoundError(f"Executable {name!r} symlink chain too deep")
+                link_target = os.readlink(cur)
+                nxt = (
+                    os.path.abspath(link_target)
+                    if os.path.isabs(link_target)
+                    else os.path.abspath(os.path.join(os.path.dirname(cur), link_target))
+                )
+                pending.append(nxt)
+    return abs_cand
+
+
+def _resolve_trusted_executable(
+    name: str,
+    *,
+    allow_explicit_abs: bool = False,
+    allow_user_local_bin: bool = False,
+) -> str:
+    """Resolve *name* strictly from fixed trusted directories (never ambient ``PATH``)."""
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or any(c in name for c in ("\x00", "\n", "\r"))
+    ):
+        raise ValueError("Executable name must be a non-empty string without control bytes")
+    if name.startswith("-"):
+        raise ValueError(f"Executable name must not start with '-': {name!r}")
+    has_sep = os.sep in name or (bool(os.altsep) and os.altsep in name)
+    if has_sep:
+        if not allow_explicit_abs or not os.path.isabs(name):
+            raise ValueError(f"Refusing non-allowlisted executable path: {name!r}")
+        return _check_trusted_file_and_ancestors(name, name)
+    if name in {".", ".."} or ":" in name:
+        raise ValueError(f"Invalid bare executable name: {name!r}")
+    search_dirs = list(_trusted_system_path_dirs())
+    if allow_user_local_bin:
+        local_bin = _passwd_user_local_bin()
+        if local_bin and local_bin not in search_dirs:
+            search_dirs.append(local_bin)
+    if not search_dirs:
+        raise FileNotFoundError(f"Executable {name!r} not found: no trusted PATH directories")
+    found = shutil.which(name, path=os.pathsep.join(search_dirs))
+    if not found:
+        raise FileNotFoundError(f"Executable {name!r} not found in trusted directories")
+    return _check_trusted_file_and_ancestors(name, found)
+
+
+def _scrubbed_subprocess_env(*, allow_tool_env: bool = False) -> dict[str, str]:
+    """Build an allowlisted subprocess environment free of ambient loader/secret/PATH vars."""
+    allowed = (
+        _SAFE_SUBPROCESS_ENV_KEYS | _SAFE_TOOL_EXTRA_ENV_KEYS
+        if allow_tool_env
+        else _SAFE_SUBPROCESS_ENV_KEYS
+    )
+    env = {key: os.environ[key] for key in allowed if key in os.environ}
+    safe_path = _trusted_system_path()
+    if safe_path:
+        env["PATH"] = safe_path
+    return env
+
+
+def _atomic_write_text(path: Path, content: str, *, mode: int | None = None) -> None:
+    """Atomically write UTF-8 text to *path*, refusing symlink or non-regular targets."""
+    if path.is_symlink():
+        raise ValueError(f"refusing to write symlink target: {path}")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"refusing to overwrite non-regular target: {path}")
+    write_mode = (
+        mode
+        if mode is not None
+        else (stat.S_IMODE(st.st_mode) & 0o644 if st is not None else 0o644)
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        if os.name == "posix" and hasattr(os, "fchmod"):
+            os.fchmod(fd, write_mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _append_text_atomic(path: Path, content: str, *, mode: int = 0o600) -> None:
+    """Append UTF-8 text via atomic replace, refusing symlink or non-regular targets."""
+    if path.is_symlink():
+        raise ValueError(f"refusing to append to symlink target: {path}")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        existing = ""
+    else:
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing to append to non-regular target: {path}")
+        existing = path.read_text(encoding="utf-8")
+    _atomic_write_text(path, existing + content, mode=mode)
+
+
+def _run_git_head_sha(repo_root: Path) -> str:
+    git_bin = _resolve_trusted_executable("git")
+    return subprocess.run(
+        [git_bin, "rev-parse", "HEAD"],
+        cwd=str(repo_root),
+        env=_scrubbed_subprocess_env(),
+        shell=False,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    ).stdout.strip()
 
 
 def canonicalize_name(name: str) -> str:
@@ -367,7 +766,12 @@ def run_pip_audit(
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.writelines(lines)
 
-        cmd_prefix = ["uvx", "pip-audit"] if pip_audit_bin == "uvx" else [pip_audit_bin]
+        resolved_bin = _resolve_trusted_executable(
+            pip_audit_bin,
+            allow_explicit_abs=True,
+            allow_user_local_bin=(pip_audit_bin == "uvx"),
+        )
+        cmd_prefix = [resolved_bin, "pip-audit"] if pip_audit_bin == "uvx" else [resolved_bin]
         cmd = [
             *cmd_prefix,
             "--format",
@@ -379,17 +783,14 @@ def run_pip_audit(
             "-r",
             str(temp_path),
         ]
-        clean_env = {
-            key: val
-            for key, val in os.environ.items()
-            if not key.startswith(("GH_", "GITHUB_TOKEN", "KEEPER_", "KSM_"))
-        }
+        clean_env = _scrubbed_subprocess_env(allow_tool_env=True)
         proc = subprocess.run(
             cmd,
             check=False,
             capture_output=True,
             text=True,
             env=clean_env,
+            shell=False,
             timeout=300,
         )
         # pip-audit exits 0 when clean and 1 when vulnerabilities are found (emitting JSON on stdout).
@@ -888,9 +1289,8 @@ def build_graphql_commit_payload(
 def _write_github_outputs(path: Path | None, values: Mapping[str, str]) -> None:
     if path is None:
         return
-    with path.open("a", encoding="utf-8") as handle:
-        for key, value in values.items():
-            handle.write(f"{key}={value}\n")
+    payload = "".join(f"{key}={value}\n" for key, value in values.items())
+    _append_text_atomic(path, payload, mode=0o600)
 
 
 def _run_uv_lock_upgrade(
@@ -898,14 +1298,15 @@ def _run_uv_lock_upgrade(
     uv_bin: str,
     packages: Sequence[str],
 ) -> bool:
-    cmd = [uv_bin, "lock"]
+    resolved_uv = _resolve_trusted_executable(
+        uv_bin,
+        allow_explicit_abs=True,
+        allow_user_local_bin=True,
+    )
+    cmd = [resolved_uv, "lock"]
     for pkg in packages:
         cmd.extend(["--upgrade-package", pkg])
-    clean_env = {
-        key: val
-        for key, val in os.environ.items()
-        if not key.startswith(("GH_", "GITHUB_TOKEN", "KEEPER_", "KSM_"))
-    }
+    clean_env = _scrubbed_subprocess_env(allow_tool_env=True)
     proc = subprocess.run(
         cmd,
         cwd=str(repo_root),
@@ -913,6 +1314,7 @@ def _run_uv_lock_upgrade(
         capture_output=True,
         text=True,
         env=clean_env,
+        shell=False,
         timeout=300,
     )
     return proc.returncode == 0
@@ -933,14 +1335,14 @@ def cmd_audit(args: argparse.Namespace) -> int:
         "vulnerability_count": len(findings),
         "findings": [asdict(f) for f in findings],
     }
-    args.output_json.parent.mkdir(parents=True, exist_ok=True)
-    args.output_json.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    _atomic_write_text(
+        args.output_json,
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
     )
     if args.output_markdown is not None:
-        args.output_markdown.parent.mkdir(parents=True, exist_ok=True)
-        args.output_markdown.write_text(
-            render_commander_cve_section(findings) + "\n", encoding="utf-8"
+        _atomic_write_text(
+            args.output_markdown,
+            render_commander_cve_section(findings) + "\n",
         )
     if getattr(args, "print_report", False):
         sys.stdout.write(render_commander_cve_section(findings) + "\n")
@@ -957,13 +1359,7 @@ def cmd_mitigate(args: argparse.Namespace) -> int:
     orig_lock = lock_path.read_text(encoding="utf-8")
     orig_pinned = pinned_path.read_text(encoding="utf-8") if pinned_path.is_file() else None
 
-    base_sha = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(repo_root),
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    base_sha = _run_git_head_sha(repo_root)
     _validate_identifier(base_sha, SHA40_RE, "HEAD SHA")
 
     scopes = classify_dependency_scopes(pyproject_path, lock_path)
@@ -983,30 +1379,30 @@ def cmd_mitigate(args: argparse.Namespace) -> int:
 
     if plan.target_floors:
         candidate_pyproject = update_pyproject_constraints(orig_pyproject, plan.target_floors)
-        pyproject_path.write_text(candidate_pyproject, encoding="utf-8")
+        _atomic_write_text(pyproject_path, candidate_pyproject)
         if _run_uv_lock_upgrade(repo_root, args.uv_bin, sorted(plan.target_floors)):
             accepted_floors = dict(plan.target_floors)
         else:
             # Fall back package-by-package so one unsatisfiable constraint does not block others.
-            pyproject_path.write_text(orig_pyproject, encoding="utf-8")
-            lock_path.write_text(orig_lock, encoding="utf-8")
+            _atomic_write_text(pyproject_path, orig_pyproject)
+            _atomic_write_text(lock_path, orig_lock)
             for pkg, floor in sorted(plan.target_floors.items()):
                 trial_floors = {**accepted_floors, pkg: floor}
-                pyproject_path.write_text(
+                _atomic_write_text(
+                    pyproject_path,
                     update_pyproject_constraints(orig_pyproject, trial_floors),
-                    encoding="utf-8",
                 )
                 if _run_uv_lock_upgrade(repo_root, args.uv_bin, [pkg]):
                     accepted_floors[pkg] = floor
                 else:
-                    pyproject_path.write_text(
+                    _atomic_write_text(
+                        pyproject_path,
                         update_pyproject_constraints(orig_pyproject, accepted_floors),
-                        encoding="utf-8",
                     )
                     if accepted_floors:
                         _run_uv_lock_upgrade(repo_root, args.uv_bin, sorted(accepted_floors))
                     else:
-                        lock_path.write_text(orig_lock, encoding="utf-8")
+                        _atomic_write_text(lock_path, orig_lock)
                     for blocked in plan.patchable_by_pkg.get(pkg, []):
                         unpatched.append(
                             UnpatchedVuln(
@@ -1057,7 +1453,7 @@ def cmd_mitigate(args: argparse.Namespace) -> int:
     if orig_pinned is not None and version_updates:
         updated_pinned = update_pinned_requirements_file(orig_pinned, version_updates)
         if updated_pinned != orig_pinned:
-            pinned_path.write_text(updated_pinned, encoding="utf-8")
+            _atomic_write_text(pinned_path, updated_pinned)
 
     changed_files: list[str] = []
     originals = {
@@ -1081,8 +1477,7 @@ def cmd_mitigate(args: argparse.Namespace) -> int:
                 changed_files.append(rel_path)
                 if bundle_dir is not None:
                     dest = bundle_dir / "files" / rel_path
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_text(after_content, encoding="utf-8")
+                    _atomic_write_text(dest, after_content)
 
     unpatched.sort(key=lambda u: (u.package, u.vuln_id))
     auto_mitigated.sort(key=lambda m: (m.package, m.vuln_id))
@@ -1101,17 +1496,16 @@ def cmd_mitigate(args: argparse.Namespace) -> int:
             "auto_mitigated": [asdict(m) for m in auto_mitigated],
             "unpatched": [asdict(u) for u in unpatched],
         }
-        (bundle_dir / "metadata.json").write_text(
+        _atomic_write_text(
+            bundle_dir / "metadata.json",
             json.dumps(metadata, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
         )
-        (bundle_dir / "report.md").write_text(report + "\n", encoding="utf-8")
+        _atomic_write_text(bundle_dir / "report.md", report + "\n")
 
     if getattr(args, "print_report", False):
         sys.stdout.write(report + "\n")
     if args.step_summary is not None:
-        with args.step_summary.open("a", encoding="utf-8") as summary_handle:
-            summary_handle.write(report + "\n")
+        _append_text_atomic(args.step_summary, report + "\n", mode=0o600)
 
     _write_github_outputs(
         args.github_output,
@@ -1232,13 +1626,7 @@ def cmd_validate_bundle(args: argparse.Namespace) -> int:
     _require(isinstance(meta, dict), "metadata.json must be an object")
     _require(meta.get("schema") == "keeper-cve-mitigation-bundle.v1", "Unsupported bundle schema")
 
-    head_sha = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(repo_root),
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    head_sha = _run_git_head_sha(repo_root)
     _validate_identifier(str(meta.get("base_sha", "")), SHA40_RE, "bundle base_sha")
     _require(meta["base_sha"] == head_sha, f"Bundle base_sha {meta['base_sha']} != HEAD {head_sha}")
 
@@ -1334,9 +1722,8 @@ def cmd_validate_bundle(args: argparse.Namespace) -> int:
         )
 
     out_dir: Path = args.output_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
     rendered_body = render_markdown_report(auto_mitigated, unpatched, include_marker=True)
-    (out_dir / "report.md").write_text(rendered_body + "\n", encoding="utf-8")
+    _atomic_write_text(out_dir / "report.md", rendered_body + "\n")
 
     has_file_changes = bool(changed_files)
     _require(
@@ -1361,9 +1748,9 @@ def cmd_validate_bundle(args: argparse.Namespace) -> int:
             headline="chore(security): mitigate dependency CVEs",
             additions=additions,
         )
-        (out_dir / "commit-payload.json").write_text(
+        _atomic_write_text(
+            out_dir / "commit-payload.json",
             json.dumps(commit_payload),
-            encoding="utf-8",
         )
 
     _write_github_outputs(
@@ -1489,13 +1876,7 @@ def cmd_validate_commander_bump(args: argparse.Namespace) -> int:
         isinstance(meta, dict) and meta.get("schema") == "keeper-commander-bump-bundle.v1",
         "Unsupported Commander bump bundle schema",
     )
-    head_sha = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(repo_root),
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    head_sha = _run_git_head_sha(repo_root)
     base_sha = _validate_identifier(str(meta.get("base_sha", "")), SHA40_RE, "base_sha")
     _require(base_sha == head_sha, f"Bundle base_sha {base_sha} != trusted HEAD {head_sha}")
 
@@ -1619,9 +2000,8 @@ def cmd_validate_commander_bump(args: argparse.Namespace) -> int:
     )
 
     out_dir: Path = args.output_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "commit-payload.json").write_text(json.dumps(commit_payload), encoding="utf-8")
-    (out_dir / "pr-body.md").write_text(pr_body, encoding="utf-8")
+    _atomic_write_text(out_dir / "commit-payload.json", json.dumps(commit_payload))
+    _atomic_write_text(out_dir / "pr-body.md", pr_body)
 
     _write_github_outputs(
         args.github_output,

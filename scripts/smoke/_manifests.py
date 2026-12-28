@@ -17,6 +17,7 @@ from _smoke_types import PreflightError, SmokeError, SmokeRunContext, _default_c
 from keeper_manifest.core.diff import ChangeKind, compute_diff
 from keeper_manifest.core.graph import build_graph, execution_order
 from keeper_manifest.core.manifest import load_declarative_manifest, load_manifest
+from keeper_manifest.core.path_guard import atomic_write_text
 from keeper_manifest.core.planner import build_plan
 from keeper_manifest.core.schema import SHARING_FAMILY, validate_manifest
 from keeper_manifest.core.sharing_diff import compute_sharing_diff
@@ -207,7 +208,7 @@ def _write_temp_manifest(document: dict[str, Any], *, suffix: str, stem: str | N
         fd, raw_path = tempfile.mkstemp(prefix="keeper-sdk-", suffix=suffix)
         path = Path(raw_path)
         os.close(fd)
-    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    atomic_write_text(path, yaml.safe_dump(document, sort_keys=False), mode=0o600)
     return path
 
 
