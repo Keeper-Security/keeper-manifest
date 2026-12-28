@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.metadata import (
     MARKER_VERSION,
@@ -36,6 +36,20 @@ from keeper_manifest.providers._commander_pace import (
     sharing_discover_acl_enabled,
     sharing_pace_sec,
 )
+from keeper_manifest.providers._gateway.authority import IntentAuthorityIssuer
+from keeper_manifest.providers._gateway.executor import execute_sealed_operation
+from keeper_manifest.providers._gateway.operations import SharingSidecarDeleteIntent
+from keeper_manifest.providers._gateway.scope import (
+    ImmutableStartupScope,
+    startup_scope_from_params,
+)
+from keeper_manifest.providers._gateway.sharing_effects import (
+    read_sharing_object_json as _gw_read_sharing_object_json,
+)
+from keeper_manifest.providers._gateway.sharing_effects import (
+    read_sharing_tree_json as _gw_read_sharing_tree_json,
+)
+from keeper_manifest.providers._write_leases import acquire_write_lease
 from keeper_manifest.providers.commander_cli import (
     _SHARING_PAYLOAD_FIELD_LABEL,
     _SHARING_RESOURCE_TYPES,
@@ -170,6 +184,8 @@ class _SharingDiscoverMixin:
         refresh = getattr(owner, "_with_keeper_session_refresh", None)
         try:
             return refresh(read) if callable(refresh) else read()
+        except (PermissionError, OwnershipError):
+            raise
         except Exception:
             return None, {}
 
@@ -368,7 +384,7 @@ class _SharingDiscoverMixin:
 
     def _discover_share_folder_acl_rows(self, sidecars: list[LiveRecord]) -> list[LiveRecord]:
         """Synthesize ``sharing_share_folder`` rows from live shared-folder ACLs."""
-        from keeper_manifest.core.sharing_diff import (  # noqa: PLC0415
+        from keeper_manifest.core.domains.vault.sharing_diff import (  # noqa: PLC0415
             _normalize_expires_at,
             _share_folder_key,
         )
@@ -598,7 +614,7 @@ class _SharingDiscoverMixin:
             tree_acl = self._acl_from_tree_index(shared_folder_uid)
             if tree_acl is not None:
                 return tree_acl
-        payload = self._run_cmd(["get", shared_folder_uid, "--format", "json"])
+        payload = _gw_read_sharing_object_json(self._run_cmd, shared_folder_uid)
         item = _load_json(payload, command="get --format json")
         if not isinstance(item, dict):
             raise CapabilityError.from_command(
@@ -666,9 +682,7 @@ class _SharingDiscoverMixin:
             self._tree_acl_index = {}
             return self._tree_acl_index
         try:
-            raw = self._run_cmd(
-                ["tree", "-v", "-s", "-ns", "--format", "json", "--hide-shares-key"]
-            )
+            raw = _gw_read_sharing_tree_json(self._run_cmd)
             self._tree_acl_index = build_acl_index_from_tree_json(raw)
             LOGGER.debug(
                 "tree JSON share ACL index loaded (%s folders)",
@@ -804,6 +818,80 @@ class _SharingDiscoverMixin:
             return ["rm", "--force", "--", sidecar_uid]
         return ["rm", "--force", sidecar_uid]
 
+    def _delete_sidecar_via_gateway(self, sidecar_uid: str) -> None:
+        owner = getattr(self, "_state_owner", None) or self
+        get_params = getattr(owner, "_get_keeper_params", None)
+        folder_uid = self._get_folder_uid() if callable(self._get_folder_uid) else None
+        norm_folder = (
+            folder_uid.strip() if isinstance(folder_uid, str) and folder_uid.strip() else None
+        )
+        scope: ImmutableStartupScope
+        active_params: Any = None
+        if callable(get_params):
+            try:
+                active_params = get_params()
+            except CapabilityError:
+                active_params = None
+        if active_params is None:
+            raise OwnershipError(
+                reason=(
+                    f"sharing delete sidecar: live authenticated params unavailable for "
+                    f"{sidecar_uid!r}; refusing rm --force without fresh ownership evidence"
+                ),
+                resource_type="sharing_sidecar",
+            )
+        scope = startup_scope_from_params(active_params, startup_folder_uid=norm_folder)
+        observed_rev = "verified-sidecar-owner"
+        _verified, write_lease = acquire_write_lease(
+            [{"uid": sidecar_uid, "title": sidecar_uid}],
+            id_key=lambda item: str(item["uid"]),
+            name_key=lambda item: str(item["title"]),
+            action="delete",
+            tenant_id=scope.tenant_id,
+            mc_context_id=scope.mc_context_id,
+            resource_type="sharing_sidecar",
+            observed_revision=observed_rev,
+            owner_proof=True,
+            target_id=sidecar_uid,
+            entity_label="sharing sidecar",
+        )
+
+        delete_intent = SharingSidecarDeleteIntent(target_uid=sidecar_uid)
+        delete_canonical = json.dumps(
+            {"action": "rm-sidecar", "target_uid": sidecar_uid},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        delete_authority = IntentAuthorityIssuer.issue_direct_cli(
+            delete_intent,
+            canonical_bytes=delete_canonical,
+            params=active_params,
+            scope=scope,
+            lease=write_lease,
+            observed_revision=observed_rev,
+        )
+
+        def _readback_sidecar_deleted(
+            _target_id: Any, _write_out: Any, *, bypass_cache: bool = True
+        ) -> Any:
+            _ = bypass_cache
+            if active_params is not None:
+                api = _commander_facade.keeper_api_module()
+                if hasattr(api, "sync_down"):
+                    api.sync_down(active_params)
+            return active_params
+
+        execute_sealed_operation(
+            delete_authority,
+            scope=scope,
+            params=active_params,
+            lease=write_lease,
+            readback=_readback_sidecar_deleted,
+            run_cmd=self._run_cmd,
+            observed_revision=observed_rev,
+            resource_type="sharing_sidecar",
+        )
+
     def _sharing_delete_sidecar(self, uid_ref: str | None, resource_type: str | None) -> None:
         if not uid_ref or not resource_type:
             return
@@ -819,7 +907,7 @@ class _SharingDiscoverMixin:
                     uid_ref=uid_ref,
                     resource_type=resource_type,
                 )
-                self._run_cmd(self._rm_force_sidecar_argv(prior_sidecar_uid))
+                self._delete_sidecar_via_gateway(prior_sidecar_uid)
                 for cached_row in list(sidecars):
                     if (
                         str((cached_row.payload or {}).get("_sidecar_uid") or "")
@@ -844,7 +932,7 @@ class _SharingDiscoverMixin:
                 uid_ref=uid_ref,
                 resource_type=resource_type,
             )
-            self._run_cmd(self._rm_force_sidecar_argv(sidecar_uid))
+            self._delete_sidecar_via_gateway(sidecar_uid)
             if target_sidecar in sidecars:
                 sidecars.remove(target_sidecar)
 

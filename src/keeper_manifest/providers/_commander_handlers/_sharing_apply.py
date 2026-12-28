@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.metadata import (
     MANAGER_NAME,
     MARKER_VERSION,
@@ -39,6 +39,27 @@ from keeper_manifest.providers._commander_handlers._sharing_helpers import (
 from keeper_manifest.providers._commander_pace import (
     sharing_discover_acl_enabled,
 )
+from keeper_manifest.providers._gateway._contracts_sharing import (
+    SharingAclMutateIntent,
+    SharingAclReadbackSnapshot,
+    _canonical_sharing_kwargs_bytes,
+)
+from keeper_manifest.providers._gateway.authority import IntentAuthorityIssuer
+from keeper_manifest.providers._gateway.executor import execute_sealed_operation
+from keeper_manifest.providers._gateway.operations import UncertainWriteEffectError
+from keeper_manifest.providers._gateway.scope import (
+    startup_scope_from_params,
+)
+from keeper_manifest.providers._gateway.sharing_effects import (
+    create_sharing_folder as _gw_create_sharing_folder,
+)
+from keeper_manifest.providers._gateway.sharing_effects import (
+    read_sharing_object_json as _gw_read_sharing_object_json,
+)
+from keeper_manifest.providers._write_leases import (
+    acquire_create_lease,
+    acquire_write_lease,
+)
 from keeper_manifest.providers.commander_cli import (
     _commander_on_off,
 )
@@ -46,26 +67,63 @@ from keeper_manifest.providers.commander_cli import (
 _CANONICAL_SHARING_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
 
 
+def _require_canonical_sharing_uid(
+    uid: Any,
+    *,
+    command: str = "share-record",
+    label: str = "record",
+    resource_type: str = "sharing_record_share",
+    change: Change | None = None,
+) -> str:
+    if (
+        isinstance(uid, str)
+        and not uid.startswith("-")
+        and _CANONICAL_SHARING_UID_RE.fullmatch(uid)
+    ):
+        try:
+            raw = base64.urlsafe_b64decode((uid + "==").encode("ascii"))
+            if len(raw) == 16:
+                return uid
+        except (ValueError, TypeError):
+            pass
+    raise CapabilityError.from_command(
+        family="keeper-vault-sharing.v1",
+        command=command,
+        reason=f"{label} requires a canonical 22-character Keeper UID (non-option)",
+        uid_ref=change.uid_ref if change is not None else "",
+        resource_type=change.resource_type if change is not None else resource_type,
+        next_action=f"resolve to an exact 22-character owned {label} UID",
+    )
+
+
 def _require_canonical_sharing_record_uid(
     record_uid: Any,
     *,
     change: Change | None = None,
 ) -> str:
-    if isinstance(record_uid, str) and _CANONICAL_SHARING_UID_RE.fullmatch(record_uid):
-        try:
-            raw = base64.urlsafe_b64decode((record_uid + "==").encode("ascii"))
-            if len(raw) == 16:
-                return record_uid
-        except Exception:  # noqa: BLE001
-            pass
-    raise CapabilityError.from_command(
-        family="keeper-vault-sharing.v1",
+    return _require_canonical_sharing_uid(
+        record_uid,
         command="share-record",
-        reason="record share requires a canonical 22-character Keeper record UID",
-        uid_ref=change.uid_ref if change is not None else "",
-        resource_type=change.resource_type if change is not None else "sharing_record_share",
-        next_action="resolve record_uid_ref to an exact 22-character owned vault record UID",
+        label="record share",
+        resource_type="sharing_record_share",
+        change=change,
     )
+
+
+def _parse_on_off_flag(value: Any) -> tuple[bool, bool | None]:
+    """Parse a Commander on/off option value strictly -> (valid, bool_or_none)."""
+    if value is None:
+        return True, None
+    norm = str(value).strip().casefold()
+    if norm == "on":
+        return True, True
+    if norm == "off":
+        return True, False
+    return False, None
+
+
+def _matches_exact_bool(mapping: Mapping[str, Any], key: str, expected: bool) -> bool:
+    return key in mapping and isinstance(mapping[key], bool) and mapping[key] is expected
 
 
 class _SharingApplyMixin:
@@ -142,6 +200,8 @@ class _SharingApplyMixin:
             command = make_folder()
             try:
                 parent, leaf, exists = command._resolve_parent_for_creation(params, path)
+            except (PermissionError, OwnershipError):
+                raise
             except Exception:
                 raise CapabilityError(
                     reason="sharing native creation parent path is unresolved or ambiguous"
@@ -170,8 +230,24 @@ class _SharingApplyMixin:
             root_logger = logging.getLogger()
             root_logger.addHandler(handler)
             try:
+                scope = startup_scope_from_params(params, startup_folder_uid=self._get_folder_uid())
+                create_lease = acquire_create_lease(
+                    tenant_id=scope.tenant_id,
+                    mc_context_id=scope.mc_context_id,
+                    resource_type=resource_type,
+                    uid_ref=path,
+                    owner_proof=True,
+                )
                 with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-                    created_uid = command.execute(params, **parsed)
+                    created_uid = _gw_create_sharing_folder(
+                        params=params,
+                        command=command,
+                        parsed_kwargs=parsed,
+                        lease=create_lease,
+                        scope=scope,
+                        resource_type=resource_type,
+                        uid_ref=path,
+                    )
                 if (
                     not isinstance(created_uid, str)
                     or not created_uid
@@ -196,7 +272,25 @@ class _SharingApplyMixin:
                 ]
                 if siblings != [created_uid] or errors.getvalue().strip():
                     raise ValueError("native creation path is ambiguous or reported diagnostics")
+                if resource_type == "sharing_shared_folder":
+                    sf_entry = params.shared_folder_cache.get(created_uid)
+                    if not isinstance(sf_entry, Mapping):
+                        raise ValueError("native creation shared-folder entry missing")
+                    for key in (
+                        "default_manage_records",
+                        "default_manage_users",
+                        "default_can_edit",
+                        "default_can_share",
+                    ):
+                        if not _matches_exact_bool(sf_entry, key, bool(payload[key])):
+                            raise ValueError("native creation default ACL mismatch")
+                elif resource_type == "sharing_folder" and payload.get("color"):
+                    node = params.folder_cache.get(created_uid)
+                    if getattr(node, "color", None) != str(payload["color"]):
+                        raise ValueError("native creation folder color mismatch")
                 return created_uid
+            except (PermissionError, OwnershipError):
+                raise
             except Exception:
                 raise CapabilityError(
                     reason="sharing native creation outcome uncertain; no path/UID adoption or retry",
@@ -315,12 +409,114 @@ class _SharingApplyMixin:
             root_logger = logging.getLogger()
             root_logger.addHandler(handler)
             try:
-                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-                    command.execute(params, **parsed)
-                if args[0] == "rmdir":
+                scope = startup_scope_from_params(params, startup_folder_uid=self._get_folder_uid())
+                observed_rev = "verified-native-folder-owner"
+                action_kind = "delete" if args[0] == "rmdir" else "update"
+                _verified, write_lease = acquire_write_lease(
+                    [{"uid": uid, "title": uid}],
+                    id_key=lambda item: str(item["uid"]),
+                    name_key=lambda item: str(item["title"]),
+                    action=action_kind,  # type: ignore[arg-type]
+                    tenant_id=scope.tenant_id,
+                    mc_context_id=scope.mc_context_id,
+                    resource_type=resource_type,
+                    observed_revision=observed_rev,
+                    owner_proof=True,
+                    target_id=uid,
+                    entity_label="sharing folder",
+                )
+
+                def _readback_owned_folder(
+                    _target_id: Any, _write_out: Any, *, bypass_cache: bool = True
+                ) -> Any:
+                    _ = bypass_cache
                     api.sync_down(params)
-                    if uid in params.folder_cache:
-                        raise ValueError("native folder delete lacks exact UID absence readback")
+                    return params
+
+                if args[0] == "rndir":
+                    new_name = parsed.get("name")
+                    new_color = parsed.get("color")
+                    if new_name is None and new_color is None:
+                        raise CapabilityError(
+                            reason="sharing rndir requires name or color",
+                            resource_type=resource_type,
+                        )
+                    intent = SharingAclMutateIntent(
+                        mode="rndir",
+                        target_uid=uid,
+                        resource_type=resource_type,  # type: ignore[arg-type]
+                        folder_name=new_name,
+                        folder_color=new_color,
+                    )
+                elif args[0] == "rmdir":
+                    intent = SharingAclMutateIntent(
+                        mode="rmdir",
+                        target_uid=uid,
+                        resource_type=resource_type,  # type: ignore[arg-type]
+                    )
+                else:
+                    action_val = str(parsed.get("action") or "").strip().casefold()
+                    if action_val not in {"grant", "remove"}:
+                        raise CapabilityError(
+                            reason="sharing share-folder action must be grant or remove",
+                            resource_type=resource_type,
+                        )
+                    raw_users = tuple(
+                        str(u) for u in (parsed.get("user") or ()) if isinstance(u, str) and u
+                    )
+                    raw_recs = tuple(
+                        str(r) for r in (parsed.get("record") or ()) if isinstance(r, str) and r
+                    )
+                    if not raw_users and not raw_recs:
+                        raise CapabilityError(
+                            reason="sharing share-folder requires at least one user or record",
+                            resource_type=resource_type,
+                        )
+                    ok_mr, want_mr = _parse_on_off_flag(parsed.get("manage_records"))
+                    ok_mu, want_mu = _parse_on_off_flag(parsed.get("manage_users"))
+                    ok_ce, want_ce = _parse_on_off_flag(parsed.get("can_edit"))
+                    ok_cs, want_cs = _parse_on_off_flag(parsed.get("can_share"))
+                    if not (ok_mr and ok_mu and ok_ce and ok_cs):
+                        raise CapabilityError(
+                            reason="sharing share-folder received invalid on/off permission flag",
+                            resource_type=resource_type,
+                        )
+                    intent = SharingAclMutateIntent(
+                        mode="share-folder",
+                        target_uid=uid,
+                        resource_type="sharing_shared_folder",
+                        acl_action=action_val,  # type: ignore[arg-type]
+                        grantees=raw_users,
+                        record_uids=raw_recs,
+                        manage_records=want_mr,
+                        manage_users=want_mu,
+                        can_edit=want_ce,
+                        can_share=want_cs,
+                        force=bool(parsed.get("force")),
+                    )
+
+                authority = IntentAuthorityIssuer.issue_direct_cli(
+                    intent,
+                    canonical_bytes=_canonical_sharing_kwargs_bytes(parsed),
+                    params=params,
+                    scope=scope,
+                    lease=write_lease,
+                    observed_revision=observed_rev,
+                )
+
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                    execute_sealed_operation(
+                        authority,
+                        scope=scope,
+                        params=params,
+                        lease=write_lease,
+                        command_cls=command_class,
+                        observed_revision=observed_rev,
+                        readback=_readback_owned_folder,
+                        resource_type=resource_type,
+                    )
+            except (PermissionError, OwnershipError, UncertainWriteEffectError):
+                raise
             except Exception as exc:
                 # The pinned SDK rejects sole-owner self-removal before
                 # transport. Preserve only this fixed, non-secret diagnostic
@@ -654,7 +850,7 @@ class _SharingApplyMixin:
             return False
         try:
             remote = _load_json(
-                self._run_cmd(["get", sf_uid, "--format", "json"]),
+                _gw_read_sharing_object_json(self._run_cmd, sf_uid),
                 command="get --format json",
             )
         except CapabilityError:
@@ -740,10 +936,8 @@ class _SharingApplyMixin:
                 )
             record_uid_ref = _require_payload_str(payload, "record_uid_ref", change)
             resolved_record_uid = self._route_resolve_record_ref(record_uid_ref)
-            record_uid = (
-                self._require_native_sharing_record_owner(resolved_record_uid, change=change)
-                if self._has_in_process_keeper_params()
-                else resolved_record_uid
+            record_uid = self._require_native_sharing_record_owner(
+                resolved_record_uid, change=change
             )
             permissions = payload.get("permissions") or {}
             self._route_share_record_to_shared_folder(
@@ -891,11 +1085,7 @@ class _SharingApplyMixin:
         resolved_uid = self._route_resolve_record_ref(
             _require_payload_str(payload, "record_uid_ref", change)
         )
-        record_uid = (
-            self._require_native_sharing_record_owner(resolved_uid, change=change)
-            if self._has_in_process_keeper_params()
-            else resolved_uid
-        )
+        record_uid = self._require_native_sharing_record_owner(resolved_uid, change=change)
         user_email = _require_payload_str(payload, "user_email", change)
         payload["record_uid"] = record_uid
         self._route_share_record_to_user(
@@ -927,11 +1117,7 @@ class _SharingApplyMixin:
                 resource_type=change.resource_type,
                 next_action="inspect the live record share in Keeper Commander before deleting sidecar state",
             )
-        checked_uid = (
-            self._require_native_sharing_record_owner(record_uid, change=change)
-            if self._has_in_process_keeper_params()
-            else record_uid
-        )
+        checked_uid = self._require_native_sharing_record_owner(record_uid, change=change)
         self._route_revoke_record_share_from_user(record_uid=checked_uid, user_email=user_email)
 
     # ------------------------------------------------------------------
@@ -962,11 +1148,128 @@ class _SharingApplyMixin:
         if expiration_iso is not None:
             args.extend(["--expire-at", expiration_iso])
         args.append(checked_uid)
-        self._run_cmd(args)
+        owner: Any = getattr(self, "_state_owner", None) or self
+        params = owner._get_keeper_params()
+        scope = startup_scope_from_params(params, startup_folder_uid=self._get_folder_uid())
+        observed_rev = "verified-native-record-owner"
+        _verified, write_lease = acquire_write_lease(
+            [{"uid": checked_uid, "title": checked_uid}],
+            id_key=lambda item: str(item["uid"]),
+            name_key=lambda item: str(item["title"]),
+            action="update",
+            tenant_id=scope.tenant_id,
+            mc_context_id=scope.mc_context_id,
+            resource_type="record",
+            observed_revision=observed_rev,
+            owner_proof=True,
+            target_id=checked_uid,
+            entity_label="sharing record",
+        )
+
+        def _readback_record_shares(
+            _target_id: Any, _write_out: Any, *, bypass_cache: bool = True
+        ) -> Any:
+            _ = bypass_cache
+            api = keeper_api_module()
+            if hasattr(api, "sync_down"):
+                api.sync_down(params)
+            rec_cache = getattr(params, "record_cache", None)
+            if isinstance(rec_cache, Mapping) and isinstance(rec_cache.get(checked_uid), dict):
+                rec_cache[checked_uid].pop("shares", None)
+            if hasattr(api, "get_record_shares"):
+                api.get_record_shares(params, [checked_uid])
+            return params
+
+        intent = SharingAclMutateIntent(
+            mode="share-record-grant",
+            target_uid=checked_uid,
+            resource_type="sharing_record_share",
+            user_email=user_email,
+            can_edit=bool(can_edit),
+            can_share=bool(can_share),
+            contacts_only=bool(contacts_only),
+            recursive=bool(recursive),
+            expiration_iso=expiration_iso,
+        )
+        authority = IntentAuthorityIssuer.issue_direct_cli(
+            intent,
+            canonical_bytes=_canonical_sharing_kwargs_bytes({"argv": args}),
+            params=params,
+            scope=scope,
+            lease=write_lease,
+            observed_revision=observed_rev,
+        )
+        execute_sealed_operation(
+            authority,
+            scope=scope,
+            params=params,
+            lease=write_lease,
+            run_cmd=self._run_cmd,
+            observed_revision=observed_rev,
+            readback=_readback_record_shares,
+            resource_type="sharing_record_share",
+        )
 
     def _revoke_record_share_from_user(self, *, record_uid: str, user_email: str) -> None:
         checked_uid = self._require_native_sharing_record_owner(record_uid)
-        self._run_cmd(["share-record", "-a", "revoke", "-e", user_email, checked_uid])
+        owner: Any = getattr(self, "_state_owner", None) or self
+        params = owner._get_keeper_params()
+        scope = startup_scope_from_params(params, startup_folder_uid=self._get_folder_uid())
+        observed_rev = "verified-native-record-owner"
+        _verified, write_lease = acquire_write_lease(
+            [{"uid": checked_uid, "title": checked_uid}],
+            id_key=lambda item: str(item["uid"]),
+            name_key=lambda item: str(item["title"]),
+            action="delete",
+            tenant_id=scope.tenant_id,
+            mc_context_id=scope.mc_context_id,
+            resource_type="record",
+            observed_revision=observed_rev,
+            owner_proof=True,
+            target_id=checked_uid,
+            entity_label="sharing record",
+        )
+
+        def _readback_record_shares(
+            _target_id: Any, _write_out: Any, *, bypass_cache: bool = True
+        ) -> Any:
+            _ = bypass_cache
+            api = keeper_api_module()
+            if hasattr(api, "sync_down"):
+                api.sync_down(params)
+            rec_cache = getattr(params, "record_cache", None)
+            if isinstance(rec_cache, Mapping) and isinstance(rec_cache.get(checked_uid), dict):
+                rec_cache[checked_uid].pop("shares", None)
+            if hasattr(api, "get_record_shares"):
+                api.get_record_shares(params, [checked_uid])
+            return params
+
+        intent = SharingAclMutateIntent(
+            mode="share-record-revoke",
+            target_uid=checked_uid,
+            resource_type="sharing_record_share",
+            user_email=user_email,
+        )
+        authority = IntentAuthorityIssuer.issue_direct_cli(
+            intent,
+            canonical_bytes=_canonical_sharing_kwargs_bytes(
+                {"argv": ["share-record", "-a", "revoke", "-e", user_email, checked_uid]}
+            ),
+            params=params,
+            scope=scope,
+            lease=write_lease,
+            observed_revision=observed_rev,
+        )
+        execute_sealed_operation(
+            authority,
+            scope=scope,
+            params=params,
+            lease=write_lease,
+            run_cmd=self._run_cmd,
+            observed_revision=observed_rev,
+            readback=_readback_record_shares,
+            resource_type="sharing_record_share",
+        )
 
     def _share_folder_to_grantee(
         self,
@@ -1027,6 +1330,18 @@ class _SharingApplyMixin:
         can_share: bool,
         expiration_iso: str | None = None,
     ) -> None:
+        if (
+            not isinstance(record_uid, str)
+            or not record_uid
+            or record_uid.startswith("-")
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in record_uid)
+        ):
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
+                command="share-folder",
+                reason="invalid record_uid: empty, option-like, or control characters refused",
+                next_action="supply a canonical 22-character owned vault record UID",
+            )
         args = [
             "share-folder",
             "-a",
@@ -1072,26 +1387,175 @@ class _SharingApplyMixin:
         self._invalidate_tree_acl_index()
 
     def _share_folder_to_ksm_app(self, *, folder_uid: str, app_uid: str) -> None:
-        try:
-            self._run_cmd(
-                [
-                    "secrets-manager",
-                    "share",
-                    "add",
-                    "--app",
-                    app_uid,
-                    "--secret",
-                    folder_uid,
-                    "--editable",
-                ]
+        checked_folder_uid = _require_canonical_sharing_uid(
+            folder_uid,
+            command="secrets-manager share add",
+            label="folder",
+            resource_type="sharing_shared_folder",
+        )
+        checked_app_uid = _require_canonical_sharing_uid(
+            app_uid,
+            command="secrets-manager share add",
+            label="KSM app",
+            resource_type="ksm_app",
+        )
+        owner = getattr(self, "_state_owner", None) or self
+        get_params = getattr(owner, "_get_keeper_params", None)
+        if not callable(get_params):
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
+                command="secrets-manager share add",
+                reason=(
+                    "secrets-manager share add requires an in-process Keeper session "
+                    "to verify folder and KSM app ownership"
+                ),
+                resource_type="sharing_shared_folder",
+                next_action="authenticate Keeper Commander session before sharing folders with KSM apps",
             )
-        except CapabilityError as exc:
-            text = "\n".join(
-                str(value) for value in (exc.context or {}).values() if isinstance(value, str)
-            ).casefold()
-            _benign = ("already", "not found", "user(email)", "please repeat")
-            if not any(marker in text for marker in _benign):
+
+        verified_params_holder: list[Any] = []
+
+        def check_ownership() -> None:
+            checked_params = get_params()
+            api = keeper_api_module()
+            api.sync_down(checked_params)
+            rec_owners = getattr(checked_params, "record_owner_cache", None)
+            app_owner = rec_owners.get(checked_app_uid) if isinstance(rec_owners, Mapping) else None
+            rec_cache = getattr(checked_params, "record_cache", None)
+            app_record = rec_cache.get(checked_app_uid) if isinstance(rec_cache, Mapping) else None
+            if (
+                getattr(app_owner, "owner", None) is not True
+                or not isinstance(app_record, Mapping)
+                or app_record.get("record_uid") != checked_app_uid
+            ):
+                raise CapabilityError.from_command(
+                    family="keeper-vault-sharing.v1",
+                    command="secrets-manager share add",
+                    reason=(
+                        f"KSM app {checked_app_uid!r} native ownership is unverified in "
+                        "record_owner_cache; refusing secrets-manager share add"
+                    ),
+                    resource_type="ksm_app",
+                    next_action="share folders only with KSM apps owned by the signed-in account",
+                )
+            from keeper_manifest.providers._commander_handlers._sharing_discover import (  # noqa: PLC0415
+                _SharingDiscoverMixin,
+            )
+
+            try:
+                owners = _pam_shared_folder_owner_uids(checked_params, api)
+            except (CapabilityError, PermissionError, OwnershipError):
                 raise
+            except Exception as exc:  # noqa: BLE001
+                raise CapabilityError.from_command(
+                    family="keeper-vault-sharing.v1",
+                    command="secrets-manager share add",
+                    reason=(
+                        f"folder {checked_folder_uid!r} shared-folder ownership cannot be "
+                        f"verified ({type(exc).__name__}: {exc})"
+                    ),
+                    resource_type="sharing_shared_folder",
+                    next_action="verify shared-folder ownership in a synced Commander session",
+                ) from exc
+            if not _SharingDiscoverMixin._sharing_native_folder_owned(
+                checked_params, checked_folder_uid, "sharing_shared_folder", owners
+            ):
+                raise CapabilityError.from_command(
+                    family="keeper-vault-sharing.v1",
+                    command="secrets-manager share add",
+                    reason=(
+                        f"folder {checked_folder_uid!r} native ownership is unverified; "
+                        "refusing secrets-manager share add"
+                    ),
+                    resource_type="sharing_shared_folder",
+                    next_action="share only shared folders owned by the signed-in account",
+                )
+            verified_params_holder.clear()
+            verified_params_holder.append(checked_params)
+
+        refresh = getattr(owner, "_with_keeper_session_refresh", None)
+        if callable(refresh):
+            refresh(check_ownership)
+        else:
+            check_ownership()
+        if not verified_params_holder:
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
+                command="secrets-manager share add",
+                reason="unable to bind verified Keeper session for KSM folder share",
+                resource_type="sharing_shared_folder",
+                next_action="re-authenticate Keeper Commander session before retrying",
+            )
+        params = verified_params_holder[0]
+
+        def _readback_ksm_app_shares(
+            _target_id: Any, _write_out: Any, *, bypass_cache: bool = True
+        ) -> Any:
+            _ = bypass_cache
+            api = keeper_api_module()
+            if hasattr(api, "sync_down"):
+                api.sync_down(params)
+            ksm_cmd = commander_attr("keepercommander.commands.ksm", "KSMCommand")
+            return SharingAclReadbackSnapshot(
+                params=params,
+                app_info=ksm_cmd.get_app_info(params, checked_app_uid),
+            )
+
+        folder_getter = getattr(self, "_get_folder_uid", None)
+        startup_folder_uid = folder_getter() if callable(folder_getter) else None
+        scope = startup_scope_from_params(params, startup_folder_uid=startup_folder_uid)
+        observed_rev = "verified-native-ksm-share-owner"
+        _verified, write_lease = acquire_write_lease(
+            [{"uid": checked_folder_uid, "title": checked_folder_uid}],
+            id_key=lambda item: str(item["uid"]),
+            name_key=lambda item: str(item["title"]),
+            action="update",
+            tenant_id=scope.tenant_id,
+            mc_context_id=scope.mc_context_id,
+            resource_type="sharing_shared_folder",
+            observed_revision=observed_rev,
+            owner_proof=True,
+            target_id=checked_folder_uid,
+            entity_label="ksm share folder",
+        )
+        intent = SharingAclMutateIntent(
+            mode="ksm-share-add",
+            target_uid=checked_folder_uid,
+            resource_type="sharing_shared_folder",
+            ksm_app_uid=checked_app_uid,
+            ksm_editable=True,
+        )
+        authority = IntentAuthorityIssuer.issue_direct_cli(
+            intent,
+            canonical_bytes=_canonical_sharing_kwargs_bytes(
+                {
+                    "argv": [
+                        "secrets-manager",
+                        "share",
+                        "add",
+                        "--app",
+                        checked_app_uid,
+                        "--secret",
+                        checked_folder_uid,
+                        "--editable",
+                    ]
+                }
+            ),
+            params=params,
+            scope=scope,
+            lease=write_lease,
+            observed_revision=observed_rev,
+        )
+        execute_sealed_operation(
+            authority,
+            scope=scope,
+            params=params,
+            lease=write_lease,
+            run_cmd=self._run_cmd,
+            observed_revision=observed_rev,
+            readback=_readback_ksm_app_shares,
+            resource_type="sharing_shared_folder",
+        )
 
     # ------------------------------------------------------------------
     # Discover helpers

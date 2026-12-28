@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import importlib
 import io
 import json
 import logging
@@ -22,6 +21,7 @@ from keeper_manifest.core.outcome_helpers import (
     skipped_kind_outcome,
 )
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander_facade import import_commander_module
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
 )
@@ -55,7 +55,7 @@ class EnterpriseApiKeyHandler:
     def discover_enterprise_api_keys(self) -> list[dict[str, Any]]:
         """Return Commander ``public-api-key list --format json`` rows."""
         try:
-            mod = importlib.import_module("keepercommander.commands.enterprise_api_keys")
+            mod = import_commander_module("keepercommander.commands.enterprise_api_keys")
             list_cmd_cls = getattr(mod, "ApiKeyListCommand", None)
         except ImportError as exc:
             raise CapabilityError.from_command(
@@ -176,7 +176,7 @@ class EnterpriseApiKeyHandler:
         _validate_integrations_spec(integrations, change=change)
 
         try:
-            mod = importlib.import_module("keepercommander.commands.enterprise_api_keys")
+            mod = import_commander_module("keepercommander.commands.enterprise_api_keys")
             generate_cmd_cls = getattr(mod, "ApiKeyGenerateCommand", None)
         except ImportError as exc:
             raise CapabilityError.from_command(
@@ -330,7 +330,7 @@ class EnterpriseApiKeyHandler:
             )
 
         try:
-            mod = importlib.import_module("keepercommander.commands.enterprise_api_keys")
+            mod = import_commander_module("keepercommander.commands.enterprise_api_keys")
             revoke_cmd_cls = getattr(mod, "ApiKeyRevokeCommand", None)
             list_cmd_cls = getattr(mod, "ApiKeyListCommand", None)
         except ImportError as exc:

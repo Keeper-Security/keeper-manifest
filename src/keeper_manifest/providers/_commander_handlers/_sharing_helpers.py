@@ -57,7 +57,9 @@ def _payload_bool(payload: Mapping[str, Any], key: str, default: bool) -> bool:
 
 
 def _payload_expiration_iso(payload: Mapping[str, Any]) -> str | None:
-    from keeper_manifest.core.sharing_diff import _normalize_expires_at  # noqa: PLC0415
+    from keeper_manifest.core.domains.vault.sharing_diff import (
+        _normalize_expires_at,  # noqa: PLC0415
+    )
 
     raw = payload.get("expires_at")
     if raw is None:
@@ -149,8 +151,15 @@ def _share_folder_grantee_arg(
             raise ValueError("default shared-folder grantee must not specify identifier")
         return "*"
     if grantee_kind in {"user", "team"}:
-        if not identifier:
+        if not identifier or not identifier.strip():
             raise ValueError(f"{grantee_kind} shared-folder grantee requires identifier")
+        if identifier.lstrip().startswith("-") or any(
+            ord(ch) < 0x20 or ord(ch) == 0x7F for ch in identifier
+        ):
+            raise ValueError(
+                f"{grantee_kind} shared-folder grantee identifier must not start with '-' "
+                "or contain control characters"
+            )
         return identifier
     raise ValueError(f"unsupported shared-folder grantee kind: {grantee_kind}")
 
