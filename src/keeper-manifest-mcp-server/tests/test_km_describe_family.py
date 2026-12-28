@@ -92,6 +92,13 @@ def test_km_describe_family_and_proposal_helpers_for_action_plan(tmp_path, monke
 
     denied = propose_cyberark_import("pvwa.acme.internal", folder="FOLDER123", safes="PROD-SAFE")
     assert "error" in denied
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
     cy_res = propose_cyberark_import("pvwa.acme.internal", safes="PROD-SAFE")
     assert cy_res["applied"] is False
     assert cy_res["plan_object"]["action"] == "cyberark-import"

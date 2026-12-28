@@ -674,6 +674,14 @@ def test_km28_mcp_policy_check_configured_external_states_and_canary_scrubbing(
         stderr="",
         stdout=json.dumps({"result": [{"expressions": [{"value": [f"policy blocked password={deny_canary}"]}]}]}),
     )
+    monkeypatch.setattr(
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: name,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
     monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _stub_opa(opa_deny))
     refused = _unwrap_mcp_call_result(
         asyncio.run(server.call_tool("keeper-manifest.policy_check", {"manifest_path": str(mf)}))
@@ -749,10 +757,17 @@ def test_s3c_ct03_mcp_propose_cyberark_import_isolates_providers_and_sdk(
     blocker = _ProviderAndSdkBlocker()
     monkeypatch.setattr(sys, "meta_path", [blocker, *sys.meta_path])
 
+    import socket
+
     from keeper_manifest.migrate.from_cyberark import build_cyberark_import_kwargs
 
     from keeper_manifest_mcp_server.tools.plan_propose import propose_cyberark_import
 
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
     built_kwargs = build_cyberark_import_kwargs(server="https://cyberark.example.com", dry_run=True)
     assert built_kwargs["server"] == "cyberark.example.com"
     assert built_kwargs["dry_run"] is True

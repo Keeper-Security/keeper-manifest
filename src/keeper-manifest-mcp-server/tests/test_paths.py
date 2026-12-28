@@ -118,3 +118,193 @@ def test_safe_paths_allow_explicit_scanner_suffix_without_widening_manifests(mon
     assert resolve_safe_manifest_path(findings, allowed_suffixes={".sarif", ".json"}) == findings.resolve()
     with pytest.raises(ValueError, match="unsupported manifest suffix"):
         resolve_safe_manifest_path(findings)
+
+
+def test_c119_1_swap_race_before_and_after_dirfd_never_reads_outside(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regression test for C119-1: swapped parent directory symlink must never escape workspace."""
+    import os
+
+    from keeper_manifest_mcp_server import paths as paths_mod
+    from keeper_manifest_mcp_server.paths import read_safe_manifest_text
+
+    ws = tmp_path / "workspace"
+    writable = ws / "writable"
+    writable.mkdir(parents=True)
+    (writable / "app.yaml").write_text("records:\n  - uid: pub1\n    title: PUBLIC_RECORD\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "app.yaml").write_text(
+        "records:\n  - uid: priv1\n    title: CANARY_OUTSIDE_WORKSPACE\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", str(ws))
+    target = str(writable / "app.yaml")
+
+    # (a) Swap right before read_text_confined opens the workspace dirfd: refused cleanly.
+    orig_read_confined = paths_mod.read_text_confined
+    swapped_a = ws / "writable_old_a"
+
+    def swap_before_open(*args, **kwargs):
+        if not swapped_a.exists():
+            writable.rename(swapped_a)
+            writable.symlink_to(outside)
+        return orig_read_confined(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(paths_mod, "read_text_confined", swap_before_open)
+        res = list_records(manifest_path=target)
+    assert swapped_a.exists()
+    assert "CANARY_OUTSIDE_WORKSPACE" not in str(res)
+    assert "error" in res
+
+    with pytest.raises(ValueError, match="symlink"):
+        read_safe_manifest_text(target)
+
+    # Restore writable dir and test (b): swap right AFTER opening writable dirfd, before leaf open.
+    writable.unlink()
+    swapped_a.rename(writable)
+    orig_os_open = os.open
+    swapped_b = ws / "writable_old_b"
+
+    def swap_after_dir_open(path, flags, mode=0o777, *, dir_fd=None):
+        if path == "app.yaml" and dir_fd is not None and not swapped_b.exists():
+            writable.rename(swapped_b)
+            writable.symlink_to(outside)
+        return orig_os_open(path, flags, mode, dir_fd=dir_fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "open", swap_after_dir_open)
+        mp.setattr(os, "supports_dir_fd", {*os.supports_dir_fd, swap_after_dir_open})
+        res_b = list_records(manifest_path=target)
+    assert swapped_b.exists()
+    titles = [r["title"] for r in res_b.get("records", [])]
+    assert titles == ["PUBLIC_RECORD"]
+    assert "CANARY_OUTSIDE_WORKSPACE" not in str(res_b)
+
+
+def test_c119_1_nested_reads_var_alias_and_dotdot_refusal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Normal nested workspace reads and root OS aliases work; internal symlinks & '..' fail."""
+    from keeper_manifest_mcp_server.paths import read_safe_manifest_text
+
+    ws = tmp_path / "workspace"
+    nested = ws / "env" / "prod"
+    nested.mkdir(parents=True)
+    manifest = _write_manifest(nested / "vault.yaml", uid="rec.nested")
+    monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", str(ws))
+
+    # Ordinary nested read works via both list_records and read_safe_manifest_text.
+    res = list_records(manifest_path=str(manifest))
+    assert [r["uid"] for r in res["records"]] == ["rec.nested"]
+    canonical, text = read_safe_manifest_text(manifest)
+    assert canonical == manifest.resolve()
+    assert "rec.nested" in text
+
+    # On macOS, /var is a symlink to /private/var; aliasing the workspace root prefix must still work.
+    real_str = str(manifest.resolve())
+    if real_str.startswith("/private/var/"):
+        aliased = "/var/" + real_str.removeprefix("/private/var/")
+        canonical_alias, _ = read_safe_manifest_text(aliased)
+        assert canonical_alias == manifest.resolve()
+        ws_aliased = "/var/" + str(ws.resolve()).removeprefix("/private/var/")
+        monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", ws_aliased)
+        assert [r["uid"] for r in list_records(manifest_path=str(manifest))["records"]] == ["rec.nested"]
+        monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", str(ws))
+
+    # '..' inside workspace path is refused rather than collapsed.
+    with pytest.raises(ValueError, match="path outside workspace root"):
+        read_safe_manifest_text(str(nested / ".." / "prod" / "vault.yaml"))
+
+    # Leaf symlink inside workspace is refused.
+    leaf_link = ws / "leaf-link.yaml"
+    leaf_link.symlink_to(manifest)
+    with pytest.raises(ValueError, match="symlink"):
+        read_safe_manifest_text(leaf_link)
+
+    # extract_manifest_secrets refuses swapped/symlinked parent directory.
+    from keeper_manifest_mcp_server.redact import extract_manifest_secrets
+
+    outside = tmp_path / "outside_sec"
+    outside.mkdir()
+    (outside / "s.yaml").write_text("password: SUPER_SECRET_VALUE\n", encoding="utf-8")
+    sym_parent = ws / "sym_parent"
+    sym_parent.symlink_to(outside)
+    assert extract_manifest_secrets(sym_parent / "s.yaml") == ()
+
+
+def test_c119_1_cli_tools_snapshot_blocks_swap_after_validation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regression test for Codex 120 C119-1 residual: CLI tools never reopen mutable workspace paths."""
+    import importlib
+    import stat
+
+    from keeper_manifest_mcp_server.paths import stage_safe_manifest_snapshot
+
+    fixture = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "examples" / "msp" / "01-minimal-msp.yaml"
+    src = fixture.read_text(encoding="utf-8")
+    base_name = next(line.split(":", 1)[1].strip() for line in src.splitlines() if line.startswith("name:"))
+
+    ws = tmp_path / "workspace"
+    writable = ws / "writable"
+    writable.mkdir(parents=True)
+    pub_file = writable / "app.yaml"
+    pub_file.write_text(src.replace(base_name, "PUBLIC_MANIFEST", 1), encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "app.yaml").write_text(src.replace(base_name, "CANARY_OUTSIDE_WORKSPACE", 1), encoding="utf-8")
+    monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", str(ws))
+    target = str(pub_file)
+
+    # Snapshot dir is 0o700, snapshot file is 0o600, and both are deleted on exit.
+    with stage_safe_manifest_snapshot(target) as staged:
+        assert stat.S_IMODE(staged.snapshot_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(staged.snapshot_path.stat().st_mode) == 0o600
+        captured_dir = staged.snapshot_dir
+    assert not captured_dir.exists()
+
+    for mod_name, fn_name, extra_check in (
+        (
+            "keeper_manifest_mcp_server.tools.km_plan",
+            "km_plan",
+            lambda r: r.get("manifest_name") == "PUBLIC_MANIFEST" and r.get("exit_code") == 0,
+        ),
+        (
+            "keeper_manifest_mcp_server.tools.km_validate",
+            "km_validate",
+            lambda r: r.get("valid") is True and r.get("exit_code") == 0,
+        ),
+        (
+            "keeper_manifest_mcp_server.tools.km_apply_dry",
+            "km_apply_dry",
+            lambda r: r.get("applied") is False and r.get("exit_code") == 0,
+        ),
+    ):
+        # Reset workspace for each tool.
+        if writable.is_symlink():
+            writable.unlink()
+        old = ws / f"old_{fn_name}"
+        if old.exists():
+            old.rename(writable)
+        mod = importlib.import_module(mod_name)
+        orig_run = mod.run_cli_bounded
+        seen_cmds: list[list[str]] = []
+
+        def swap_then_run(cmd, *args, _orig=orig_run, _old=old, _seen=seen_cmds, **kwargs):
+            _seen.append(list(cmd))
+            if not _old.exists():
+                writable.rename(_old)
+                writable.symlink_to(outside)
+            return _orig(cmd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mod, "run_cli_bounded", swap_then_run)
+            res = getattr(mod, fn_name)(target)
+        assert old.exists(), f"{fn_name}: swap did not execute"
+        assert "CANARY_OUTSIDE_WORKSPACE" not in str(res), f"{fn_name}: leaked outside canary: {res}"
+        assert "km-mcp-snap-" not in str(res), f"{fn_name}: leaked snapshot tempdir: {res}"
+        assert extra_check(res), f"{fn_name}: unexpected result: {res}"
+        assert seen_cmds and target not in seen_cmds[0], f"{fn_name}: passed mutable workspace path to CLI"
+        # Restore for next iteration.
+        writable.unlink()
+        old.rename(writable)
