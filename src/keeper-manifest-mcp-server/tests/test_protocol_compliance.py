@@ -144,6 +144,6 @@ def test_protocol_schemas_and_sdk_isolation_preserved_before_and_after_cancellat
             pid = int(pid_file.read_text().strip() or "-1")
             if pid > 1 and pid != os.getpid():
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
                 except OSError:
                     pass

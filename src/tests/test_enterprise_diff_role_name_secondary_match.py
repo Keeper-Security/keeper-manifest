@@ -31,6 +31,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.enterprise_diff import compute_enterprise_diff
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
 
 # ---------------------------------------------------------------------------
@@ -71,6 +72,11 @@ _LIVE_PLATFORM_ENGINEER = {
     "visible_below": False,
     "new_user_inherit": False,
     "manage_nodes": False,
+    "marker": encode_marker(
+        uid_ref="role.1403011196780560",
+        manifest="keeper-enterprise",
+        resource_type="enterprise_role",
+    ),
 }
 
 
@@ -247,6 +253,11 @@ def test_no_false_create_after_role_apply() -> None:
                 "uid_ref": "role.1403011196780561",
                 "keeper_uid": "1403011196780561",
                 "name": "Auditor",
+                "marker": encode_marker(
+                    uid_ref="role.1403011196780561",
+                    manifest="keeper-enterprise",
+                    resource_type="enterprise_role",
+                ),
             },
         ]
     )

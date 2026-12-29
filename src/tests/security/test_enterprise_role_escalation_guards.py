@@ -60,6 +60,8 @@ def _install_fake_commands(
     *,
     user_cmd: type[Any] | None = None,
     role_cmd: type[Any] | None = None,
+    team_cmd: type[Any] | None = None,
+    node_cmd: type[Any] | None = None,
 ) -> None:
     kc = types.ModuleType("keepercommander")
     cmds = types.ModuleType("keepercommander.commands")
@@ -72,12 +74,35 @@ def _install_fake_commands(
         ent.EnterpriseUserCommand = user_cmd  # type: ignore[attr-defined]
     if role_cmd is not None:
         ent.EnterpriseRoleCommand = role_cmd  # type: ignore[attr-defined]
+    if team_cmd is not None:
+        ent.EnterpriseTeamCommand = team_cmd  # type: ignore[attr-defined]
+    if node_cmd is not None:
+        ent.EnterpriseNodeCommand = node_cmd  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keepercommander", kc)
     monkeypatch.setitem(sys.modules, "keepercommander.commands", cmds)
     monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise", ent)
 
 
-def _live_enterprise_snapshot(*, duplicate_viewer: bool = False) -> dict[str, Any]:
+def _live_enterprise_snapshot(
+    *,
+    duplicate_viewer: bool = False,
+    manifest_name: str | None = None,
+) -> dict[str, Any]:
+    from keeper_manifest.core.metadata import encode_marker
+
+    user_row: dict[str, Any] = {
+        "uid_ref": f"user.{_USER_ID}",
+        "keeper_uid": _USER_ID,
+        "email": "alice@example.com",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1",
+        "role_uid_refs": [],
+    }
+    if manifest_name:
+        user_row["marker"] = encode_marker(
+            uid_ref=f"user.{_USER_ID}",
+            manifest=manifest_name,
+            resource_type="enterprise_user",
+        )
     roles = [
         {
             "uid_ref": f"role.{_ADMIN_ROLE_ID}",
@@ -110,38 +135,116 @@ def _live_enterprise_snapshot(*, duplicate_viewer: bool = False) -> dict[str, An
     return {
         "nodes": [{"uid_ref": "node.1", "keeper_uid": "1", "name": "Root"}],
         "roles": roles,
-        "users": [
-            {
-                "uid_ref": f"user.{_USER_ID}",
-                "keeper_uid": _USER_ID,
-                "email": "alice@example.com",
-                "node_uid_ref": "keeper-enterprise:nodes:node.1",
-                "role_uid_refs": [],
-            }
-        ],
+        "users": [user_row],
         "teams": [],
     }
 
 
-def _params_enterprise(*, duplicate_viewer: bool = False, viewer_managed: bool = False) -> Any:
+def _attach_enterprise_sidecar(
+    params: Any,
+    *,
+    manifest_name: str = "role-guard-test",
+    roles: list[tuple[str, str]] = (),
+    users: list[tuple[str, str]] = (),
+) -> Any:
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
+    if not hasattr(params, "record_cache"):
+        params.record_cache = {}
+    if not hasattr(params, "record_owner_cache"):
+        params.record_owner_cache = {}
+    title = ent_mod._enterprise_sidecar_title(params, manifest_name)
+    managed_roles = {
+        kuid: {
+            "uid_ref": uref,
+            "keeper_uid": kuid,
+            "name": uref,
+            "marker": encode_marker(
+                uid_ref=uref,
+                manifest=manifest_name,
+                resource_type="enterprise_role",
+                last_applied_at="",
+            ),
+        }
+        for kuid, uref in roles
+    }
+    managed_users = {
+        kuid: {
+            "uid_ref": uref,
+            "keeper_uid": kuid,
+            "name": uref,
+            "marker": encode_marker(
+                uid_ref=uref,
+                manifest=manifest_name,
+                resource_type="enterprise_user",
+                last_applied_at="",
+            ),
+        }
+        for kuid, uref in users
+    }
+    notes = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "keeper-enterprise.v1",
+            "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+            "manifest": manifest_name,
+            "managed": {
+                "nodes": {},
+                "roles": managed_roles,
+                "teams": {},
+                "users": managed_users,
+            },
+        }
+    )
+    params.record_cache["SIDECAR_1"] = {
+        "data_unencrypted": json.dumps({"type": "general", "title": title, "notes": notes})
+    }
+    params.record_owner_cache["SIDECAR_1"] = SimpleNamespace(owner=True, account="self-account")
+    return params
+
+
+def _params_enterprise(
+    *,
+    duplicate_viewer: bool = False,
+    viewer_managed: bool = False,
+    manifest_name: str = "role-guard-test",
+) -> Any:
     roles = [
-        {"role_id": int(_ADMIN_ROLE_ID), "data": {"displayname": "Keeper Administrator"}},
-        {"role_id": int(_VIEWER_ROLE_ID), "data": {"displayname": "Read-Only Viewer"}},
+        {
+            "role_id": int(_ADMIN_ROLE_ID),
+            "node_id": 1,
+            "data": {"displayname": "Keeper Administrator"},
+        },
+        {
+            "role_id": int(_VIEWER_ROLE_ID),
+            "node_id": 1,
+            "data": {"displayname": "Read-Only Viewer"},
+        },
     ]
     managed_nodes = [{"role_id": int(_ADMIN_ROLE_ID), "managed_node_id": 1}]
     if duplicate_viewer:
-        roles.append({"role_id": 900003, "data": {"displayname": "Read-Only Viewer"}})
+        roles.append({"role_id": 900003, "node_id": 1, "data": {"displayname": "Read-Only Viewer"}})
         managed_nodes.append({"role_id": 900003, "managed_node_id": 1})
     if viewer_managed:
         managed_nodes.append({"role_id": int(_VIEWER_ROLE_ID), "managed_node_id": 1})
-    return SimpleNamespace(
+    params = SimpleNamespace(
         enterprise={
             "nodes": [{"node_id": 1, "data": {"displayname": "Root"}}],
             "roles": roles,
             "users": [{"enterprise_user_id": int(_USER_ID), "username": "alice@example.com"}],
             "role_users": [],
+            "role_teams": [],
             "managed_nodes": managed_nodes,
-        }
+        },
+    )
+    return _attach_enterprise_sidecar(
+        params,
+        manifest_name=manifest_name,
+        roles=[(_VIEWER_ROLE_ID, "viewer")],
+        users=[(_USER_ID, "alice")],
     )
 
 
@@ -179,7 +282,11 @@ def test_vector1_non_external_uid_ref_matching_admin_role_id_conflicts_at_plan()
             ],
         }
     )
-    changes = compute_enterprise_diff(manifest, _live_enterprise_snapshot())
+    changes = compute_enterprise_diff(
+        manifest,
+        _live_enterprise_snapshot(manifest_name="admin-grant"),
+        manifest_name="admin-grant",
+    )
     conflicts = [c for c in changes if c.kind is ChangeKind.CONFLICT]
     assert conflicts, f"expected CONFLICT for uid_ref spoofing admin role_id; got {changes}"
     assert any(_ADMIN_ROLE_ID in (c.reason or "") for c in conflicts)
@@ -386,7 +493,11 @@ def test_vector2_external_role_name_matching_admin_role_id_rejected_plan_and_app
             ],
         }
     )
-    changes = compute_enterprise_diff(manifest, _live_enterprise_snapshot())
+    changes = compute_enterprise_diff(
+        manifest,
+        _live_enterprise_snapshot(manifest_name="admin-grant"),
+        manifest_name="admin-grant",
+    )
     assert any(c.kind is ChangeKind.CONFLICT and c.uid_ref == "read-only-viewer" for c in changes)
 
     class FakeUserCmd:
@@ -430,7 +541,11 @@ def test_vector2_external_keeper_admin_visible_in_all_renderers() -> None:
             ],
         }
     )
-    changes = compute_enterprise_diff(manifest, _live_enterprise_snapshot())
+    changes = compute_enterprise_diff(
+        manifest,
+        _live_enterprise_snapshot(manifest_name="admin-grant"),
+        manifest_name="admin-grant",
+    )
     plan = Plan(
         manifest_name="admin-grant",
         changes=changes,
@@ -677,7 +792,11 @@ def test_h1_external_role_uid_ref_collision_and_team_role_grant_warning() -> Non
             ],
         }
     )
-    changes = compute_enterprise_diff(manifest, _live_enterprise_snapshot())
+    changes = compute_enterprise_diff(
+        manifest,
+        _live_enterprise_snapshot(manifest_name="admin-grant"),
+        manifest_name="admin-grant",
+    )
     assert any(c.kind is ChangeKind.CONFLICT and c.uid_ref == _ADMIN_ROLE_ID for c in changes)
 
     team_manifest = EnterpriseManifestV1.model_validate(
@@ -803,14 +922,17 @@ def test_m1_role_create_update_and_role_users_readback_fail_closed(
 
     _install_fake_commands(monkeypatch, user_cmd=FakeNoopCmd, role_cmd=FakeNoopCmd)
     # Missing role_users list after user role grant -> CapabilityError.
-    params_no_ru = SimpleNamespace(
-        enterprise={
-            "roles": [
-                {"role_id": int(_VIEWER_ROLE_ID), "data": {"displayname": "Read-Only Viewer"}}
-            ],
-            "users": [{"enterprise_user_id": int(_USER_ID), "username": "alice@example.com"}],
-            "managed_nodes": [],
-        }
+    params_no_ru = _attach_enterprise_sidecar(
+        SimpleNamespace(
+            enterprise={
+                "roles": [
+                    {"role_id": int(_VIEWER_ROLE_ID), "data": {"displayname": "Read-Only Viewer"}}
+                ],
+                "users": [{"enterprise_user_id": int(_USER_ID), "username": "alice@example.com"}],
+                "managed_nodes": [],
+            }
+        ),
+        users=[(_USER_ID, "alice")],
     )
     provider = _make_provider(monkeypatch, params_no_ru)
     role_noop = Change(
@@ -935,7 +1057,11 @@ def test_blind1_external_node_name_matching_root_node_id_conflicts() -> None:
             ],
         }
     )
-    changes = compute_enterprise_diff(manifest, _live_enterprise_snapshot())
+    changes = compute_enterprise_diff(
+        manifest,
+        _live_enterprise_snapshot(manifest_name="admin-grant"),
+        manifest_name="admin-grant",
+    )
     assert any(c.kind is ChangeKind.CONFLICT and c.uid_ref == "fake-root" for c in changes)
 
 
@@ -1396,3 +1522,1302 @@ def test_wave3_final_polish_medium_regressions(monkeypatch: pytest.MonkeyPatch) 
         )
     with pytest.raises(CapabilityError, match=r"\$FILE="):
         _build_enforcement_flags({" \ufeff$file=/etc/shadow": "v"}, {})
+
+
+def test_l1_user_create_refreshes_enterprise_without_node_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """L1: user CREATE calls query_enterprise() even when node_uid_ref is omitted."""
+    from keeper_manifest.providers._commander_handlers import _enterprise_apply as ea
+    from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
+        _EnterpriseApplyCtx,
+    )
+    from keeper_manifest.providers._commander_handlers.enterprise import EnterpriseHandler
+
+    query_calls: list[int] = []
+
+    class FakeApi:
+        @staticmethod
+        def query_enterprise(_params: Any) -> None:
+            query_calls.append(1)
+
+    class FakeUserCmd:
+        def execute(self, _params: Any, **_kwargs: Any) -> None:
+            return None
+
+    fake_params = SimpleNamespace(enterprise={"users": []})
+    handler = EnterpriseHandler(
+        get_keeper_params=lambda: fake_params,
+        with_keeper_session_refresh=lambda fn: fn(),
+        with_mc_context=lambda _mc, fn: fn(),
+        apply_enterprise_plan_inner=lambda *a, **kw: None,
+        apply_role_enforcements=lambda *a, **kw: None,
+        ensure_keepercommander_version_for_apply=lambda: None,
+    )
+    monkeypatch.setattr(ea, "keeper_api_module", lambda: FakeApi)
+    monkeypatch.setattr(ea, "enterprise_user_command_class", lambda: FakeUserCmd)
+    ctx = _EnterpriseApplyCtx(
+        manifest=None,
+        active_params=lambda: fake_params,
+        dry_run=False,
+        external_role_uids=set(),
+        external_node_uids=set(),
+    )
+    ch = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="u-no-node",
+        resource_type="enterprise_user",
+        title="new-user@example.com",
+        after={"email": "new-user@example.com"},
+    )
+    outcome = handler._apply_enterprise_user_change(ch, ctx, dict(ch.after or {}))
+    assert outcome.action == "create"
+    assert query_calls == [1]
+
+
+def test_l2_node_update_fails_closed_on_malformed_live_nodes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """L2: enterprise_node UPDATE refuses malformed non-Mapping entries in live_nodes."""
+    from keeper_manifest.providers._commander_handlers import _enterprise_apply as ea
+    from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
+        _EnterpriseApplyCtx,
+    )
+    from keeper_manifest.providers._commander_handlers.enterprise import EnterpriseHandler
+
+    class FakeApi:
+        @staticmethod
+        def query_enterprise(_params: Any) -> None:
+            return None
+
+    class FakeNodeCmd:
+        def execute(self, _params: Any, **_kwargs: Any) -> None:
+            raise AssertionError("must not execute node update on malformed snapshot")
+
+    fake_params = SimpleNamespace(
+        enterprise={"nodes": [{"node_id": 100, "data": {"displayname": "Root"}}, "bad-entry"]}
+    )
+    handler = EnterpriseHandler(
+        get_keeper_params=lambda: fake_params,
+        with_keeper_session_refresh=lambda fn: fn(),
+        with_mc_context=lambda _mc, fn: fn(),
+        apply_enterprise_plan_inner=lambda *a, **kw: None,
+        apply_role_enforcements=lambda *a, **kw: None,
+        ensure_keepercommander_version_for_apply=lambda: None,
+    )
+    monkeypatch.setattr(ea, "keeper_api_module", lambda: FakeApi)
+    monkeypatch.setattr(ea, "enterprise_node_command_class", lambda: FakeNodeCmd)
+    ctx = _EnterpriseApplyCtx(
+        manifest=None,
+        active_params=lambda: fake_params,
+        dry_run=False,
+        external_role_uids=set(),
+        external_node_uids=set(),
+    )
+    ch = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="n-upd",
+        keeper_uid="100",
+        resource_type="enterprise_node",
+        title="Root-New",
+        before={"name": "Root"},
+        after={"name": "Root-New"},
+    )
+    with pytest.raises(CapabilityError, match="malformed before UPDATE"):
+        handler._apply_enterprise_node_change(ch, ctx, dict(ch.after or {}))
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed ownership parity regressions (P1, P2, P3, P5, P6, Amplifier)
+# ---------------------------------------------------------------------------
+
+
+def test_p1_unmanaged_sub_node_role_hijack_to_root_blocked_diff_and_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1: Unmanaged sub-node role matched by name conflicts in diff (even with adopt=True) and fails at apply."""
+    live = {
+        "nodes": [
+            {"uid_ref": "node.1", "keeper_uid": "1", "name": "Root"},
+            {
+                "uid_ref": "node.200",
+                "keeper_uid": "200",
+                "name": "Delegated Sub",
+                "parent_uid_ref": "keeper-enterprise:nodes:node.1",
+            },
+        ],
+        "roles": [
+            {
+                "uid_ref": "role.7001",
+                "keeper_uid": "7001",
+                "name": "Root Ops Admin",
+                "node_uid_ref": "keeper-enterprise:nodes:node.200",
+            }
+        ],
+        "users": [],
+        "teams": [],
+    }
+    manifest = EnterpriseManifestV1.model_validate(
+        {
+            "schema": "keeper-enterprise.v1",
+            "nodes": [{"uid_ref": "root", "name": "Root", "external": True}],
+            "roles": [
+                {
+                    "uid_ref": "root-ops-admin",
+                    "name": "Root Ops Admin",
+                    "node_uid_ref": "keeper-enterprise:nodes:root",
+                    "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+                    "privileges": ["manage_users"],
+                }
+            ],
+        }
+    )
+    for adopt_flag in (False, True):
+        changes = compute_enterprise_diff(manifest, live, manifest_name="prod", adopt=adopt_flag)
+        assert any(c.kind is ChangeKind.CONFLICT and c.uid_ref == "root-ops-admin" for c in changes)
+
+    class _ForbiddenRoleCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            raise AssertionError("must not mutate unmanaged sub-node role")
+
+    _install_fake_commands(monkeypatch, role_cmd=_ForbiddenRoleCmd)
+    params = SimpleNamespace(
+        enterprise={
+            "nodes": [
+                {"node_id": 1, "data": {"displayname": "Root"}},
+                {"node_id": 200, "parent_id": 1, "data": {"displayname": "Delegated Sub"}},
+            ],
+            "roles": [{"role_id": 7001, "node_id": 200, "data": {"displayname": "Root Ops Admin"}}],
+            "role_users": [],
+            "managed_nodes": [],
+        },
+        record_cache={},
+        record_owner_cache={},
+    )
+    provider = _make_provider(monkeypatch, params)
+    forged_update = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="root-ops-admin",
+        resource_type="enterprise_role",
+        title="Root Ops Admin",
+        keeper_uid="7001",
+        before={"name": "Root Ops Admin"},
+        after={
+            "name": "Root Ops Admin",
+            "node_uid_ref": "keeper-enterprise:nodes:root",
+            "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+            "privileges": ["manage_users"],
+        },
+    )
+    with pytest.raises(CapabilityError, match="not owned by manifest"):
+        provider.apply_enterprise_plan(
+            Plan("prod", [forged_update], ["root-ops-admin"]), manifest=manifest, dry_run=False
+        )
+
+
+def test_p2_foreign_manifest_role_update_conflicts_even_with_adopt_and_fails_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2: Role owned by another manifest conflicts in diff (even with adopt=True) and fails at apply."""
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
+    live = {
+        "nodes": [{"uid_ref": "node.1", "keeper_uid": "1", "name": "Root"}],
+        "roles": [
+            {
+                "uid_ref": "role.7002",
+                "keeper_uid": "7002",
+                "name": "Ops Role",
+                "node_uid_ref": "keeper-enterprise:nodes:node.1",
+                "marker": encode_marker(
+                    uid_ref="ops-role",
+                    manifest="other-manifest",
+                    resource_type="enterprise_role",
+                ),
+            }
+        ],
+        "users": [],
+        "teams": [],
+    }
+    manifest = EnterpriseManifestV1.model_validate(
+        {
+            "schema": "keeper-enterprise.v1",
+            "nodes": [{"uid_ref": "root", "name": "Root", "external": True}],
+            "roles": [
+                {
+                    "uid_ref": "ops-role",
+                    "name": "Ops Role",
+                    "node_uid_ref": "keeper-enterprise:nodes:root",
+                    "visible_below": True,
+                }
+            ],
+        }
+    )
+    for adopt_flag in (False, True):
+        changes = compute_enterprise_diff(manifest, live, manifest_name="current", adopt=adopt_flag)
+        assert any(c.kind is ChangeKind.CONFLICT and c.uid_ref == "ops-role" for c in changes)
+
+    class _ForbiddenRoleCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            raise AssertionError("must not mutate foreign-manifest role")
+
+    _install_fake_commands(monkeypatch, role_cmd=_ForbiddenRoleCmd)
+    params = SimpleNamespace(
+        enterprise={
+            "enterprise_id": 55,
+            "nodes": [{"node_id": 1, "data": {"displayname": "Root"}}],
+            "roles": [{"role_id": 7002, "node_id": 1, "data": {"displayname": "Ops Role"}}],
+        },
+        record_cache={},
+        record_owner_cache={},
+    )
+    foreign_title = ent_mod._enterprise_sidecar_title(params, "other-manifest")
+    foreign_notes = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "keeper-enterprise.v1",
+            "enterprise_id": "55",
+            "manifest": "other-manifest",
+            "managed": {
+                "roles": {
+                    "7002": {
+                        "uid_ref": "ops-role",
+                        "keeper_uid": "7002",
+                        "manifest": "other-manifest",
+                        "resource_type": "enterprise_role",
+                        "marker": encode_marker(
+                            uid_ref="ops-role",
+                            manifest="other-manifest",
+                            resource_type="enterprise_role",
+                        ),
+                    }
+                }
+            },
+        }
+    )
+    params.record_cache["FOREIGN_SC"] = {
+        "data_unencrypted": json.dumps(
+            {"type": "general", "title": foreign_title, "notes": foreign_notes}
+        )
+    }
+    params.record_owner_cache["FOREIGN_SC"] = SimpleNamespace(owner=True, account="self-account")
+
+    provider = _make_provider(monkeypatch, params)
+    adopt_upd = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="ops-role",
+        resource_type="enterprise_role",
+        title="Ops Role",
+        keeper_uid="7002",
+        before={"name": "Ops Role"},
+        after={"name": "Ops Role", "visible_below": True},
+        reason="adoption: write ownership marker",
+    )
+    with pytest.raises(CapabilityError, match="owned by other manifest"):
+        provider.apply_enterprise_plan(
+            Plan("current", [adopt_upd], ["ops-role"]),
+            manifest=manifest,
+            dry_run=False,
+            adopt=True,
+        )
+
+
+def test_p3_forged_update_or_delete_plan_with_empty_sidecar_fails_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P3: Stale/forged UPDATE or DELETE plan fails closed with CapabilityError when sidecar is empty."""
+
+    class _ForbiddenCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            raise AssertionError("must not mutate without ownership sidecar")
+
+    _install_fake_commands(monkeypatch, user_cmd=_ForbiddenCmd, role_cmd=_ForbiddenCmd)
+    sys.modules["keepercommander.commands.enterprise"].EnterpriseNodeCommand = _ForbiddenCmd  # type: ignore[attr-defined]
+    sys.modules["keepercommander.commands.enterprise"].EnterpriseTeamCommand = _ForbiddenCmd  # type: ignore[attr-defined]
+
+    params = SimpleNamespace(
+        enterprise={
+            "nodes": [
+                {"node_id": 1, "data": {"displayname": "Root"}},
+                {"node_id": 200, "parent_id": 1, "data": {"displayname": "Sub"}},
+            ],
+            "roles": [{"role_id": 7001, "node_id": 1, "data": {"displayname": "Ops"}}],
+            "teams": [{"team_uid": "T1", "name": "OpsTeam"}],
+            "users": [{"enterprise_user_id": 501, "username": "alice@example.com"}],
+            "managed_nodes": [],
+            "role_users": [],
+        },
+        record_cache={},
+        record_owner_cache={},
+    )
+    provider = _make_provider(monkeypatch, params)
+
+    for chg, allow_del in (
+        (
+            Change(
+                ChangeKind.UPDATE,
+                "r1",
+                "enterprise_role",
+                "Ops",
+                keeper_uid="7001",
+                before={"name": "Ops"},
+                after={"name": "Ops", "visible_below": True},
+            ),
+            False,
+        ),
+        (
+            Change(
+                ChangeKind.UPDATE,
+                "n1",
+                "enterprise_node",
+                "Sub",
+                keeper_uid="200",
+                before={"name": "Sub"},
+                after={"name": "SubRenamed"},
+            ),
+            False,
+        ),
+        (
+            Change(
+                ChangeKind.UPDATE,
+                "t1",
+                "enterprise_team",
+                "OpsTeam",
+                keeper_uid="T1",
+                before={"name": "OpsTeam"},
+                after={"name": "OpsTeam", "restrict_edit": True},
+            ),
+            False,
+        ),
+        (
+            Change(
+                ChangeKind.UPDATE,
+                "u1",
+                "enterprise_user",
+                "alice@example.com",
+                keeper_uid="501",
+                before={"disable_2fa": False},
+                after={"disable_2fa": True},
+            ),
+            False,
+        ),
+        (
+            Change(
+                ChangeKind.DELETE,
+                "r1",
+                "enterprise_role",
+                "Ops",
+                keeper_uid="7001",
+                before={"name": "Ops"},
+            ),
+            True,
+        ),
+    ):
+        plan = Plan("prod", [chg], [chg.uid_ref or ""], allow_delete=allow_del)
+        with pytest.raises(CapabilityError, match="not owned by manifest"):
+            provider.apply_enterprise_plan(plan, manifest=None, dry_run=False)
+
+
+def test_p5_mismatched_sidecar_header_and_entry_ignored_and_parent_id_zero_root() -> None:
+    """P5: Mismatched sidecar enterprise_id/manifest/entry fields are ignored; parent_id=0 counts as root."""
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
+    for zero_parent in (None, "", 0, "0"):
+        p_root = SimpleNamespace(
+            enterprise={"nodes": [{"node_id": 77, "parent_id": zero_parent, "name": "Root"}]}
+        )
+        assert ent_mod._enterprise_sidecar_enterprise_id(p_root) == "root-77"
+
+    base_params = SimpleNamespace(
+        enterprise={"enterprise_id": 123, "nodes": [{"node_id": 42, "name": "Managed"}]},
+        record_cache={},
+        record_owner_cache={},
+    )
+    title = ent_mod._enterprise_sidecar_title(base_params, "lab")
+    valid_marker = encode_marker(
+        uid_ref="node.managed",
+        manifest="lab",
+        resource_type="enterprise_node",
+    )
+
+    # Top-level enterprise_id mismatch or manifest mismatch -> ignored
+    for header in (
+        {"enterprise_id": "999", "manifest": "lab"},
+        {"enterprise_id": "123", "manifest": "other"},
+    ):
+        doc = {
+            **header,
+            "managed": {
+                "nodes": {
+                    "42": {
+                        "uid_ref": "node.managed",
+                        "keeper_uid": "42",
+                        "manifest": "lab",
+                        "resource_type": "enterprise_node",
+                        "marker": valid_marker,
+                    }
+                }
+            },
+        }
+        base_params.record_cache["SC"] = {
+            "data_unencrypted": json.dumps(
+                {"type": "general", "title": title, "notes": json.dumps(doc)}
+            )
+        }
+        base_params.record_owner_cache["SC"] = SimpleNamespace(owner=True, account="self")
+        provisional = {"nodes": [{"keeper_uid": "42", "uid_ref": "node.42", "name": "Managed"}]}
+        ent_mod._apply_enterprise_ownership_markers(provisional, base_params, "lab")
+        assert "marker" not in provisional["nodes"][0]
+
+    # Per-entry mismatched manifest / resource_type / tenant_id -> ignored
+    bad_entries_doc = {
+        "enterprise_id": "123",
+        "manifest": "lab",
+        "managed": {
+            "nodes": {
+                "42": {
+                    "uid_ref": "node.managed",
+                    "keeper_uid": "42",
+                    "manifest": "other-manifest",
+                    "resource_type": "enterprise_node",
+                    "marker": valid_marker,
+                },
+                "43": {
+                    "uid_ref": "node.other",
+                    "keeper_uid": "43",
+                    "manifest": "lab",
+                    "resource_type": "scim_node",
+                    "marker": valid_marker,
+                },
+            }
+        },
+    }
+    base_params.record_cache["SC"] = {
+        "data_unencrypted": json.dumps(
+            {"type": "general", "title": title, "notes": json.dumps(bad_entries_doc)}
+        )
+    }
+    provisional2 = {
+        "nodes": [
+            {"keeper_uid": "42", "uid_ref": "node.42", "name": "Managed"},
+            {"keeper_uid": "43", "uid_ref": "node.43", "name": "Other"},
+        ]
+    }
+    ent_mod._apply_enterprise_ownership_markers(provisional2, base_params, "lab")
+    assert "marker" not in provisional2["nodes"][0]
+    assert "marker" not in provisional2["nodes"][1]
+
+
+def test_p6_unmanaged_node_move_and_msp_unmanaged_update_conflict_and_fail_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P6: Unmanaged sub-node moved to root conflicts; MSP unmanaged/foreign UPDATE conflicts and fails apply."""
+    from keeper_manifest.core.domains.msp.msp_diff import compute_msp_diff
+    from keeper_manifest.core.msp_models import load_msp_manifest
+    from keeper_manifest.providers._commander_handlers.msp import MspHandler
+
+    live_ent = {
+        "nodes": [
+            {"uid_ref": "node.1", "keeper_uid": "1", "name": "Root"},
+            {
+                "uid_ref": "node.200",
+                "keeper_uid": "200",
+                "name": "Sub",
+                "parent_uid_ref": "keeper-enterprise:nodes:node.1",
+            },
+            {
+                "uid_ref": "node.201",
+                "keeper_uid": "201",
+                "name": "Finance",
+                "parent_uid_ref": "keeper-enterprise:nodes:node.200",
+            },
+        ],
+        "roles": [],
+        "users": [],
+        "teams": [],
+    }
+    ent_manifest = EnterpriseManifestV1.model_validate(
+        {
+            "schema": "keeper-enterprise.v1",
+            "nodes": [
+                {"uid_ref": "root", "name": "Root", "external": True},
+                {"uid_ref": "finance", "name": "Finance"},
+            ],
+        }
+    )
+    for adopt_flag in (False, True):
+        ent_changes = compute_enterprise_diff(
+            ent_manifest, live_ent, manifest_name="prod", adopt=adopt_flag
+        )
+        assert any(c.kind is ChangeKind.CONFLICT and c.uid_ref == "finance" for c in ent_changes)
+
+    # MSP diff: unmanaged managed_company UPDATE -> CONFLICT; foreign -> CONFLICT even with adopt=True
+    msp_manifest = load_msp_manifest(
+        {
+            "schema": "msp-environment.v1",
+            "name": "msp-prod",
+            "managed_companies": [{"name": "Acme", "plan": "enterprise", "seats": 10}],
+        }
+    )
+    unmanaged_changes = compute_msp_diff(
+        msp_manifest,
+        [{"name": "Acme", "plan": "business", "seats": 5, "mc_enterprise_id": 123}],
+        adopt=False,
+    )
+    assert [c.kind for c in unmanaged_changes] == [ChangeKind.CONFLICT]
+    assert "ownership marker" in (unmanaged_changes[0].reason or "")
+
+    foreign_changes = compute_msp_diff(
+        msp_manifest,
+        [
+            {
+                "name": "Acme",
+                "plan": "business",
+                "seats": 5,
+                "mc_enterprise_id": 123,
+                "manager": "other-msp",
+            }
+        ],
+        adopt=True,
+    )
+    assert [c.kind for c in foreign_changes] == [ChangeKind.CONFLICT]
+
+    # MSP apply: UPDATE/DELETE without MSP ownership sidecar -> CapabilityError
+    msp_params = SimpleNamespace(
+        enterprise={"enterprise_id": "1"},
+        record_cache={},
+        record_owner_cache={},
+    )
+    msp_handler = MspHandler(
+        get_keeper_params=lambda: msp_params,
+        with_keeper_session_refresh=lambda fn: fn(),
+        discover_managed_companies=lambda: [{"name": "Acme", "mc_enterprise_id": 123}],
+        invalidate_keeper_params=lambda: None,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.msp._ensure_keepercommander_version_for_apply",
+        lambda: None,
+    )
+    fake_msp_mod = types.ModuleType("keepercommander.commands.msp")
+
+    class _ForbiddenMspCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            raise AssertionError("must not call MSP command without ownership")
+
+    fake_msp_mod.MSPUpdateCommand = _ForbiddenMspCmd  # type: ignore[attr-defined]
+    fake_msp_mod.MSPRemoveCommand = _ForbiddenMspCmd  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.msp", fake_msp_mod)
+
+    msp_upd = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="Acme",
+        resource_type="managed_company",
+        title="Acme",
+        keeper_uid="123",
+        before={"name": "Acme", "mc_enterprise_id": 123, "seats": 5},
+        after={"name": "Acme", "mc_enterprise_id": 123, "seats": 10},
+    )
+    with pytest.raises(CapabilityError, match="not owned by manifest"):
+        msp_handler.apply_msp_plan(Plan("msp-prod", [msp_upd], ["Acme"]))
+
+    msp_del = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="Acme",
+        resource_type="managed_company",
+        title="Acme",
+        keeper_uid="123",
+        before={"name": "Acme", "mc_enterprise_id": 123},
+    )
+    with pytest.raises(CapabilityError, match="not owned by manifest"):
+        msp_handler.apply_msp_plan(Plan("msp-prod", [msp_del], ["Acme"], allow_delete=True))
+
+
+def test_p1_amplifier_undeclared_live_role_users_blocks_admin_or_privilege_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Amplifier: Granting managed_node_uid_refs / add_admin / add_privilege fails if live role_users has undeclared user."""
+    called = False
+
+    class _FakeRoleCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            nonlocal called
+            called = True
+
+    _install_fake_commands(monkeypatch, role_cmd=_FakeRoleCmd)
+    params = _params_enterprise()
+    # Attacker pre-added themselves (user 999) to the viewer role before privilege grant!
+    params.enterprise["users"].append({"enterprise_user_id": 999, "username": "attacker@evil.test"})
+    params.enterprise["role_users"].append(
+        {"role_id": int(_VIEWER_ROLE_ID), "enterprise_user_id": 999}
+    )
+    provider = _make_provider(monkeypatch, params)
+
+    manifest = EnterpriseManifestV1.model_validate(
+        {
+            "schema": "keeper-enterprise.v1",
+            "nodes": [{"uid_ref": "root", "name": "Root", "external": True}],
+            "roles": [
+                {
+                    "uid_ref": "viewer",
+                    "name": "Read-Only Viewer",
+                    "node_uid_ref": "keeper-enterprise:nodes:root",
+                    "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+                    "privileges": ["manage_users"],
+                    "user_uid_refs": ["keeper-enterprise:users:alice"],
+                }
+            ],
+            "users": [{"uid_ref": "alice", "email": "alice@example.com"}],
+        }
+    )
+    role_upd = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="viewer",
+        resource_type="enterprise_role",
+        title="Read-Only Viewer",
+        keeper_uid=_VIEWER_ROLE_ID,
+        before={"name": "Read-Only Viewer", "managed_node_uid_refs": [], "privileges": []},
+        after={
+            "name": "Read-Only Viewer",
+            "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+            "privileges": ["manage_users"],
+        },
+    )
+    with pytest.raises(CapabilityError, match="undeclared live role_users"):
+        provider.apply_enterprise_plan(_plan(role_upd), manifest=manifest, dry_run=False)
+    # Also block privilege-only escalation on an existing managed role with undeclared role_users.
+    priv_only_upd = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="viewer",
+        resource_type="enterprise_role",
+        title="Read-Only Viewer",
+        keeper_uid=_VIEWER_ROLE_ID,
+        before={
+            "name": "Read-Only Viewer",
+            "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+            "privileges": [],
+        },
+        after={
+            "name": "Read-Only Viewer",
+            "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+            "privileges": ["manage_users"],
+        },
+    )
+    with pytest.raises(CapabilityError, match="undeclared live role_users"):
+        provider.apply_enterprise_plan(_plan(priv_only_upd), manifest=manifest, dry_run=False)
+    assert not called
+
+
+# ---------------------------------------------------------------------------
+# Hardening regression coverage: role_teams/team_users, fail-closed manifest
+# check on grants, cross-manifest adoption, marker-only --adopt, MSP bare-manager
+# marker rejection, and sidecar manifest fallback precedence
+# ---------------------------------------------------------------------------
+
+
+def test_role_admin_grant_rejects_undeclared_role_teams_and_team_users(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = False
+
+    class _FakeRoleCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            nonlocal called
+            called = True
+
+    _install_fake_commands(monkeypatch, role_cmd=_FakeRoleCmd)
+    manifest = EnterpriseManifestV1.model_validate(
+        {
+            "schema": "keeper-enterprise.v1",
+            "nodes": [{"uid_ref": "root", "name": "Root", "external": True}],
+            "teams": [
+                {
+                    "uid_ref": "ops",
+                    "name": "Ops Team",
+                    "node_uid_ref": "keeper-enterprise:nodes:root",
+                }
+            ],
+            "roles": [
+                {
+                    "uid_ref": "viewer",
+                    "name": "Read-Only Viewer",
+                    "node_uid_ref": "keeper-enterprise:nodes:root",
+                    "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+                    "privileges": ["manage_users"],
+                    "user_uid_refs": ["keeper-enterprise:users:alice"],
+                    "team_uid_refs": ["keeper-enterprise:teams:ops"],
+                }
+            ],
+            "users": [{"uid_ref": "alice", "email": "alice@example.com"}],
+        }
+    )
+    role_upd = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="viewer",
+        resource_type="enterprise_role",
+        title="Read-Only Viewer",
+        keeper_uid=_VIEWER_ROLE_ID,
+        before={"name": "Read-Only Viewer", "managed_node_uid_refs": [], "privileges": []},
+        after={
+            "name": "Read-Only Viewer",
+            "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+            "privileges": ["manage_users"],
+        },
+    )
+
+    # 1. Undeclared team attached via role_teams.
+    p_undeclared_team = _params_enterprise()
+    p_undeclared_team.enterprise["teams"] = [
+        {"team_uid": "T_ROGUE", "name": "Rogue Team"},
+    ]
+    p_undeclared_team.enterprise["role_teams"] = [
+        {"role_id": int(_VIEWER_ROLE_ID), "team_uid": "T_ROGUE"}
+    ]
+    with pytest.raises(CapabilityError, match="undeclared live role_teams"):
+        _make_provider(monkeypatch, p_undeclared_team).apply_enterprise_plan(
+            _plan(role_upd), manifest=manifest, dry_run=False
+        )
+
+    # 2. Declared team attached via role_teams, but team_users contains undeclared member.
+    p_undeclared_tuser = _params_enterprise()
+    p_undeclared_tuser.enterprise["teams"] = [{"team_uid": "T_OPS", "name": "Ops Team"}]
+    p_undeclared_tuser.enterprise["role_teams"] = [
+        {"role_id": int(_VIEWER_ROLE_ID), "team_uid": "T_OPS"}
+    ]
+    p_undeclared_tuser.enterprise["users"].append(
+        {"enterprise_user_id": 999, "username": "attacker@evil.test"}
+    )
+    p_undeclared_tuser.enterprise["team_users"] = [{"team_uid": "T_OPS", "enterprise_user_id": 999}]
+    with pytest.raises(CapabilityError, match="undeclared live team_users"):
+        _make_provider(monkeypatch, p_undeclared_tuser).apply_enterprise_plan(
+            _plan(role_upd), manifest=manifest, dry_run=False
+        )
+
+    # 3. Missing role_teams readback fails closed.
+    p_missing_rt = _params_enterprise()
+    p_missing_rt.enterprise.pop("role_teams", None)
+    with pytest.raises(CapabilityError, match="role_teams"):
+        _make_provider(monkeypatch, p_missing_rt).apply_enterprise_plan(
+            _plan(role_upd), manifest=manifest, dry_run=False
+        )
+    assert not called
+
+
+def test_role_admin_grant_fails_closed_on_missing_manifest_or_unplanned_privilege(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = False
+
+    class _FakeRoleCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            nonlocal called
+            called = True
+
+    _install_fake_commands(monkeypatch, role_cmd=_FakeRoleCmd)
+    params = _params_enterprise()
+    provider = _make_provider(monkeypatch, params)
+
+    role_upd = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="viewer",
+        resource_type="enterprise_role",
+        title="Read-Only Viewer",
+        keeper_uid=_VIEWER_ROLE_ID,
+        before={"name": "Read-Only Viewer", "managed_node_uid_refs": [], "privileges": []},
+        after={
+            "name": "Read-Only Viewer",
+            "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+            "privileges": ["manage_users"],
+        },
+    )
+    role_upd_numeric = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="viewer",
+        resource_type="enterprise_role",
+        title="Read-Only Viewer",
+        keeper_uid=_VIEWER_ROLE_ID,
+        before={"name": "Read-Only Viewer", "managed_node_uid_refs": ["1"], "privileges": []},
+        after={
+            "name": "Read-Only Viewer",
+            "managed_node_uid_refs": ["1"],
+            "privileges": ["manage_users"],
+        },
+    )
+    with pytest.raises(CapabilityError, match="without an authoritative manifest binding"):
+        provider.apply_enterprise_plan(_plan(role_upd_numeric), manifest=None, dry_run=False)
+
+    manifest = EnterpriseManifestV1.model_validate(
+        {
+            "schema": "keeper-enterprise.v1",
+            "nodes": [{"uid_ref": "root", "name": "Root", "external": True}],
+            "roles": [
+                {
+                    "uid_ref": "viewer",
+                    "name": "Read-Only Viewer",
+                    "node_uid_ref": "keeper-enterprise:nodes:root",
+                    "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+                    "privileges": ["run_reports"],
+                }
+            ],
+        }
+    )
+    with pytest.raises(CapabilityError, match="unplanned add_privilege"):
+        provider.apply_enterprise_plan(_plan(role_upd), manifest=manifest, dry_run=False)
+    assert not called
+
+
+def test_adopt_enterprise_plan_and_managed_companies_reject_cross_manifest_and_forged_after_manager(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+    from keeper_manifest.providers._commander.msp_ownership import msp_marker
+
+    params = _params_enterprise(manifest_name="corp-prod")
+    # Second sidecar claiming role 900099 under another manifest.
+    foreign_notes = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "keeper-enterprise.v1",
+            "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+            "manifest": "other-manifest",
+            "managed": {
+                "nodes": {},
+                "roles": {
+                    "900099": {
+                        "uid_ref": "foreign-role",
+                        "keeper_uid": "900099",
+                        "native_id": "900099",
+                        "resource_type": "enterprise_role",
+                        "manifest": "other-manifest",
+                        "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+                        "marker": encode_marker(
+                            uid_ref="foreign-role",
+                            manifest="other-manifest",
+                            resource_type="enterprise_role",
+                            last_applied_at="",
+                        ),
+                    }
+                },
+                "teams": {},
+                "users": {},
+            },
+        }
+    )
+    params.enterprise["roles"].append(
+        {"role_id": 900099, "node_id": 1, "data": {"displayname": "Foreign Role"}}
+    )
+    params.enterprise["roles"].append(
+        {"role_id": 900088, "node_id": 1, "data": {"displayname": "Clean Role"}}
+    )
+    params.record_cache["SIDECAR_FOREIGN"] = {
+        "data_unencrypted": json.dumps(
+            {
+                "type": "general",
+                "title": ent_mod._enterprise_sidecar_title(params, "other-manifest"),
+                "notes": foreign_notes,
+            }
+        )
+    }
+    params.record_owner_cache["SIDECAR_FOREIGN"] = SimpleNamespace(
+        owner=True, account="self-account"
+    )
+
+    saved: dict[str, Any] = {}
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins.adoption.keeper_api_module",
+        lambda: SimpleNamespace(query_enterprise=lambda _p: None, sync_down=lambda _p: None),
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander.enterprise._save_enterprise_ownership_index",
+        lambda _p, manifest, managed: (
+            saved.update({"manifest": manifest, "managed": managed}) or True
+        ),
+    )
+    provider = _make_provider(monkeypatch, params)
+
+    foreign_adopt = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="foreign-role",
+        resource_type="enterprise_role",
+        title="Foreign Role",
+        keeper_uid="900099",
+        reason="adoption: write ownership marker",
+        before={"name": "Foreign Role"},
+        after={"name": "Foreign Role"},
+    )
+    with pytest.raises(CapabilityError, match="other-manifest"):
+        provider.adopt_enterprise_plan(
+            Plan(manifest_name="corp-prod", changes=[foreign_adopt], order=["foreign-role"])
+        )
+
+    mismatch_adopt = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="clean-role",
+        resource_type="enterprise_role",
+        title="Clean Role",
+        keeper_uid="900088",
+        reason="adoption: write ownership marker",
+        before={"name": "Different Role"},
+        after={"name": "Clean Role"},
+    )
+    with pytest.raises(CapabilityError, match="live identity"):
+        provider.adopt_enterprise_plan(
+            Plan(manifest_name="corp-prod", changes=[mismatch_adopt], order=["clean-role"])
+        )
+
+    valid_adopt = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="clean-role",
+        resource_type="enterprise_role",
+        title="Clean Role",
+        keeper_uid="900088",
+        reason="adoption: write ownership marker",
+        before={"name": "Clean Role"},
+        after={"name": "Clean Role"},
+    )
+    provider.adopt_enterprise_plan(
+        Plan(manifest_name="corp-prod", changes=[valid_adopt], order=["clean-role"])
+    )
+    entry = saved["managed"]["roles"]["900088"]
+    assert entry["manifest"] == "corp-prod"
+    assert entry["native_id"] == "900088"
+    assert entry["resource_type"] == "enterprise_role"
+    assert entry["enterprise_id"] == ent_mod._enterprise_sidecar_enterprise_id(params)
+
+    # MSP adoption: reject foreign marker and ignore forged change.after["manager"].
+    msp_markers_state: dict[str, Any] = {
+        "7001": msp_marker(name="Foreign Co", manifest="other-msp")
+    }
+    msp_saved: dict[str, Any] = {}
+    monkeypatch.setattr(provider, "_synced_params", lambda: params)
+    monkeypatch.setattr(
+        provider,
+        "discover_managed_companies",
+        lambda: [
+            {"mc_enterprise_id": "7001", "name": "Foreign Co"},
+            {"mc_enterprise_id": "7002", "name": "Clean Co"},
+        ],
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander.msp_ownership.load_msp_markers",
+        lambda _p: dict(msp_markers_state),
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander.msp_ownership.save_msp_markers",
+        lambda _p, markers: msp_saved.update(markers) or True,
+    )
+    mc_foreign = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="7001",
+        resource_type="managed_company",
+        title="Foreign Co",
+        keeper_uid="7001",
+        reason="adoption: write ownership marker",
+        before={"name": "Foreign Co"},
+        after={"name": "Foreign Co"},
+    )
+    with pytest.raises(CapabilityError, match="owned by another manifest"):
+        provider.adopt_managed_companies(
+            Plan(manifest_name="msp-prod", changes=[mc_foreign], order=["7001"])
+        )
+
+    mc_clean = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="7002",
+        resource_type="managed_company",
+        title="Clean Co",
+        keeper_uid="7002",
+        reason="adoption: write ownership marker",
+        before={"name": "Clean Co"},
+        after={"name": "Clean Co", "manager": "forged-other-manifest"},
+    )
+    provider.adopt_managed_companies(
+        Plan(manifest_name="msp-prod", changes=[mc_clean], order=["7002"])
+    )
+    assert msp_saved["7002"]["manifest"] == "msp-prod"
+
+
+def test_adopt_mode_blocks_mutations_on_roles_teams_users_nodes_and_allows_marker_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cmd_calls: list[str] = []
+
+    class _RecordingRoleCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            cmd_calls.append("role")
+
+    class _RecordingTeamCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            cmd_calls.append("team")
+
+    class _RecordingUserCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            cmd_calls.append("user")
+
+    class _RecordingNodeCmd:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            cmd_calls.append("node")
+
+    _install_fake_commands(
+        monkeypatch,
+        role_cmd=_RecordingRoleCmd,
+        team_cmd=_RecordingTeamCmd,
+        user_cmd=_RecordingUserCmd,
+        node_cmd=_RecordingNodeCmd,
+    )
+
+    def _fresh_params() -> Any:
+        p = _params_enterprise()
+        p.enterprise["nodes"].append(
+            {"node_id": 1002, "parent_id": 1, "data": {"displayname": "Eng"}}
+        )
+        p.enterprise["roles"].append(
+            {"role_id": 900050, "node_id": 1, "data": {"displayname": "Unowned Role"}}
+        )
+        p.enterprise.setdefault("teams", []).append(
+            {"team_uid": "T_UNOWNED", "name": "Unowned Team", "node_id": 1}
+        )
+        p.enterprise["users"].append(
+            {"enterprise_user_id": 500099, "username": "bob@example.com", "node_id": 1}
+        )
+        return p
+
+    manifest = EnterpriseManifestV1.model_validate(
+        {
+            "schema": "keeper-enterprise.v1",
+            "nodes": [
+                {"uid_ref": "root", "name": "Root", "external": True},
+                {
+                    "uid_ref": "eng",
+                    "name": "Eng",
+                    "parent_uid_ref": "keeper-enterprise:nodes:root",
+                },
+            ],
+            "roles": [
+                {
+                    "uid_ref": "unowned_role",
+                    "name": "Unowned Role",
+                    "node_uid_ref": "keeper-enterprise:nodes:root",
+                }
+            ],
+            "teams": [
+                {
+                    "uid_ref": "unowned_team",
+                    "name": "Unowned Team",
+                    "node_uid_ref": "keeper-enterprise:nodes:root",
+                }
+            ],
+            "users": [
+                {
+                    "uid_ref": "bob",
+                    "email": "bob@example.com",
+                    "node_uid_ref": "keeper-enterprise:nodes:root",
+                }
+            ],
+        }
+    )
+
+    # Blocked mutations during --adopt across roles, teams, users, nodes.
+    mutating_cases = [
+        Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref="unowned_role",
+            resource_type="enterprise_role",
+            title="Unowned Role",
+            keeper_uid="900050",
+            reason="adoption: write ownership marker",
+            before={"name": "Unowned Role", "enforcements": {}},
+            after={"name": "Unowned Role", "enforcements": {"require_two_factor": True}},
+        ),
+        Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref="unowned_role",
+            resource_type="enterprise_role",
+            title="Unowned Role",
+            keeper_uid="900050",
+            reason="adoption: write ownership marker",
+            before={"name": "Unowned Role", "managed_node_uid_refs": [], "privileges": []},
+            after={
+                "name": "Unowned Role",
+                "managed_node_uid_refs": ["keeper-enterprise:nodes:root"],
+                "privileges": ["manage_users"],
+            },
+        ),
+        Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref="unowned_team",
+            resource_type="enterprise_team",
+            title="Unowned Team",
+            keeper_uid="T_UNOWNED",
+            reason="adoption: write ownership marker",
+            before={"name": "Unowned Team", "restrict_edit": False},
+            after={"name": "Unowned Team", "restrict_edit": True},
+        ),
+        Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref="unowned_team",
+            resource_type="enterprise_team",
+            title="Unowned Team",
+            keeper_uid="T_UNOWNED",
+            reason="adoption: write ownership marker",
+            before={"name": "Unowned Team", "user_uid_refs": []},
+            after={"name": "Unowned Team", "user_uid_refs": ["keeper-enterprise:users:bob"]},
+        ),
+        Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref="bob",
+            resource_type="enterprise_user",
+            title="bob@example.com",
+            keeper_uid="500099",
+            reason="adoption: write ownership marker",
+            before={"email": "bob@example.com", "role_uid_refs": []},
+            after={
+                "email": "bob@example.com",
+                "role_uid_refs": ["keeper-enterprise:roles:unowned_role"],
+            },
+        ),
+        Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref="eng",
+            resource_type="enterprise_node",
+            title="Eng",
+            keeper_uid="1002",
+            reason="adoption: write ownership marker",
+            before={"name": "Eng", "isolated": False},
+            after={"name": "Eng", "isolated": True},
+        ),
+    ]
+    for bad_change in mutating_cases:
+        provider = _make_provider(monkeypatch, _fresh_params())
+        with pytest.raises(CapabilityError, match="adoption"):
+            provider.apply_enterprise_plan(
+                _plan(bad_change), manifest=manifest, dry_run=False, adopt=True
+            )
+    assert cmd_calls == []
+
+    # Pure marker-only adoption succeeds across all 4 types without invoking Commander commands.
+    marker_only_changes = [
+        Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref="eng",
+            resource_type="enterprise_node",
+            title="Eng",
+            keeper_uid="1002",
+            reason="adoption: write ownership marker",
+            before={"name": "Eng", "parent_uid_ref": "keeper-enterprise:nodes:root"},
+            after={"name": "Eng", "parent_uid_ref": "keeper-enterprise:nodes:root"},
+        ),
+        Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref="unowned_role",
+            resource_type="enterprise_role",
+            title="Unowned Role",
+            keeper_uid="900050",
+            reason="adoption: write ownership marker",
+            before={"name": "Unowned Role"},
+            after={"name": "Unowned Role"},
+        ),
+        Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref="unowned_team",
+            resource_type="enterprise_team",
+            title="Unowned Team",
+            keeper_uid="T_UNOWNED",
+            reason="adoption: write ownership marker",
+            before={"name": "Unowned Team"},
+            after={"name": "Unowned Team"},
+        ),
+        Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref="bob",
+            resource_type="enterprise_user",
+            title="bob@example.com",
+            keeper_uid="500099",
+            reason="adoption: write ownership marker",
+            before={"email": "bob@example.com"},
+            after={"email": "bob@example.com"},
+        ),
+    ]
+    provider_ok = _make_provider(monkeypatch, _fresh_params())
+    outcomes = provider_ok.apply_enterprise_plan(
+        _plan(*marker_only_changes), manifest=manifest, dry_run=False, adopt=True
+    )
+    assert [o.action for o in outcomes] == ["update", "update", "update", "update"]
+    assert all(o.details.get("adoption") is True for o in outcomes)
+    assert cmd_calls == []
+
+
+def test_msp_diff_rejects_bare_manager_marker_without_ownership_metadata() -> None:
+    from keeper_manifest.core.msp_diff import compute_msp_diff
+    from keeper_manifest.core.msp_models import load_msp_manifest
+
+    manifest = load_msp_manifest(
+        {
+            "schema": "msp-environment.v1",
+            "name": "msp-prod",
+            "managed_companies": [{"name": "Acme", "plan": "business", "seats": 5}],
+        }
+    )
+    live = [
+        {
+            "mc_enterprise_id": "mc-1",
+            "name": "Acme",
+            "plan": "business",
+            "seats": 5,
+            "marker": {"manager": "keeper-manifest"},
+        }
+    ]
+    changes = compute_msp_diff(manifest, live)
+    assert len(changes) == 1
+    assert changes[0].kind is ChangeKind.CONFLICT
+
+
+def test_sync_enterprise_ownership_sidecar_uses_ctx_manifest_when_plan_manifest_name_blank(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
+    params = _params_enterprise(manifest_name="corp-prod")
+    saved: dict[str, Any] = {}
+    monkeypatch.setattr(
+        ent_mod,
+        "_save_enterprise_ownership_index",
+        lambda _p, manifest_name, managed: (
+            saved.update({"manifest_name": manifest_name, "managed": managed}) or True
+        ),
+    )
+    role_upd = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="viewer",
+        resource_type="enterprise_role",
+        title="Read-Only Viewer",
+        keeper_uid=_VIEWER_ROLE_ID,
+        before={"name": "Read-Only Viewer"},
+        after={"name": "Read-Only Viewer"},
+    )
+    ctx = SimpleNamespace(
+        manifest_name="corp-prod",
+        active_params=lambda: params,
+        external_node_uids=set(),
+        external_role_uids=set(),
+        node_uid_to_name={},
+        created_ids_by_block={},
+        adopted_ids_by_block={},
+        adopt=False,
+    )
+    ent_mod._sync_enterprise_ownership_sidecar_index(
+        Plan(manifest_name="", changes=[role_upd], order=["viewer"]),
+        ctx,
+        [],
+        strip_node_ref=lambda r: r.split(":")[-1],
+    )
+    assert saved["manifest_name"] == "corp-prod"
+    assert saved["managed"]["roles"][_VIEWER_ROLE_ID]["manifest"] == "corp-prod"

@@ -6,6 +6,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.enterprise_diff import compute_enterprise_diff
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
 
 
@@ -29,7 +30,17 @@ def _manifest(role_enforcements: dict[str, Any] | None = None) -> EnterpriseMani
 def _live(role_enforcements: dict[str, Any]) -> dict[str, Any]:
     return {
         "schema": "keeper-enterprise.v1",
-        "nodes": [{"uid_ref": "node.root", "name": "Root"}],
+        "nodes": [
+            {
+                "uid_ref": "node.root",
+                "name": "Root",
+                "marker": encode_marker(
+                    uid_ref="node.root",
+                    manifest="keeper-enterprise",
+                    resource_type="enterprise_node",
+                ),
+            }
+        ],
         "users": [],
         "roles": [
             {
@@ -37,6 +48,11 @@ def _live(role_enforcements: dict[str, Any]) -> dict[str, Any]:
                 "name": "Security",
                 "node_uid_ref": "keeper-enterprise:nodes:node.root",
                 "enforcements": role_enforcements,
+                "marker": encode_marker(
+                    uid_ref="role.security",
+                    manifest="keeper-enterprise",
+                    resource_type="enterprise_role",
+                ),
             }
         ],
         "teams": [],

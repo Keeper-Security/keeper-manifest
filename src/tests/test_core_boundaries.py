@@ -144,6 +144,7 @@ class TestExecBoundary:
             "ld_library_path",
             "DYLD_INSERT_LIBRARIES",
             "BASH_FUNC_foo%%",
+            "BASH_FUNC_which%%",
             "BASH_ENV",
             "ENV",
             "IFS",
@@ -151,6 +152,19 @@ class TestExecBoundary:
         ):
             with pytest.raises(ValueError, match="forbids dangerous environment variable"):
                 km_exec.UserCommandExec.run(cmd, env={**scrubbed_env(), bad_var: "evil"})
+
+        from keeper_manifest.core.child_cwd import child_env_for_private_cwd
+
+        scrubbed_child = child_env_for_private_cwd(
+            {
+                **scrubbed_env(),
+                "BASH_FUNC_which%%": "() { /usr/bin/which $@; }",
+                "PROMPT_COMMAND": "echo hi",
+            }
+        )
+        assert "BASH_FUNC_which%%" not in scrubbed_child
+        assert "PROMPT_COMMAND" not in scrubbed_child
+        assert km_exec.UserCommandExec.run(cmd, env=scrubbed_child).returncode == 0
 
     def test_user_command_exec_rejects_forged_command(self, tmp_path: Path) -> None:
         with pytest.raises(TypeError, match="resolve_and_audit"):

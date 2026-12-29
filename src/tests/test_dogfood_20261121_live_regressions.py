@@ -468,6 +468,19 @@ def test_enterprise_nested_node_path_parent_and_team_role_ref_remap_zero_drift()
             ],
         }
     )
+    from keeper_manifest.core.metadata import encode_marker
+
+    for blk, rt in (
+        ("nodes", "enterprise_node"),
+        ("roles", "enterprise_role"),
+        ("teams", "enterprise_team"),
+    ):
+        for row in live_doc.get(blk) or []:
+            row["marker"] = encode_marker(
+                uid_ref=str(row["uid_ref"]),
+                manifest="ent3c",
+                resource_type=rt,
+            )
     changes = compute_enterprise_diff(manifest, live_doc, manifest_name="ent3c")
     non_skip = [c for c in changes if c.kind is not ChangeKind.SKIP]
     assert all(c.kind is ChangeKind.NOOP for c in non_skip), [

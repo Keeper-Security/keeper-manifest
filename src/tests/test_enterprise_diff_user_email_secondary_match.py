@@ -19,6 +19,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.enterprise_diff import compute_enterprise_diff
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_enterprise import EnterpriseManifestV1, load_enterprise_manifest
 
 
@@ -44,6 +45,16 @@ def _manifest(users: list[dict[str, Any]]) -> EnterpriseManifestV1:
 
 def _live_phase_f(users: list[dict[str, Any]]) -> dict[str, Any]:
     """Tenant snapshot shape with synthetic ``user.<keeper_uid>`` user rows."""
+    marked_users = []
+    for u in users:
+        row = dict(u)
+        if "marker" not in row:
+            row["marker"] = encode_marker(
+                uid_ref=str(row["uid_ref"]),
+                manifest="keeper-enterprise",
+                resource_type="enterprise_user",
+            )
+        marked_users.append(row)
     return {
         "nodes": [
             {
@@ -52,7 +63,7 @@ def _live_phase_f(users: list[dict[str, Any]]) -> dict[str, Any]:
                 "name": "acme-corp",
             }
         ],
-        "users": users,
+        "users": marked_users,
         "roles": [
             {
                 "uid_ref": "role.1413508096851972",

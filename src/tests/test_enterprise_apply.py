@@ -411,6 +411,11 @@ def test_enterprise_commander_apply_user_update_role_uses_full_email(
     src = manifest_obj.model_dump(mode="python", exclude_none=True, by_alias=True)
     prov = CommanderCliProvider(folder_uid=None, manifest_source=src)
 
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
     captured_user_kwargs: list[dict[str, Any]] = []
     fake_params = SimpleNamespace(
         enterprise={
@@ -423,8 +428,36 @@ def test_enterprise_commander_apply_user_update_role_uses_full_email(
             "roles": [{"role_id": 9901, "data": {"displayname": "Platform Engineer"}}],
             "role_users": [],
             "managed_nodes": [],
+        },
+        record_cache={},
+        record_owner_cache={},
+    )
+    _sc_title = ent_mod._enterprise_sidecar_title(fake_params, "lab")
+    _sc_notes = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "keeper-enterprise.v1",
+            "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(fake_params),
+            "manifest": "lab",
+            "managed": {
+                "users": {
+                    "1403011196780557": {
+                        "uid_ref": "platform-engineer-user",
+                        "keeper_uid": "1403011196780557",
+                        "marker": encode_marker(
+                            uid_ref="platform-engineer-user",
+                            manifest="lab",
+                            resource_type="enterprise_user",
+                        ),
+                    }
+                }
+            },
         }
     )
+    fake_params.record_cache["SC_1"] = {
+        "data_unencrypted": json.dumps({"type": "general", "title": _sc_title, "notes": _sc_notes})
+    }
+    fake_params.record_owner_cache["SC_1"] = SimpleNamespace(owner=True, account="self")
 
     class _FakeUserCommand:
         def execute(self, params: Any, **kwargs: Any) -> None:

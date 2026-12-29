@@ -191,6 +191,7 @@ def test_enterprise_manifest_commander_live_fixture_round_trip() -> None:
     detectable.
     """
     from keeper_manifest.core.enterprise_diff import compute_enterprise_diff
+    from keeper_manifest.core.metadata import encode_marker
     from keeper_manifest.core.models_enterprise import load_enterprise_manifest
 
     # Simulate what Commander ``enterprise-info -r --columns ...`` returns for a role
@@ -220,6 +221,18 @@ def test_enterprise_manifest_commander_live_fixture_round_trip() -> None:
     }
 
     live_manifest_dict = _enterprise_manifest_from_commander_rows(**commander_rows)
+    for block, resource_type in (
+        ("nodes", "enterprise_node"),
+        ("users", "enterprise_user"),
+        ("roles", "enterprise_role"),
+        ("teams", "enterprise_team"),
+    ):
+        for row in live_manifest_dict.get(block, []):
+            row["marker"] = encode_marker(
+                uid_ref=row["uid_ref"],
+                manifest="keeper-enterprise",
+                resource_type=resource_type,
+            )
 
     # Desired manifest mirrors what the Commander rows describe
     desired_doc = {
