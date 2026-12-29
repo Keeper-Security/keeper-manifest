@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -75,7 +76,62 @@ def _validate_manifest_path_input(
     return raw_path
 
 
-def _translate_confined_error(exc: ResourceLimitError) -> ValueError:
+def _is_symlink_errno_cause(
+    cause: BaseException | None,
+    *,
+    workspace: Path | None = None,
+    candidate_path: Path | None = None,
+) -> bool:
+    """Return True when an OSError cause represents a symlink refusal.
+
+    Some Linux kernels (for example 4.18) return ``errno.ENOTDIR`` instead of
+    ``errno.ELOOP`` when ``O_DIRECTORY | O_NOFOLLOW`` encounters a symlink leaf.
+    """
+    if not isinstance(cause, OSError):
+        return False
+    if cause.errno == errno.ELOOP:
+        return True
+    if cause.errno != errno.ENOTDIR:
+        return False
+    filename = getattr(cause, "filename", None)
+    if filename:
+        try:
+            if stat.S_ISLNK(os.lstat(filename).st_mode):
+                return True
+        except OSError:
+            pass
+    if candidate_path is not None:
+        raw_cand = candidate_path
+        if not raw_cand.is_absolute() and workspace is not None:
+            cur = Path(os.path.abspath(workspace / raw_cand))
+        else:
+            cur = Path(os.path.abspath(raw_cand))
+        ws_abs = Path(os.path.abspath(workspace)) if workspace is not None else None
+        ws_real = Path(os.path.realpath(workspace)) if workspace is not None else None
+        while True:
+            try:
+                if stat.S_ISLNK(os.lstat(cur).st_mode):
+                    return True
+            except OSError:
+                pass
+            if ws_abs is not None and (cur == ws_abs or (ws_real is not None and cur == ws_real)):
+                break
+            if cur.parent == cur:
+                break
+            if ws_abs is not None:
+                in_ws = cur.is_relative_to(ws_abs) or (ws_real is not None and cur.is_relative_to(ws_real))
+                if not in_ws:
+                    break
+            cur = cur.parent
+    return False
+
+
+def _translate_confined_error(
+    exc: ResourceLimitError,
+    *,
+    workspace: Path | None = None,
+    candidate_path: Path | None = None,
+) -> ValueError:
     message = str(exc)
     if "path outside workspace root" in message:
         return ValueError("path outside workspace root")
@@ -86,12 +142,12 @@ def _translate_confined_error(exc: ResourceLimitError) -> ValueError:
     if "non-regular file refused" in message:
         return ValueError("manifest path is not a file")
     cause = exc.__cause__
+    if _is_symlink_errno_cause(cause, workspace=workspace, candidate_path=candidate_path):
+        return ValueError("manifest unreadable: symlink refused")
     if isinstance(cause, FileNotFoundError):
         return ValueError("File not found")
     if isinstance(cause, (IsADirectoryError, NotADirectoryError)):
         return ValueError("manifest path is not a file")
-    if isinstance(cause, OSError) and cause.errno == errno.ELOOP:
-        return ValueError("manifest unreadable: symlink refused")
     return ValueError(message if message.startswith("manifest ") else "manifest unreadable")
 
 
@@ -111,7 +167,7 @@ def resolve_safe_manifest_path(
                 label="manifest",
             )
         except ResourceLimitError as exc:
-            raise _translate_confined_error(exc) from exc
+            raise _translate_confined_error(exc, workspace=workspace, candidate_path=raw_path) from exc
         try:
             size = os.fstat(file_fd).st_size
         except OSError as exc:
@@ -226,7 +282,7 @@ def read_safe_manifest_text(
                 limit_name=_MAX_MANIFEST_BYTES_ENV,
             )
         except ResourceLimitError as exc:
-            raise _translate_confined_error(exc) from exc
+            raise _translate_confined_error(exc, workspace=workspace, candidate_path=raw_path) from exc
         return canonical_path, text
 
     path = resolve_safe_manifest_path(raw_path, allowed_suffixes=allowed_suffixes)

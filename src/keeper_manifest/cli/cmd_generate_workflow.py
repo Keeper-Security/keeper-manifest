@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import click
 
@@ -144,6 +144,30 @@ workflows:
 """
 
 
+def _normalize_manifest_path(manifest_path: PurePath) -> str:
+    """Validate *manifest_path* as a safe repo-relative path and return POSIX spelling."""
+    raw = os.fspath(manifest_path)
+    win_path = PureWindowsPath(raw)
+    posix_path = PurePosixPath(raw)
+    normalized = win_path.as_posix()
+    if (
+        not raw
+        or manifest_path.is_absolute()
+        or win_path.is_absolute()
+        or posix_path.is_absolute()
+        or bool(win_path.drive)
+        or bool(win_path.root)
+        or raw.startswith(("/", "\\", "-"))
+        or normalized.startswith(("/", "-"))
+        or ".." in manifest_path.parts
+        or ".." in win_path.parts
+        or ".." in posix_path.parts
+        or not re.fullmatch(r"[A-Za-z0-9_./-]+", normalized)
+    ):
+        raise click.ClickException("--manifest must be a safe repo-relative path without '..'")
+    return normalized
+
+
 @click.command(name="generate-workflow")
 @click.option(
     "--platform",
@@ -170,14 +194,8 @@ def generate_workflow(
     platform: str, output_path: Path | None, manifest_path: Path, dry_run: bool
 ) -> None:
     """Generate a CI workflow file for Keeper Manifest drift checks."""
-    if (
-        manifest_path.is_absolute()
-        or str(manifest_path).startswith("-")
-        or ".." in manifest_path.parts
-        or not re.fullmatch(r"[A-Za-z0-9_./-]+", str(manifest_path))
-    ):
-        raise click.ClickException("--manifest must be a safe repo-relative path without '..'")
-    content = _workflow_content(platform).replace("__MANIFEST__", shlex.quote(str(manifest_path)))
+    normalized_manifest = _normalize_manifest_path(manifest_path)
+    content = _workflow_content(platform).replace("__MANIFEST__", shlex.quote(normalized_manifest))
     target = output_path or _default_output_path(platform)
 
     if dry_run:

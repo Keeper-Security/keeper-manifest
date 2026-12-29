@@ -12,7 +12,7 @@ from typing import Any
 import click
 
 from keeper_manifest.core.boundaries import output as km_output
-from keeper_manifest.core.path_guard import write_text_atomic_dirfd
+from keeper_manifest.core.path_guard import atomic_write_text
 from keeper_manifest.core.safe_text import safe_text
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
@@ -811,7 +811,7 @@ def report_msp_license(
 
 
 def _write_or_echo(text: str, output_path: str | None) -> None:
-    """Write *text* atomically with 0600 permissions via ``dir_fd``, refusing symlinks/swaps."""
+    """Write *text* atomically with private permissions (``dir_fd`` on POSIX, NTFS handle on Windows)."""
     if not output_path:
         if text.lstrip().startswith(("{", "[")):
             # Caller already ran serialize_report_payload leak check on JSON reports.
@@ -820,7 +820,7 @@ def _write_or_echo(text: str, output_path: str | None) -> None:
             km_output.emit_terminal_raw(text, nl=False)
         return
     try:
-        write_text_atomic_dirfd(output_path, text, label="report output")
+        atomic_write_text(output_path, text, mode=0o600, label="report output")
     except (ValueError, OSError) as exc:
         raise click.ClickException(
             f"refusing to write report output {safe_text(output_path, mode='plain')}: {exc}"

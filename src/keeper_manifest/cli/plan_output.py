@@ -108,7 +108,15 @@ def _render_atlantis_plan(plan_obj: Plan, manifest_path: Path) -> str:
     ]
     changes = [*plan_obj.ordered(), *plan_obj.conflicts]
     for change in changes:
-        resource = f"{change.resource_type} / {change.uid_ref or change.title}"
+        label = change.uid_ref or change.title
+        if (
+            change.resource_type.startswith("enterprise_")
+            and change.uid_ref
+            and change.title
+            and change.title != change.uid_ref
+        ):
+            label = f"{change.uid_ref} ({change.title})"
+        resource = f"{change.resource_type} / {label}"
         rows.append(
             "| "
             f"{_markdown_escape(str(redact(resource)))} | "
@@ -149,7 +157,132 @@ def _render_github_comment_plan(plan_obj: Plan, manifest_path: Path) -> str:
 _MAX_MARKDOWN_DETAIL_FIELDS = 15
 
 
+def _enterprise_admin_role_details(change: Change) -> str:
+    after = change.after if isinstance(change.after, Mapping) else {}
+    managed = after.get("managed_node_uid_refs") or []
+    privs = after.get("privileges") or []
+    manage_nodes = after.get("manage_nodes") is True
+    cascade = after.get("cascade_node_management") is True
+    if not (managed or privs or manage_nodes or cascade):
+        return ""
+    parts = [
+        f"managed_nodes={redact(managed)}",
+        f"privileges={redact(privs)}",
+    ]
+    if manage_nodes:
+        parts.append("manage_nodes=true")
+    if cascade:
+        parts.append("cascade_node_management=true")
+    return "ADMIN ROLE: " + ", ".join(parts)
+
+
+_ENTERPRISE_SENSITIVE_DELTA_KEYS = frozenset(
+    {
+        "enforcements",
+        "disable_2fa",
+        "expire_master_password",
+        "lock_status",
+        "aliases",
+        "team_uid_refs",
+        "node_uid_ref",
+        "visible_below",
+        "new_user_inherit",
+        "role_uid_refs",
+        "managed_node_uid_refs",
+        "privileges",
+        "manage_nodes",
+        "cascade_node_management",
+    }
+)
+
+
+def _format_update_field_deltas(change: Change) -> str:
+    redacted_before = redact(change.before)
+    redacted_after = redact(change.after)
+    sensitive_parts: list[str] = []
+    other_parts: list[str] = []
+    for key in sorted(set(change.before) | set(change.after)):
+        before = change.before.get(key)
+        after = change.after.get(key)
+        if before != after:
+            r_before = (
+                redacted_before.get(key) if isinstance(redacted_before, Mapping) else redact(before)
+            )
+            r_after = (
+                redacted_after.get(key) if isinstance(redacted_after, Mapping) else redact(after)
+            )
+            entry = (
+                f"{_markdown_escape(str(key))}: "
+                f"{_markdown_escape(str(r_before))} -> "
+                f"{_markdown_escape(str(r_after))}"
+            )
+            if key in _ENTERPRISE_SENSITIVE_DELTA_KEYS:
+                sensitive_parts.append(entry)
+            else:
+                other_parts.append(entry)
+    if not sensitive_parts and not other_parts:
+        return ""
+    if len(other_parts) > _MAX_MARKDOWN_DETAIL_FIELDS:
+        hidden = len(other_parts) - _MAX_MARKDOWN_DETAIL_FIELDS
+        other_parts = [*other_parts[:_MAX_MARKDOWN_DETAIL_FIELDS], f"(+{hidden} more)"]
+    return "; ".join([*sensitive_parts, *other_parts])
+
+
 def _markdown_change_details(change: Change) -> str:
+    if change.resource_type in {"enterprise_role", "enterprise_user", "enterprise_team"} and (
+        change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+    ):
+        reason_text = str(redact(change.reason)) if change.reason else ""
+        after = change.after if isinstance(change.after, Mapping) else {}
+        before = change.before if isinstance(change.before, Mapping) else {}
+        pieces: list[str] = []
+        if change.kind is ChangeKind.CREATE:
+            label_name = str(after.get("name") or after.get("email") or change.title or "")
+            if label_name and label_name != change.uid_ref:
+                pieces.append(_markdown_escape(f"New {change.resource_type} name={label_name}"))
+            else:
+                pieces.append(_markdown_escape(f"New {change.resource_type}"))
+        if change.resource_type == "enterprise_role":
+            admin_details = _enterprise_admin_role_details(change)
+            if admin_details and admin_details not in reason_text:
+                pieces.append(_markdown_escape(admin_details))
+        if change.resource_type in {"enterprise_user", "enterprise_team"}:
+            after_roles = after.get("role_uid_refs") or []
+            before_roles = before.get("role_uid_refs") or []
+            added_roles = (
+                sorted(set(after_roles) - set(before_roles))
+                if isinstance(after_roles, list) and isinstance(before_roles, list)
+                else []
+            )
+            if added_roles:
+                role_note = f"role_uid_refs={redact(added_roles)}"
+                if role_note not in reason_text:
+                    pieces.append(_markdown_escape(role_note))
+        if reason_text:
+            pieces.append(_markdown_escape(reason_text))
+        if change.kind is ChangeKind.UPDATE:
+            deltas = _format_update_field_deltas(change)
+            if deltas:
+                pieces.append(deltas)
+        else:
+            sec_parts: list[str] = []
+            for k in (
+                "enforcements",
+                "disable_2fa",
+                "expire_master_password",
+                "lock_status",
+                "aliases",
+                "team_uid_refs",
+                "node_uid_ref",
+                "visible_below",
+                "new_user_inherit",
+            ):
+                if k in after and after[k] not in (None, [], {}):
+                    sec_parts.append(f"{k}={redact(after[k])}")
+            if sec_parts:
+                pieces.append(_markdown_escape("; ".join(sec_parts)))
+        if pieces:
+            return " | ".join(p for p in pieces if p)
     if change.reason:
         return _markdown_escape(str(redact(change.reason)))
     if change.kind is ChangeKind.CREATE:
@@ -159,34 +292,8 @@ def _markdown_change_details(change: Change) -> str:
     if change.kind is ChangeKind.CONFLICT:
         return "Conflict"
     if change.kind is ChangeKind.UPDATE:
-        redacted_before = redact(change.before)
-        redacted_after = redact(change.after)
-        changed_parts: list[str] = []
-        for key in sorted(set(change.before) | set(change.after)):
-            before = change.before.get(key)
-            after = change.after.get(key)
-            if before != after:
-                r_before = (
-                    redacted_before.get(key)
-                    if isinstance(redacted_before, Mapping)
-                    else redact(before)
-                )
-                r_after = (
-                    redacted_after.get(key)
-                    if isinstance(redacted_after, Mapping)
-                    else redact(after)
-                )
-                changed_parts.append(
-                    f"{_markdown_escape(str(key))}: "
-                    f"{_markdown_escape(str(r_before))} -> "
-                    f"{_markdown_escape(str(r_after))}"
-                )
-        if not changed_parts:
-            return "Fields changed"
-        if len(changed_parts) > _MAX_MARKDOWN_DETAIL_FIELDS:
-            hidden = len(changed_parts) - _MAX_MARKDOWN_DETAIL_FIELDS
-            return "; ".join(changed_parts[:_MAX_MARKDOWN_DETAIL_FIELDS]) + f"; (+{hidden} more)"
-        return "; ".join(changed_parts)
+        deltas = _format_update_field_deltas(change)
+        return deltas or "Fields changed"
     return "No change"
 
 

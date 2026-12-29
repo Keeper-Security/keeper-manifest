@@ -51,6 +51,17 @@ from keeper_manifest.core.boundaries import output as km_output
 _console = Console()
 _err_console = Console(stderr=True)
 
+
+def _status_glyph(glyph: str, fallback: str) -> str:
+    """Return *glyph* when stdout can encode it, otherwise ASCII *fallback*."""
+    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+    try:
+        glyph.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        return fallback
+    return glyph
+
+
 EXIT_OK = 0
 EXIT_GENERIC = 1
 
@@ -190,7 +201,11 @@ def migrate_scan(
         sys.exit(2 if any(c.severity == "CRITICAL" for c in candidates) else EXIT_OK)
 
     if not candidates:
-        _console.print("[green]✓ No credentials found.[/green]")
+        km_output.emit_rich_segments(
+            [(f"{_status_glyph('✓', '[OK]')} No credentials found.", "green")],
+            console=_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_OK)
 
     by_file = group_by_file(candidates)
@@ -404,7 +419,11 @@ def migrate_plan(
         sys.exit(EXIT_GENERIC)
 
     if not candidates:
-        _console.print("[green]✓ No credentials found - nothing to migrate.[/green]")
+        km_output.emit_rich_segments(
+            [(f"{_status_glyph('✓', '[OK]')} No credentials found - nothing to migrate.", "green")],
+            console=_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_OK)
 
     try:
@@ -482,7 +501,10 @@ def migrate_plan(
 
     _console.print()
     km_output.emit_rich_segments(
-        [("✓ Migration plan written to: ", "bold green"), (str(out), "cyan")],
+        [
+            (f"{_status_glyph('✓', '[OK]')} Migration plan written to: ", "bold green"),
+            (str(out), "cyan"),
+        ],
         console=_console,
         redact_secrets=False,
     )
@@ -776,7 +798,16 @@ def migrate_apply(
                 require_liveness_verified=require_liveness_verified,
             )
             if not candidates:
-                _console.print("[green]✓ No credentials found in Keeper SS report.[/green]")
+                km_output.emit_rich_segments(
+                    [
+                        (
+                            f"{_status_glyph('✓', '[OK]')} No credentials found in Keeper SS report.",
+                            "green",
+                        )
+                    ],
+                    console=_console,
+                    redact_secrets=False,
+                )
                 sys.exit(EXIT_OK)
             plan = build_plan(candidates, source_root, app_name=app_name)
             bridge_manifest = build_scanner_bridge_manifest(
@@ -969,9 +1000,15 @@ def migrate_apply(
         km_output.emit_rich_line(safe_line, style=color, console=_console, redact_secrets=False)
 
     if not dry_run:
-        _console.print(
-            "\n[bold green]✓ Rewrites applied.[/bold green] "
-            "Original files backed up as [dim]<file>.ksm-backup[/dim]"
+        _console.print()
+        km_output.emit_rich_segments(
+            [
+                (f"{_status_glyph('✓', '[OK]')} Rewrites applied.", "bold green"),
+                (" Original files backed up as ", None),
+                ("<file>.ksm-backup", "dim"),
+            ],
+            console=_console,
+            redact_secrets=False,
         )
         _console.print(
             "Run your app via: [cyan]keeper-manifest run -- <your-command>[/cyan] "
@@ -1142,7 +1179,12 @@ def migrate_inject_sdk(
         )
         sys.exit(EXIT_GENERIC)
 
-    _console.print("\n[bold green]✓ SDK bootstrap written:[/bold green]")
+    _console.print()
+    km_output.emit_rich_segments(
+        [(f"{_status_glyph('✓', '[OK]')} SDK bootstrap written:", "bold green")],
+        console=_console,
+        redact_secrets=False,
+    )
     for p in written:
         km_output.emit_rich_segments(
             [("  ", None), (str(p), "cyan")],

@@ -30,6 +30,7 @@ from typing import Any
 
 from keeper_manifest.core.domains.ai.models_ai_token import AiCapabilityToken, AiTokenManifestV1
 from keeper_manifest.core.errors import CapabilityError, SchemaError
+from keeper_manifest.core.path_guard import is_symlink_or_junction
 from keeper_manifest.core.redact import _redact_argv, _redact_string
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
@@ -232,13 +233,13 @@ def _search_dir_has_symlink(search_dir: Path) -> bool:
     Avoids walking above CWD or ``Path.home()`` so OS-managed root symlinks
     (such as ``/var -> /private/var`` on macOS) do not trigger false positives.
     """
-    if search_dir.is_symlink():
+    if is_symlink_or_junction(search_dir):
         return True
     if not search_dir.is_absolute():
         parts = search_dir.parts
         for idx in range(1, len(parts) + 1):
             prefix = Path(*parts[:idx])
-            if prefix != Path(".") and prefix.is_symlink():
+            if prefix != Path(".") and is_symlink_or_junction(prefix):
                 return True
         return False
 
@@ -246,14 +247,14 @@ def _search_dir_has_symlink(search_dir: Path) -> bool:
         home = Path.home()
         rel_to_home = search_dir.relative_to(home)
     except ValueError:
-        return search_dir.is_symlink()
+        return is_symlink_or_junction(search_dir)
 
     cur = home
-    if cur.is_symlink():
+    if is_symlink_or_junction(cur):
         return True
     for part in rel_to_home.parts:
         cur = cur / part
-        if cur.is_symlink():
+        if is_symlink_or_junction(cur):
             return True
     return False
 
@@ -275,7 +276,7 @@ def _find_manifest(identity_id: str, *, explicit: Path | None) -> Path:
     paths.
     """
     if explicit is not None:
-        if explicit.is_symlink():
+        if is_symlink_or_junction(explicit):
             raise CapabilityError(
                 reason=f"refusing symlinked manifest path: {explicit}",
                 next_action="pass a regular non-symlink file path to --manifest",
@@ -304,7 +305,7 @@ def _find_manifest(identity_id: str, *, explicit: Path | None) -> Path:
 
         for suffix in _MANIFEST_SUFFIXES:
             for candidate in sorted(search_dir.glob(f"*{suffix}")):
-                if candidate.is_symlink():
+                if is_symlink_or_junction(candidate):
                     raise CapabilityError(
                         reason=(
                             f"refusing symlinked manifest file during implicit discovery: "

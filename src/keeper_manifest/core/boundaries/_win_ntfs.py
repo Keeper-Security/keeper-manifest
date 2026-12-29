@@ -65,7 +65,9 @@ _DIR_LIST_ACCESS = _FILE_LIST_DIRECTORY | _FILE_TRAVERSE | _FILE_READ_ATTRIBUTES
 # Windows security / DACL constants
 _SYSTEM_SID = "S-1-5-18"
 _BUILTIN_ADMINS_SID = "S-1-5-32-544"
+_CREATOR_OWNER_SID = "S-1-3-0"
 _OWNER_RIGHTS_SID = "S-1-3-4"
+_OWNER_RELATIVE_SIDS = frozenset({_OWNER_RIGHTS_SID, _CREATOR_OWNER_SID})
 _SDDL_REVISION_1 = 1
 _SE_FILE_OBJECT = 1
 _OWNER_SECURITY_INFORMATION = 0x00000001
@@ -79,7 +81,96 @@ _ACCESS_DENIED_ACE_TYPE = 1
 _ALLOWING_EXTENDED_ACE_TYPES = frozenset({4, 5, 9, 11})
 _MAX_ANCESTOR_DEPTH = 128
 
+_GENERIC_READ = 0x80000000
+_GENERIC_WRITE = 0x40000000
+_GENERIC_EXECUTE = 0x20000000
+_GENERIC_ALL = 0x10000000
+_FILE_GENERIC_READ = 0x00120089
+_FILE_GENERIC_WRITE = 0x00120116
+_FILE_GENERIC_EXECUTE = 0x001200A0
+_FILE_ALL_ACCESS = 0x001F01FF
+
 _SID_RE = re.compile(r"^S-1-[0-9]+(?:-[0-9]+)*$")
+_SDDL_DACL_PREFIX_RE = re.compile(r"^D:([^()]*)\(")
+_SDDL_DACL_FLAGS_RE = re.compile(r"^P[ARI]*$")
+_SDDL_MAX_PAREN_DEPTH = 16
+
+
+def _validate_dacl_only_sddl(sddl: str, *, label: str = "security descriptor") -> None:
+    """Validate that *sddl* is a strict protected DACL-only SDDL string."""
+    if not isinstance(sddl, str) or not sddl.startswith("D:P"):
+        raise ValueError(f"{label} SDDL must be a protected DACL-only string starting with 'D:P'")
+    if "\x00" in sddl:
+        raise ValueError(f"{label} SDDL must not contain NUL bytes")
+    if "NO_ACCESS_CONTROL" in sddl.upper():
+        raise ValueError(f"{label} SDDL must not contain NO_ACCESS_CONTROL")
+    match = _SDDL_DACL_PREFIX_RE.match(sddl)
+    if not match:
+        raise ValueError(f"{label} SDDL must contain at least one ACE block")
+    flags = match.group(1)
+    if not _SDDL_DACL_FLAGS_RE.fullmatch(flags) or len(flags) != len(set(flags)):
+        raise ValueError(f"{label} SDDL has invalid protected DACL flags prefix")
+    idx = match.end() - 1  # positioned at the first '('
+    total_len = len(sddl)
+    ace_count = 0
+    depth = 0
+    in_quote = False
+    while idx < total_len:
+        ch = sddl[idx]
+        if ord(ch) < 0x20 or ord(ch) == 0x7F:
+            raise ValueError(f"{label} SDDL contains forbidden control character")
+        if in_quote:
+            # MS-DTYP 2.5.1.1.3: backslash is literal inside conditional ACE string literals.
+            if ch == '"':
+                in_quote = False
+            idx += 1
+            continue
+        # Reject non-ASCII outside quotes to prevent homoglyph/fullwidth SDDL section spoofing.
+        if ord(ch) >= 0x80:
+            raise ValueError(f"{label} SDDL contains non-ASCII character outside quoted ACE text")
+        if depth == 0:
+            if ch != "(":
+                raise ValueError(
+                    f"{label} SDDL contains unexpected non-ACE content at offset {idx}"
+                )
+            ace_count += 1
+            depth = 1
+            idx += 1
+            if idx >= total_len or not ("A" <= sddl[idx] <= "Z"):
+                raise ValueError(f"{label} SDDL ACE must begin with an ASCII uppercase ACE type")
+            continue
+        if ch == '"':
+            in_quote = True
+        elif ch == "(":
+            depth += 1
+            if depth > _SDDL_MAX_PAREN_DEPTH:
+                raise ValueError(
+                    f"{label} SDDL exceeds maximum parenthesis nesting depth "
+                    f"({_SDDL_MAX_PAREN_DEPTH})"
+                )
+        elif ch == ")":
+            depth -= 1
+        idx += 1
+    if in_quote:
+        raise ValueError(f"{label} SDDL has an unterminated quoted string in ACE")
+    if depth != 0:
+        raise ValueError(f"{label} SDDL has unbalanced parentheses")
+    if ace_count < 1:
+        raise ValueError(f"{label} SDDL must contain at least one ACE block")
+
+
+def _normalize_file_access_mask(mask: int) -> int:
+    """Expand Win32 generic access bits to their NTFS file-object equivalents."""
+    norm = mask & 0xFFFFFFFF
+    if norm & _GENERIC_ALL:
+        norm = (norm & ~_GENERIC_ALL) | _FILE_ALL_ACCESS
+    if norm & _GENERIC_READ:
+        norm = (norm & ~_GENERIC_READ) | _FILE_GENERIC_READ
+    if norm & _GENERIC_WRITE:
+        norm = (norm & ~_GENERIC_WRITE) | _FILE_GENERIC_WRITE
+    if norm & _GENERIC_EXECUTE:
+        norm = (norm & ~_GENERIC_EXECUTE) | _FILE_GENERIC_EXECUTE
+    return norm
 
 
 @dataclass(frozen=True)
@@ -89,6 +180,7 @@ class _DaclSnapshot:
     dacl_present: bool
     is_protected: bool
     aces: tuple[tuple[int, str], ...]
+    ace_details: tuple[tuple[int, int, int, str], ...] = ()
 
 
 # ShareAccess flags
@@ -169,6 +261,136 @@ def _private_sddl(owner_sid: str, *, is_dir: bool) -> str:
     validated = _validate_sid_string(owner_sid, label="current Windows user")
     inherit = "OICI" if is_dir else ""
     return f"D:P(A;{inherit};FA;;;{validated})(A;{inherit};FA;;;SY)(A;{inherit};FA;;;BA)"
+
+
+def _sddl_is_protected_dacl(sddl: str) -> bool:
+    """Return True if *sddl* describes a strict protected DACL-only string (``D:P...``)."""
+    try:
+        _validate_dacl_only_sddl(sddl)
+    except ValueError:
+        return False
+    return True
+
+
+def _snapshot_references_owner_relative_sid(snapshot: _DaclSnapshot) -> bool:
+    """Return True if any ACE in *snapshot* references S-1-3-4 or S-1-3-0."""
+    for _ace_type, sid in snapshot.aces:
+        if sid in _OWNER_RELATIVE_SIDS:
+            return True
+    for _ace_type, _flags, _mask, sid_or_raw in snapshot.ace_details:
+        if sid_or_raw in _OWNER_RELATIVE_SIDS:
+            return True
+    return False
+
+
+def _snapshot_requires_explicit_owner_sid(snapshot: _DaclSnapshot) -> bool:
+    """Return True if any ACE references an owner-relative SID or is an extended ACE."""
+    if _snapshot_references_owner_relative_sid(snapshot):
+        return True
+    for ace_type, _sid in snapshot.aces:
+        if int(ace_type) not in (_ACCESS_ALLOWED_ACE_TYPE, _ACCESS_DENIED_ACE_TYPE):
+            return True
+    for ace_type, _flags, _mask, _sid_or_raw in snapshot.ace_details:
+        if int(ace_type) not in (_ACCESS_ALLOWED_ACE_TYPE, _ACCESS_DENIED_ACE_TYPE):
+            return True
+    return False
+
+
+def _canonicalize_ace_sequence(snapshot: _DaclSnapshot) -> tuple[tuple[int, int, int, str], ...]:
+    """Return exact ordered canonical ACE entries, failing closed if details are incomplete."""
+    if snapshot.aces and not snapshot.ace_details:
+        raise PermissionError(
+            f"{snapshot.label} DACL snapshot is missing detailed ACE records; ACL left unchanged"
+        )
+    if len(snapshot.ace_details) != len(snapshot.aces):
+        raise PermissionError(
+            f"{snapshot.label} DACL snapshot ACE details length mismatch; ACL left unchanged"
+        )
+    canonical: list[tuple[int, int, int, str]] = []
+    for ace_type, ace_flags, mask, sid_or_raw in snapshot.ace_details:
+        norm_type = int(ace_type)
+        norm_flags = int(ace_flags)
+        if not (0 <= norm_flags <= 0xFF):
+            raise PermissionError(
+                f"{snapshot.label} DACL ACE flags out of valid byte range ({norm_flags}); "
+                f"ACL left unchanged"
+            )
+        if norm_type in (_ACCESS_ALLOWED_ACE_TYPE, _ACCESS_DENIED_ACE_TYPE):
+            canonical.append((norm_type, norm_flags, _normalize_file_access_mask(mask), sid_or_raw))
+        else:
+            canonical.append((norm_type, norm_flags, 0, sid_or_raw))
+    return tuple(canonical)
+
+
+def _verify_preserved_dacl_snapshot(
+    baseline: _DaclSnapshot,
+    current: _DaclSnapshot,
+    *,
+    expected_owner_sid: str | None = None,
+    allowed_owner_sids: frozenset[str] | None = None,
+    label: str | None = None,
+) -> None:
+    """Fail closed if a preserved protected DACL lost protection, changed owner, or changed ACEs."""
+    target_label = label or current.label
+    if not current.dacl_present:
+        raise PermissionError(
+            f"{target_label} lost its DACL (NULL DACL grants unrestricted access); ACL left unchanged"
+        )
+    if not current.is_protected:
+        raise PermissionError(
+            f"{target_label} DACL lost protection against inheritance (SE_DACL_PROTECTED missing); "
+            f"ACL left unchanged"
+        )
+    if not baseline.dacl_present:
+        raise PermissionError(
+            f"{target_label} baseline DACL is missing (NULL DACL grants unrestricted access); "
+            f"ACL left unchanged"
+        )
+    if not baseline.is_protected:
+        raise PermissionError(
+            f"{target_label} baseline DACL is not protected against inheritance "
+            f"(SE_DACL_PROTECTED missing); ACL left unchanged"
+        )
+    if baseline.aces and not baseline.ace_details:
+        raise PermissionError(
+            f"{target_label} baseline DACL is missing detailed ACE records; ACL left unchanged"
+        )
+    if current.aces and not current.ace_details:
+        raise PermissionError(
+            f"{target_label} DACL is missing detailed ACE records; ACL left unchanged"
+        )
+    if baseline.owner_sid:
+        if current.owner_sid != baseline.owner_sid:
+            raise PermissionError(
+                f"{target_label} owner SID changed "
+                f"(expected {baseline.owner_sid!r}, got {current.owner_sid!r}); "
+                f"ACL left unchanged"
+            )
+    else:
+        if _snapshot_requires_explicit_owner_sid(baseline):
+            raise PermissionError(
+                "explicit_sddl with owner-relative SID or extended ACE requires explicit_owner_sid"
+            )
+        if allowed_owner_sids is not None:
+            if not current.owner_sid or current.owner_sid not in allowed_owner_sids:
+                raise PermissionError(
+                    f"{target_label} owner SID {current.owner_sid!r} is not in trusted owner SIDs "
+                    f"(does not match expected owner {sorted(allowed_owner_sids)!r}); "
+                    f"ACL left unchanged"
+                )
+        elif not expected_owner_sid or current.owner_sid != expected_owner_sid:
+            raise PermissionError(
+                f"{target_label} owner SID {current.owner_sid!r} does not match expected owner "
+                f"{expected_owner_sid!r}; ACL left unchanged"
+            )
+    baseline_canonical = _canonicalize_ace_sequence(baseline)
+    current_canonical = _canonicalize_ace_sequence(current)
+    if current_canonical != baseline_canonical:
+        raise PermissionError(
+            f"{target_label} DACL ACE sequence changed or broadened "
+            f"(expected {len(baseline_canonical)} exact ACE(s), got {len(current_canonical)}); "
+            f"ACL left unchanged"
+        )
 
 
 def _validate_dacl_snapshot(
@@ -538,6 +760,23 @@ if sys.platform == "win32":
     ]
     _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
 
+    _advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+
+    _advapi32.GetSecurityDescriptorDacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    _advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+
     _advapi32.GetSecurityInfo.argtypes = [
         wintypes.HANDLE,
         ctypes.c_int,
@@ -639,6 +878,165 @@ if sys.platform == "win32":
         finally:
             _kernel32.LocalFree(p_sd)
 
+    def _parse_dacl_aces_detailed(
+        p_dacl: ctypes.c_void_p,
+        *,
+        label: str,
+    ) -> tuple[tuple[tuple[int, str], ...], tuple[tuple[int, int, int, str], ...]]:
+        """Parse and validate ACE entries including flags and access masks."""
+        if not _advapi32.IsValidAcl(p_dacl):
+            raise PermissionError(f"{label} Windows DACL is malformed; ACL left unchanged")
+        acl_info = _ACL_SIZE_INFORMATION()
+        if not _advapi32.GetAclInformation(
+            p_dacl,
+            ctypes.byref(acl_info),
+            ctypes.sizeof(acl_info),
+            _ACL_SIZE_INFORMATION_CLASS,
+        ):
+            err = ctypes.get_last_error()
+            raise PermissionError(
+                f"{label} Windows GetAclInformation failed (err={err}); ACL left unchanged"
+            )
+        dacl_addr = int(p_dacl.value or 0)
+        if not dacl_addr:
+            raise PermissionError(f"{label} Windows DACL pointer is NULL; ACL left unchanged")
+        acl_bytes_in_use = int(acl_info.AclBytesInUse)
+        cumulative_end = 0
+        aces: list[tuple[int, str]] = []
+        ace_details: list[tuple[int, int, int, str]] = []
+        for idx in range(acl_info.AceCount):
+            p_ace = ctypes.c_void_p()
+            if not _advapi32.GetAce(p_dacl, idx, ctypes.byref(p_ace)) or not p_ace.value:
+                err = ctypes.get_last_error()
+                raise PermissionError(
+                    f"{label} Windows GetAce({idx}) failed (err={err}); ACL left unchanged"
+                )
+            hdr = _ACE_HEADER.from_address(p_ace.value)
+            ace_size = int(hdr.AceSize)
+            ace_offset = int(p_ace.value) - dacl_addr
+            if (
+                ace_size < ctypes.sizeof(_ACE_HEADER)
+                or ace_offset < 0
+                or ace_offset < cumulative_end
+                or ace_offset + ace_size > acl_bytes_in_use
+            ):
+                raise PermissionError(
+                    f"{label} Windows DACL has malformed ACE size {hdr.AceSize}; ACL left unchanged"
+                )
+            cumulative_end = ace_offset + ace_size
+            ace_type = int(hdr.AceType)
+            ace_flags = int(hdr.AceFlags)
+            if ace_type in (_ACCESS_ALLOWED_ACE_TYPE, _ACCESS_DENIED_ACE_TYPE):
+                if hdr.AceSize < 16:
+                    raise PermissionError(
+                        f"{label} Windows DACL has truncated ACE; ACL left unchanged"
+                    )
+                mask = int(ctypes.c_uint32.from_address(p_ace.value + 4).value)
+                sid_str = _sid_ptr_to_string(
+                    ctypes.c_void_p(p_ace.value + 8), label=f"{label} ACE[{idx}]"
+                )
+                aces.append((ace_type, sid_str))
+                ace_details.append(
+                    (ace_type, ace_flags, _normalize_file_access_mask(mask), sid_str)
+                )
+            else:
+                raw_ace_bytes = ctypes.string_at(p_ace.value, int(hdr.AceSize))
+                aces.append((ace_type, ""))
+                ace_details.append((ace_type, ace_flags, 0, raw_ace_bytes.hex()))
+        return tuple(aces), tuple(ace_details)
+
+    def _parse_dacl_aces(p_dacl: ctypes.c_void_p, *, label: str) -> tuple[tuple[int, str], ...]:
+        """Parse and validate ACE entries from a non-NULL Windows DACL pointer."""
+        aces, _ace_details = _parse_dacl_aces_detailed(p_dacl, label=label)
+        return aces
+
+    def _sd_dacl_to_sddl(p_sd: ctypes.c_void_p, *, label: str) -> str:
+        """Convert a Windows security descriptor's DACL to a string SDDL (freed via LocalFree)."""
+        str_ptr = ctypes.c_void_p()
+        if (
+            not _advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                p_sd,
+                _SDDL_REVISION_1,
+                _DACL_SECURITY_INFORMATION,
+                ctypes.byref(str_ptr),
+                None,
+            )
+            or not str_ptr.value
+        ):
+            err = ctypes.get_last_error()
+            raise PermissionError(
+                f"{label} ConvertSecurityDescriptorToStringSecurityDescriptorW failed "
+                f"(err={err}); ACL left unchanged"
+            )
+        try:
+            return ctypes.wstring_at(str_ptr.value)
+        finally:
+            _kernel32.LocalFree(str_ptr)
+
+    @contextmanager
+    def _security_descriptor_from_sddl(
+        sddl: str,
+        *,
+        label: str = "security descriptor",
+    ) -> Iterator[tuple[int, _DaclSnapshot]]:
+        """Allocate a validated protected DACL SECURITY_DESCRIPTOR and its baseline snapshot."""
+        _validate_dacl_only_sddl(sddl, label=label)
+        p_sd = ctypes.c_void_p()
+        if (
+            not _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, _SDDL_REVISION_1, ctypes.byref(p_sd), None
+            )
+            or not p_sd.value
+        ):
+            err = ctypes.get_last_error()
+            raise PermissionError(
+                f"{label} ConvertStringSecurityDescriptorToSecurityDescriptorW failed (err={err})"
+            )
+        try:
+            control = wintypes.WORD(0)
+            revision = wintypes.DWORD(0)
+            if not _advapi32.GetSecurityDescriptorControl(
+                p_sd, ctypes.byref(control), ctypes.byref(revision)
+            ):
+                err = ctypes.get_last_error()
+                raise PermissionError(
+                    f"{label} GetSecurityDescriptorControl failed (err={err}); ACL left unchanged"
+                )
+            if not (control.value & _SE_DACL_PROTECTED):
+                raise PermissionError(
+                    f"{label} explicit SDDL DACL is not protected against inheritance "
+                    f"(SE_DACL_PROTECTED missing)"
+                )
+            dacl_present = wintypes.BOOL(False)
+            dacl_defaulted = wintypes.BOOL(False)
+            p_dacl = ctypes.c_void_p()
+            if not _advapi32.GetSecurityDescriptorDacl(
+                p_sd,
+                ctypes.byref(dacl_present),
+                ctypes.byref(p_dacl),
+                ctypes.byref(dacl_defaulted),
+            ):
+                err = ctypes.get_last_error()
+                raise PermissionError(
+                    f"{label} GetSecurityDescriptorDacl failed (err={err}); ACL left unchanged"
+                )
+            if not dacl_present.value or not p_dacl.value:
+                raise PermissionError(
+                    f"{label} explicit SDDL has a NULL or missing DACL (grants unrestricted access)"
+                )
+            aces, ace_details = _parse_dacl_aces_detailed(p_dacl, label=label)
+            baseline_snapshot = _DaclSnapshot(
+                label=label,
+                owner_sid="",
+                dacl_present=True,
+                is_protected=True,
+                aces=aces,
+                ace_details=ace_details,
+            )
+            yield int(p_sd.value), baseline_snapshot
+        finally:
+            _kernel32.LocalFree(p_sd)
+
     def _read_handle_dacl_snapshot(handle: int, *, label: str) -> _DaclSnapshot:
         """Read the owner SID, protection flag, and ACE list bound to open NT *handle*."""
         p_owner = ctypes.c_void_p()
@@ -680,54 +1078,151 @@ if sys.platform == "win32":
                     is_protected=is_protected,
                     aces=(),
                 )
-            if not _advapi32.IsValidAcl(p_dacl):
-                raise PermissionError(f"{label} Windows DACL is malformed; ACL left unchanged")
-            acl_info = _ACL_SIZE_INFORMATION()
-            if not _advapi32.GetAclInformation(
-                p_dacl,
-                ctypes.byref(acl_info),
-                ctypes.sizeof(acl_info),
-                _ACL_SIZE_INFORMATION_CLASS,
-            ):
-                err = ctypes.get_last_error()
-                raise PermissionError(
-                    f"{label} Windows GetAclInformation failed (err={err}); ACL left unchanged"
-                )
-            aces: list[tuple[int, str]] = []
-            for idx in range(acl_info.AceCount):
-                p_ace = ctypes.c_void_p()
-                if not _advapi32.GetAce(p_dacl, idx, ctypes.byref(p_ace)) or not p_ace.value:
-                    err = ctypes.get_last_error()
-                    raise PermissionError(
-                        f"{label} Windows GetAce({idx}) failed (err={err}); ACL left unchanged"
-                    )
-                hdr = _ACE_HEADER.from_address(p_ace.value)
-                if hdr.AceSize < ctypes.sizeof(_ACE_HEADER) or hdr.AceSize > acl_info.AclBytesInUse:
-                    raise PermissionError(
-                        f"{label} Windows DACL has malformed ACE size {hdr.AceSize}; "
-                        f"ACL left unchanged"
-                    )
-                ace_type = int(hdr.AceType)
-                if ace_type in (_ACCESS_ALLOWED_ACE_TYPE, _ACCESS_DENIED_ACE_TYPE):
-                    if hdr.AceSize < 16:
-                        raise PermissionError(
-                            f"{label} Windows DACL has truncated ACE; ACL left unchanged"
-                        )
-                    sid_str = _sid_ptr_to_string(
-                        ctypes.c_void_p(p_ace.value + 8), label=f"{label} ACE[{idx}]"
-                    )
-                    aces.append((ace_type, sid_str))
-                else:
-                    aces.append((ace_type, ""))
+            aces, ace_details = _parse_dacl_aces_detailed(p_dacl, label=label)
             return _DaclSnapshot(
                 label=label,
                 owner_sid=owner_sid,
                 dacl_present=True,
                 is_protected=is_protected,
-                aces=tuple(aces),
+                aces=aces,
+                ace_details=ace_details,
             )
         finally:
             _kernel32.LocalFree(p_sd)
+
+    def _capture_existing_protected_dacl_sddl(
+        dir_handle: int,
+        leaf_name: str,
+        *,
+        label: str = "output",
+        expected_dev_ino: tuple[int, int] | None = None,
+    ) -> tuple[str | None, _DaclSnapshot | None]:
+        """Capture protected DACL SDDL (``D:P(...)``) and canonical snapshot of an existing leaf.
+
+        Binds the captured DACL to the opened handle's ``(st_dev, st_ino)`` when
+        *expected_dev_ino* is provided. Returns ``(None, None)`` when the leaf does not
+        exist (with *expected_dev_ino* unset) or its DACL is not protected. Fails closed on
+        concurrent disappearance (when *expected_dev_ino* is set), reparse points, directories,
+        target swaps, unreadable ACLs, or protected NULL DACLs.
+        """
+        safe_leaf = _validate_single_segment(leaf_name, label=label)
+        try:
+            handle = _open_child_file_handle(
+                dir_handle,
+                safe_leaf,
+                desired_access=_READ_CONTROL | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE,
+                share_access=_FILE_SHARE_ALL,
+                create_disposition=_FILE_OPEN,
+                label=label,
+            )
+        except FileNotFoundError:
+            if expected_dev_ino is not None:
+                raise PermissionError(
+                    f"{label} target file disappeared during DACL capture: {safe_leaf!r}"
+                ) from None
+            return None, None
+        try:
+            if expected_dev_ino is not None:
+                actual_id = handle_dev_ino(handle, label=label)
+                if actual_id != expected_dev_ino:
+                    raise ValueError(
+                        f"{label} target file changed during DACL capture: {safe_leaf!r}"
+                    )
+            p_owner = ctypes.c_void_p()
+            p_dacl = ctypes.c_void_p()
+            p_sd = ctypes.c_void_p()
+            status = int(
+                _advapi32.GetSecurityInfo(
+                    wintypes.HANDLE(handle),
+                    _SE_FILE_OBJECT,
+                    _DACL_SECURITY_INFORMATION | _OWNER_SECURITY_INFORMATION,
+                    ctypes.byref(p_owner),
+                    None,
+                    ctypes.byref(p_dacl),
+                    None,
+                    ctypes.byref(p_sd),
+                )
+            )
+            if status != 0 or not p_sd.value:
+                raise PermissionError(
+                    f"{label} Windows GetSecurityInfo failed (status={status}); ACL left unchanged"
+                )
+            try:
+                control = wintypes.WORD(0)
+                revision = wintypes.DWORD(0)
+                if not _advapi32.GetSecurityDescriptorControl(
+                    p_sd, ctypes.byref(control), ctypes.byref(revision)
+                ):
+                    err = ctypes.get_last_error()
+                    raise PermissionError(
+                        f"{label} GetSecurityDescriptorControl failed (err={err}); "
+                        f"ACL left unchanged"
+                    )
+                if not (control.value & _SE_DACL_PROTECTED):
+                    return None, None
+                if not p_dacl.value:
+                    raise PermissionError(
+                        f"{label} has a protected NULL DACL (grants unrestricted access); "
+                        f"ACL left unchanged"
+                    )
+                owner_sid = _sid_ptr_to_string(p_owner, label=f"{label} owner")
+                aces, ace_details = _parse_dacl_aces_detailed(p_dacl, label=label)
+                snapshot = _DaclSnapshot(
+                    label=label,
+                    owner_sid=owner_sid,
+                    dacl_present=True,
+                    is_protected=True,
+                    aces=aces,
+                    ace_details=ace_details,
+                )
+                sddl = _sd_dacl_to_sddl(p_sd, label=label)
+                try:
+                    _validate_dacl_only_sddl(sddl, label=label)
+                except ValueError as exc:
+                    if not sddl.startswith("D:P"):
+                        raise PermissionError(
+                            f"{label} captured SDDL did not preserve SE_DACL_PROTECTED: {sddl!r}"
+                        ) from exc
+                    raise PermissionError(
+                        f"{label} captured protected DACL SDDL is invalid or empty "
+                        f"({exc}): {sddl!r}"
+                    ) from exc
+                return sddl, snapshot
+            finally:
+                _kernel32.LocalFree(p_sd)
+        finally:
+            close_handle(handle)
+
+    def capture_protected_dacl_with_owner(path: Path) -> tuple[str, str] | None:
+        """Capture ``(sddl, owner_sid)`` for a protected DACL without following reparse points.
+
+        Returns ``None`` if *path* does not exist or its DACL is not protected.
+        """
+        target = Path(path)
+        _canonical_parent, parent_handle, _parent_st = open_dir_handle_no_follow(
+            target.parent,
+            label="dacl capture",
+            create_missing=False,
+            private=False,
+            verify_existing_target=False,
+        )
+        try:
+            sddl, snapshot = _capture_existing_protected_dacl_sddl(
+                parent_handle, target.name, label="dacl capture"
+            )
+            if sddl is None or snapshot is None:
+                return None
+            return sddl, snapshot.owner_sid
+        finally:
+            close_handle(parent_handle)
+
+    def capture_protected_dacl_sddl(path: Path) -> str | None:
+        """Capture the protected DACL SDDL (``D:P(...)``) of *path* without following reparse points.
+
+        Returns ``None`` if *path* does not exist or its DACL is not protected.
+        """
+        res = capture_protected_dacl_with_owner(path)
+        return res[0] if res is not None else None
 
     def _final_path_for_handle(handle: int, *, label: str) -> str:
         """Return normalized DOS path for open NT *handle* via ``GetFinalPathNameByHandleW``."""
@@ -1024,7 +1519,7 @@ if sys.platform == "win32":
         ``GetFileInformationByHandle`` and Python 3.12+ ``os.lstat``.
         """
         dup = duplicate_handle(handle, label=label)
-        fd = _wrap_handle_as_fd(dup, os.O_RDONLY | os.O_BINARY)
+        fd = _wrap_handle_as_fd(dup, os.O_RDONLY | getattr(os, "O_BINARY", 0))
         try:
             return os.fstat(fd)
         finally:
@@ -1421,7 +1916,7 @@ if sys.platform == "win32":
         except BaseException:
             close_handle(handle)
             raise
-        fd = _wrap_handle_as_fd(handle, os.O_RDONLY | os.O_BINARY)
+        fd = _wrap_handle_as_fd(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
         return fd, fst
 
     def open_child_rw_fd(
@@ -1438,7 +1933,7 @@ if sys.platform == "win32":
         """Open or create a regular file strictly beneath *parent_handle* as a Python fd."""
         if access == "rb":
             desired = _FILE_READ_DATA | _FILE_READ_ATTRIBUTES | _FILE_READ_EA | _SYNCHRONIZE
-            os_flags = os.O_RDONLY | os.O_BINARY
+            os_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
         elif access == "wb":
             desired = (
                 _FILE_WRITE_DATA
@@ -1448,7 +1943,7 @@ if sys.platform == "win32":
                 | _FILE_READ_ATTRIBUTES
                 | _SYNCHRONIZE
             )
-            os_flags = os.O_WRONLY | os.O_BINARY
+            os_flags = os.O_WRONLY | getattr(os, "O_BINARY", 0)
         elif access == "a+b":
             desired = (
                 _FILE_READ_DATA
@@ -1460,7 +1955,7 @@ if sys.platform == "win32":
                 | _FILE_WRITE_ATTRIBUTES
                 | _SYNCHRONIZE
             )
-            os_flags = os.O_RDWR | os.O_APPEND | os.O_BINARY
+            os_flags = os.O_RDWR | os.O_APPEND | getattr(os, "O_BINARY", 0)
         elif access == "r+b":
             desired = (
                 _FILE_READ_DATA
@@ -1472,7 +1967,7 @@ if sys.platform == "win32":
                 | _FILE_WRITE_ATTRIBUTES
                 | _SYNCHRONIZE
             )
-            os_flags = os.O_RDWR | os.O_BINARY
+            os_flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
         else:
             raise ValueError(f"Unsupported file access mode: {access!r}")
 
@@ -1637,8 +2132,22 @@ if sys.platform == "win32":
         *,
         label: str = "output",
         private: bool = True,
+        preserve_existing_dacl: bool = True,
+        explicit_sddl: str | None = None,
+        explicit_owner_sid: str | None = None,
     ) -> None:
         """Create, write, flush, verify target, and rename strictly inside *parent_handle*."""
+        if private and explicit_sddl is not None:
+            raise ValueError("explicit_sddl cannot be combined with private=True")
+        if explicit_owner_sid is not None:
+            if os.name != "nt":
+                raise ValueError("explicit_owner_sid is only supported on Windows")
+            if explicit_sddl is None:
+                raise ValueError("explicit_owner_sid requires explicit_sddl")
+            if not isinstance(explicit_owner_sid, str) or not _SID_RE.fullmatch(explicit_owner_sid):
+                raise ValueError(
+                    f"explicit_owner_sid is not a valid Windows SID: {explicit_owner_sid!r}"
+                )
         safe_leaf = _validate_single_segment(leaf, label=label)
         safe_tmp = _validate_single_segment(tmp_name, label=label)
 
@@ -1653,6 +2162,24 @@ if sys.platform == "win32":
         except FileNotFoundError:
             pre_target_id = None
 
+        preserved_sddl: str | None = explicit_sddl
+        preserved_baseline: _DaclSnapshot | None = None
+        expected_owner_sid: str | None = None
+        allowed_owner_sids: frozenset[str] | None = None
+        use_private_dacl = private
+        if (
+            not use_private_dacl
+            and preserved_sddl is None
+            and preserve_existing_dacl
+            and pre_target_id is not None
+        ):
+            preserved_sddl, preserved_baseline = _capture_existing_protected_dacl_sddl(
+                parent_handle,
+                safe_leaf,
+                label=label,
+                expected_dev_ino=pre_target_id,
+            )
+
         desired = (
             _FILE_WRITE_DATA
             | _FILE_APPEND_DATA
@@ -1662,9 +2189,41 @@ if sys.platform == "win32":
             | _DELETE
             | _SYNCHRONIZE
         )
-        if private:
+        if use_private_dacl:
             desired |= _READ_CONTROL
             with _build_private_security_descriptor(is_dir=False) as sd_ptr:
+                tmp_handle = _open_child_file_handle(
+                    parent_handle,
+                    safe_tmp,
+                    desired_access=desired,
+                    share_access=_FILE_SHARE_ALL,
+                    create_disposition=_FILE_CREATE,
+                    security_descriptor=sd_ptr,
+                    label=label,
+                )
+        elif preserved_sddl is not None:
+            desired |= _READ_CONTROL
+            with _security_descriptor_from_sddl(preserved_sddl, label=label) as (
+                sd_ptr,
+                sd_baseline,
+            ):
+                if preserved_baseline is None:
+                    preserved_baseline = _DaclSnapshot(
+                        label=sd_baseline.label,
+                        owner_sid=explicit_owner_sid or "",
+                        dacl_present=sd_baseline.dacl_present,
+                        is_protected=sd_baseline.is_protected,
+                        aces=sd_baseline.aces,
+                        ace_details=sd_baseline.ace_details,
+                    )
+                if not preserved_baseline.owner_sid:
+                    if _snapshot_requires_explicit_owner_sid(preserved_baseline):
+                        raise PermissionError(
+                            "explicit_sddl with owner-relative SID or extended ACE "
+                            "requires explicit_owner_sid"
+                        )
+                    expected_owner_sid = _current_user_sid_string()
+                    allowed_owner_sids = _allowed_private_sids(expected_owner_sid)
                 tmp_handle = _open_child_file_handle(
                     parent_handle,
                     safe_tmp,
@@ -1685,14 +2244,22 @@ if sys.platform == "win32":
             )
         renamed = False
         try:
-            if private:
+            if use_private_dacl:
                 verify_private_handle_dacl(
                     tmp_handle, require_protected=True, label=f"{label} temp ({safe_tmp})"
+                )
+            elif preserved_baseline is not None:
+                _verify_preserved_dacl_snapshot(
+                    preserved_baseline,
+                    _read_handle_dacl_snapshot(tmp_handle, label=f"{label} temp ({safe_tmp})"),
+                    expected_owner_sid=expected_owner_sid,
+                    allowed_owner_sids=allowed_owner_sids,
+                    label=f"{label} temp ({safe_tmp})",
                 )
             # Wrap a duplicate handle for CRT writes so we keep tmp_handle open for
             # handle-pinned flush, rename, and delete-on-failure without re-resolving by path.
             write_dup = duplicate_handle(tmp_handle, label=label)
-            write_fd = _wrap_handle_as_fd(write_dup, os.O_WRONLY | os.O_BINARY)
+            write_fd = _wrap_handle_as_fd(write_dup, os.O_WRONLY | getattr(os, "O_BINARY", 0))
             try:
                 view = memoryview(data)
                 written = 0
@@ -1703,9 +2270,17 @@ if sys.platform == "win32":
                 os.close(write_fd)
             _flush_handle(tmp_handle, label=label, name=safe_tmp)
 
-            if private:
+            if use_private_dacl:
                 verify_private_handle_dacl(
                     tmp_handle, require_protected=True, label=f"{label} temp ({safe_tmp})"
+                )
+            elif preserved_baseline is not None:
+                _verify_preserved_dacl_snapshot(
+                    preserved_baseline,
+                    _read_handle_dacl_snapshot(tmp_handle, label=f"{label} temp ({safe_tmp})"),
+                    expected_owner_sid=expected_owner_sid,
+                    allowed_owner_sids=allowed_owner_sids,
+                    label=f"{label} temp ({safe_tmp})",
                 )
 
             # Re-verify existing destination strictly relative to parent_handle.
@@ -1715,7 +2290,13 @@ if sys.platform == "win32":
                     raise ValueError(
                         f"refusing to overwrite symlink or non-regular target: {safe_leaf!r}"
                     )
-                if pre_target_id is not None and (post_st.st_dev, post_st.st_ino) != pre_target_id:
+                if pre_target_id is None:
+                    raise FileExistsError(
+                        errno.EEXIST,
+                        f"{label} target file appeared concurrently during write: {safe_leaf!r}",
+                        safe_leaf,
+                    )
+                if (post_st.st_dev, post_st.st_ino) != pre_target_id:
                     raise ValueError(f"{label} target file changed during write: {safe_leaf!r}")
             except FileNotFoundError:
                 pass
@@ -1724,10 +2305,19 @@ if sys.platform == "win32":
             _rename_handle_in_dir(tmp_handle, parent_handle, safe_leaf, label=label)
             renamed = True
 
-            if private:
-                verify_private_handle_dacl(
-                    tmp_handle, require_protected=True, label=f"{label} ({safe_leaf})"
-                )
+            if use_private_dacl or preserved_baseline is not None:
+                if use_private_dacl:
+                    verify_private_handle_dacl(
+                        tmp_handle, require_protected=True, label=f"{label} ({safe_leaf})"
+                    )
+                elif preserved_baseline is not None:
+                    _verify_preserved_dacl_snapshot(
+                        preserved_baseline,
+                        _read_handle_dacl_snapshot(tmp_handle, label=f"{label} ({safe_leaf})"),
+                        expected_owner_sid=expected_owner_sid,
+                        allowed_owner_sids=allowed_owner_sids,
+                        label=f"{label} ({safe_leaf})",
+                    )
                 final_handle = _open_child_file_handle(
                     parent_handle,
                     safe_leaf,
@@ -1741,9 +2331,22 @@ if sys.platform == "win32":
                         raise ValueError(
                             f"{label} final file identity changed after rename: {safe_leaf!r}"
                         )
-                    verify_private_handle_dacl(
-                        final_handle, require_protected=True, label=f"{label} final ({safe_leaf})"
-                    )
+                    if use_private_dacl:
+                        verify_private_handle_dacl(
+                            final_handle,
+                            require_protected=True,
+                            label=f"{label} final ({safe_leaf})",
+                        )
+                    elif preserved_baseline is not None:
+                        _verify_preserved_dacl_snapshot(
+                            preserved_baseline,
+                            _read_handle_dacl_snapshot(
+                                final_handle, label=f"{label} final ({safe_leaf})"
+                            ),
+                            expected_owner_sid=expected_owner_sid,
+                            allowed_owner_sids=allowed_owner_sids,
+                            label=f"{label} final ({safe_leaf})",
+                        )
                 finally:
                     close_handle(final_handle)
         except BaseException:
@@ -1755,6 +2358,86 @@ if sys.platform == "win32":
             raise
         finally:
             close_handle(tmp_handle)
+
+    def write_child_bytes_exclusive(
+        parent_handle: int,
+        leaf: str,
+        data: bytes,
+        *,
+        label: str = "file",
+        private: bool = True,
+    ) -> None:
+        """Atomically create a new regular file strictly inside *parent_handle* (``FILE_CREATE``).
+
+        Raises :class:`FileExistsError` without modifying or truncating the target if
+        *leaf* already exists (including as a symlink, junction, or directory).
+        """
+        safe_leaf = _validate_single_segment(leaf, label=label)
+        desired = (
+            _FILE_WRITE_DATA
+            | _FILE_APPEND_DATA
+            | _FILE_WRITE_EA
+            | _FILE_WRITE_ATTRIBUTES
+            | _FILE_READ_ATTRIBUTES
+            | _DELETE
+            | _SYNCHRONIZE
+        )
+        if private:
+            desired |= _READ_CONTROL
+            with _build_private_security_descriptor(is_dir=False) as sd_ptr:
+                handle = _open_child_file_handle(
+                    parent_handle,
+                    safe_leaf,
+                    desired_access=desired,
+                    share_access=_FILE_SHARE_ALL,
+                    create_disposition=_FILE_CREATE,
+                    security_descriptor=sd_ptr,
+                    label=label,
+                )
+        else:
+            handle = _open_child_file_handle(
+                parent_handle,
+                safe_leaf,
+                desired_access=desired,
+                share_access=_FILE_SHARE_ALL,
+                create_disposition=_FILE_CREATE,
+                label=label,
+            )
+        completed = False
+        try:
+            if private:
+                verify_private_handle_dacl(
+                    handle, require_protected=True, label=f"{label} ({safe_leaf})"
+                )
+            write_dup = duplicate_handle(handle, label=label)
+            write_fd = _wrap_handle_as_fd(write_dup, os.O_WRONLY | getattr(os, "O_BINARY", 0))
+            try:
+                view = memoryview(data)
+                written = 0
+                while written < len(view):
+                    chunk = os.write(write_fd, view[written:])
+                    if chunk == 0:
+                        raise OSError(
+                            errno.EIO,
+                            "short write (0 bytes) while writing exclusive file",
+                        )
+                    written += chunk
+                os.fsync(write_fd)
+            finally:
+                os.close(write_fd)
+            _flush_handle(handle, label=label, name=safe_leaf)
+            if private:
+                verify_private_handle_dacl(
+                    handle, require_protected=True, label=f"{label} ({safe_leaf})"
+                )
+            completed = True
+        finally:
+            if not completed:
+                try:
+                    _delete_handle(handle, label=label, name=safe_leaf)
+                except (OSError, ValueError, PermissionError):
+                    pass
+            close_handle(handle)
 
     def unlink_child_if_exists(
         parent_handle: int,
@@ -1885,6 +2568,12 @@ else:
     ) -> int:
         raise RuntimeError("Windows NT handle helpers are unavailable on this platform")
 
+    def capture_protected_dacl_with_owner(path: Path) -> tuple[str, str] | None:
+        raise RuntimeError("Windows NT handle helpers are unavailable on this platform")
+
+    def capture_protected_dacl_sddl(path: Path) -> str | None:
+        raise RuntimeError("Windows NT handle helpers are unavailable on this platform")
+
     def write_child_bytes_atomic(
         parent_handle: int,
         leaf: str,
@@ -1892,6 +2581,21 @@ else:
         data: bytes,
         *,
         label: str = "output",
+        private: bool = True,
+        preserve_existing_dacl: bool = True,
+        explicit_sddl: str | None = None,
+        explicit_owner_sid: str | None = None,
+    ) -> None:
+        if explicit_owner_sid is not None:
+            raise ValueError("explicit_owner_sid is only supported on Windows")
+        raise RuntimeError("Windows NT handle helpers are unavailable on this platform")
+
+    def write_child_bytes_exclusive(
+        parent_handle: int,
+        leaf: str,
+        data: bytes,
+        *,
+        label: str = "file",
         private: bool = True,
     ) -> None:
         raise RuntimeError("Windows NT handle helpers are unavailable on this platform")

@@ -179,6 +179,12 @@ def _compute_plan_source_digest(paths: tuple[Path, ...]) -> str:
         "for apply --plan --expected-plan-sha256."
     ),
 )
+@click.option(
+    "--folder-uid",
+    "folder_uid_override",
+    default=None,
+    help="Keeper folder UID scope (for commander provider)",
+)
 @click.pass_context
 def plan(
     ctx: click.Context,
@@ -195,12 +201,15 @@ def plan(
     dry_run: bool,
     allow_terraform_execution: bool,
     plan_out: Path | None,
+    folder_uid_override: str | None = None,
 ) -> None:
     """Compute an execution plan against the configured provider.
 
     Exits 0 when the plan is clean, 2 when changes are present, 4 when conflicts exist.
     """
     ctx.ensure_object(dict)
+    if folder_uid_override is not None:
+        ctx.obj["folder_uid"] = folder_uid_override
     source_paths = (
         tuple(include_paths) if include_paths else ((manifest_path,) if manifest_path else ())
     )

@@ -18,8 +18,82 @@ _SIDECAR_RESOURCE_TYPES = frozenset(
 )
 
 
+def _enterprise_admin_role_note(change: Change) -> str:
+    after = change.after if isinstance(change.after, dict) else {}
+    managed = after.get("managed_node_uid_refs") or []
+    privs = after.get("privileges") or []
+    manage_nodes = after.get("manage_nodes") is True
+    cascade = after.get("cascade_node_management") is True
+    if not (managed or privs or manage_nodes or cascade):
+        return ""
+    parts = [
+        f"managed_nodes={redact(managed)}",
+        f"privileges={redact(privs)}",
+    ]
+    if manage_nodes:
+        parts.append("manage_nodes=true")
+    if cascade:
+        parts.append("cascade_node_management=true")
+    return "ADMIN ROLE: " + ", ".join(parts)
+
+
+_ENTERPRISE_SENSITIVE_FIELDS = (
+    "enforcements",
+    "disable_2fa",
+    "expire_master_password",
+    "lock_status",
+    "aliases",
+    "team_uid_refs",
+    "node_uid_ref",
+    "visible_below",
+    "new_user_inherit",
+)
+
+
+def _enterprise_sensitive_field_note(change: Change) -> str:
+    after = change.after if isinstance(change.after, dict) else {}
+    before = change.before if isinstance(change.before, dict) else {}
+    parts: list[str] = []
+    for key in _ENTERPRISE_SENSITIVE_FIELDS:
+        if change.kind is ChangeKind.CREATE:
+            if key in after and after[key] not in (None, [], {}):
+                parts.append(f"{key}={redact(after[key])}")
+        elif key in after or key in before:
+            if before.get(key) != after.get(key):
+                parts.append(f"{key}: {redact(before.get(key))} -> {redact(after.get(key))}")
+    return "; ".join(parts)
+
+
 def _format_plan_note(change: Change) -> str:
     base_reason = str(redact(change.reason)) if change.reason else ""
+    if change.resource_type in {"enterprise_role", "enterprise_user", "enterprise_team"} and (
+        change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+    ):
+        note_parts: list[str] = []
+        if change.resource_type == "enterprise_role":
+            admin_note = _enterprise_admin_role_note(change)
+            if admin_note and admin_note != base_reason:
+                note_parts.append(admin_note)
+        if change.resource_type in {"enterprise_user", "enterprise_team"}:
+            after = change.after if isinstance(change.after, dict) else {}
+            before = change.before if isinstance(change.before, dict) else {}
+            after_roles = after.get("role_uid_refs") or []
+            before_roles = before.get("role_uid_refs") or []
+            added_roles = (
+                sorted(set(after_roles) - set(before_roles))
+                if isinstance(after_roles, list) and isinstance(before_roles, list)
+                else []
+            )
+            if added_roles:
+                role_note = f"role_uid_refs={redact(added_roles)}"
+                if role_note != base_reason:
+                    note_parts.append(role_note)
+        if base_reason and base_reason not in note_parts:
+            note_parts.append(base_reason)
+        sens_note = _enterprise_sensitive_field_note(change)
+        if sens_note and sens_note not in note_parts:
+            note_parts.append(sens_note)
+        return " | ".join(note_parts)
     if change.resource_type not in _SIDECAR_RESOURCE_TYPES:
         return base_reason
     after = redact(change.after) if isinstance(change.after, dict) else {}
@@ -101,6 +175,36 @@ class RichRenderer:
                 [("warning: ", "yellow"), (str(redact(warning["message"])), None)],
                 console=console,
             )
+        for change in plan.ordered():
+            if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE) and (
+                change.resource_type in {"enterprise_role", "enterprise_user", "enterprise_team"}
+            ):
+                note = _format_plan_note(change)
+                if any(
+                    tok in note
+                    for tok in (
+                        "ADMIN ROLE",
+                        "grants role(s):",
+                        "role_uid_refs=",
+                        "enforcements",
+                        "disable_2fa",
+                        "expire_master_password",
+                        "lock_status",
+                        "aliases",
+                        "team_uid_refs",
+                        "node_uid_ref",
+                        "visible_below",
+                        "new_user_inherit",
+                    )
+                ):
+                    label = str(redact(change.uid_ref or change.title))
+                    km_output.emit_rich_segments(
+                        [
+                            ("warning: ", "yellow"),
+                            (f"{label}: {note}", None),
+                        ],
+                        console=console,
+                    )
         for change in plan.conflicts:
             if change.resource_type in _SIDECAR_RESOURCE_TYPES:
                 label = str(redact(change.uid_ref or change.title))

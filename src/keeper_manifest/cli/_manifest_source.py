@@ -34,12 +34,16 @@ def write_manifest_document_tmp(document: Mapping[str, Any], *, suffix: str) -> 
     suffix = suffix if suffix in {".yaml", ".yml", ".json"} else ".yaml"
     tmp_dir = Path(tempfile.mkdtemp(prefix="km-merged-"))
     name = f"manifest{suffix}"
-    if suffix == ".json":
-        content = json.dumps(dict(document), indent=2)
-    else:
-        content = yaml.safe_dump(dict(document), sort_keys=False, allow_unicode=True)
-    with km_fs.OperatorOutputRoot(tmp_dir, label="merged-manifest-tmp") as root:
-        tmp = km_fs.write_text_atomic(root, name, content, mode=0o600, label="merged manifest")
+    try:
+        if suffix == ".json":
+            content = json.dumps(dict(document), indent=2)
+        else:
+            content = yaml.safe_dump(dict(document), sort_keys=False, allow_unicode=True)
+        with km_fs.OperatorOutputRoot(tmp_dir, label="merged-manifest-tmp") as root:
+            tmp = km_fs.write_text_atomic(root, name, content, mode=0o600, label="merged manifest")
+    except BaseException:
+        km_fs.rmtree_no_follow(tmp_dir, ignore_errors=True)
+        raise
 
     def _cleanup(dir_path: Path = tmp_dir, file_path: Path = tmp) -> None:
         try:

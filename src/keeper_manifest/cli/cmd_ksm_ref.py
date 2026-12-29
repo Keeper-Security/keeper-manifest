@@ -60,6 +60,17 @@ from keeper_manifest.core.resource_limits import (
 )
 from keeper_manifest.core.safe_text import safe_rich_text, safe_shell_command_hint
 
+
+def _status_glyph(glyph: str, fallback: str) -> str:
+    """Return *glyph* when stdout can encode it, otherwise ASCII *fallback*."""
+    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+    try:
+        glyph.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        return fallback
+    return glyph
+
+
 _DEFAULT_MAX_MANIFEST_BYTES = 20 * 1024 * 1024
 _DEFAULT_MAX_MANIFEST_DEPTH = 64
 
@@ -307,7 +318,16 @@ def ksm_ref_scan(manifest: str, emit_json: bool, show_linked: bool) -> None:
         sys.exit(2 if any(f.current_pattern == "plain" for f in fields) else EXIT_OK)
 
     if not fields:
-        _console.print("[green]✓ All credential fields are already linked or commit-safe.[/green]")
+        km_output.emit_rich_segments(
+            [
+                (
+                    f"{_status_glyph('✓', '[OK]')} All credential fields are already linked or commit-safe.",
+                    "green",
+                )
+            ],
+            console=_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_OK)
 
     _console.print()
@@ -630,7 +650,12 @@ def ksm_ref_inject(
         sys.exit(EXIT_GENERIC)
     _console.print()
     km_output.emit_rich_segments(
-        [("✓ Updated", "bold green"), (" ", None), (str(dest), "cyan"), (":", None)],
+        [
+            (f"{_status_glyph('✓', '[OK]')} Updated", "bold green"),
+            (" ", None),
+            (str(dest), "cyan"),
+            (":", None),
+        ],
         console=_console,
     )
     for u_ref, note in applied:
@@ -694,11 +719,11 @@ def _load_yaml(path: str) -> dict[str, Any]:
 
 def _pattern_style(pattern: str) -> tuple[str, str]:
     return {
-        "ksm_ref": ("🔐", "green"),
-        "env_ref": ("🌿", "green"),
-        "generate": ("⚙️ ", "blue"),
-        "empty": ("○ ", "yellow"),
-        "plain": ("⚠ ", "red"),
+        "ksm_ref": (_status_glyph("🔐", "[KSM]"), "green"),
+        "env_ref": (_status_glyph("🌿", "[ENV]"), "green"),
+        "generate": (f"{_status_glyph('⚙️', '[GEN]')} ", "blue"),
+        "empty": (f"{_status_glyph('○', '[--]')} ", "yellow"),
+        "plain": (f"{_status_glyph('⚠', '[!]')} ", "red"),
     }.get(pattern, ("? ", "white"))
 
 
@@ -742,7 +767,11 @@ def _interactive_match(
     ksm_records: list[dict],
 ) -> list[tuple[str, str, str]]:
     if not unlinked:
-        _console.print("[green]✓ No unlinked fields to map.[/green]")
+        km_output.emit_rich_segments(
+            [(f"{_status_glyph('✓', '[OK]')} No unlinked fields to map.", "green")],
+            console=_console,
+            redact_secrets=False,
+        )
         return []
 
     # Print available KSM records once
@@ -807,9 +836,17 @@ def _interactive_match(
         field_type = click.prompt("  Field type", default="password", show_default=True)
         field_type_clean = field_type.strip() or "password"
         mappings.append((f.uid_ref, selected_uid, field_type_clean))
-        _console.print(
-            f"  [green]✓ Mapped[/green] → {safe_rich_text(f.ref_key)}: "
-            f'"{safe_rich_text(selected_uid)}:{safe_rich_text(field_type_clean)}"\n'
+        km_output.emit_rich_segments(
+            [
+                (f"  {_status_glyph('✓', '[OK]')} Mapped", "green"),
+                (
+                    f' {_status_glyph("→", "->")} {f.ref_key}: "{selected_uid}:{field_type_clean}"',
+                    None,
+                ),
+            ],
+            console=_console,
+            redact_secrets=False,
         )
+        _console.print()
 
     return mappings

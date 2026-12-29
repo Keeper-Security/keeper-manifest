@@ -311,3 +311,107 @@ def test_c119_1_cli_tools_snapshot_blocks_swap_after_validation(
         # Restore for next iteration.
         writable.unlink()
         old.rename(writable)
+
+
+def test_enotdir_on_symlink_leaf_classified_as_symlink_refusal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Linux 4.18 may return ENOTDIR instead of ELOOP for O_DIRECTORY | O_NOFOLLOW on a symlink."""
+    import errno
+    import sys
+
+    from keeper_manifest.core.resource_limits import ResourceLimitError
+
+    from keeper_manifest_mcp_server.paths import _translate_confined_error
+
+    if sys.platform == "win32":
+        pytest.skip("POSIX symlink semantics")
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "app.yaml").write_text("schema: keeper-vault.v1\n", encoding="utf-8")
+    link = ws / "linked"
+    link.symlink_to(outside)
+
+    err = NotADirectoryError(errno.ENOTDIR, "Not a directory", str(link))
+    wrapped = ResourceLimitError("manifest unreadable: NotADirectoryError")
+    wrapped.__cause__ = err
+
+    translated = _translate_confined_error(wrapped, workspace=ws, candidate_path=link / "app.yaml")
+    assert str(translated) == "manifest unreadable: symlink refused"
+
+    # Also verify filename-less ENOTDIR when candidate_path traverses a symlink.
+    err_no_name = NotADirectoryError(errno.ENOTDIR, "Not a directory")
+    wrapped_no_name = ResourceLimitError("manifest unreadable: NotADirectoryError")
+    wrapped_no_name.__cause__ = err_no_name
+    translated_no_name = _translate_confined_error(wrapped_no_name, workspace=ws, candidate_path=link / "app.yaml")
+    assert str(translated_no_name) == "manifest unreadable: symlink refused"
+
+    # Genuine ENOTDIR on a regular file must still report 'manifest path is not a file'.
+    regular = ws / "not-a-dir.yaml"
+    regular.write_text("schema: keeper-vault.v1\n", encoding="utf-8")
+    err_reg = NotADirectoryError(errno.ENOTDIR, "Not a directory", str(regular))
+    wrapped_reg = ResourceLimitError("manifest unreadable: NotADirectoryError")
+    wrapped_reg.__cause__ = err_reg
+    translated_reg = _translate_confined_error(wrapped_reg, workspace=ws, candidate_path=regular / "app.yaml")
+    assert str(translated_reg) == "manifest path is not a file"
+
+    # End-to-end: read_safe_manifest_text translates ENOTDIR from open_confined_regular_fd on a symlink.
+    from keeper_manifest_mcp_server import paths as paths_mod
+
+    monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", str(ws))
+
+    def _fake_enotdir(*_args, **_kwargs):
+        raise wrapped_no_name
+
+    monkeypatch.setattr(paths_mod, "read_text_confined", _fake_enotdir)
+    with pytest.raises(ValueError, match="symlink refused"):
+        paths_mod.read_safe_manifest_text(link / "app.yaml")
+
+
+def test_mock_provider_loads_sample_through_symlink_ancestor_but_rejects_symlink_leaf(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """RHEL/Rocky/Fedora venv/lib64 -> lib symlink ancestors must work; symlink leaf must fail."""
+    import importlib.resources
+    import sys
+    from contextlib import contextmanager
+
+    from keeper_manifest_mcp_server import mock_provider
+
+    if sys.platform == "win32":
+        pytest.skip("POSIX symlink semantics")
+
+    sample_text = (
+        importlib.resources.files("keeper_manifest_mcp_server").joinpath("sample.yaml").read_text(encoding="utf-8")
+    )
+    lib_dir = tmp_path / "lib" / "pkg"
+    lib_dir.mkdir(parents=True)
+    (lib_dir / "sample.yaml").write_text(sample_text, encoding="utf-8")
+    lib64 = tmp_path / "lib64"
+    lib64.symlink_to(tmp_path / "lib")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_sample = outside / "sample.yaml"
+    outside_sample.write_text(sample_text, encoding="utf-8")
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir()
+    sym_leaf = real_dir / "sample.yaml"
+    sym_leaf.symlink_to(outside_sample)
+
+    def _yield_path(target: Path):
+        @contextmanager
+        def _as_file(_node):
+            yield target
+
+        return _as_file
+
+    monkeypatch.delenv("KEEPER_MANIFEST_MCP_MANIFEST", raising=False)
+    monkeypatch.setattr(mock_provider.importlib.resources, "as_file", _yield_path(lib64 / "pkg" / "sample.yaml"))
+    manifest, _path, _secrets = mock_provider._load_manifest_and_secrets()
+    assert isinstance(manifest, dict)
+
+    monkeypatch.setattr(mock_provider.importlib.resources, "as_file", _yield_path(sym_leaf))
+    with pytest.raises(ValueError, match="symlink"):
+        mock_provider._load_manifest_and_secrets()

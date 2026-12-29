@@ -261,7 +261,10 @@ def _load_manifest_and_secrets(
             from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
 
             with importlib.resources.as_file(sample_res) as sample_path:
-                with km_fs.WorkspaceRoot(sample_path.parent) as sample_root:
+                # Resolve only the parent so symlinked package ancestors (e.g. venv/lib64 -> lib)
+                # load cleanly while symlinked leaf sample files remain refused by km_fs.read_text.
+                sample_dir = sample_path.parent.resolve(strict=True)
+                with km_fs.WorkspaceRoot(sample_dir) as sample_root:
                     text = km_fs.read_text(
                         sample_root,
                         sample_path.name,

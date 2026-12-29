@@ -556,7 +556,6 @@ def _write_output_manifest(output: Path, content: str, console: Console) -> bool
         is_symlink_or_junction,
         reject_symlink_ancestors,
         validate_repo_write_target,
-        write_text_atomic_dirfd,
     )
 
     try:
@@ -571,7 +570,7 @@ def _write_output_manifest(output: Path, content: str, console: Console) -> bool
             validate_repo_write_target(rel, label="adopt output manifest")
             atomic_write_text(raw_out, content, mode=0o600, root=anchor)
         else:
-            write_text_atomic_dirfd(raw_out, content, label="adopt output manifest", mode=0o600)
+            atomic_write_text(raw_out, content, mode=0o600, label="adopt output manifest")
     except (OSError, ValueError) as exc:
         from keeper_manifest.core.boundaries import output as km_output
 

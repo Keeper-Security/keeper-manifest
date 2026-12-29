@@ -100,7 +100,9 @@ def env_cmd(
     if reveal:
         if manifest_path is None:
             raise click.UsageError("--reveal requires an explicit [MANIFEST] or --manifest path")
-        if manifest_path.is_symlink():
+        from keeper_manifest.core.path_guard import is_symlink_or_junction  # noqa: PLC0415
+
+        if is_symlink_or_junction(manifest_path):
             raise click.UsageError(f"refusing --reveal on symlinked manifest path: {manifest_path}")
     try:
         provider = _validate_env_provider(str((ctx.obj or {}).get("provider") or "mock"))

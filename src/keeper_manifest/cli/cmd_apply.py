@@ -153,6 +153,12 @@ def _exit_from_plan(*args: Any, **kwargs: Any) -> Any:
     default=False,
     help="Explicitly allow deleting 100% of owned resources (e.g. an empty manifest).",
 )
+@click.option(
+    "--folder-uid",
+    "folder_uid_override",
+    default=None,
+    help="Keeper folder UID scope (for commander provider)",
+)
 @click.pass_context
 def apply(
     ctx: click.Context,
@@ -173,11 +179,14 @@ def apply(
     expected_plan_sha256: str | None = None,
     max_deletes: int | None = None,
     allow_empty_delete: bool = False,
+    folder_uid_override: str | None = None,
 ) -> None:
     """Apply a manifest through the shared CLI/library implementation."""
     ctx.ensure_object(dict)
     if provider_override is not None:
         ctx.obj["provider"] = provider_override
+    if folder_uid_override is not None:
+        ctx.obj["folder_uid"] = folder_uid_override
     ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
     ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
     try:

@@ -162,7 +162,7 @@ def _watch_config_kwargs(
     servicenow_api_key: str | None,
     git_poll: bool = False,
     auto_apply: bool = False,
-    require_clean_git: bool = False,
+    require_clean_git: bool = True,
     state_file: str | None = None,
     dedup_ttl_seconds: int = 86400,
 ) -> _WatchConfigKwargs:
@@ -280,11 +280,11 @@ def _load_drift_watch() -> tuple[type[Any], Callable[[Any], None]]:
 )
 @click.option(
     "--require-clean-git/--no-require-clean-git",
-    default=False,
+    default=True,
     show_default=True,
     help=(
-        "Refuse to auto-apply when the git working tree has uncommitted changes. "
-        "Has no effect unless --auto-apply is also set."
+        "Require a clean git working tree (no uncommitted changes). "
+        "Applies whenever --dry-run is not set."
     ),
 )
 @click.option(

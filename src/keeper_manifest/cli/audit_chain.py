@@ -105,9 +105,10 @@ def resolve_audit_log_path(path: Path) -> Path:
 
 def _read_audit_text(path: Path) -> str:
     from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+    from keeper_manifest.core.path_guard import is_symlink_or_junction  # noqa: PLC0415
 
     max_bytes = _max_artifact_bytes()
-    if path.is_symlink():
+    if is_symlink_or_junction(path):
         raise AuditChainCorrupt("audit.log is a symlink; refusing to read input artifact")
     try:
         with km_fs.WorkspaceRoot(path.parent, label="audit.log") as root:

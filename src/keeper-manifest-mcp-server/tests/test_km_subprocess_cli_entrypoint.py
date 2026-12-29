@@ -122,11 +122,35 @@ def test_km_validate_does_not_import_click_from_untrusted_checkout(monkeypatch, 
     assert not marker.exists()
 
 
-# ── KM-24 Stage 1 RED: live running output cap, reap & slot hygiene ──────────
+# ── Live running output cap, process-tree reap & slot hygiene ────────────────
 
 
 def _pid_is_alive(pid: int) -> bool:
+    import ctypes
     import os
+
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        process_query_limited_information = 0x1000
+        still_active = 259
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.GetExitCodeProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        h_proc = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not h_proc or h_proc == ctypes.c_void_p(-1).value:
+            return False
+        try:
+            exit_code = ctypes.c_uint32(0)
+            if not kernel32.GetExitCodeProcess(h_proc, ctypes.byref(exit_code)):
+                return True
+            return int(exit_code.value) == still_active
+        finally:
+            kernel32.CloseHandle(h_proc)
 
     try:
         os.kill(pid, 0)
@@ -138,26 +162,46 @@ def _pid_is_alive(pid: int) -> bool:
 
 
 def _force_cleanup_pids(pids: list[int]) -> None:
+    import ctypes
     import os
     import signal
     import time
 
     self_pid = os.getpid()
     safe_pids = [pid for pid in set(pids) if pid > 1 and pid != self_pid]
-    for pid in safe_pids:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            continue
-        except OSError:
-            continue
+    if os.name == "nt":
+        process_terminate = 0x0001
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.TerminateProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        for pid in safe_pids:
+            h_proc = kernel32.OpenProcess(process_terminate, False, pid)
+            if h_proc and h_proc != ctypes.c_void_p(-1).value:
+                try:
+                    kernel32.TerminateProcess(h_proc, 1)
+                finally:
+                    kernel32.CloseHandle(h_proc)
+    else:
+        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        for pid in safe_pids:
+            try:
+                os.kill(pid, sigkill)
+            except ProcessLookupError:
+                continue
+            except OSError:
+                continue
     deadline = time.monotonic() + 0.5
     for pid in safe_pids:
         while _pid_is_alive(pid) and time.monotonic() < deadline:
-            try:
-                os.waitpid(pid, os.WNOHANG)
-            except ChildProcessError:
-                pass
+            if hasattr(os, "waitpid"):
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    pass
             time.sleep(0.02)
 
 
@@ -269,6 +313,58 @@ def test_run_cli_bounded_timeout_reaps_owned_process_group_and_closes_fds(
     finally:
         if pids_file.exists() and not recorded_pids:
             recorded_pids = [int(x) for x in pids_file.read_text().strip().split(",") if x]
+        _force_cleanup_pids(recorded_pids)
+
+
+def test_run_cli_bounded_timeout_kills_45s_descendant_holding_inherited_pipes(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    import sys
+    import time
+
+    import pytest
+
+    from keeper_manifest_mcp_server.providers_gate import run_cli_bounded
+
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_MAX_CONCURRENT_SUBPROCESSES", "1")
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    pids_file = tmp_path / "descendant-pipe-pids.txt"
+    tmp_pids_file = tmp_path / "descendant-pipe-pids.tmp"
+    script = (
+        "import os, pathlib, subprocess, sys, time; "
+        "grand = subprocess.Popen("
+        "[sys.executable, '-B', '-c', 'import time; time.sleep(45)'], "
+        "stdin=subprocess.DEVNULL, "
+        "stdout=sys.stdout, "
+        "stderr=sys.stderr"
+        "); "
+        f"tmp_p = pathlib.Path({str(tmp_pids_file)!r}); "
+        f"dst_p = pathlib.Path({str(pids_file)!r}); "
+        "tmp_p.write_text(f'{os.getpid()},{grand.pid}', encoding='utf-8'); "
+        "os.replace(tmp_p, dst_p); "
+        "time.sleep(45)"
+    )
+    recorded_pids: list[int] = []
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            run_cli_bounded([sys.executable, "-B", "-c", script], timeout=1.0)
+        elapsed = time.monotonic() - started
+        assert elapsed < 5.0, f"timeout took {elapsed:.2f}s (descendant holding pipes may have blocked drain)"
+        assert pids_file.exists(), "child did not record parent and descendant PIDs"
+        recorded_pids = [int(x) for x in pids_file.read_text(encoding="utf-8").strip().split(",") if x]
+        assert len(recorded_pids) == 2
+        assert not _pid_is_alive(recorded_pids[0]), "timed-out parent process must be dead before return"
+        assert not _pid_is_alive(recorded_pids[1]), "timed-out descendant holding pipes must be dead before return"
+
+        # Concurrency slot must be released promptly after process-tree termination.
+        follow_up = run_cli_bounded([sys.executable, "-B", "-c", "print('slot-free')"], timeout=5.0)
+        assert follow_up.returncode == 0
+        assert follow_up.stdout.strip() == "slot-free"
+    finally:
+        if pids_file.exists() and not recorded_pids:
+            recorded_pids = [int(x) for x in pids_file.read_text(encoding="utf-8").strip().split(",") if x]
         _force_cleanup_pids(recorded_pids)
 
 

@@ -51,11 +51,24 @@ _DEFAULT_CLI_MAX_DEPTH = 64
 cli_main = importlib.import_module("keeper_manifest.cli.main")
 
 
+def _status_glyph(glyph: str, fallback: str) -> str:
+    """Return *glyph* when stdout can encode it, otherwise ASCII *fallback*."""
+    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+    try:
+        glyph.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        return fallback
+    return glyph
+
+
 @click.command("doctor")
 def doctor() -> None:
     """Check Python, keepercommander, package versions, and common env vars."""
 
     console = Console()
+    ok_g = _status_glyph("✓", "[OK]")
+    fail_g = _status_glyph("✗", "[FAIL]")
+    opt_g = _status_glyph("○", "[--]")
     rows: list[list[str]] = []
 
     critical_ok = True
@@ -63,9 +76,9 @@ def doctor() -> None:
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     if sys.version_info < (3, 11):  # noqa: UP036
         critical_ok = False
-        rows.append(["Python version", "✗ fail", f"need >=3.11; got {py_ver}"])
+        rows.append(["Python version", f"{fail_g} fail", f"need >=3.11; got {py_ver}"])
     else:
-        rows.append(["Python version", "✓ ok", py_ver])
+        rows.append(["Python version", f"{ok_g} ok", py_ver])
 
     from keeper_manifest.core.capabilities import family_lane_counts  # noqa: PLC0415
     from keeper_manifest.providers import commander_version  # noqa: PLC0415
@@ -83,7 +96,7 @@ def doctor() -> None:
         rows.append(
             [
                 "keepercommander",
-                "✗ missing",
+                f"{fail_g} missing",
                 "uv pip install 'keepercommander>=18.0.0,<19'",
             ]
         )
@@ -92,7 +105,7 @@ def doctor() -> None:
         rows.append(
             [
                 "keepercommander",
-                "✗ unsupported",
+                f"{fail_g} unsupported",
                 f"{cap_profile.package_version} outside supported >=18.0.0,<19 window",
             ]
         )
@@ -101,7 +114,7 @@ def doctor() -> None:
         rows.append(
             [
                 "keepercommander",
-                "✗ fail",
+                f"{fail_g} fail",
                 f"{cap_profile.package_version} metadata installed, "
                 "but keepercommander import failed (in-process SDK unavailable)",
             ]
@@ -110,7 +123,7 @@ def doctor() -> None:
         rows.append(
             [
                 "keepercommander",
-                "✓ ok",
+                f"{ok_g} ok",
                 f"{cap_profile.package_version} (in-process SDK)",
             ]
         )
@@ -127,26 +140,30 @@ def doctor() -> None:
             rows.append(
                 [
                     "keeper CLI binary",
-                    "○ diagnostic",
+                    f"{opt_g} diagnostic",
                     f"KEEPER_BIN={resolved_cli} accepted{ver_suffix} "
                     "(diagnostic only; in-process SDK uses keepercommander)",
                 ]
             )
         except (FileNotFoundError, ValueError) as exc:
             rows.append(
-                ["keeper CLI binary", "○ refused", f"KEEPER_BIN refused: {exc} (diagnostic only)"]
+                [
+                    "keeper CLI binary",
+                    f"{opt_g} refused",
+                    f"KEEPER_BIN refused: {exc} (diagnostic only)",
+                ]
             )
     elif cap_profile.binary_version:
         rows.append(
             [
                 "keeper CLI binary",
-                "○ diagnostic",
+                f"{opt_g} diagnostic",
                 f"{cap_profile.binary_version} (diagnostic only; does not grant in-process SDK capability)",
             ]
         )
     else:
         keeper_diag_note = "not on PATH (diagnostic only; in-process SDK uses keepercommander)"
-        keeper_diag_status = "○ optional"
+        keeper_diag_status = f"{opt_g} optional"
         try:
             from keeper_manifest.core.boundaries.exec import resolve_keeper_cli  # noqa: PLC0415
 
@@ -154,36 +171,40 @@ def doctor() -> None:
         except (FileNotFoundError, ValueError) as exc:
             err_text = str(exc)
             if "not found in safe PATH" not in err_text:
-                keeper_diag_status = "○ refused"
+                keeper_diag_status = f"{opt_g} refused"
                 keeper_diag_note = f"{err_text} (diagnostic only)"
         rows.append(["keeper CLI binary", keeper_diag_status, keeper_diag_note])
 
     try:
         keeper_manifest_ver = metadata.version("keeper-manifest")
-        rows.append(["keeper-manifest version", "✓ ok", keeper_manifest_ver])
+        rows.append(["keeper-manifest version", f"{ok_g} ok", keeper_manifest_ver])
     except metadata.PackageNotFoundError:
         rows.append(
-            ["keeper-manifest version", "○ unknown", "uv sync --extra dev or use a release wheel"]
+            [
+                "keeper-manifest version",
+                f"{opt_g} unknown",
+                "uv sync --extra dev or use a release wheel",
+            ]
         )
 
     if os.environ.get("KEEPER_EMAIL"):
-        rows.append(["KEEPER_EMAIL", "✓ set", "commander provider usable"])
+        rows.append(["KEEPER_EMAIL", f"{ok_g} set", "commander provider usable"])
     else:
-        rows.append(["KEEPER_EMAIL", "○ unset", "optional; use docs/LOGIN.md patterns"])
+        rows.append(["KEEPER_EMAIL", f"{opt_g} unset", "optional; use docs/LOGIN.md patterns"])
 
     if os.environ.get("KEEPER_TOTP_SECRET"):
-        rows.append(["KEEPER_TOTP_SECRET", "✓ set", "TOTP auth available"])
+        rows.append(["KEEPER_TOTP_SECRET", f"{ok_g} set", "TOTP auth available"])
     else:
-        rows.append(["KEEPER_TOTP_SECRET", "○ unset", "optional when not using TOTP"])
+        rows.append(["KEEPER_TOTP_SECRET", f"{opt_g} unset", "optional when not using TOTP"])
 
     preview_raw = (os.environ.get("KEEPER_MANIFEST_PREVIEW") or "").strip()
     if preview_raw == "1":
-        rows.append(["KEEPER_MANIFEST_PREVIEW", "✓ on", "preview families enabled"])
+        rows.append(["KEEPER_MANIFEST_PREVIEW", f"{ok_g} on", "preview families enabled"])
     else:
         rows.append(
             [
                 "KEEPER_MANIFEST_PREVIEW",
-                "○ off",
+                f"{opt_g} off",
                 "set KEEPER_MANIFEST_PREVIEW=1 for preview families",
             ]
         )
@@ -192,7 +213,7 @@ def doctor() -> None:
     rows.append(
         [
             "Manifest families",
-            "✓ ok",
+            f"{ok_g} ok",
             f"{lane_counts['total']} registered "
             f"({lane_counts['commander']} Commander / {lane_counts['partial']} partial / "
             f"{lane_counts['rest_env']} REST-env / {lane_counts['shim']} CLI-shim / "
@@ -223,12 +244,12 @@ def doctor() -> None:
         ),
     ):
         if cap_profile.supports_capability(cap_key):
-            rows.append([label, "✓ ok", note])
+            rows.append([label, f"{ok_g} ok", note])
         elif not cap_profile.supports_capability("sdk_installed"):
             rows.append(
                 [
                     label,
-                    "○ unavailable",
+                    f"{opt_g} unavailable",
                     f"keepercommander SDK unavailable ({note})",
                 ]
             )
@@ -236,7 +257,7 @@ def doctor() -> None:
             rows.append(
                 [
                     label,
-                    "○ missing",
+                    f"{opt_g} missing",
                     f"upgrade keepercommander>=18.1.9 ({note})",
                 ]
             )
@@ -246,7 +267,7 @@ def doctor() -> None:
         rows.append(
             [
                 "Keeper Secrets Scanner (ss)",
-                "✓ ok",
+                f"{ok_g} ok",
                 f"{ss_bin} (migrate --from-keeper-ss)",
             ]
         )
@@ -254,7 +275,7 @@ def doctor() -> None:
         rows.append(
             [
                 "Keeper Secrets Scanner (ss)",
-                "○ optional",
+                f"{opt_g} optional",
                 "install keeper-ss for `ss scan --output sarif` -> `migrate --from-keeper-ss`",
             ]
         )
@@ -319,7 +340,18 @@ def orient() -> None:
     console.print(
         "[bold]keeper-manifest[/] - Keeper Manifest: manifests for PAM, vault, MSP, KSM, …"
     )
-    console.print("[dim]Flow:[/] manifest → validate → plan → apply  (+ diff, import, export)")
+    arrow = _status_glyph("→", "->")
+    km_output.emit_rich_segments(
+        [
+            ("Flow:", "dim"),
+            (
+                f" manifest {arrow} validate {arrow} plan {arrow} apply  (+ diff, import, export)",
+                None,
+            ),
+        ],
+        console=console,
+        redact_secrets=False,
+    )
     console.print()
 
     km_output.emit_rich_table(
@@ -1062,9 +1094,9 @@ def _dispatch_run_commander(
     """Extracted body of the ``run`` command; monkeypatchable by tests."""
     if ctx.obj.get("provider") != "commander":
         click.echo(
-            "capability error: keeper-manifest run requires --provider commander; "
+            "capability error: keeper-manifest keeper-run requires --provider commander; "
             "mock provider has no Commander session; "
-            "next_action: keeper-manifest --provider commander run <commander-command>",
+            "next_action: keeper-manifest --provider commander keeper-run <commander-command>",
             err=True,
         )
         sys.exit(EXIT_CAPABILITY)

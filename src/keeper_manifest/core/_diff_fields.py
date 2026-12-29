@@ -724,26 +724,86 @@ def _vault_keep_live_custom_secrets(desired: list[Any], live: list[Any]) -> list
     def key(entry: Mapping[str, Any]) -> tuple[str, str]:
         return _vault_normalized_field_type(entry.get("type")), _vault_norm_field_label(entry)
 
+    def _label_candidates(item: Mapping[str, Any] | None) -> list[str]:
+        if item is None:
+            return []
+        candidates = [
+            val
+            for attr in ("label", "name", "key")
+            if isinstance(val := item.get(attr), str) and val.strip()
+        ]
+        if not candidates:
+            fallback = extract_field_label(item)
+            if fallback:
+                candidates.append(fallback)
+        return candidates
+
     live_by_key: dict[tuple[str, str], Any] = {}
+    live_by_label: dict[str, list[Any]] = {}
     for entry in live:
         if isinstance(entry, Mapping):
-            live_by_key.setdefault(key(entry), entry)
+            entry_type, entry_label = key(entry)
+            live_by_key.setdefault((entry_type, entry_label), entry)
+            if entry_label:
+                live_by_label.setdefault(entry_label, []).append(entry)
     out: list[Any] = []
     for entry in desired:
+        if not isinstance(entry, Mapping):
+            out.append(entry)
+            continue
+        entry_key = key(entry)
+        live_entry = live_by_key.get(entry_key)
+        used_label_fallback = False
+        if live_entry is None and entry_key[1]:
+            label_matches = live_by_label.get(entry_key[1], [])
+            if len(label_matches) == 1:
+                live_entry = label_matches[0]
+                used_label_fallback = True
+        is_typed = "type" in entry
+        field_type = _vault_normalized_field_type(entry.get("type")) if is_typed else ""
+        live_is_typed = live_entry is not None and "type" in live_entry
+        live_field_type = (
+            _vault_normalized_field_type(live_entry.get("type"))
+            if live_entry is not None and live_is_typed
+            else ""
+        )
+        is_secret_entry = (
+            (is_typed and field_type not in _VAULT_PLAIN_CUSTOM_TYPES)
+            or (live_is_typed and live_field_type not in _VAULT_PLAIN_CUSTOM_TYPES)
+            or any(
+                is_secret_label(c) for c in _label_candidates(entry) + _label_candidates(live_entry)
+            )
+            or (live_entry is not None and holds_secret(live_entry.get("value")))
+        )
         if (
-            isinstance(entry, Mapping)
-            and "type" in entry
+            live_entry is not None
             and not _vault_field_has_value(entry)
             and not entry.get("value_ksm_ref")
             and not entry.get("value_env_ref")
-            and (
-                _vault_normalized_field_type(entry["type"]) not in _VAULT_PLAIN_CUSTOM_TYPES
-                or is_secret_label(str(entry.get("label") or ""))
-                or holds_secret(live_by_key.get(key(entry), {}).get("value"))
-            )
-            and key(entry) in live_by_key
+            and is_secret_entry
         ):
-            out.append(copy.deepcopy(live_by_key[key(entry)]))
+            if used_label_fallback:
+                if not _vault_field_has_value(live_entry):
+                    out.append(entry)
+                    continue
+                if live_is_typed and str(live_entry.get("type") or "").strip() and not is_typed:
+                    out.append(copy.deepcopy(live_entry))
+                    continue
+                preserved = copy.deepcopy(dict(entry))
+                live_val = live_entry.get("value")
+                if isinstance(entry.get("value"), list):
+                    preserved["value"] = (
+                        copy.deepcopy(live_val)
+                        if isinstance(live_val, list)
+                        else [copy.deepcopy(live_val)]
+                    )
+                elif isinstance(live_val, list) and len(live_val) == 1:
+                    preserved["value"] = copy.deepcopy(live_val[0])
+                else:
+                    preserved["value"] = copy.deepcopy(live_val)
+                out.append(preserved)
+            else:
+                out.append(copy.deepcopy(live_entry))
         else:
             out.append(entry)
     return out
