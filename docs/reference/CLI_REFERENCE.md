@@ -13,6 +13,30 @@ Run any command with `--help` for its full options.
 
 Global flags go **before** the command: `keeper-manifest --provider commander diff env.yaml`. The main ones are `--provider {mock,commander,service}` (or `KEEPER_MANIFEST_PROVIDER`) and `--folder-uid`. Set `KEEPER_BIN=/abs/path/to/keeper` to pin a trusted Keeper Commander executable explicitly.
 
+For convenience, `--provider {mock,commander,service}` is also accepted **after** `validate`, `plan`, `apply`, `diff`, `audit` (and `audit nhi`), and `report` (group and subcommands). `--folder-uid` is accepted before **or** after `validate`, `plan`, `apply`, and `diff`. Two exceptions apply:
+
+- **`keeper-run`:** `--provider commander` **must** appear before `keeper-run` (arguments after `keeper-run` are forwarded verbatim to Commander; placing `--provider` after `keeper-run` exits with a placement hint). On Windows, single-string commands are parsed with `shlex.split(..., posix=False)` to preserve backslashes.
+- **`drift-watch`:** runs live without a `--provider` flag (preview-gated via `KEEPER_MANIFEST_PREVIEW=drift-watch`).
+
+When `KEEPER_CONFIG` (and `KEEPER_COMMANDER_CONFIG`) are unset, Keeper Manifest autodiscovers `~/.keeper/config.json`. Set `KEEPER_CONFIG` explicitly when your config lives elsewhere; surrounding whitespace and one matching pair of outer quotes are stripped automatically:
+
+```bash
+# POSIX (bash / zsh)
+export KEEPER_CONFIG="/abs/path/to/config.json"
+```
+
+```bat
+:: Windows cmd.exe
+set "KEEPER_CONFIG=D:\path\to\config.json"
+```
+
+```powershell
+# Windows PowerShell
+$env:KEEPER_CONFIG = "D:\path\to\config.json"
+```
+
+If a configured `KEEPER_CONFIG` path does not exist and Commander exits non-zero with a login prompt, passthrough commands append a missing-config-path hint to `stderr`.
+
 ### Core lifecycle
 
 | Command    | What it does                                                                               | Exit codes                                              |
@@ -44,7 +68,7 @@ See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md).
 | `doctor`      | Check Python, `keepercommander`, version, and environment.                                | - |
 | `report`      | Run read-only Commander reports for passwords, compliance, security audit, and KSM usage. | [Reports](../operations/reports.md)                       |
 | `bundle`      | Render a `compliance-bundle.v1` into an evidence directory.                               | [Compliance Bundles](../operations/compliance-bundles.md) |
-| `audit`       | Explain the hash-chained apply or migration audit log.                                    | [Audit & Verify](../operations/audit-and-verify.md)       |
+| `audit`       | Explain the hash-chained apply or migration audit log, and run `audit nhi` for NHI counts/tier compliance (pass `--provider commander` for live tenants; default `mock` queries an empty in-memory tenant and returns 0 NHIs, emitting a stderr note in table mode). | [Audit & Verify](../operations/audit-and-verify.md)       |
 | `verify`      | Verify a migration run directory's integrity. Read-only.                                  | [Audit & Verify](../operations/audit-and-verify.md)       |
 | `history`     | Show change history.                                                                      | - |
 

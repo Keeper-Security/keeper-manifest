@@ -187,6 +187,7 @@ Keeper Manifest customer-facing documentation, grouped by the same journey as th
 - [Validation stages and exit codes](reference/VALIDATION_STAGES.md)
 - [API Stability](api/stability.md)
 - [Authentication Contexts](guides/AUTH_CONTEXTS.md)
+- [Combining Manifest Families](guides/COMBINING_FAMILIES.md)
 
 ## About
 

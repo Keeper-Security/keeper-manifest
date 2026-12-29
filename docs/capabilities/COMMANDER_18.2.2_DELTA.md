@@ -6,16 +6,16 @@ Base tag: `v18.2.1` (`ba269195deda13bb9b5f3eae69e631b59288eb21`, `keepercommande
 
 > **Security warning — `property-file get --output`:** Commander's `property-file get --output FILE` follows symlinks without `O_NOFOLLOW`. Keeper Manifest **never** invokes `property-file get --output`.
 
-## Release scope (`1.2.0` vs deferred `1.2.1`)
+## Release scope (`1.2.0` vs `1.2.1`)
 
 - **Included in `1.2.0`:**
   1. **Commander `18.2.2` pin (`91c88da5`):** inherits upstream TLS verification hardening, `sync_down` revoked shared-folder key cleanup, SCIM display-name fallback hardening, `O_NOFOLLOW`/`0o600` first-run config creation, and NSF `forbid_rsa` EC-key selection.
   2. **Windows & POSIX boundary hardening:** hardened NTFS/non-`dirfd` boundary checks and apply lock handling.
-  3. **Universal Secret Sync `skipped_records` readback (`KC-1599`):** reports `skipped_count`, validated `record_uid` (filtered against `known_record_uids` when supplied, emitting `"unverified"` otherwise), and strictly allowlisted machine `reason_code` (`gateway_kdnrm_uss_invalid_property_file_json`, else `"unknown"`) from `pam universal-sync-config list` and `pam universal-sync-run` (supporting both top-level lists and JSON-encoded `"data"` strings), omitting free-form `record_title` and `reason` text. Warning logs emit only `skipped_count` and allowlisted reason-code counts.
+  3. **Universal Secret Sync `skipped_records` readback (`KC-1599`):** reports `skipped_count`, validated `record_uid` (filtered against `known_record_uids` when supplied, else `"unverified"`; malformed UIDs become `"invalid"` when `known_record_uids` is `None`, or `"unverified"` otherwise), and strictly allowlisted machine `reason_code` (`gateway_kdnrm_uss_invalid_property_file_json`, else `"unknown"`) from `pam universal-sync-config list` and `pam universal-sync-run` (supporting both top-level lists and JSON-encoded `"data"` strings), omitting free-form `record_title` and `reason` text. Warning logs emit only `skipped_count` and allowlisted reason-code counts.
   4. **Compatibility safeguards:** treats existing Vault `propertyFile` `keyValuePairs` fields as secret-bearing across redaction/plan/JSON/diff outputs, preserves untouched live `keyValuePairs` on unrelated updates without triggering spurious drift, tolerates existing PAM records carrying router-side `pamProfile` metadata or empty `pamSettings`, and remains compatible with Commander `18.2.2` `params.ssl_verify=None` and `TrashObservation`.
-- **Deferred to `1.2.1` (NOT in `1.2.0`):**
-  1. **`propertyFile` variable-group CRUD (`KC-1599`):** declarative schema/model CRUD for `propertyFile` `keyValuePairs` variable groups is deferred to `1.2.1`.
-  2. **`pam profile` linking (`KC-1593`):** declarative `--pam-profile` creation and router-side `pam profile link` / `pam profile unlink` management are deferred to `1.2.1`.
+- **Implemented in `1.2.1`:**
+  1. **`propertyFile` variable-group CRUD (`KC-1599`):** declarative schema/model CRUD for `propertyFile` `property_groups` (`keyValuePairs` variable groups) with immutable group ID reconciliation and SHA-256 digest comparison/redaction (`<redacted>`, `<redacted:changed>`, `<redacted:set>`). Keeper Manifest still **never** invokes `property-file get --output`.
+  2. **`pam profile` linking (`KC-1593`):** opt-in `--pam-profile` on first configuration (`pam_profile: true` in `pam-connection-profile.v1` / `pam-environment.v1` / `rotation-policy`) and UID-only `pam profile link`/`unlink` (`pam_profile_uid_ref`) with canonical 22-char UID enforcement, live `revision` preconditions, structured `PLS_OK` / `PLS_*` status checks, and fresh `TunnelDAG` post-mutation readback.
 
 ## Dependency & license delta
 
@@ -40,14 +40,14 @@ Note: `scripts/sync_upstream.py` inspects the curated set of 16 commands and 5 g
 
 | Commit | Upstream Subject | Keeper Manifest Disposition |
 |---|---|---|
-| `df0d4a5b7c` | `KC-1599 Property File records: variable groups CRUD matching Vault 18.7.0, USS skipped records` | **Partial (`1.2.0`) / Deferred (`1.2.1`)** (USS `skipped_records` readback + `keyValuePairs` redaction/preservation safeguards in `1.2.0`; `propertyFile` variable-group CRUD deferred to `1.2.1`; never invokes `property-file get --output`) |
-| `b70472d064` | `KC-1599 Support only the Vault group format; trim exactly like JavaScript` | **Deferred to `1.2.1`** (`propertyFile` variable-group CRUD is not in `1.2.0`) |
+| `df0d4a5b7c` | `KC-1599 Property File records: variable groups CRUD matching Vault 18.7.0, USS skipped records` | **Implemented (`1.2.0` + `1.2.1`)** (USS `skipped_records` readback + `keyValuePairs` redaction/preservation safeguards in `1.2.0`; `propertyFile` `property_groups` variable-group CRUD implemented in `1.2.1`; never invokes `property-file get --output`) |
+| `b70472d064` | `KC-1599 Support only the Vault group format; trim exactly like JavaScript` | **Implemented in `1.2.1`** (`propertyFile` `property_groups` variable-group CRUD) |
 | `0e3c53c31e` | `Merge pull request #2674 from Keeper-Security/KC-1599` | **Merge commit** for `KC-1599` |
 | `de5cd7b583` | `Fix nsf-share-folder to a user on a tenant that forbids RSA` | **Inherited via pin** (EC key selection when `forbid_rsa` is enabled) |
 | `a53de483a2` | `Merge pull request #2698 from Keeper-Security/KC-1608` | **Merge commit** for `KC-1608` |
 | `109048b770` | `KC-1585: Show complete scripts in approval prompts (#2656)` | **Excluded** (interactive TTY `connect`/`ssh` prompt formatting only; never invoked by Manifest) |
 | `9a1d871464` | `Merge pull request #2703 from Keeper-Security/connect-command-comment-fix` | **Merge commit** for `KC-1585` |
-| `c213bd56cc` | `KC-1593: Implement PAM profile linking functionality and update related data structures` | **Deferred to `1.2.1`** (existing `pamProfile` metadata / empty `pamSettings` tolerated safely in `1.2.0`) |
+| `c213bd56cc` | `KC-1593: Implement PAM profile linking functionality and update related data structures` | **Implemented in `1.2.1`** (existing `pamProfile` metadata / empty `pamSettings` tolerated safely in `1.2.0`; `--pam-profile` + UID-only `pam profile link`/`unlink` with live `revision` preconditions, structured `PLS_*` checks, and post-mutation readback implemented in `1.2.1`) |
 | `28516f49ae` | `Merge pull request #2705 from Keeper-Security/KC-1593-pam-profile-link-release` | **Merge commit** for `KC-1593` |
 | `606e89d136` | `Warn user about using legacy commands. KC-1616` | **Excluded** (CLI `do_command()` wrapper for `rotate`/`connect`/`ssh`/`ssh-agent`/`rdp`/`rsync`/`mysql`/`postgresql`; not invoked by in-process Manifest) |
 | `ab28558510` | `Limit --insecure and other TLS-disabling settings to Keeper servers only. KC-1617` | **Inherited via pin** (`params.ssl_verify` / `certificate_check` return `False \| str \| None` where `None` means verify-on; Manifest has zero truthiness checks on either attribute) |

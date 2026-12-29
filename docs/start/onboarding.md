@@ -26,7 +26,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 uv sync --extra dev
 keeper-manifest doctor
-keeper-manifest validate examples/minimal.yaml
+keeper-manifest validate examples/pam-environment/minimal.yaml
 ```
 
 Live Keeper access is optional and must follow [`testing.md`](../operations/testing.md).
@@ -353,7 +353,7 @@ Environment gates to know:
 ```text
 KEEPER_MANIFEST_PREVIEW
 KEEPER_MANIFEST_LIBRARY_PROVIDER_LIVE
-KEEPER_MANIFEST_KEEPER_CONFIG
+KEEPER_CONFIG
 KEEPER_MANIFEST_MAX_ARTIFACT_BYTES
 KEEPER_MANIFEST_MAX_MANIFEST_BYTES
 KEEPER_MANIFEST_REQUIRE_OUTPUT_SIGNATURE
@@ -385,8 +385,8 @@ github.com/Keeper-Security/keeper-manifest-mcp-server/README.md   Untrusted MCP 
 When in doubt, run the offline loop first:
 
 ```bash
-keeper-manifest validate examples/minimal.yaml
-keeper-manifest plan examples/minimal.yaml
+keeper-manifest validate examples/pam-environment/minimal.yaml
+keeper-manifest plan examples/pam-environment/minimal.yaml
 ```
 
 ## See also

@@ -63,15 +63,21 @@ If your organization uses a Commander config file, point Commander/Keeper Manife
 
 ## 1. Install (2 min)
 
-PyPI publication is the release step. Until then, install from source:
+Install from PyPI (or from source while testing an unreleased branch):
+
+```bash
+uv tool install --with-executables-from keepercommander keeper-manifest
+# Or: pip install keeper-manifest
+# Or: pipx install --include-deps keeper-manifest
+```
+
+From a source checkout:
 
 ```bash
 git clone https://github.com/Keeper-Security/keeper-manifest
 cd keeper-manifest
 uv sync --extra dev  # from git clone
 ```
-
-Expected output: `Successfully installed keeper-manifest-1.0.0`
 
 Verify the CLI:
 
@@ -83,7 +89,18 @@ Expected output: Python, keepercommander, and keeper-manifest rows all show `ok`
 
 ## 2. Authenticate (1 min)
 
-Use the Commander-compatible credential path:
+Interactive workstations can log in once via `keeper shell`:
+
+```text
+this-device persistent-login on
+mkdir -uf my-first-project
+ls -l -f
+quit
+```
+
+Set `KEEPER_DECLARATIVE_FOLDER` to the 22-character folder UID printed by `ls -l -f` for vault/sharing commands. Keeper Manifest autodiscovers `~/.keeper/config.json`; if `keeper shell` saved `config.json` elsewhere, set `KEEPER_CONFIG` (leading `/` on Linux/macOS, drive letter `C:\` or `D:\` on Windows).
+
+For headless/CI runs, use the Commander-compatible environment credential path:
 
 ```bash
 export KEEPER_EMAIL='<you@example.com>'
@@ -240,8 +257,10 @@ keeper-manifest bundle compliance-bundle.yaml --output-dir evidence/
 
 ```bash
 keeper-manifest audit explain ./run-dir/audit.log
-KEEPER_MANIFEST_PREVIEW=drift-watch keeper-manifest --provider commander drift-watch manifests/*.yaml --dry-run
+KEEPER_MANIFEST_PREVIEW=drift-watch keeper-manifest drift-watch manifests/*.yaml --dry-run
 ```
+
+(`drift-watch` runs live without a `--provider` flag.)
 
 ## 8. MSP path (optional)
 

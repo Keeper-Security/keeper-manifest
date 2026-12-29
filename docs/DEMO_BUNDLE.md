@@ -38,6 +38,16 @@ keeper-manifest --provider commander --folder-uid <UID> apply --plan plan.json -
 
 ```
 
+> **Running against a live Keeper tenant (`--provider commander`):**
+>
+> - Pin your 22-char owned folder UID via `KEEPER_DECLARATIVE_FOLDER` or `--folder-uid` (accepted before or after `validate`, `plan`, `diff`, and `apply`).
+> - Commander autodiscovers `~/.keeper/config.json` when `KEEPER_CONFIG` is unset. To point elsewhere:
+>   - POSIX: `export KEEPER_CONFIG="/abs/path/to/config.json"`
+>   - Windows `cmd.exe`: `set "KEEPER_CONFIG=D:\path\to\config.json"`
+>   - Windows PowerShell: `$env:KEEPER_CONFIG = "D:\path\to\config.json"`
+> - Always use the saved-plan flow for non-mock unattended applies: `apply --plan plan.json --expected-plan-sha256 <plan_sha256>`.
+> - `--provider` is accepted after `validate`, `plan`, `apply`, `diff`, `audit` / `audit nhi`, and `report`, but **must precede `keeper-run`**. `drift-watch` runs live without `--provider`.
+
 Health check:
 ```bash
 keeper-manifest doctor
@@ -114,23 +124,27 @@ keeper-manifest apply "$MANIFEST" --provider mock --dry-run
 
 ```bash
 keeper-manifest validate examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-keeper-manifest ci-check examples/use-cases/pam-administrator/
+keeper-manifest ci-check --provider mock examples/use-cases/pam-administrator/acme-pam-baseline.yaml
 keeper-manifest generate-workflow --platform github \
   --manifest examples/use-cases/pam-administrator/acme-pam-baseline.yaml \
   --output /tmp/keeper-manifest-ci.yml
 keeper-manifest plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml --provider mock --explain
 ```
 
+(`ci-check` exits `2` when pending creates/updates are detected against the mock tenant.)
+
 Covers: `validate`, `ci-check`, `generate-workflow`, and `plan --explain`.
 
 ### Path 3 - Secret lifecycle (5 min)
 
 ```bash
-keeper-manifest staleness-report examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-keeper-manifest --provider mock orphan-detect --manifest-dir examples/use-cases/pam-administrator/
 keeper-manifest audit-refs examples/use-cases/
-keeper-manifest rotation-coverage examples/use-cases/pam-administrator/acme-pam-baseline.yaml
 keeper-manifest snapshot --format spdx
+
+# Live Commander queries (requires an authenticated Commander session):
+keeper-manifest staleness-report
+keeper-manifest orphan-detect --manifest-dir examples/use-cases/pam-administrator/
+keeper-manifest rotation-coverage
 ```
 
 Covers: staleness, orphan detection, ref audit, rotation coverage, and SBOM export.

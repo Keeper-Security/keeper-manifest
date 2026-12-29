@@ -6,7 +6,7 @@ Keeper Manifest uses `uv` for every supported install and contributor workflow. 
 
 - **Python** 3.11 or newer (3.12 and 3.13 are routinely tested).
 - **uv** for environment management, editable installs, and tool installs.
-- **keepercommander** from the dependency window in `pyproject.toml` (`keepercommander==18.2.2` on `1.1.3`) when using the live `commander` provider; install time wins over older docs. Do not install `keeper` inside temporary directories (`/tmp`, `/var/tmp`, `/private/tmp`) or symlinked temp roots; executable-trust checks refuse them.
+- **keepercommander** from the dependency window in `pyproject.toml` (`keepercommander==18.2.2` on `1.2.1`) when using the live `commander` provider; install time wins over older docs. Do not install `keeper` inside temporary directories (`/tmp`, `/var/tmp`, `/private/tmp`) or symlinked temp roots; executable-trust checks refuse them.
 
 Optional extras (defined in `pyproject.toml`): `[dev]` (contributor tooling), `[hcl]` (HCL validation / export), `[ksm]` (KSM client libraries for bridges), `[spiffe]`, `[slack]`, `[langchain]`, `[service]` (HTTPS service-provider client), `[integrations]`, `[mcp]`, and `[full]` (everything). The MCP server and drift-watch ship as sibling distributions.
 
@@ -27,12 +27,14 @@ Use this for contributor work and local validation before the public package is 
 
 ## Consumer install
 
-Once published, install the standalone CLI with `uv tool` or `pipx`:
+Once published, install the standalone CLI with `uv tool`, `pip`, or `pipx` (`--include-deps` exposes `keeper` on `PATH`):
 
 ```bash
 uv tool install --with-executables-from keepercommander keeper-manifest
 # Or:
-pipx install keeper-manifest
+pip install keeper-manifest
+# Or:
+pipx install --include-deps keeper-manifest
 ```
 
 For an existing or standalone project virtual environment (`.venv`), install into that environment instead:
@@ -74,9 +76,9 @@ Pin to an immutable release tag (or full 40-char commit SHA) and compile a hash-
 uv pip install "git+https://github.com/Keeper-Security/keeper-manifest.git@keeper-manifest-v1.1.3"
 ```
 
-## Runtime split: Python `1.1.3` vs Rust `v0.2.0`
+## Runtime split: Python `1.2.1` vs Rust `v0.2.0`
 
-- **Python CLI (`keeper-manifest` `1.1.3`, `keepercommander==18.2.2`):** Full Commander-backed lifecycle including whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP), which are **Python-only in this release**.
+- **Python CLI (`keeper-manifest` `1.2.1`, `keepercommander==18.2.2`):** Full Commander-backed lifecycle including whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP), which are **Python-only in this release**.
 - **Rust CLI (`keeper-manifest-rs` `v0.2.0`):** Includes `mcp serve` (17 read/propose tools), case-insensitive `ots_re` `(?i)` share-link redaction, and `holds_secret()` export/value checks; whole-tenant `export --tenant` and 6-family `import` are not yet implemented in Rust.
 
 For a controlled fork or mirror, point `uv pip install` at your internal URL and ref:
@@ -122,6 +124,8 @@ keeper-manifest doctor
 ```
 
 `keeper-manifest doctor` prints Python, `keepercommander`, package version, and a non-secret snapshot of relevant environment hints. If `keeper-manifest` is not found, ensure the install target's `bin` directory is on `PATH`.
+
+For first-time live login, run `keeper shell` → `this-device persistent-login on` → `mkdir -uf my-first-project` → `ls -l -f` → `quit`, then set `KEEPER_DECLARATIVE_FOLDER` to the 22-character folder UID (and `KEEPER_CONFIG` with a leading `/` on POSIX or drive letter on Windows if `config.json` is outside `~/.keeper/config.json`). See [Quick Start](QUICK_START.md).
 
 ---
 

@@ -17,7 +17,32 @@ No code required. Set:
 | `KEEPER_PASSWORD`        | yes      |                                                |
 | `KEEPER_TOTP_SECRET`     | yes      | base32 (the `secret=...` from the `otpauth://` URI), **not** a 6-digit code |
 | `KEEPER_SERVER`          | no       | defaults to `keepersecurity.com`               |
-| `KEEPER_CONFIG`          | no       | path to a Commander config JSON to warm        |
+| `KEEPER_CONFIG`          | no       | path to a Commander config JSON to warm; defaults to `~/.keeper/config.json` when unset |
+
+By default, Keeper Manifest autodiscovers `~/.keeper/config.json` when
+`KEEPER_CONFIG` (and `KEEPER_COMMANDER_CONFIG`) are unset. Set `KEEPER_CONFIG`
+explicitly when your config lives elsewhere:
+
+```bash
+# POSIX (bash / zsh)
+export KEEPER_CONFIG="/abs/path/to/config.json"
+```
+
+```bat
+:: Windows cmd.exe (quotes protect spaces; outer quotes and trailing spaces are normalized)
+set "KEEPER_CONFIG=D:\path\to\config.json"
+```
+
+```powershell
+# Windows PowerShell
+$env:KEEPER_CONFIG = "D:\path\to\config.json"
+```
+
+`normalize_commander_config_path` strips surrounding whitespace and one matching
+pair of outer quotes (covering common `cmd.exe` quoting such as
+`set KEEPER_CONFIG="D:\path\config.json"`). If a configured `KEEPER_CONFIG`
+path does not exist and Commander exits non-zero with a login prompt,
+passthrough commands append an explicit missing-path hint to `stderr`.
 
 An existing authorized Commander config can also supply the account when
 `KEEPER_EMAIL` is unset. When `KEEPER_EMAIL` is set, it must match that config's

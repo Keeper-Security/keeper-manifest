@@ -190,5 +190,6 @@ nav:
   - Migration diff vs 1.1.3: MIGRATION_DIFF_VS_113.md
   - API Stability: api/stability.md
   - Authentication Contexts: guides/AUTH_CONTEXTS.md
+  - Combining Manifest Families: guides/COMBINING_FAMILIES.md
 - About:
   - What's next for Keeper Manifest: about/WHATS_NEXT.md
