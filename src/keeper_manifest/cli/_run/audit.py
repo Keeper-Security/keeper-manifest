@@ -134,9 +134,7 @@ def write_audit_record(
           error message.  This is the fail-closed contract for compliance.
     """
     secrets_tuple = _normalize_extra_secrets(extra_secrets)
-    safe_record = (
-        scrub_diagnostic_context(record, extra_secrets=secrets_tuple) if secrets_tuple else record
-    )
+    safe_record = scrub_diagnostic_context(record, extra_secrets=secrets_tuple)
     if not sink:
         try:
             _write(safe_record, sink=None)

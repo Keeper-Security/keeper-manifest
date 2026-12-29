@@ -197,12 +197,12 @@ def _clear_cached_session_for_user_mismatch(
         requested_user,
         cached_user,
     )
-    for attr in ("device_token", "clone_code", "session_token"):
+    for attr in ("device_token", "device_private_key", "clone_code", "session_token"):
         if hasattr(params, attr):
             setattr(params, attr, None)
     config = getattr(params, "config", None)
     if isinstance(config, MutableMapping):
-        for key in ("device_token", "clone_code", "session_token"):
+        for key in ("device_token", "private_key", "clone_code", "session_token"):
             config.pop(key, None)
         config["user"] = requested_user
 
@@ -293,6 +293,35 @@ def _perform_commander_login(
         requested_user=email,
         cached_user=cached_user,
     )
+    if getattr(params, "device_token", None) and not getattr(params, "device_private_key", None):
+        if not password:
+            raise CapabilityError(
+                reason=(
+                    "Commander config has a cached device_token without a matching "
+                    "private_key / device_private_key; cannot complete persistent login "
+                    "without a Master Password"
+                ),
+                next_action=(
+                    "sign in once with `keeper shell`, then run `this-device register` and "
+                    "`this-device persistent-login on`, or supply KEEPER_PASSWORD + "
+                    "KEEPER_TOTP_SECRET"
+                ),
+            )
+        logger.warning(
+            "Commander config has a cached device_token without private_key / "
+            "device_private_key; clearing clone_code in memory and disabling config "
+            "persistence for this login so Master Password / TOTP can proceed without "
+            "mutating disk or keychain state."
+        )
+        # Keep device_token so get_device_id() does not register a fresh device;
+        # clear clone_code so loginv3 does not request BY_DEVICE_PUBLIC_KEY; and
+        # force config_filename="" + config_storage="file" so store_config_properties()
+        # mutates neither disk nor OS keychain.
+        params.clone_code = None
+        params.config_filename = ""
+        if isinstance(getattr(params, "config", None), dict):
+            params.config.pop("clone_code", None)
+            params.config["config_storage"] = "file"
     params.user = email
     params.password = password
     params.server = server or config_server or "keepersecurity.com"

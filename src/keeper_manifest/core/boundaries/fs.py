@@ -21,15 +21,20 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Self
 
+from keeper_manifest.core.boundaries import _win_ntfs
 from keeper_manifest.core.path_guard import (
     _OS_ROOT_ALIAS_NAMES,
     _SUPPORTS_DIR_FD,
     _assert_trusted_dir_owner_and_mode,
+    _dir_fd_supported,
+    _reject_ancestors_symlink_or_junction,
     ensure_private_dir,
     is_canonical_os_root_alias,
+    is_reparse_point_stat,
     is_symlink_or_junction,
     is_windows_unsafe_path_name,
     open_dir_fd_no_follow,
+    open_dir_path_no_follow,
     validate_repo_write_target,
     write_text_atomic_dirfd,
 )
@@ -37,6 +42,10 @@ from keeper_manifest.core.resource_limits import ResourceLimitError, read_bytes_
 
 _DEFAULT_MAX_READ_BYTES = 20 * 1024 * 1024
 _MAX_PROJECTED_TOKEN_BYTES = 65536
+
+
+class MissingLeafError(FileNotFoundError):
+    """Raised when a leaf file does not exist beneath an already-opened valid root."""
 
 
 def _dir_flags() -> int:
@@ -47,23 +56,59 @@ def _o_nofollow() -> int:
     return getattr(os, "O_NOFOLLOW", 0)
 
 
+def _dir_fd_available() -> bool:
+    """Return True only when ``dir_fd`` + ``O_DIRECTORY`` + ``O_NOFOLLOW`` are available."""
+    return os.name != "nt" and _dir_fd_supported()
+
+
+def _open_root_no_dirfd(raw: Path, *, label: str) -> tuple[Path, os.stat_result]:
+    """Validate *raw* from filesystem anchor without POSIX ``dir_fd``."""
+    return open_dir_path_no_follow(raw, label=label)
+
+
 class _TypedRootBase:
     """Base for mandatory typed filesystem roots pinned to an open ``dir_fd``."""
 
     path: Path
     label: str
     _dir_fd: int | None
+    _win_handle: int | None
     _root_id: tuple[int, int] | None
 
     def _pin_fd(self, canonical: Path, dir_fd: int) -> None:
         st = os.fstat(dir_fd)
         object.__setattr__(self, "path", canonical)
         object.__setattr__(self, "_dir_fd", dir_fd)
+        object.__setattr__(self, "_win_handle", None)
         object.__setattr__(self, "_root_id", (st.st_dev, st.st_ino))
+        object.__setattr__(self, "_canonical_real", Path(os.path.realpath(canonical)))
+
+    def _pin_win_handle(self, canonical: Path, handle: int, st: os.stat_result) -> None:
+        object.__setattr__(self, "path", canonical)
+        object.__setattr__(self, "_dir_fd", None)
+        object.__setattr__(self, "_win_handle", handle)
+        object.__setattr__(self, "_root_id", (st.st_dev, st.st_ino))
+        object.__setattr__(self, "_canonical_real", Path(os.path.realpath(canonical)))
+
+    def _pin_path(self, canonical: Path, st: os.stat_result | None = None) -> None:
+        if is_symlink_or_junction(canonical):
+            raise ValueError(f"{self.label} root must not be a symlink or junction: {canonical}")
+        if st is None:
+            try:
+                st = os.lstat(canonical)
+            except OSError as exc:
+                raise ValueError(f"{self.label} unreadable: {type(exc).__name__}") from exc
+        if is_reparse_point_stat(st) or not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{self.label} unreadable: workspace root is not a directory")
+        object.__setattr__(self, "path", canonical)
+        object.__setattr__(self, "_dir_fd", None)
+        object.__setattr__(self, "_win_handle", None)
+        object.__setattr__(self, "_root_id", (st.st_dev, st.st_ino))
+        object.__setattr__(self, "_canonical_real", Path(os.path.realpath(canonical)))
 
     @property
     def dir_fd(self) -> int | None:
-        """Return the pinned directory file descriptor, or ``None`` if closed."""
+        """Return the pinned directory file descriptor, or ``None`` if closed or path/handle-pinned."""
         return self._dir_fd
 
     def _pinned_fd(self) -> int:
@@ -76,17 +121,71 @@ class _TypedRootBase:
             raise ValueError(f"{self.label} pinned directory identity changed")
         return fd
 
+    def _pinned_win_handle(self) -> int:
+        handle = self._win_handle
+        expected = self._root_id
+        if handle is None or expected is None:
+            raise RuntimeError(f"{self.label} root handle is closed")
+        st = _win_ntfs.handle_stat(handle, label=self.label)
+        if not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != expected:
+            raise ValueError(f"{self.label} pinned directory identity changed")
+        return handle
+
+    def _pinned_path_verified(self) -> Path:
+        expected = self._root_id
+        if expected is None:
+            raise RuntimeError(f"{self.label} root handle is closed")
+        _reject_ancestors_symlink_or_junction(self.path, label=self.label)
+        try:
+            st = os.lstat(self.path)
+        except OSError as exc:
+            raise ValueError(f"{self.label} pinned directory unavailable: {exc}") from exc
+        if (
+            is_reparse_point_stat(st)
+            or not stat.S_ISDIR(st.st_mode)
+            or (st.st_dev, st.st_ino) != expected
+        ):
+            raise ValueError(f"{self.label} pinned directory identity changed")
+        canonical_real = getattr(self, "_canonical_real", None)
+        if canonical_real is not None and Path(os.path.realpath(self.path)) != canonical_real:
+            raise ValueError(f"{self.label} pinned directory identity changed")
+        return self.path
+
+    def root_stat(self) -> os.stat_result:
+        """Return verified stat metadata for this pinned root directory."""
+        if self._dir_fd is not None:
+            return os.fstat(self._pinned_fd())
+        if self._win_handle is not None:
+            return _win_ntfs.handle_stat(self._pinned_win_handle(), label=self.label)
+        return os.lstat(self._pinned_path_verified())
+
+    def _ensure_open(self) -> None:
+        if self._dir_fd is not None:
+            self._pinned_fd()
+        elif self._win_handle is not None:
+            self._pinned_win_handle()
+        else:
+            self._pinned_path_verified()
+
     def close(self) -> None:
         fd = getattr(self, "_dir_fd", None)
+        win_handle = getattr(self, "_win_handle", None)
+        object.__setattr__(self, "_dir_fd", None)
+        object.__setattr__(self, "_win_handle", None)
+        object.__setattr__(self, "_root_id", None)
         if fd is not None:
-            object.__setattr__(self, "_dir_fd", None)
             try:
                 os.close(fd)
             except OSError:
                 pass
+        if win_handle is not None:
+            try:
+                _win_ntfs.close_handle(win_handle)
+            except (OSError, RuntimeError):
+                pass
 
     def __enter__(self) -> Self:
-        self._pinned_fd()
+        self._ensure_open()
         return self
 
     def __exit__(self, *_exc: object) -> None:
@@ -128,18 +227,26 @@ class _TypedRootBase:
         self, rel_path: str | os.PathLike[str], *, check_repo_policy: bool = False
     ) -> str:
         """Return a display-only string path beneath *self* (never an unpinned raw Path)."""
-        self._pinned_fd()
+        self._ensure_open()
         rel = self._validate_rel(rel_path, check_repo_policy=check_repo_policy)
         return str(self.path / rel)
 
     def clone_pinned(self) -> Self:
-        """Return an independent handle pinned to the exact same open ``dir_fd`` inode."""
-        dup_fd = os.dup(self._pinned_fd())
+        """Return an independent handle pinned to the exact same open ``dir_fd``/NT handle inode."""
+        self._ensure_open()
+        dup_fd = os.dup(self._dir_fd) if self._dir_fd is not None else None
+        dup_win = (
+            _win_ntfs.duplicate_handle(self._win_handle, label=self.label)
+            if self._win_handle is not None
+            else None
+        )
         clone = object.__new__(type(self))
         object.__setattr__(clone, "path", self.path)
         object.__setattr__(clone, "label", self.label)
         object.__setattr__(clone, "_dir_fd", dup_fd)
+        object.__setattr__(clone, "_win_handle", dup_win)
         object.__setattr__(clone, "_root_id", self._root_id)
+        object.__setattr__(clone, "_canonical_real", getattr(self, "_canonical_real", None))
         return clone
 
 
@@ -150,6 +257,7 @@ class WorkspaceRoot(_TypedRootBase):
     path: Path
     label: str = "workspace"
     _dir_fd: int | None = field(default=None, init=False, repr=False, compare=False)
+    _win_handle: int | None = field(default=None, init=False, repr=False, compare=False)
     _root_id: tuple[int, int] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -158,6 +266,20 @@ class WorkspaceRoot(_TypedRootBase):
             raw = raw.absolute()
         if is_symlink_or_junction(raw):
             raise ValueError(f"{self.label} root must not be a symlink or junction: {raw}")
+        if not _dir_fd_available():
+            if _win_ntfs.is_available():
+                canonical, win_handle, st = _win_ntfs.open_dir_handle_no_follow(
+                    raw, label=self.label
+                )
+                try:
+                    self._pin_win_handle(canonical, win_handle, st)
+                except BaseException:
+                    _win_ntfs.close_handle(win_handle)
+                    raise
+                return
+            canonical, st = _open_root_no_dirfd(raw, label=self.label)
+            self._pin_path(canonical, st)
+            return
         canonical, dir_fd = open_dir_fd_no_follow(
             raw,
             dir_flags=_dir_flags(),
@@ -178,6 +300,7 @@ class OperatorOutputRoot(_TypedRootBase):
     path: Path
     label: str = "operator-output"
     _dir_fd: int | None = field(default=None, init=False, repr=False, compare=False)
+    _win_handle: int | None = field(default=None, init=False, repr=False, compare=False)
     _root_id: tuple[int, int] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -186,7 +309,21 @@ class OperatorOutputRoot(_TypedRootBase):
             raw = raw.absolute()
         if is_symlink_or_junction(raw):
             raise ValueError(f"{self.label} root must not be a symlink or junction: {raw}")
+        if not _dir_fd_available() and _win_ntfs.is_available():
+            canonical, win_handle, st = _win_ntfs.open_dir_handle_no_follow(
+                raw, label=self.label, create_missing=True, private=True
+            )
+            try:
+                self._pin_win_handle(canonical, win_handle, st)
+            except BaseException:
+                _win_ntfs.close_handle(win_handle)
+                raise
+            return
         ensured = ensure_private_dir(raw)
+        if not _dir_fd_available():
+            canonical, st = _open_root_no_dirfd(ensured, label=self.label)
+            self._pin_path(canonical, st)
+            return
         canonical, dir_fd = open_dir_fd_no_follow(
             ensured,
             dir_flags=_dir_flags(),
@@ -207,12 +344,27 @@ class PrivateTempRoot(_TypedRootBase):
     path: Path
     label: str = "private-temp"
     _dir_fd: int | None = field(default=None, init=False, repr=False, compare=False)
+    _win_handle: int | None = field(default=None, init=False, repr=False, compare=False)
     _root_id: tuple[int, int] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         raw = Path(self.path).expanduser().absolute()
         if is_symlink_or_junction(raw):
             raise ValueError(f"{self.label} root must not be a symlink or junction: {raw}")
+        if not _dir_fd_available():
+            if _win_ntfs.is_available():
+                canonical, win_handle, st = _win_ntfs.open_dir_handle_no_follow(
+                    raw, label=self.label, private=True
+                )
+                try:
+                    self._pin_win_handle(canonical, win_handle, st)
+                except BaseException:
+                    _win_ntfs.close_handle(win_handle)
+                    raise
+                return
+            canonical, st = _open_root_no_dirfd(raw, label=self.label)
+            self._pin_path(canonical, st)
+            return
         canonical, dir_fd = open_dir_fd_no_follow(
             raw,
             dir_flags=_dir_flags(),
@@ -232,6 +384,44 @@ TypedRoot = WorkspaceRoot | OperatorOutputRoot | PrivateTempRoot
 @contextmanager
 def private_temp_root(*, prefix: str = "km-tmp-") -> Iterator[PrivateTempRoot]:
     """Create and yield a private 0700 :class:`PrivateTempRoot`, cleaned up on exit."""
+    if not _dir_fd_available() and _win_ntfs.is_available():
+        base_dir = Path(tempfile.gettempdir())
+        canonical_base, base_handle, _base_st = _win_ntfs.open_dir_handle_no_follow(
+            base_dir, label="private-temp"
+        )
+        created_name = ""
+        created_handle: int | None = None
+        try:
+            for _attempt in range(32):
+                candidate = f"{prefix}{secrets.token_hex(8)}"
+                try:
+                    created_handle = _win_ntfs.create_private_child_dir_handle(
+                        base_handle, candidate, label="private-temp"
+                    )
+                    created_name = candidate
+                    break
+                except FileExistsError:
+                    continue
+            if created_handle is None or not created_name:
+                raise RuntimeError("failed to create a unique private temporary directory")
+        finally:
+            _win_ntfs.close_handle(base_handle)
+        path = canonical_base / created_name
+        root: PrivateTempRoot | None = None
+        try:
+            created_st = _win_ntfs.handle_stat(created_handle, label="private-temp")
+            root = object.__new__(PrivateTempRoot)
+            object.__setattr__(root, "label", "private-temp")
+            root._pin_win_handle(path, created_handle, created_st)
+            created_handle = None
+            yield root
+        finally:
+            if root is not None:
+                root.close()
+            if created_handle is not None:
+                _win_ntfs.close_handle(created_handle)
+            rmtree_no_follow(path, ignore_errors=True)
+        return
     with tempfile.TemporaryDirectory(prefix=prefix) as raw_dir:
         path = Path(raw_dir)
         if os.name == "posix":
@@ -291,6 +481,117 @@ def _walk_dirfd(
         raise
 
 
+def _resolve_dir_no_dirfd(
+    root: TypedRoot,
+    segments: tuple[str, ...],
+    *,
+    create: bool = False,
+    mode: int = 0o700,
+    label: str = "path",
+) -> Path:
+    """Verify *root* identity and walk *segments* rejecting symlinks and junctions."""
+    cur = root._pinned_path_verified()
+    canonical_real = getattr(root, "_canonical_real", None)
+    for segment in segments:
+        if segment in {"", "."}:
+            continue
+        if segment == "..":
+            raise ValueError(f"{label} contains forbidden '..' segment")
+        if os.name == "nt":
+            unsafe_reason = is_windows_unsafe_path_name(segment)
+            if unsafe_reason is not None:
+                raise ValueError(f"{label} rejected: {unsafe_reason}")
+        cur = cur / segment
+        if is_symlink_or_junction(cur):
+            raise ValueError(f"{label} refused symlink or junction segment: {segment!r}")
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            if not create:
+                raise
+            try:
+                os.mkdir(cur, mode)
+            except FileExistsError:
+                pass
+            if is_symlink_or_junction(cur):
+                raise ValueError(f"{label} refused symlink or junction segment: {segment!r}")
+            st = os.lstat(cur)
+        if is_reparse_point_stat(st):
+            raise ValueError(f"{label} refused symlink or junction segment: {segment!r}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, f"{label} segment is not a directory", str(cur))
+    if canonical_real is not None:
+        resolved_cur = Path(os.path.realpath(cur))
+        if not resolved_cur.is_relative_to(canonical_real):
+            raise ValueError(f"{label} target escapes root: {cur}")
+    return cur
+
+
+def _read_bytes_with_stat_no_dirfd(
+    checked: TypedRoot,
+    rel: Path,
+    *,
+    max_bytes: int,
+    reject_hardlinks: bool,
+    nonblock: bool,
+    label: str,
+    limit_name: str,
+) -> tuple[bytes, os.stat_result]:
+    try:
+        parent_dir = _resolve_dir_no_dirfd(checked, rel.parts[:-1], create=False, label=label)
+    except FileNotFoundError as exc:
+        raise ValueError(f"{label} parent directory unavailable: FileNotFoundError") from exc
+    target = parent_dir / rel.parts[-1]
+    if is_symlink_or_junction(target):
+        raise ValueError(f"{label} refused symlink target: {rel}")
+    try:
+        lst = os.lstat(target)
+    except FileNotFoundError as exc:
+        raise MissingLeafError(errno.ENOENT, f"{label} not found: {rel}", str(rel)) from exc
+    if is_reparse_point_stat(lst):
+        raise ValueError(f"{label} refused symlink target: {rel}")
+    if not stat.S_ISREG(lst.st_mode):
+        raise ValueError(f"{label} target must be a regular file: {rel}")
+    read_flags = (
+        os.O_RDONLY
+        | _o_nofollow()
+        | (getattr(os, "O_NONBLOCK", 0) if nonblock else 0)
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(target, read_flags)
+    except FileNotFoundError as exc:
+        raise MissingLeafError(errno.ENOENT, f"{label} not found: {rel}", str(rel)) from exc
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"{label} refused symlink target: {rel}") from exc
+        raise
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise ValueError(f"{label} target must be a regular file: {rel}")
+        if (lst.st_dev, lst.st_ino) != (fst.st_dev, fst.st_ino):
+            raise ValueError(f"{label} target changed during open: {rel}")
+        if reject_hardlinks and fst.st_nlink != 1:
+            raise ValueError(f"{label} refused hardlinked target: {rel}")
+        if fst.st_size > max_bytes:
+            raise ResourceLimitError(
+                f"{label} exceeds {limit_name}={max_bytes} bytes ({fst.st_size} bytes)"
+            )
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = handle.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ResourceLimitError(
+                f"{label} exceeds {limit_name}={max_bytes} bytes while reading"
+            )
+        return data, fst
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def read_bytes_with_stat(
     root: TypedRoot,
     rel_path: str | os.PathLike[str],
@@ -308,7 +609,56 @@ def read_bytes_with_stat(
         raise ValueError(f"{label} path must name a file, not the root directory")
     if max_bytes <= 0:
         raise ValueError(f"{limit_name} must be positive")
-    parent_fd = _walk_dirfd(checked, rel.parts[:-1], create=False, label=label)
+    if checked._dir_fd is None:
+        if checked._win_handle is not None:
+            try:
+                parent_handle = _win_ntfs.walk_dir_handle(
+                    checked._pinned_win_handle(), rel.parts[:-1], create=False, label=label
+                )
+            except FileNotFoundError as exc:
+                raise ValueError(
+                    f"{label} parent directory unavailable: FileNotFoundError"
+                ) from exc
+            try:
+                fd, fst = _win_ntfs.open_child_read_fd(
+                    parent_handle,
+                    rel.parts[-1],
+                    reject_hardlinks=reject_hardlinks,
+                    label=label,
+                )
+            except FileNotFoundError as exc:
+                raise MissingLeafError(errno.ENOENT, f"{label} not found: {rel}", str(rel)) from exc
+            finally:
+                _win_ntfs.close_handle(parent_handle)
+            try:
+                if fst.st_size > max_bytes:
+                    raise ResourceLimitError(
+                        f"{label} exceeds {limit_name}={max_bytes} bytes ({fst.st_size} bytes)"
+                    )
+                with os.fdopen(fd, "rb") as handle:
+                    fd = -1
+                    data = handle.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise ResourceLimitError(
+                        f"{label} exceeds {limit_name}={max_bytes} bytes while reading"
+                    )
+                return data, fst
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        return _read_bytes_with_stat_no_dirfd(
+            checked,
+            rel,
+            max_bytes=max_bytes,
+            reject_hardlinks=reject_hardlinks,
+            nonblock=nonblock,
+            label=label,
+            limit_name=limit_name,
+        )
+    try:
+        parent_fd = _walk_dirfd(checked, rel.parts[:-1], create=False, label=label)
+    except FileNotFoundError as exc:
+        raise ValueError(f"{label} parent directory unavailable: FileNotFoundError") from exc
     leaf = rel.parts[-1]
     o_nofollow = _o_nofollow()
     read_flags = (
@@ -321,13 +671,18 @@ def read_bytes_with_stat(
     try:
         lst: os.stat_result | None = None
         if o_nofollow == 0:
-            lst = os.lstat(leaf, dir_fd=parent_fd)
+            try:
+                lst = os.lstat(leaf, dir_fd=parent_fd)
+            except FileNotFoundError as exc:
+                raise MissingLeafError(errno.ENOENT, f"{label} not found: {rel}", str(rel)) from exc
             if stat.S_ISLNK(lst.st_mode):
                 raise ValueError(f"{label} refused symlink target: {rel}")
             if not stat.S_ISREG(lst.st_mode):
                 raise ValueError(f"{label} target must be a regular file: {rel}")
         try:
             fd = os.open(leaf, read_flags, dir_fd=parent_fd)
+        except FileNotFoundError as exc:
+            raise MissingLeafError(errno.ENOENT, f"{label} not found: {rel}", str(rel)) from exc
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise ValueError(f"{label} refused symlink target: {rel}") from exc
@@ -471,6 +826,24 @@ def mkdir(
     checked = _require_root(root)
     checked_mode = _validate_mode(mode, label=checked.label, is_dir=True)
     rel = checked._validate_rel(rel_path, check_repo_policy=_is_workspace_write(checked))
+    if checked._dir_fd is None:
+        if checked._win_handle is not None:
+            win_dir = _win_ntfs.walk_dir_handle(
+                checked._pinned_win_handle(),
+                rel.parts,
+                create=True,
+                private=True,
+                verify_existing=isinstance(checked, (OperatorOutputRoot, PrivateTempRoot)),
+                label=checked.label,
+            )
+            _win_ntfs.close_handle(win_dir)
+            return checked.path / rel
+        target_dir = _resolve_dir_no_dirfd(
+            checked, rel.parts, create=True, mode=checked_mode, label=checked.label
+        )
+        if os.name == "posix" and hasattr(os, "chmod"):
+            os.chmod(target_dir, checked_mode)
+        return checked.path / rel
     dir_fd = _walk_dirfd(checked, rel.parts, create=True, mode=checked_mode, label=checked.label)
     try:
         if os.name == "posix" and hasattr(os, "fchmod"):
@@ -495,6 +868,15 @@ def write_text_atomic(
         mode, label=label, is_dir=False, allow_executable=allow_executable
     )
     rel = checked._validate_rel(rel_path, check_repo_policy=_is_workspace_write(checked))
+    if checked._dir_fd is None:
+        return write_bytes_atomic(
+            checked,
+            rel,
+            content.encode("utf-8"),
+            mode=checked_mode,
+            allow_executable=allow_executable,
+            label=label,
+        )
     return write_text_atomic_dirfd(
         rel,
         content,
@@ -503,6 +885,144 @@ def write_text_atomic(
         root_fd=checked._pinned_fd(),
         root_display=checked.path,
     )
+
+
+def _unlink_tmp_if_matching(tmp_path: Path, expected_id: tuple[int, int]) -> None:
+    """Best-effort unlink of a temporary file only if it still matches *expected_id*."""
+    try:
+        cur = os.lstat(tmp_path)
+    except OSError:
+        return
+    if (
+        is_reparse_point_stat(cur)
+        or not stat.S_ISREG(cur.st_mode)
+        or (cur.st_dev, cur.st_ino) != expected_id
+    ):
+        return
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+
+
+def _write_bytes_atomic_no_dirfd(
+    checked: TypedRoot,
+    rel: Path,
+    data: bytes,
+    *,
+    checked_mode: int,
+    label: str,
+) -> Path:
+    parent_dir = _resolve_dir_no_dirfd(checked, rel.parts[:-1], create=True, label=label)
+    parent_before = os.lstat(parent_dir)
+    parent_real_before = Path(os.path.realpath(parent_dir))
+    canonical_real = getattr(checked, "_canonical_real", None)
+    leaf = rel.parts[-1]
+    target = parent_dir / leaf
+    pre_target_stat: os.stat_result | None
+    try:
+        pre_target_stat = os.lstat(target)
+    except FileNotFoundError:
+        pre_target_stat = None
+    if pre_target_stat is not None:
+        if is_reparse_point_stat(pre_target_stat) or not stat.S_ISREG(pre_target_stat.st_mode):
+            raise ValueError(f"refusing to overwrite non-regular target: {leaf!r}")
+    tmp_path = parent_dir / f".{leaf}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    create_flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | _o_nofollow()
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(tmp_path, create_flags, 0o600)
+    tmp_fst: os.stat_result | None = None
+    created_id: tuple[int, int] | None = None
+    try:
+        # Verify parent identity, realpath, and opened fd BEFORE writing a single byte.
+        tmp_fst = os.fstat(fd)
+        if not stat.S_ISREG(tmp_fst.st_mode) or tmp_fst.st_nlink != 1:
+            raise ValueError(
+                f"{label} temporary file is not a regular single-link file: {tmp_path}"
+            )
+        created_id = (tmp_fst.st_dev, tmp_fst.st_ino)
+        checked._pinned_path_verified()
+        parent_pre_write = os.lstat(parent_dir)
+        parent_real_pre_write = Path(os.path.realpath(parent_dir))
+        if (
+            is_reparse_point_stat(parent_pre_write)
+            or not stat.S_ISDIR(parent_pre_write.st_mode)
+            or (parent_pre_write.st_dev, parent_pre_write.st_ino)
+            != (parent_before.st_dev, parent_before.st_ino)
+            or parent_real_pre_write != parent_real_before
+            or (
+                canonical_real is not None
+                and not parent_real_pre_write.is_relative_to(canonical_real)
+            )
+        ):
+            raise ValueError(f"{label} parent directory changed during open: {parent_dir}")
+        tmp_pre_write = os.lstat(tmp_path)
+        if (
+            is_reparse_point_stat(tmp_pre_write)
+            or not stat.S_ISREG(tmp_pre_write.st_mode)
+            or tmp_pre_write.st_nlink != 1
+            or (tmp_pre_write.st_dev, tmp_pre_write.st_ino) != created_id
+        ):
+            raise ValueError(f"{label} temporary file changed during open: {tmp_path}")
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            if os.name == "posix" and hasattr(os, "fchmod") and checked_mode != 0o600:
+                os.fchmod(handle.fileno(), checked_mode)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+            tmp_fst = os.fstat(handle.fileno())
+            created_id = (tmp_fst.st_dev, tmp_fst.st_ino)
+        checked._pinned_path_verified()
+        parent_after = os.lstat(parent_dir)
+        parent_real_after = Path(os.path.realpath(parent_dir))
+        if (
+            is_reparse_point_stat(parent_after)
+            or not stat.S_ISDIR(parent_after.st_mode)
+            or (parent_after.st_dev, parent_after.st_ino)
+            != (parent_before.st_dev, parent_before.st_ino)
+            or parent_real_after != parent_real_before
+        ):
+            raise ValueError(f"{label} parent directory changed during write: {parent_dir}")
+        tmp_after = os.lstat(tmp_path)
+        if (
+            is_reparse_point_stat(tmp_after)
+            or not stat.S_ISREG(tmp_after.st_mode)
+            or tmp_fst is None
+            or (tmp_after.st_dev, tmp_after.st_ino) != (tmp_fst.st_dev, tmp_fst.st_ino)
+        ):
+            raise ValueError(f"{label} temporary file changed before replace: {tmp_path}")
+        if is_symlink_or_junction(target):
+            raise ValueError(f"refusing to overwrite symlink or junction target: {leaf!r}")
+        try:
+            existing = os.lstat(target)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            if is_reparse_point_stat(existing) or not stat.S_ISREG(existing.st_mode):
+                raise ValueError(f"refusing to overwrite non-regular target: {leaf!r}")
+            if pre_target_stat is not None and (existing.st_dev, existing.st_ino) != (
+                pre_target_stat.st_dev,
+                pre_target_stat.st_ino,
+            ):
+                raise ValueError(f"{label} target file changed during write: {leaf!r}")
+        os.replace(tmp_path, target)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if created_id is not None:
+            _unlink_tmp_if_matching(tmp_path, created_id)
+        raise
+    return checked.path / rel
 
 
 def write_bytes_atomic(
@@ -522,6 +1042,26 @@ def write_bytes_atomic(
     rel = checked._validate_rel(rel_path, check_repo_policy=_is_workspace_write(checked))
     if not rel.parts:
         raise ValueError(f"{label} path must name a file, not the root directory")
+    if checked._dir_fd is None:
+        if checked._win_handle is not None:
+            parent_handle = _win_ntfs.walk_dir_handle(
+                checked._pinned_win_handle(),
+                rel.parts[:-1],
+                create=True,
+                private=True,
+                verify_existing=isinstance(checked, (OperatorOutputRoot, PrivateTempRoot)),
+                label=label,
+            )
+            try:
+                leaf = rel.parts[-1]
+                tmp_name = f".{leaf}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+                _win_ntfs.write_child_bytes_atomic(parent_handle, leaf, tmp_name, data, label=label)
+            finally:
+                _win_ntfs.close_handle(parent_handle)
+            return checked.path / rel
+        return _write_bytes_atomic_no_dirfd(
+            checked, rel, data, checked_mode=checked_mode, label=label
+        )
     cur_fd = _walk_dirfd(checked, rel.parts[:-1], create=True, mode=0o700, label=label)
     try:
         leaf = rel.parts[-1]
@@ -576,6 +1116,33 @@ def unlink_if_exists(
     rel = checked._validate_rel(rel_path, check_repo_policy=_is_workspace_write(checked))
     if not rel.parts:
         raise ValueError(f"{label} path must name a file, not the root directory")
+    if checked._dir_fd is None:
+        if checked._win_handle is not None:
+            try:
+                parent_handle = _win_ntfs.walk_dir_handle(
+                    checked._pinned_win_handle(), rel.parts[:-1], create=False, label=label
+                )
+            except FileNotFoundError:
+                return False
+            try:
+                return _win_ntfs.unlink_child_if_exists(parent_handle, rel.parts[-1], label=label)
+            finally:
+                _win_ntfs.close_handle(parent_handle)
+        try:
+            parent_dir = _resolve_dir_no_dirfd(checked, rel.parts[:-1], create=False, label=label)
+        except FileNotFoundError:
+            return False
+        target = parent_dir / rel.parts[-1]
+        if is_symlink_or_junction(target):
+            raise ValueError(f"refusing to unlink non-regular target: {label}")
+        try:
+            st = os.lstat(target)
+        except FileNotFoundError:
+            return False
+        if is_reparse_point_stat(st) or not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing to unlink non-regular target: {label}")
+        os.unlink(target)
+        return True
     try:
         cur_fd = _walk_dirfd(checked, rel.parts[:-1], create=False, label=label)
     except FileNotFoundError:
@@ -605,6 +1172,38 @@ def assert_regular_or_missing_no_follow(
     rel = checked._validate_rel(rel_path, check_repo_policy=False)
     if not rel.parts:
         raise ValueError(f"{label} path must name a file, not the root directory")
+    if checked._dir_fd is None:
+        if checked._win_handle is not None:
+            try:
+                parent_handle = _win_ntfs.walk_dir_handle(
+                    checked._pinned_win_handle(), rel.parts[:-1], create=False, label=label
+                )
+            except FileNotFoundError:
+                return
+            try:
+                try:
+                    st, attrs = _win_ntfs.stat_child(parent_handle, rel.parts[-1], label=label)
+                except FileNotFoundError:
+                    return
+                if (attrs & 0x0400) or not stat.S_ISREG(st.st_mode):
+                    raise ValueError(f"{label} refused symlink or non-regular target: {rel}")
+                return
+            finally:
+                _win_ntfs.close_handle(parent_handle)
+        try:
+            parent_dir = _resolve_dir_no_dirfd(checked, rel.parts[:-1], create=False, label=label)
+        except FileNotFoundError:
+            return
+        target = parent_dir / rel.parts[-1]
+        if is_symlink_or_junction(target):
+            raise ValueError(f"{label} refused symlink or non-regular target: {rel}")
+        try:
+            st = os.lstat(target)
+        except FileNotFoundError:
+            return
+        if is_reparse_point_stat(st) or not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} refused symlink or non-regular target: {rel}")
+        return
     try:
         cur_fd = _walk_dirfd(checked, rel.parts[:-1], create=False, label=label)
     except FileNotFoundError:
@@ -628,12 +1227,7 @@ def iter_regular_files_no_follow(
 ) -> list[Path]:
     """Enumerate relative regular files beneath *root* via pinned ``dir_fd`` without following symlinks."""
     checked = _require_root(root)
-    if (
-        os.open in os.supports_dir_fd
-        and os.lstat in os.supports_dir_fd
-        and getattr(os, "O_DIRECTORY", None) is not None
-        and getattr(os, "O_NOFOLLOW", None) is not None
-    ):
+    if checked._dir_fd is not None and _dir_fd_available():
         dir_flags = (
             os.O_RDONLY
             | getattr(os, "O_DIRECTORY", 0)
@@ -681,6 +1275,7 @@ def iter_regular_files_no_follow(
                 os.close(remaining_fd)
         return results
 
+    checked._ensure_open()
     found: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(checked.path, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if not is_symlink_or_junction(Path(dirpath) / d))
@@ -689,9 +1284,15 @@ def iter_regular_files_no_follow(
             if not matches_suffix:
                 continue
             full = Path(dirpath) / fname
-            if is_symlink_or_junction(full):
+            try:
+                fst = os.lstat(full)
+            except OSError:
+                continue
+            if is_reparse_point_stat(fst) or is_symlink_or_junction(full):
                 if reject_symlink_matching_suffix:
                     raise ValueError(f"refusing to follow symlink file: {fname}")
+                continue
+            if not stat.S_ISREG(fst.st_mode):
                 continue
             found.append(full.relative_to(checked.path))
     return found
@@ -702,8 +1303,34 @@ def exists(root: TypedRoot, rel_path: str | os.PathLike[str]) -> bool:
     checked = _require_root(root)
     rel = checked._validate_rel(rel_path, check_repo_policy=False)
     if not rel.parts:
-        checked._pinned_fd()
+        checked._ensure_open()
         return True
+    if checked._dir_fd is None:
+        if checked._win_handle is not None:
+            try:
+                parent_handle = _win_ntfs.walk_dir_handle(
+                    checked._pinned_win_handle(),
+                    rel.parts[:-1],
+                    create=False,
+                    label=checked.label,
+                )
+            except (FileNotFoundError, NotADirectoryError, ValueError, OSError):
+                return False
+            try:
+                _win_ntfs.stat_child(parent_handle, rel.parts[-1], label=checked.label)
+                return True
+            except (FileNotFoundError, NotADirectoryError, ValueError, OSError):
+                return False
+            finally:
+                _win_ntfs.close_handle(parent_handle)
+        try:
+            parent_dir = _resolve_dir_no_dirfd(
+                checked, rel.parts[:-1], create=False, label=checked.label
+            )
+            os.lstat(parent_dir / rel.parts[-1])
+            return True
+        except (FileNotFoundError, NotADirectoryError, ValueError, OSError):
+            return False
     try:
         cur_fd = _walk_dirfd(checked, rel.parts[:-1], create=False, label=checked.label)
     except (FileNotFoundError, NotADirectoryError, ValueError):
@@ -730,6 +1357,47 @@ def chmod_regular_no_follow(
     rel = checked._validate_rel(rel_path, check_repo_policy=_is_workspace_write(checked))
     if not rel.parts:
         raise ValueError(f"{label} path must name a file, not the root directory")
+    if checked._dir_fd is None:
+        try:
+            parent_dir = _resolve_dir_no_dirfd(checked, rel.parts[:-1], create=False, label=label)
+        except FileNotFoundError:
+            return False
+        target = parent_dir / rel.parts[-1]
+        if is_symlink_or_junction(target):
+            raise ValueError(f"{label} refused symlink target: {rel}")
+        try:
+            lst = os.lstat(target)
+        except FileNotFoundError:
+            return False
+        if is_reparse_point_stat(lst):
+            raise ValueError(f"{label} refused symlink target: {rel}")
+        if not stat.S_ISREG(lst.st_mode):
+            raise ValueError(f"{label} target must be a regular file: {rel}")
+        if os.name == "posix" and hasattr(os, "fchmod"):
+            flags = (
+                os.O_RDONLY
+                | _o_nofollow()
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
+            try:
+                fd = os.open(target, flags)
+            except FileNotFoundError:
+                return False
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"{label} refused symlink target: {rel}") from exc
+                raise
+            try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode):
+                    raise ValueError(f"{label} target must be a regular file: {rel}")
+                if (lst.st_dev, lst.st_ino) != (fst.st_dev, fst.st_ino):
+                    raise ValueError(f"{label} target changed during open: {rel}")
+                os.fchmod(fd, checked_mode)
+            finally:
+                os.close(fd)
+        return True
     try:
         cur_fd = _walk_dirfd(checked, rel.parts[:-1], create=False, label=label)
     except FileNotFoundError:
@@ -737,15 +1405,15 @@ def chmod_regular_no_follow(
     try:
         leaf = rel.parts[-1]
         o_nofollow = _o_nofollow()
-        lst: os.stat_result | None = None
+        lst_fd: os.stat_result | None = None
         if o_nofollow == 0:
             try:
-                lst = os.lstat(leaf, dir_fd=cur_fd)
+                lst_fd = os.lstat(leaf, dir_fd=cur_fd)
             except FileNotFoundError:
                 return False
-            if stat.S_ISLNK(lst.st_mode):
+            if stat.S_ISLNK(lst_fd.st_mode):
                 raise ValueError(f"{label} refused symlink target: {rel}")
-            if not stat.S_ISREG(lst.st_mode):
+            if not stat.S_ISREG(lst_fd.st_mode):
                 raise ValueError(f"{label} target must be a regular file: {rel}")
         flags = (
             os.O_RDONLY | o_nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -762,7 +1430,7 @@ def chmod_regular_no_follow(
             fst = os.fstat(fd)
             if not stat.S_ISREG(fst.st_mode):
                 raise ValueError(f"{label} target must be a regular file: {rel}")
-            if lst is not None and (lst.st_dev, lst.st_ino) != (fst.st_dev, fst.st_ino):
+            if lst_fd is not None and (lst_fd.st_dev, lst_fd.st_ino) != (fst.st_dev, fst.st_ino):
                 raise ValueError(f"{label} target changed during open: {rel}")
             if os.name == "posix" and hasattr(os, "fchmod"):
                 os.fchmod(fd, checked_mode)
@@ -771,6 +1439,97 @@ def chmod_regular_no_follow(
             os.close(fd)
     finally:
         os.close(cur_fd)
+
+
+def _open_file_no_dirfd_safe(
+    target: Path,
+    *,
+    rel: Path,
+    base_flags: int,
+    create: bool,
+    truncate: bool,
+    checked_mode: int,
+    reject_hardlinks: bool,
+    label: str,
+) -> int:
+    """Open or create *target* without ``dir_fd``: ``O_CREAT | O_EXCL`` for new, verify before truncate."""
+    if is_symlink_or_junction(target):
+        raise ValueError(f"{label} refused symlink target: {rel}")
+    for _attempt in range(2):
+        try:
+            existing = os.lstat(target)
+        except FileNotFoundError:
+            if not create:
+                raise
+            create_flags = base_flags | os.O_CREAT | os.O_EXCL
+            try:
+                fd = os.open(target, create_flags, 0o600)
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"{label} refused symlink target: {rel}") from exc
+                raise
+            try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode):
+                    raise ValueError(f"{label} target must be a regular file: {rel}")
+                if reject_hardlinks and fst.st_nlink != 1:
+                    raise ValueError(f"{label} refused hardlinked target: {rel}")
+                lst_post = os.lstat(target)
+                if (
+                    is_reparse_point_stat(lst_post)
+                    or not stat.S_ISREG(lst_post.st_mode)
+                    or (lst_post.st_dev, lst_post.st_ino) != (fst.st_dev, fst.st_ino)
+                ):
+                    raise ValueError(f"{label} target changed during open: {rel}")
+                if os.name == "posix" and hasattr(os, "fchmod") and checked_mode != 0o600:
+                    os.fchmod(fd, checked_mode)
+            except BaseException:
+                os.close(fd)
+                raise
+            return fd
+
+        if is_reparse_point_stat(existing):
+            raise ValueError(f"{label} refused symlink target: {rel}")
+        if not stat.S_ISREG(existing.st_mode):
+            raise ValueError(f"{label} target must be a regular file: {rel}")
+        if reject_hardlinks and existing.st_nlink != 1:
+            raise ValueError(f"{label} refused hardlinked target: {rel}")
+        existing_id = (existing.st_dev, existing.st_ino)
+        open_flags = base_flags & ~os.O_TRUNC
+        try:
+            fd = os.open(target, open_flags)
+        except FileNotFoundError:
+            if not create:
+                raise
+            continue
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError(f"{label} refused symlink target: {rel}") from exc
+            raise
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode):
+                raise ValueError(f"{label} target must be a regular file: {rel}")
+            if (fst.st_dev, fst.st_ino) != existing_id:
+                raise ValueError(f"{label} target changed during open: {rel}")
+            if reject_hardlinks and fst.st_nlink != 1:
+                raise ValueError(f"{label} refused hardlinked target: {rel}")
+            lst_after = os.lstat(target)
+            if (
+                is_reparse_point_stat(lst_after)
+                or not stat.S_ISREG(lst_after.st_mode)
+                or (lst_after.st_dev, lst_after.st_ino) != existing_id
+            ):
+                raise ValueError(f"{label} target changed during open: {rel}")
+            if truncate:
+                os.ftruncate(fd, 0)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+    raise ValueError(f"{label} target changed concurrently during open: {rel}")
 
 
 def open_regular_rw_no_follow(
@@ -787,34 +1546,74 @@ def open_regular_rw_no_follow(
     rel = checked._validate_rel(rel_path, check_repo_policy=_is_workspace_write(checked))
     if not rel.parts:
         raise ValueError(f"{label} path must name a file, not the root directory")
-    cur_fd = _walk_dirfd(checked, rel.parts[:-1], create=True, mode=0o700, label=label)
-    try:
-        leaf = rel.parts[-1]
-        o_nofollow = _o_nofollow()
-        if o_nofollow == 0:
+    if checked._dir_fd is None:
+        if checked._win_handle is not None:
+            parent_handle = _win_ntfs.walk_dir_handle(
+                checked._pinned_win_handle(),
+                rel.parts[:-1],
+                create=True,
+                private=True,
+                verify_existing=isinstance(checked, (OperatorOutputRoot, PrivateTempRoot)),
+                label=label,
+            )
             try:
-                existing = os.lstat(leaf, dir_fd=cur_fd)
-                if stat.S_ISLNK(existing.st_mode):
-                    raise ValueError(f"{label} refused symlink target: {rel}")
-                if not stat.S_ISREG(existing.st_mode):
-                    raise ValueError(f"{label} target must be a regular file: {rel}")
-            except FileNotFoundError:
-                pass
-        flags = (
-            os.O_RDWR
-            | os.O_CREAT
-            | o_nofollow
-            | getattr(os, "O_BINARY", 0)
-            | getattr(os, "O_CLOEXEC", 0)
-        )
+                fd = _win_ntfs.open_child_rw_fd(
+                    parent_handle,
+                    rel.parts[-1],
+                    access="r+b",
+                    create=True,
+                    truncate=False,
+                    reject_hardlinks=reject_hardlinks,
+                    private=True,
+                    label=label,
+                )
+            finally:
+                _win_ntfs.close_handle(parent_handle)
+        else:
+            parent_dir = _resolve_dir_no_dirfd(checked, rel.parts[:-1], create=True, label=label)
+            target = parent_dir / rel.parts[-1]
+            base_flags = (
+                os.O_RDWR | _o_nofollow() | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+            )
+            fd = _open_file_no_dirfd_safe(
+                target,
+                rel=rel,
+                base_flags=base_flags,
+                create=True,
+                truncate=False,
+                checked_mode=checked_mode,
+                reject_hardlinks=reject_hardlinks,
+                label=label,
+            )
+    else:
+        cur_fd = _walk_dirfd(checked, rel.parts[:-1], create=True, mode=0o700, label=label)
         try:
-            fd = os.open(leaf, flags, checked_mode, dir_fd=cur_fd)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise ValueError(f"{label} refused symlink target: {rel}") from exc
-            raise
-    finally:
-        os.close(cur_fd)
+            leaf = rel.parts[-1]
+            o_nofollow = _o_nofollow()
+            if o_nofollow == 0:
+                try:
+                    existing = os.lstat(leaf, dir_fd=cur_fd)
+                    if stat.S_ISLNK(existing.st_mode):
+                        raise ValueError(f"{label} refused symlink target: {rel}")
+                    if not stat.S_ISREG(existing.st_mode):
+                        raise ValueError(f"{label} target must be a regular file: {rel}")
+                except FileNotFoundError:
+                    pass
+            flags = (
+                os.O_RDWR
+                | os.O_CREAT
+                | o_nofollow
+                | getattr(os, "O_BINARY", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
+            try:
+                fd = os.open(leaf, flags, checked_mode, dir_fd=cur_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"{label} refused symlink target: {rel}") from exc
+                raise
+        finally:
+            os.close(cur_fd)
     try:
         fst = os.fstat(fd)
         if not stat.S_ISREG(fst.st_mode):
@@ -847,25 +1646,72 @@ def open_locked_binary(
         raise ValueError(f"Unsupported locked file mode: {mode!r}")
     if not rel.parts:
         raise ValueError(f"{label} path must name a file, not the root directory")
-    cur_fd = _walk_dirfd(checked, rel.parts[:-1], create=True, mode=0o700, label=label)
-    try:
-        flags = _o_nofollow() | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
-        if mode == "rb":
-            flags |= os.O_RDONLY
-        elif mode == "r+b":
-            flags |= os.O_RDWR
-        elif mode == "a+b":
-            flags |= os.O_RDWR | os.O_CREAT | os.O_APPEND
+    flags = _o_nofollow() | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+    if mode == "rb":
+        flags |= os.O_RDONLY
+    elif mode == "r+b":
+        flags |= os.O_RDWR
+    elif mode == "a+b":
+        flags |= os.O_RDWR | os.O_CREAT | os.O_APPEND
+    else:
+        flags |= os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if checked._dir_fd is None:
+        if checked._win_handle is not None:
+            parent_handle = _win_ntfs.walk_dir_handle(
+                checked._pinned_win_handle(),
+                rel.parts[:-1],
+                create=True,
+                private=True,
+                verify_existing=isinstance(checked, (OperatorOutputRoot, PrivateTempRoot)),
+                label=label,
+            )
+            try:
+                fd = _win_ntfs.open_child_rw_fd(
+                    parent_handle,
+                    rel.parts[-1],
+                    access=mode,
+                    create=mode in {"a+b", "wb"},
+                    truncate=(mode == "wb"),
+                    reject_hardlinks=False,
+                    private=mode in {"r+b", "a+b", "wb"},
+                    label=label,
+                )
+            finally:
+                _win_ntfs.close_handle(parent_handle)
         else:
-            flags |= os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+            parent_dir = _resolve_dir_no_dirfd(checked, rel.parts[:-1], create=True, label=label)
+            target = parent_dir / rel.parts[-1]
+            no_dirfd_base = _o_nofollow() | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+            if mode == "rb":
+                no_dirfd_base |= os.O_RDONLY
+            elif mode == "r+b":
+                no_dirfd_base |= os.O_RDWR
+            elif mode == "a+b":
+                no_dirfd_base |= os.O_RDWR | os.O_APPEND
+            else:
+                # Open without O_TRUNC; truncate via os.ftruncate only after inode/type verification.
+                no_dirfd_base |= os.O_WRONLY
+            fd = _open_file_no_dirfd_safe(
+                target,
+                rel=rel,
+                base_flags=no_dirfd_base,
+                create=mode in {"a+b", "wb"},
+                truncate=(mode == "wb"),
+                checked_mode=checked_file_mode,
+                reject_hardlinks=False,
+                label=label,
+            )
+    else:
+        cur_fd = _walk_dirfd(checked, rel.parts[:-1], create=True, mode=0o700, label=label)
         try:
-            fd = os.open(rel.parts[-1], flags, checked_file_mode, dir_fd=cur_fd)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise ValueError(f"{label} refused symlink target: {rel}") from exc
-            raise
-    finally:
-        os.close(cur_fd)
+            try:
+                fd = os.open(rel.parts[-1], flags, checked_file_mode, dir_fd=cur_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"{label} refused symlink target: {rel}") from exc
+                raise
+        finally:
+            os.close(cur_fd)
     try:
         fst = os.fstat(fd)
         if not stat.S_ISREG(fst.st_mode):
@@ -1039,6 +1885,38 @@ def _rmtree_dirfd(parent_fd: int, name: str) -> None:
         pass
 
 
+def _rmtree_fallback_no_follow(target: Path, *, ignore_errors: bool) -> None:
+    """Recursively remove *target* without descending into symlinks or NTFS junctions."""
+    try:
+        with os.scandir(target) as it:
+            entries = list(it)
+    except OSError:
+        if ignore_errors:
+            return
+        raise
+    for entry in entries:
+        child = target / entry.name
+        try:
+            st = os.lstat(child)
+            if is_reparse_point_stat(st):
+                try:
+                    os.unlink(child)
+                except (PermissionError, IsADirectoryError):
+                    os.rmdir(child)
+            elif stat.S_ISDIR(st.st_mode):
+                _rmtree_fallback_no_follow(child, ignore_errors=ignore_errors)
+            else:
+                os.unlink(child)
+        except OSError:
+            if not ignore_errors:
+                raise
+    try:
+        os.rmdir(target)
+    except OSError:
+        if not ignore_errors:
+            raise
+
+
 def rmtree_no_follow(path: str | os.PathLike[str], *, ignore_errors: bool = True) -> None:
     """Recursively remove *path* without following symlinks at the root or entries."""
     target = Path(path).expanduser()
@@ -1048,7 +1926,7 @@ def rmtree_no_follow(path: str | os.PathLike[str], *, ignore_errors: bool = True
         if ignore_errors:
             return
         raise ValueError(f"refusing to recursively remove symlink or junction: {target}")
-    if _SUPPORTS_DIR_FD:
+    if _dir_fd_available():
         try:
             _parent_canonical, parent_fd = open_dir_fd_no_follow(
                 target.parent,
@@ -1077,7 +1955,7 @@ def rmtree_no_follow(path: str | os.PathLike[str], *, ignore_errors: bool = True
             return
         finally:
             os.close(parent_fd)
-    shutil.rmtree(target, ignore_errors=ignore_errors)
+    _rmtree_fallback_no_follow(target, ignore_errors=ignore_errors)
 
 
 def rmdir_if_empty_no_follow(path: str | os.PathLike[str], *, label: str = "directory") -> bool:
@@ -1092,7 +1970,7 @@ def rmdir_if_empty_no_follow(path: str | os.PathLike[str], *, label: str = "dire
         target = target.absolute()
     if is_symlink_or_junction(target):
         raise ValueError(f"refusing to rmdir symlink or junction: {label}")
-    if _SUPPORTS_DIR_FD:
+    if _dir_fd_available():
         try:
             _parent_canonical, parent_fd = open_dir_fd_no_follow(
                 target.parent,
@@ -1117,7 +1995,7 @@ def rmdir_if_empty_no_follow(path: str | os.PathLike[str], *, label: str = "dire
         st_fb = target.lstat()
     except FileNotFoundError:
         return False
-    if stat.S_ISLNK(st_fb.st_mode) or not stat.S_ISDIR(st_fb.st_mode):
+    if is_reparse_point_stat(st_fb) or not stat.S_ISDIR(st_fb.st_mode):
         raise ValueError(f"refusing to rmdir symlink or non-directory target: {label}")
     target.rmdir()
     return True
@@ -1127,7 +2005,7 @@ def _write_staged_file(path: Path, content: str, *, mode: int) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _o_nofollow() | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(path, flags, mode)
     try:
-        if hasattr(os, "fchmod"):
+        if os.name == "posix" and hasattr(os, "fchmod"):
             os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             fd = -1
@@ -1679,7 +2557,12 @@ def assert_path_matches_root(
 ) -> None:
     """Verify *dir_path* on disk still resolves (no-follow) to *root*'s pinned directory inode."""
     checked = _require_root(root)
-    pinned_st = os.fstat(checked._pinned_fd())
+    if checked._dir_fd is not None:
+        pinned_st = os.fstat(checked._pinned_fd())
+    elif checked._win_handle is not None:
+        pinned_st = _win_ntfs.handle_stat(checked._pinned_win_handle(), label=label)
+    else:
+        pinned_st = os.lstat(checked._pinned_path_verified())
     try:
         path_st = os.stat(dir_path, follow_symlinks=False)
     except OSError as exc:
@@ -1706,13 +2589,38 @@ def assert_path_matches_entry(
         raise ValueError(f"{label} path must name a file, not the root directory")
     pinned_st = expected_stat
     if pinned_st is None:
-        parent_fd = _walk_dirfd(checked, rel.parts[:-1], create=False, label=label)
-        try:
-            pinned_st = os.stat(rel.parts[-1], dir_fd=parent_fd, follow_symlinks=False)
-        except OSError as exc:
-            raise ValueError(f"{label} pinned entry unavailable: {exc}") from exc
-        finally:
-            os.close(parent_fd)
+        if checked._dir_fd is None:
+            if checked._win_handle is not None:
+                try:
+                    parent_handle = _win_ntfs.walk_dir_handle(
+                        checked._pinned_win_handle(), rel.parts[:-1], create=False, label=label
+                    )
+                    try:
+                        pinned_st, _attrs = _win_ntfs.stat_child(
+                            parent_handle, rel.parts[-1], label=label
+                        )
+                        if _attrs & 0x0400:
+                            raise ValueError(f"{label} refused symlink or junction entry: {rel}")
+                    finally:
+                        _win_ntfs.close_handle(parent_handle)
+                except OSError as exc:
+                    raise ValueError(f"{label} pinned entry unavailable: {exc}") from exc
+            else:
+                try:
+                    parent_dir = _resolve_dir_no_dirfd(
+                        checked, rel.parts[:-1], create=False, label=label
+                    )
+                    pinned_st = os.stat(parent_dir / rel.parts[-1], follow_symlinks=False)
+                except OSError as exc:
+                    raise ValueError(f"{label} pinned entry unavailable: {exc}") from exc
+        else:
+            parent_fd = _walk_dirfd(checked, rel.parts[:-1], create=False, label=label)
+            try:
+                pinned_st = os.stat(rel.parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+            except OSError as exc:
+                raise ValueError(f"{label} pinned entry unavailable: {exc}") from exc
+            finally:
+                os.close(parent_fd)
     try:
         ext_st = os.stat(external_path, follow_symlinks=False)
     except OSError as exc:
@@ -1837,6 +2745,52 @@ def open_private_state_root(
             base = base.absolute()
     targets = _private_state_check_targets(raw, base)
     _check_existing_private_state_targets(targets, label=label)
+    if not _dir_fd_available() and _win_ntfs.is_available():
+        try:
+            canonical, cur_handle, st = _win_ntfs.open_dir_handle_no_follow(
+                targets[0], label=label, create_missing=True, private=True
+            )
+        except ValueError as exc:
+            if "symlink" in str(exc).lower() or "junction" in str(exc).lower():
+                raise PermissionError(str(exc)) from exc
+            raise
+        try:
+            cur_path = canonical
+            for target in targets[1:]:
+                next_handle = _win_ntfs.open_child_dir_handle(
+                    cur_handle,
+                    target.name,
+                    create=True,
+                    private=True,
+                    verify_existing=True,
+                    label=label,
+                )
+                _win_ntfs.close_handle(cur_handle)
+                cur_handle = next_handle
+                cur_path = cur_path / target.name
+            st = _win_ntfs.handle_stat(cur_handle, label=label)
+            root = object.__new__(OperatorOutputRoot)
+            object.__setattr__(root, "label", label)
+            root._pin_win_handle(cur_path, cur_handle, st)
+            cur_handle = 0
+        except ValueError as exc:
+            if cur_handle:
+                _win_ntfs.close_handle(cur_handle)
+            if "symlink" in str(exc).lower() or "junction" in str(exc).lower():
+                raise PermissionError(str(exc)) from exc
+            raise
+        except BaseException:
+            if cur_handle:
+                _win_ntfs.close_handle(cur_handle)
+            raise
+        try:
+            _check_existing_private_state_targets(targets, label=label)
+            pinned_st = root.root_stat()
+            _validate_private_state_stat(pinned_st, targets[-1], label=label)
+        except BaseException:
+            root.close()
+            raise
+        return root
     # Create missing directories explicitly with 0o700 so umask cannot leave
     # group/world-writable permissions on base_dir or leaf directories.
     first_parent = targets[0].parent
@@ -1859,10 +2813,7 @@ def open_private_state_root(
         raise
     try:
         _check_existing_private_state_targets(targets, label=label)
-        if os.name == "posix":
-            pinned_st = os.fstat(root._pinned_fd())
-        else:
-            pinned_st = os.lstat(targets[-1])
+        pinned_st = root.root_stat()
         _validate_private_state_stat(pinned_st, targets[-1], label=label)
     except BaseException:
         root.close()
@@ -1895,7 +2846,7 @@ def open_audit_sink_root(
     use_dir_fd = _SUPPORTS_DIR_FD if supports_dir_fd is None else bool(supports_dir_fd)
     o_dir = getattr(os, "O_DIRECTORY", 0)
     o_nofollow = getattr(os, "O_NOFOLLOW", 0)
-    if use_dir_fd and o_dir and o_nofollow:
+    if use_dir_fd and bool(os.supports_dir_fd) and o_dir and o_nofollow:
         canonical, dir_fd = open_dir_fd_no_follow(
             raw,
             dir_flags=_dir_flags(),
@@ -1925,8 +2876,24 @@ def open_audit_sink_root(
                 label=f"{label} ancestor: {cur}",
                 allow_sticky_shared=True,
             )
+        if not (use_dir_fd and _dir_fd_available()) and _win_ntfs.is_available():
+            canonical, win_handle, st = _win_ntfs.open_dir_handle_no_follow(
+                raw, label=label, create_missing=True, private=True
+            )
+            root = object.__new__(WorkspaceRoot)
+            object.__setattr__(root, "label", label)
+            try:
+                root._pin_win_handle(canonical, win_handle, st)
+            except BaseException:
+                _win_ntfs.close_handle(win_handle)
+                raise
+            return root
         cur = Path(checked_parts[0])
         for part in checked_parts[1:]:
+            if os.name == "nt":
+                unsafe_reason = is_windows_unsafe_path_name(part)
+                if unsafe_reason is not None:
+                    raise ValueError(f"{label} rejected: {unsafe_reason}")
             cur = cur / part
             if is_canonical_os_root_alias(cur):
                 continue
@@ -1944,6 +2911,14 @@ def open_audit_sink_root(
                 label=f"{label} ancestor: {cur}",
                 allow_sticky_shared=True,
             )
+        if not (use_dir_fd and _dir_fd_available()):
+            canonical, st = open_dir_path_no_follow(
+                raw, label=label, require_trusted_ancestors=True
+            )
+            root = object.__new__(WorkspaceRoot)
+            object.__setattr__(root, "label", label)
+            root._pin_path(canonical, st)
+            return root
         canonical, dir_fd = open_dir_fd_no_follow(
             raw,
             dir_flags=_dir_flags(),
@@ -1983,6 +2958,7 @@ def read_text_with_root(
 
 
 __all__ = [
+    "MissingLeafError",
     "OperatorOutputRoot",
     "PrivateTempRoot",
     "ResourceLimitError",

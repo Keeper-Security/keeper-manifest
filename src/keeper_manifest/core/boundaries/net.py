@@ -540,6 +540,7 @@ def require_safe_url(
 def _require_verified_ssl_context(ssl_context: ssl.SSLContext | None) -> ssl.SSLContext:
     if ssl_context is None:
         ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     else:
         if not isinstance(ssl_context, ssl.SSLContext):
             raise NetBoundaryError("ssl_context must be an ssl.SSLContext instance")
@@ -548,6 +549,8 @@ def _require_verified_ssl_context(ssl_context: ssl.SSLContext | None) -> ssl.SSL
         raise NetBoundaryError(
             "TLS verification cannot be disabled (CERT_REQUIRED and check_hostname=True mandatory)"
         )
+    if ctx.minimum_version < ssl.TLSVersion.TLSv1_2:
+        raise NetBoundaryError("TLS minimum version must be TLSv1.2 or higher")
     return ctx
 
 

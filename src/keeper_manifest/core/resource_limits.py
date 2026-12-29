@@ -12,9 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from keeper_manifest.core.path_guard import (
+    _dir_fd_supported,
+    is_reparse_point_stat,
     is_symlink_or_junction,
     is_windows_unsafe_path_name,
     open_dir_fd_no_follow,
+    open_dir_path_no_follow,
 )
 from keeper_manifest.core.redact import redact
 
@@ -401,7 +404,20 @@ def open_confined_regular_fd(
 
     o_dir = getattr(os, "O_DIRECTORY", None)
     o_nofollow = getattr(os, "O_NOFOLLOW", None)
-    if os.open not in os.supports_dir_fd or o_dir is None or o_nofollow is None:
+    if not (_dir_fd_supported() and o_dir is not None and o_nofollow is not None):
+        if os.name == "nt":
+            rel_parts_win = _relative_parts_under_root(path, root)
+            if not rel_parts_win:
+                raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+            for part in rel_parts_win:
+                unsafe_reason = is_windows_unsafe_path_name(part)
+                if unsafe_reason is not None:
+                    raise ResourceLimitError(f"{label} unreadable: {unsafe_reason}")
+            from keeper_manifest.core.boundaries import _win_ntfs  # noqa: PLC0415
+
+            if _win_ntfs.is_available():
+                return _open_confined_regular_fd_win(root, rel_parts_win, label=label)
+            return _open_confined_regular_fd_fallback(root, rel_parts_win, label=label)
         raise ResourceLimitError(
             f"{label} unreadable: descriptor-confined open is not supported on this platform"
         )
@@ -409,11 +425,6 @@ def open_confined_regular_fd(
     rel_parts = _relative_parts_under_root(path, root)
     if not rel_parts:
         raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
-    if os.name == "nt":
-        for part in rel_parts:
-            unsafe_reason = is_windows_unsafe_path_name(part)
-            if unsafe_reason is not None:
-                raise ResourceLimitError(f"{label} unreadable: {unsafe_reason}")
 
     dir_flags = os.O_RDONLY | o_dir | getattr(os, "O_CLOEXEC", 0)
     leaf_flags = (
@@ -468,6 +479,107 @@ def open_confined_regular_fd(
         fst = os.fstat(file_fd)
         if not stat.S_ISREG(fst.st_mode):
             raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+    except BaseException:
+        os.close(file_fd)
+        raise
+    return root_real.joinpath(*rel_parts), file_fd
+
+
+def _open_confined_regular_fd_win(
+    root: Path,
+    rel_parts: tuple[str, ...],
+    *,
+    label: str,
+) -> tuple[Path, int]:
+    """Windows NT handle-relative confined open using ``ntdll.NtCreateFile``."""
+    from keeper_manifest.core.boundaries import _win_ntfs  # noqa: PLC0415
+
+    try:
+        root_real, root_handle, _root_st = _win_ntfs.open_dir_handle_no_follow(root, label=label)
+    except (ValueError, OSError) as exc:
+        raise ResourceLimitError(str(exc)) from exc
+    try:
+        parent_handle = _win_ntfs.walk_dir_handle(
+            root_handle, rel_parts[:-1], create=False, label=label
+        )
+        try:
+            file_fd, _fst = _win_ntfs.open_child_read_fd(
+                parent_handle, rel_parts[-1], reject_hardlinks=False, label=label
+            )
+        finally:
+            _win_ntfs.close_handle(parent_handle)
+    except ResourceLimitError:
+        raise
+    except (ValueError, OSError) as exc:
+        raise ResourceLimitError(f"{label} unreadable: {exc}") from exc
+    finally:
+        _win_ntfs.close_handle(root_handle)
+    return root_real.joinpath(*rel_parts), file_fd
+
+
+def _open_confined_regular_fd_fallback(
+    root: Path,
+    rel_parts: tuple[str, ...],
+    *,
+    label: str,
+) -> tuple[Path, int]:
+    """Non-``dir_fd`` confined open verifying every segment against symlinks/junctions."""
+    try:
+        root_real, _root_st = open_dir_path_no_follow(root, label=label)
+    except ValueError as exc:
+        raise ResourceLimitError(str(exc)) from exc
+    root_resolved = Path(os.path.realpath(root_real))
+    cur = root_real
+    for segment in rel_parts[:-1]:
+        if segment in {"", ".", ".."}:
+            raise ResourceLimitError(f"{label} unreadable: invalid path segment")
+        cur = cur / segment
+        try:
+            seg_st = os.lstat(cur)
+        except OSError as exc:
+            raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
+        if is_reparse_point_stat(seg_st) or is_symlink_or_junction(cur):
+            raise ResourceLimitError(f"{label} unreadable: symlink or junction refused")
+        if not stat.S_ISDIR(seg_st.st_mode):
+            raise ResourceLimitError(f"{label} unreadable: non-directory segment refused")
+    leaf = rel_parts[-1]
+    if leaf in {"", ".", ".."}:
+        raise ResourceLimitError(f"{label} unreadable: invalid path segment")
+    target = cur / leaf
+    try:
+        leaf_st = os.lstat(target)
+    except OSError as exc:
+        raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
+    if is_reparse_point_stat(leaf_st) or is_symlink_or_junction(target):
+        raise ResourceLimitError(f"{label} unreadable: symlink or junction refused")
+    if not stat.S_ISREG(leaf_st.st_mode):
+        raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+    try:
+        resolved_target = Path(os.path.realpath(target))
+    except OSError as exc:
+        raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
+    if not resolved_target.is_relative_to(root_resolved):
+        raise ResourceLimitError("path outside workspace root")
+
+    leaf_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        file_fd = os.open(target, leaf_flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ResourceLimitError(f"{label} unreadable: symlink or junction refused") from exc
+        raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
+    try:
+        fst = os.fstat(file_fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise ResourceLimitError(f"{label} unreadable: non-regular file refused")
+        if (fst.st_dev, fst.st_ino) != (leaf_st.st_dev, leaf_st.st_ino):
+            raise ResourceLimitError(f"{label} unreadable: file changed during open")
     except BaseException:
         os.close(file_fd)
         raise

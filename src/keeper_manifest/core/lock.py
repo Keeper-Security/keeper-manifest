@@ -171,8 +171,7 @@ class FileLock:
         locked = False
         try:
             if pinned_root is not None and lock_name is not None:
-                fd = pinned_root._pinned_fd()
-                dir_st = os.fstat(fd)
+                dir_st = pinned_root.root_stat()
                 lock_key = (dir_st.st_dev, dir_st.st_ino, lock_name)
             else:
                 lock_key = _lock_key(lock_path)
@@ -419,6 +418,18 @@ def _verify_locked_inode(
             and pinned_root.dir_fd is not None
         ):
             lst = os.stat(lock_name, dir_fd=pinned_root._pinned_fd(), follow_symlinks=False)
+        elif (
+            pinned_root is not None
+            and lock_name is not None
+            and pinned_root._win_handle is not None
+        ):
+            from keeper_manifest.core.boundaries import _win_ntfs  # noqa: PLC0415
+
+            lst, attrs = _win_ntfs.stat_child(
+                pinned_root._pinned_win_handle(), lock_name, label="apply lock"
+            )
+            if attrs & 0x0400:
+                raise ApplyLockError(f"Refusing non-regular apply lock path '{display}'.")
         else:
             lst = os.lstat(lock_path)
     except OSError as exc:

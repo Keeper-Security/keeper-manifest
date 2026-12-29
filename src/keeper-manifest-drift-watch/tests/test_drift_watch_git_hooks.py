@@ -235,7 +235,9 @@ def test_drift_watch_git_disables_hooks_fsmonitor_and_scopes_tokens(
 def test_open_github_pr_scopes_tokens_to_push_and_gh_only(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    fake_gh_resolver: Path,
 ) -> None:
+    del fake_gh_resolver
     repo_dir, _remote_dir = _init_local_repo_with_remote(tmp_path)
     hook_marker = tmp_path / "hook-canary.log"
     _install_hook_scripts(repo_dir / ".git" / "hooks", hook_marker, prefix="dotgit")

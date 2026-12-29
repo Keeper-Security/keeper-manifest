@@ -72,14 +72,12 @@ def _read_state_snapshot_in_root(
             label="persistent state",
             limit_name=prefix + "_MAX_BYTES",
         )
-    except FileNotFoundError:
+    except km_fs.MissingLeafError:
         return None
     except km_fs.ResourceLimitError as exc:
         raise ValueError("persistent state exceeds byte budget") from exc
     except ValueError as exc:
         msg = str(exc)
-        if "unreadable: FileNotFoundError" in msg:
-            return None
         if any(tok in msg.lower() for tok in ("symlink", "hardlink", "regular file")):
             raise ValueError("persistent state requires a regular single-link file") from exc
         raise
@@ -126,45 +124,11 @@ def _read_state_snapshot(
     path: Path, prefix: str, *, limits: Mapping[str, int] | None = None
 ) -> Any:
     """Read a bounded regular, single-link descriptor without following links."""
-    cap, depth = _state_limits(prefix)
-    if limits is not None:
-        cap, depth = limits.get("max_bytes", cap), limits.get("max_depth", depth)
     abs_path = path.expanduser()
     if not abs_path.is_absolute():
         abs_path = Path.cwd() / abs_path
-    try:
-        with km_fs.WorkspaceRoot(abs_path.parent, label="persistent state") as root:
-            raw, _info = km_fs.read_bytes_with_stat(
-                root,
-                abs_path.name,
-                max_bytes=cap,
-                reject_hardlinks=True,
-                nonblock=True,
-                label="persistent state",
-                limit_name=prefix + "_MAX_BYTES",
-            )
-    except FileNotFoundError:
-        return None
-    except km_fs.ResourceLimitError as exc:
-        raise ValueError("persistent state exceeds byte budget") from exc
-    except ValueError as exc:
-        msg = str(exc)
-        if "unreadable: FileNotFoundError" in msg:
-            return None
-        if any(tok in msg.lower() for tok in ("symlink", "hardlink", "regular file")):
-            raise ValueError("persistent state requires a regular single-link file") from exc
-        raise
-    value = json_loads_limited(
-        raw,
-        max_bytes=cap,
-        max_depth=depth,
-        label="persistent state",
-        byte_limit_name=prefix + "_MAX_BYTES",
-        depth_limit_name=prefix + "_MAX_DEPTH",
-    )
-    if not isinstance(value, dict):
-        raise ValueError("existing persistent state requires an object snapshot")
-    return value
+    with km_fs.WorkspaceRoot(abs_path.parent, label="persistent state") as root:
+        return _read_state_snapshot_in_root(root, abs_path.name, prefix, limits=limits)
 
 
 def _write_state_snapshot(
@@ -184,7 +148,7 @@ def _write_state_snapshot(
         byte_limit_name=prefix + "_MAX_BYTES",
         depth_limit_name=prefix + "_MAX_DEPTH",
     )
-    if path.exists() or path.is_symlink():
+    if path.exists() or path.is_symlink() or km_fs.is_symlink_or_junction(path):
         _read_state_snapshot(path, prefix, limits=limits)
     abs_path = path.expanduser()
     if not abs_path.is_absolute():

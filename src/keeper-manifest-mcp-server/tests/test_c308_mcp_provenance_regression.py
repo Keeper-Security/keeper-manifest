@@ -49,7 +49,13 @@ def _serialize_any(value: Any) -> str:
     return "\n".join(chunks)
 
 
-def _assert_no_forbidden_in_strings_or_keys(node: Any, forbidden: tuple[str, ...], *, context: str) -> None:
+def _assert_no_forbidden_in_strings_or_keys(
+    node: Any,
+    forbidden: tuple[str, ...],
+    *,
+    context: str,
+    exempt_manifest_paths: frozenset[str] = frozenset(),
+) -> None:
     if isinstance(node, str):
         for marker in forbidden:
             assert marker not in node, f"leak ({marker!r}) in {context} string: {node!r}"
@@ -58,10 +64,23 @@ def _assert_no_forbidden_in_strings_or_keys(node: Any, forbidden: tuple[str, ...
             if isinstance(key, str):
                 for marker in forbidden:
                     assert marker not in key, f"leak ({marker!r}) in {context} key: {key!r}"
-            _assert_no_forbidden_in_strings_or_keys(value, forbidden, context=context)
+            # Temporary pytest basetemp directories can contain short canary characters.
+            if key == "manifest_path" and isinstance(value, str) and value in exempt_manifest_paths:
+                continue
+            _assert_no_forbidden_in_strings_or_keys(
+                value,
+                forbidden,
+                context=context,
+                exempt_manifest_paths=exempt_manifest_paths,
+            )
     elif isinstance(node, (list, tuple)):
         for item in node:
-            _assert_no_forbidden_in_strings_or_keys(item, forbidden, context=context)
+            _assert_no_forbidden_in_strings_or_keys(
+                item,
+                forbidden,
+                context=context,
+                exempt_manifest_paths=exempt_manifest_paths,
+            )
 
 
 def _write_manifest(
@@ -185,8 +204,14 @@ def test_c308_secret_variants_scrubbed_across_core_mcp_tools(
         "policy_check": refusal_explain.policy_check(manifest_path=str(manifest)),
     }
 
+    exempt_manifest_paths = frozenset({str(manifest), str(manifest.resolve())})
     for tool_name, payload in outputs.items():
-        _assert_no_forbidden_in_strings_or_keys(payload, forbidden, context=tool_name)
+        _assert_no_forbidden_in_strings_or_keys(
+            payload,
+            forbidden,
+            context=tool_name,
+            exempt_manifest_paths=exempt_manifest_paths,
+        )
         assert payload.get("redacted") is True
 
     # Positive controls: non-secret metadata and typed booleans remain intact.

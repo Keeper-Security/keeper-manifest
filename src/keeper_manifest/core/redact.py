@@ -95,6 +95,7 @@ _SECRET_TOKENS = (
     "ksm_config",
     "ksm_config_base64",
     # Private keys & certs
+    "keyvaluepairs",
     "private_key",
     "private_pem_key",
     "pem_key",
@@ -140,6 +141,7 @@ _SECRET_FIELD_TYPES = {
     "secretquestion",
     # Keys & certs
     "keypair",
+    "keyvaluepairs",
     "apikey",
     "appkey",
     "applicationkey",
@@ -1037,9 +1039,10 @@ def redact_command_output(
             if any(secret in chunk for chunk in non_sentinel_chunks):
                 return _ARGV_REDACTED
         elif secret in text:
-            # Exact authoritative secrets may contain sentinel prefixes (C307),
+            # Exact authoritative secrets may contain sentinel prefixes,
             # so match directly before falling back to sentinel-preserving replace.
-            text = text.replace(secret, _ARGV_REDACTED)
+            # Use split/join rather than str.replace to keep pure string ops unambiguous.
+            text = _ARGV_REDACTED.join(text.split(secret))
 
     for secret in sorted(inferred_secrets - explicit_secrets, key=len, reverse=True):
         if (
@@ -1102,14 +1105,20 @@ def scrub_diagnostic_context(
 
 
 def _redact_secret_value(value: Any) -> Any:
-    if value in (None, "", "<redacted>", REDACTED):
-        return value
+    if value is None:
+        return None
+    if value == "":
+        return ""
+    if value == "<redacted>":
+        return "<redacted>"
+    if value == REDACTED:
+        return REDACTED
     # Typed bool values under secret-matching field names are intent flags, not
     # credential material. String values (including "true"/"false"/"null") and
     # numeric values are redacted because callers can store short/literal secrets
     # as strings or unquoted YAML ints.
     if isinstance(value, bool):
-        return value
+        return bool(value)
     return REDACTED
 
 

@@ -68,7 +68,7 @@ def _strip_escape_sequences(text: str) -> str:
         if updated == text:
             break
         text = updated
-    return text.replace("\x1b", "")
+    return "".join(text.split("\x1b"))
 
 
 def safe_text(

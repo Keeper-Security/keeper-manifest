@@ -56,6 +56,151 @@ def _verified_scope_binding(
     return scope_key, scope_context
 
 
+def _has_plan_approval_args(options: Any) -> bool:
+    return (
+        getattr(options, "plan_file", None) is not None
+        or getattr(options, "expected_plan_sha256", None) is not None
+    )
+
+
+def _verify_plan_file_approval(
+    runtime: Any,
+    ctx: click.Context,
+    options: Any,
+    plan_obj: Plan,
+) -> tuple[Any, Any]:
+    """Verify external --plan artifact and --expected-plan-sha256 against *plan_obj*."""
+    max_deletes = getattr(options, "max_deletes", None)
+    plan_file = getattr(options, "plan_file", None)
+    expected_sha = getattr(options, "expected_plan_sha256", None)
+    if plan_file is None and expected_sha is not None:
+        raise runtime.CapabilityError(
+            reason="--expected-plan-sha256 requires --plan <file>",
+            next_action="pass the approved PreparedPlan JSON artifact via --plan",
+        )
+    if plan_file is None:
+        return plan_file, expected_sha
+    if not expected_sha:
+        raise runtime.CapabilityError(
+            reason="--plan requires external --expected-plan-sha256 <64-hex>",
+            next_action="pass the approved 64-hex SHA-256 digest via --expected-plan-sha256",
+        )
+    plan_path = Path(plan_file).expanduser()
+    provider_name = str(ctx.obj.get("provider", "mock"))
+    ctx_identity = ctx.obj.get("_apply_plan_context_identity")
+    if provider_name != "mock":
+        ident_provider = str(getattr(ctx_identity, "provider", "") or "").strip()
+        ident_tenant = str(getattr(ctx_identity, "tenant_id", "") or "").strip()
+        ident_principal = str(getattr(ctx_identity, "principal", "") or "").strip()
+        if (
+            not isinstance(ctx_identity, (ContextIdentity, DurableContextIdentity))
+            or getattr(ctx_identity, "account_binding_verified", False) is not True
+            or not ident_tenant
+            or not ident_principal
+            or ident_provider != provider_name
+        ):
+            raise runtime.CapabilityError(
+                reason=(
+                    "live plan approval requires a provider-verified tenant and principal context"
+                )
+            )
+        expected_tenant_id = ident_tenant
+        expected_mc_context_id = str(getattr(ctx_identity, "target_mc", "") or "").strip() or None
+    else:
+        expected_tenant_id = str(
+            getattr(ctx_identity, "tenant_id", "") or ctx.obj.get("tenant_id") or "mock"
+        )
+        expected_mc_context_id = (
+            str(getattr(ctx_identity, "target_mc", "") or ctx.obj.get("mc_context_id") or "")
+            or None
+        )
+    current_prepared = (
+        plan_obj
+        if isinstance(plan_obj, PreparedPlan)
+        else PreparedPlan.from_plan(
+            plan_obj,
+            context=(
+                ctx_identity
+                if isinstance(ctx_identity, (ContextIdentity, DurableContextIdentity))
+                else None
+            ),
+        )
+    )
+    current_ops = km_untrusted.prepared_plan_operations(current_prepared)
+    source_digest = ctx.obj.get("_apply_source_digest") or getattr(plan_obj, "_source_digest", None)
+    expected_manifest_sha = (
+        source_digest.strip().lower()
+        if isinstance(source_digest, str) and source_digest.strip()
+        else None
+    )
+    try:
+        with km_fs.WorkspaceRoot(plan_path.parent) as plan_root:
+            payload = km_untrusted.verify_prepared_plan_file(
+                plan_root,
+                plan_path.name,
+                expected_sha256=expected_sha,
+                expected_tenant_id=expected_tenant_id,
+                expected_intent_digest=current_prepared.intent_digest,
+                expected_origin_digest=current_prepared.origin_digest,
+                expected_manifest_sha256=expected_manifest_sha,
+                expected_operations=current_ops,
+                expected_mc_context_id=expected_mc_context_id,
+                max_deletes=max_deletes,
+            )
+    except (OSError, ValueError) as exc:
+        raise runtime.CapabilityError(
+            reason=f"prepared plan verification failed: {exc}",
+            next_action="regenerate the plan and pass its external SHA-256 digest",
+        ) from exc
+    payload_ctx = payload.get("context")
+    if provider_name != "mock":
+        if not isinstance(payload_ctx, dict) or not payload_ctx:
+            raise runtime.CapabilityError(
+                reason="verified --plan context is missing or empty for live apply"
+            )
+        if payload_ctx.get("account_binding_verified") is not True:
+            raise runtime.CapabilityError(
+                reason=(
+                    "verified --plan context.account_binding_verified must be true for live apply"
+                )
+            )
+        for key in ("provider", "tenant_id", "target_mc", "principal"):
+            p_val = str(payload_ctx.get(key) or "").strip()
+            c_val = str(getattr(ctx_identity, key, "") or "").strip()
+            if key == "target_mc":
+                if (p_val or c_val) and p_val != c_val:
+                    raise runtime.CapabilityError(
+                        reason=(
+                            f"verified --plan context.{key} does not match active execution context"
+                        )
+                    )
+            elif not p_val or p_val != c_val:
+                raise runtime.CapabilityError(
+                    reason=(
+                        f"verified --plan context.{key} does not match active execution context"
+                    )
+                )
+    elif isinstance(payload_ctx, dict) and ctx_identity is not None:
+        for key in ("provider", "tenant_id", "target_mc", "principal"):
+            p_val = str(payload_ctx.get(key) or "").strip()
+            c_val = str(getattr(ctx_identity, key, "") or "").strip()
+            if (p_val or c_val) and p_val != c_val:
+                raise runtime.CapabilityError(
+                    reason=(
+                        f"verified --plan context.{key} does not match active execution context"
+                    )
+                )
+    if payload.get("manifest_name") != plan_obj.manifest_name:
+        raise runtime.CapabilityError(
+            reason="verified --plan manifest_name does not match the current manifest"
+        )
+    if int(payload.get("delete_count", -1)) != len(plan_obj.deletes):
+        raise runtime.CapabilityError(
+            reason="verified --plan delete_count drifted from the current plan"
+        )
+    return plan_file, expected_sha
+
+
 def _enforce_plan_approval_and_delete_cap(
     runtime: Any,
     ctx: click.Context,
@@ -87,132 +232,7 @@ def _enforce_plan_approval_and_delete_cap(
             ),
             next_action="reduce deletions or raise --max-deletes explicitly",
         )
-    plan_file = getattr(options, "plan_file", None)
-    expected_sha = getattr(options, "expected_plan_sha256", None)
-    if plan_file is not None:
-        if not expected_sha:
-            raise runtime.CapabilityError(
-                reason="--plan requires external --expected-plan-sha256 <64-hex>",
-                next_action="pass the approved 64-hex SHA-256 digest via --expected-plan-sha256",
-            )
-        plan_path = Path(plan_file).expanduser()
-        provider_name = str(ctx.obj.get("provider", "mock"))
-        ctx_identity = ctx.obj.get("_apply_plan_context_identity")
-        if provider_name != "mock":
-            ident_provider = str(getattr(ctx_identity, "provider", "") or "").strip()
-            ident_tenant = str(getattr(ctx_identity, "tenant_id", "") or "").strip()
-            ident_principal = str(getattr(ctx_identity, "principal", "") or "").strip()
-            if (
-                not isinstance(ctx_identity, (ContextIdentity, DurableContextIdentity))
-                or getattr(ctx_identity, "account_binding_verified", False) is not True
-                or not ident_tenant
-                or not ident_principal
-                or ident_provider != provider_name
-            ):
-                raise runtime.CapabilityError(
-                    reason=(
-                        "live plan approval requires a provider-verified tenant "
-                        "and principal context"
-                    )
-                )
-            expected_tenant_id = ident_tenant
-            expected_mc_context_id = str(getattr(ctx_identity, "target_mc", "") or "").strip() or (
-                None
-            )
-        else:
-            expected_tenant_id = str(
-                getattr(ctx_identity, "tenant_id", "") or ctx.obj.get("tenant_id") or "mock"
-            )
-            expected_mc_context_id = (
-                str(getattr(ctx_identity, "target_mc", "") or ctx.obj.get("mc_context_id") or "")
-                or None
-            )
-        current_prepared = (
-            plan_obj
-            if isinstance(plan_obj, PreparedPlan)
-            else PreparedPlan.from_plan(
-                plan_obj,
-                context=(
-                    ctx_identity
-                    if isinstance(ctx_identity, (ContextIdentity, DurableContextIdentity))
-                    else None
-                ),
-            )
-        )
-        current_ops = km_untrusted.prepared_plan_operations(current_prepared)
-        source_digest = ctx.obj.get("_apply_source_digest")
-        expected_manifest_sha = (
-            source_digest.strip().lower()
-            if isinstance(source_digest, str) and source_digest.strip()
-            else None
-        )
-        try:
-            with km_fs.WorkspaceRoot(plan_path.parent) as plan_root:
-                payload = km_untrusted.verify_prepared_plan_file(
-                    plan_root,
-                    plan_path.name,
-                    expected_sha256=expected_sha,
-                    expected_tenant_id=expected_tenant_id,
-                    expected_intent_digest=current_prepared.intent_digest,
-                    expected_origin_digest=current_prepared.origin_digest,
-                    expected_manifest_sha256=expected_manifest_sha,
-                    expected_operations=current_ops,
-                    expected_mc_context_id=expected_mc_context_id,
-                    max_deletes=max_deletes,
-                )
-        except (OSError, ValueError) as exc:
-            raise runtime.CapabilityError(
-                reason=f"prepared plan verification failed: {exc}",
-                next_action="regenerate the plan and pass its external SHA-256 digest",
-            ) from exc
-        payload_ctx = payload.get("context")
-        if provider_name != "mock":
-            if not isinstance(payload_ctx, dict) or not payload_ctx:
-                raise runtime.CapabilityError(
-                    reason="verified --plan context is missing or empty for live apply"
-                )
-            if payload_ctx.get("account_binding_verified") is not True:
-                raise runtime.CapabilityError(
-                    reason=(
-                        "verified --plan context.account_binding_verified must be true "
-                        "for live apply"
-                    )
-                )
-            for key in ("provider", "tenant_id", "target_mc", "principal"):
-                p_val = str(payload_ctx.get(key) or "").strip()
-                c_val = str(getattr(ctx_identity, key, "") or "").strip()
-                if key == "target_mc":
-                    if (p_val or c_val) and p_val != c_val:
-                        raise runtime.CapabilityError(
-                            reason=(
-                                f"verified --plan context.{key} does not match "
-                                "active execution context"
-                            )
-                        )
-                elif not p_val or p_val != c_val:
-                    raise runtime.CapabilityError(
-                        reason=(
-                            f"verified --plan context.{key} does not match active execution context"
-                        )
-                    )
-        elif isinstance(payload_ctx, dict) and ctx_identity is not None:
-            for key in ("provider", "tenant_id", "target_mc", "principal"):
-                p_val = str(payload_ctx.get(key) or "").strip()
-                c_val = str(getattr(ctx_identity, key, "") or "").strip()
-                if (p_val or c_val) and p_val != c_val:
-                    raise runtime.CapabilityError(
-                        reason=(
-                            f"verified --plan context.{key} does not match active execution context"
-                        )
-                    )
-        if payload.get("manifest_name") != plan_obj.manifest_name:
-            raise runtime.CapabilityError(
-                reason="verified --plan manifest_name does not match the current manifest"
-            )
-        if int(payload.get("delete_count", -1)) != len(plan_obj.deletes):
-            raise runtime.CapabilityError(
-                reason="verified --plan delete_count drifted from the current plan"
-            )
+    plan_file, expected_sha = _verify_plan_file_approval(runtime, ctx, options, plan_obj)
     if (
         getattr(options, "auto_approve", False)
         and not getattr(options, "dry_run", False)
@@ -604,150 +624,271 @@ def _run_apply_body(
     runtime._maybe_seed_mock_from_state_manifest(ctx, state_from, source_path)
 
     expected_plan = runtime._build_plan(ctx, policy_path, allow_delete=options.allow_delete)
-    parent = ctx.obj.get("_apply_run_session")
-    if parent is not None:
-        from keeper_manifest.providers._commander.provider_helpers import (
-            _durable_context_for_bundle,
+    provider_name = str(ctx.obj.get("provider", "mock"))
+    tracked_commander_providers: dict[int, Any] = {}
+
+    def _track_commander_provider(prov: Any) -> None:
+        if provider_name == "commander" and prov is not None:
+            tracked_commander_providers[id(prov)] = prov
+
+    def _cleanup_commander_providers() -> None:
+        ctx.obj.pop("_reusable_commander_provider", None)
+        final_bundle = ctx.obj.get("_plan_bundle")
+        if final_bundle is not None:
+            _track_commander_provider(getattr(final_bundle, "provider", None))
+        for prov in tracked_commander_providers.values():
+            close_fn = getattr(prov, "close", None)
+            if callable(close_fn):
+                with contextlib.suppress(Exception):
+                    close_fn()
+        tracked_commander_providers.clear()
+
+    initial_bundle = ctx.obj.get("_plan_bundle")
+    if initial_bundle is not None:
+        _track_commander_provider(getattr(initial_bundle, "provider", None))
+
+    try:
+        parent = ctx.obj.get("_apply_run_session")
+        if parent is not None:
+            from keeper_manifest.providers._commander.provider_helpers import (
+                _durable_context_for_bundle,
+            )
+
+            admitted_bundle = ctx.obj["_plan_bundle"]
+            _track_commander_provider(getattr(admitted_bundle, "provider", None))
+            identity = _durable_context_for_bundle(
+                admitted_bundle.provider,
+                admitted_bundle,
+                provider_name,
+                workdir=source_workdir,
+            )
+            from keeper_manifest.core.apply_state import _apply_namespace
+
+            namespace = _apply_namespace(admitted_bundle, parent.family)
+            view = parent.registry.for_scope(identity, namespace)
+            active = _select_prebuilt_plan(runtime, ctx, options, expected_plan)
+            if parent.journal.unresolved:
+                _reconcile_pending_gateways(parent, admitted_bundle, active, identity, view)
+            ctx.obj["_apply_plan_context_identity"] = identity
+            ctx.obj["_apply_state_registry"] = view
+            if len(view):
+                admitted_provider = admitted_bundle.provider
+                reused_slot_set = False
+                if (
+                    provider_name == "commander"
+                    and admitted_provider is not None
+                    and getattr(identity, "account_binding_verified", False) is True
+                ):
+                    from keeper_manifest.providers._commander.provider_helpers import (
+                        _bundle_target_mc,
+                    )
+
+                    raw_target_mc = _bundle_target_mc(admitted_bundle)
+                    target_mc = str(raw_target_mc) if raw_target_mc not in (None, "") else None
+                    effective_folder_uid = getattr(
+                        admitted_provider,
+                        "_folder_uid",
+                        ctx.obj.get("folder_uid") or os.environ.get("KEEPER_DECLARATIVE_FOLDER"),
+                    )
+                    ctx.obj["_reusable_commander_provider"] = (
+                        admitted_provider,
+                        {
+                            "provider_name": provider_name,
+                            "account_binding_verified": True,
+                            "identity_key": identity.key(),
+                            "manifest_path": policy_path,
+                            "folder_uid": effective_folder_uid,
+                            "target_mc": target_mc,
+                        },
+                    )
+                    reused_slot_set = True
+                try:
+                    expected_plan = runtime._build_plan(
+                        ctx, policy_path, allow_delete=options.allow_delete
+                    )
+                finally:
+                    if reused_slot_set:
+                        ctx.obj.pop("_reusable_commander_provider", None)
+                rebuilt_bundle = ctx.obj.get("_plan_bundle")
+                if rebuilt_bundle is not None:
+                    _track_commander_provider(getattr(rebuilt_bundle, "provider", None))
+                if reused_slot_set and rebuilt_bundle is not None:
+                    rebuilt_identity = _durable_context_for_bundle(
+                        rebuilt_bundle.provider,
+                        rebuilt_bundle,
+                        provider_name,
+                        workdir=source_workdir,
+                    )
+                    if (
+                        rebuilt_identity.account_binding_verified is not True
+                        or rebuilt_identity.key() != identity.key()
+                    ):
+                        raise runtime.CapabilityError(
+                            reason="account/tenant/MC context changed during plan rebuild"
+                        )
+        apply_plan_obj = _select_prebuilt_plan(runtime, ctx, options, expected_plan)
+        plan_obj = (
+            apply_plan_obj.to_plan() if isinstance(apply_plan_obj, PreparedPlan) else apply_plan_obj
         )
+        bundle = ctx.obj["_plan_bundle"]
+        _track_commander_provider(getattr(bundle, "provider", None))
+        as_json = bool(getattr(options, "as_json", False))
 
-        admitted_bundle = ctx.obj["_plan_bundle"]
-        identity = _durable_context_for_bundle(
-            admitted_bundle.provider,
-            admitted_bundle,
-            str(ctx.obj.get("provider", "mock")),
-            workdir=source_workdir,
-        )
-        from keeper_manifest.core.apply_state import _apply_namespace
+        def _emit_apply_json(
+            *,
+            ok: bool,
+            outcomes_list: list[Any],
+            clean: bool = False,
+            error: str | None = None,
+        ) -> None:
 
-        namespace = _apply_namespace(admitted_bundle, parent.family)
-        view = parent.registry.for_scope(identity, namespace)
-        active = _select_prebuilt_plan(runtime, ctx, options, expected_plan)
-        if parent.journal.unresolved:
-            _reconcile_pending_gateways(parent, admitted_bundle, active, identity, view)
-        ctx.obj["_apply_plan_context_identity"] = identity
-        ctx.obj["_apply_state_registry"] = view
-        if len(view):
-            expected_plan = runtime._build_plan(ctx, policy_path, allow_delete=options.allow_delete)
-    apply_plan_obj = _select_prebuilt_plan(runtime, ctx, options, expected_plan)
-    plan_obj = (
-        apply_plan_obj.to_plan() if isinstance(apply_plan_obj, PreparedPlan) else apply_plan_obj
-    )
-    bundle = ctx.obj["_plan_bundle"]
-    as_json = bool(getattr(options, "as_json", False))
+            from keeper_manifest.cli._envelope import plan_summary
+            from keeper_manifest.core.redact import redact
 
-    def _emit_apply_json(
-        *,
-        ok: bool,
-        outcomes_list: list[Any],
-        clean: bool = False,
-        error: str | None = None,
-    ) -> None:
+            payload: dict[str, Any] = {
+                "ok": ok,
+                "manifest_name": redact(plan_obj.manifest_name),
+                "dry_run": bool(options.dry_run),
+                "clean": clean,
+                "summary": plan_summary(plan_obj),
+                "outcomes": [
+                    {
+                        "uid_ref": redact(o.uid_ref),
+                        "keeper_uid": redact(o.keeper_uid),
+                        "action": o.action,
+                        "accepted": getattr(o, "accepted", True),
+                        "observed": getattr(o, "observed", True),
+                        "verification_state": getattr(o, "verification_state", "verified"),
+                        "details": redact(getattr(o, "details", {}) or {}),
+                    }
+                    for o in outcomes_list
+                ],
+            }
+            if error is not None:
+                payload["error"] = redact(error)
+            km_output.emit_json(payload, indent=2)
 
-        from keeper_manifest.cli._envelope import plan_summary
-        from keeper_manifest.core.redact import redact
+        if options.dry_run:
+            if _has_plan_approval_args(options):
+                had_context_id = "_apply_plan_context_identity" in ctx.obj
+                prev_context_id = ctx.obj.get("_apply_plan_context_identity")
+                try:
+                    if (
+                        parent is None
+                        and prev_context_id is None
+                        and bundle is not None
+                        and getattr(bundle, "provider", None) is not None
+                    ):
+                        from keeper_manifest.providers._commander.provider_helpers import (
+                            _durable_context_for_bundle,
+                        )
 
-        payload: dict[str, Any] = {
-            "ok": ok,
-            "manifest_name": redact(plan_obj.manifest_name),
-            "dry_run": bool(options.dry_run),
-            "clean": clean,
-            "summary": plan_summary(plan_obj),
-            "outcomes": [
-                {
-                    "uid_ref": redact(o.uid_ref),
-                    "keeper_uid": redact(o.keeper_uid),
-                    "action": o.action,
-                    "accepted": getattr(o, "accepted", True),
-                    "observed": getattr(o, "observed", True),
-                    "verification_state": getattr(o, "verification_state", "verified"),
-                    "details": redact(getattr(o, "details", {}) or {}),
-                }
-                for o in outcomes_list
-            ],
-        }
-        if error is not None:
-            payload["error"] = redact(error)
-        km_output.emit_json(payload, indent=2)
-
-    if options.dry_run:
-        if as_json:
-            _emit_apply_json(ok=not plan_obj.conflicts, outcomes_list=[], clean=plan_obj.is_clean)
-        else:
+                        ctx.obj["_apply_plan_context_identity"] = _durable_context_for_bundle(
+                            bundle.provider,
+                            bundle,
+                            provider_name,
+                            workdir=source_workdir,
+                        )
+                    _verify_plan_file_approval(runtime, ctx, options, plan_obj)
+                except runtime.CapabilityError as exc:
+                    if as_json:
+                        _emit_apply_json(ok=False, outcomes_list=[], clean=False, error=str(exc))
+                    else:
+                        runtime._echo_capability_error("provider error", exc)
+                    sys.exit(runtime.EXIT_CAPABILITY)
+                finally:
+                    if had_context_id:
+                        ctx.obj["_apply_plan_context_identity"] = prev_context_id
+                    else:
+                        ctx.obj.pop("_apply_plan_context_identity", None)
+            if as_json:
+                _emit_apply_json(
+                    ok=not plan_obj.conflicts, outcomes_list=[], clean=plan_obj.is_clean
+                )
+            else:
+                km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(plan_obj))
+                _run_delivery_dry_run(runtime, ctx, bundle, plan_obj, manifest_path)
+            sys.exit(runtime._exit_from_plan(plan_obj))
+        if not as_json:
             km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(plan_obj))
-            _run_delivery_dry_run(runtime, ctx, bundle, plan_obj, manifest_path)
-        sys.exit(runtime._exit_from_plan(plan_obj))
-    if not as_json:
-        km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(plan_obj))
-    if plan_obj.is_clean:
+        if plan_obj.is_clean:
+            if as_json:
+                _emit_apply_json(ok=True, outcomes_list=[], clean=True)
+            else:
+                click.echo("nothing to do.")
+            sys.exit(runtime.EXIT_OK)
+        if plan_obj.conflicts:
+            if as_json:
+                _emit_apply_json(
+                    ok=False,
+                    outcomes_list=[],
+                    clean=False,
+                    error=f"{len(plan_obj.conflicts)} conflict(s) must be resolved first.",
+                )
+            else:
+                for conflict in plan_obj.conflicts:
+                    if conflict.reason:
+                        km_output.emit_err(f"conflict: {conflict.reason}")
+                km_output.emit_err(f"{len(plan_obj.conflicts)} conflict(s) must be resolved first.")
+            sys.exit(runtime.EXIT_CONFLICT)
+        try:
+            _enforce_plan_approval_and_delete_cap(runtime, ctx, options, plan_obj)
+        except runtime.CapabilityError as exc:
+            if as_json:
+                _emit_apply_json(ok=False, outcomes_list=[], clean=False, error=str(exc))
+            else:
+                runtime._echo_capability_error("provider error", exc)
+            sys.exit(runtime.EXIT_CAPABILITY)
+        if not options.auto_approve and not options.dry_run:
+            if options.confirm is not None:
+                if not options.confirm("Proceed?"):
+                    raise click.Abort()
+            else:
+                click.confirm("Proceed?", abort=True)
+        provider_obj = bundle.provider
+        stdout_guard = (
+            contextlib.redirect_stdout(sys.stderr) if as_json else contextlib.nullcontext()
+        )
+        outcomes: list[Any] = []
+        try:
+            with stdout_guard:
+                outcomes = runtime._dispatch_apply_plan(
+                    bundle,
+                    provider_obj,
+                    apply_plan_obj,
+                    provider_name=provider_name,
+                    manifest_path=manifest_path,
+                    dry_run=options.dry_run,
+                    allow_terraform_execution=bool(
+                        ctx.obj.get("_allow_terraform_execution", False)
+                    ),
+                    manifest_workdir=source_workdir,
+                )
+            assert_outcomes_postconditions(outcomes, dry_run=options.dry_run)
+        except runtime.CapabilityError as exc:
+            failed_outcomes = outcomes or list(getattr(exc, "outcomes", ()) or ())
+            if as_json:
+                _emit_apply_json(
+                    ok=False, outcomes_list=failed_outcomes, clean=False, error=str(exc)
+                )
+            else:
+                runtime._echo_capability_error("provider error", exc)
+            sys.exit(runtime.EXIT_CAPABILITY)
         if as_json:
-            _emit_apply_json(ok=True, outcomes_list=[], clean=True)
-        else:
-            click.echo("nothing to do.")
-        sys.exit(runtime.EXIT_OK)
-    if plan_obj.conflicts:
-        if as_json:
-            _emit_apply_json(
-                ok=False,
-                outcomes_list=[],
-                clean=False,
-                error=f"{len(plan_obj.conflicts)} conflict(s) must be resolved first.",
-            )
-        else:
-            for conflict in plan_obj.conflicts:
-                if conflict.reason:
-                    km_output.emit_err(f"conflict: {conflict.reason}")
-            km_output.emit_err(f"{len(plan_obj.conflicts)} conflict(s) must be resolved first.")
-        sys.exit(runtime.EXIT_CONFLICT)
-    try:
-        _enforce_plan_approval_and_delete_cap(runtime, ctx, options, plan_obj)
-    except runtime.CapabilityError as exc:
-        if as_json:
-            _emit_apply_json(ok=False, outcomes_list=[], clean=False, error=str(exc))
-        else:
-            runtime._echo_capability_error("provider error", exc)
-        sys.exit(runtime.EXIT_CAPABILITY)
-    if not options.auto_approve and not options.dry_run:
-        if options.confirm is not None:
-            if not options.confirm("Proceed?"):
-                raise click.Abort()
-        else:
-            click.confirm("Proceed?", abort=True)
-    provider_obj = bundle.provider
-    stdout_guard = contextlib.redirect_stdout(sys.stderr) if as_json else contextlib.nullcontext()
-    outcomes: list[Any] = []
-    try:
-        with stdout_guard:
-            outcomes = runtime._dispatch_apply_plan(
-                bundle,
-                provider_obj,
-                apply_plan_obj,
-                provider_name=str(ctx.obj.get("provider", "mock")),
-                manifest_path=manifest_path,
-                dry_run=options.dry_run,
-                allow_terraform_execution=bool(ctx.obj.get("_allow_terraform_execution", False)),
-                manifest_workdir=source_workdir,
-            )
-        assert_outcomes_postconditions(outcomes, dry_run=options.dry_run)
-    except runtime.CapabilityError as exc:
-        failed_outcomes = outcomes or list(getattr(exc, "outcomes", ()) or ())
-        if as_json:
-            _emit_apply_json(ok=False, outcomes_list=failed_outcomes, clean=False, error=str(exc))
-        else:
-            runtime._echo_capability_error("provider error", exc)
-        sys.exit(runtime.EXIT_CAPABILITY)
-    if as_json:
-        _emit_apply_json(ok=True, outcomes_list=outcomes, clean=False)
-        return
-    km_output.emit_terminal_raw(ctx.obj["renderer"].render_outcomes(outcomes))
-    from keeper_manifest.core.uid_continuity import (
-        apply_uid_continuity,
-        format_uid_continuity_human,
-    )
+            _emit_apply_json(ok=True, outcomes_list=outcomes, clean=False)
+            return
+        km_output.emit_terminal_raw(ctx.obj["renderer"].render_outcomes(outcomes))
+        from keeper_manifest.core.uid_continuity import (
+            apply_uid_continuity,
+            format_uid_continuity_human,
+        )
 
-    continuity_text = format_uid_continuity_human(apply_uid_continuity(plan_obj, outcomes))
-    if continuity_text:
-        km_output.emit_err_raw(continuity_text)
-    sys.exit(runtime.EXIT_OK)
+        continuity_text = format_uid_continuity_human(apply_uid_continuity(plan_obj, outcomes))
+        if continuity_text:
+            km_output.emit_err_raw(continuity_text)
+        sys.exit(runtime.EXIT_OK)
+    finally:
+        _cleanup_commander_providers()
 
 
 def _reconcile_pending_gateways(
@@ -915,9 +1056,28 @@ def _apply_spec(
             runtime._enforce_lock_gate(
                 ctx, plan, parent.source_path if parent is not None else source_path
             )
-            km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(plan))
             if options.dry_run:
+                if _has_plan_approval_args(options):
+                    had_context_id = "_apply_plan_context_identity" in ctx.obj
+                    prev_context_id = ctx.obj.get("_apply_plan_context_identity")
+                    try:
+                        if prev_context_id is None:
+                            spec_durable_fn = getattr(provider, "_durable_context_identity", None)
+                            if callable(spec_durable_fn):
+                                ctx.obj["_apply_plan_context_identity"] = spec_durable_fn()
+                            elif callable(getattr(provider, "_runtime_context_identity", None)):
+                                ctx.obj["_apply_plan_context_identity"] = (
+                                    provider._runtime_context_identity()
+                                )
+                        _verify_plan_file_approval(runtime, ctx, options, plan)
+                    finally:
+                        if had_context_id:
+                            ctx.obj["_apply_plan_context_identity"] = prev_context_id
+                        else:
+                            ctx.obj.pop("_apply_plan_context_identity", None)
+                km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(plan))
                 sys.exit(runtime._exit_from_plan(plan))
+            km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(plan))
             if plan.conflicts:
                 sys.exit(runtime.EXIT_CONFLICT)
             if plan.is_clean:
@@ -965,6 +1125,7 @@ def apply_envelope_manifest(
     try:
         for context in runtime.ordered_contexts(envelope.contexts):
             override = overrides.get(context.name)
+            ctx.obj.pop("_reusable_commander_provider", None)
             runtime._reset_envelope_provider_cache(ctx)
             with runtime.apply_context_env(override):
                 context_manifest_path = runtime.materialize_context_manifest(manifest_path, context)
@@ -1069,6 +1230,7 @@ def apply_envelope_manifest(
                     )
                     ctx.obj["_apply_state_registry"] = scoped
                 ctx.obj["_apply_plan_context_identity"] = identity
+                ctx.obj.pop("_reusable_commander_provider", None)
                 runtime._reset_envelope_provider_cache(ctx)
                 fresh_plan = runtime._build_plan(
                     ctx, entry.manifest_path, allow_delete=options.allow_delete

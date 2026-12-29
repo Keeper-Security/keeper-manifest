@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -361,7 +362,21 @@ def emit_ndjson(
             redact_secrets=redact_secrets,
             extra_secrets=extras,
         )
-        click.echo(encoded, nl=True, err=False)
+        _echo_safe_encoding(encoded, nl=True, err=False)
+
+
+def _echo_safe_encoding(text: str, *, nl: bool, err: bool) -> None:
+    """Emit already-sanitized text without crashing on legacy encodings (e.g. Windows cp1252)."""
+    try:
+        click.echo(text, nl=nl, err=err)
+    except UnicodeEncodeError:
+        stream = sys.stderr if err else sys.stdout
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        try:
+            safe = text.encode(encoding, errors="replace").decode(encoding)
+            click.echo(safe, nl=nl, err=err)
+        except (UnicodeEncodeError, LookupError):
+            click.echo(text.encode("ascii", errors="replace").decode("ascii"), nl=nl, err=err)
 
 
 def emit_terminal_raw(
@@ -377,7 +392,7 @@ def emit_terminal_raw(
         if redact_secrets
         else text
     )
-    click.echo(safe_text(val, mode="terminal", allow_newlines=True), nl=nl, err=False)
+    _echo_safe_encoding(safe_text(val, mode="terminal", allow_newlines=True), nl=nl, err=False)
 
 
 def emit_err(
@@ -387,7 +402,7 @@ def emit_err(
     redact_secrets: bool = True,
     extra_secrets: Iterable[str | None] = (),
 ) -> None:
-    click.echo(
+    _echo_safe_encoding(
         terminal_line(value, redact_secrets=redact_secrets, extra_secrets=extra_secrets),
         nl=nl,
         err=True,

@@ -96,16 +96,21 @@ def _load_commander_params_for_pull() -> Any:
 
 def _write_pulled_yaml_dirfd(pull_root: Path, rel_path: Path, raw_yaml: str) -> Path:
     """Write *raw_yaml* under *pull_root*/*rel_path* strictly via ``core.boundaries.fs``."""
+    if os.name != "nt" and not km_fs._dir_fd_available():
+        raise ValueError("dir_fd atomic confinement is unavailable on this platform")
     ws_root = km_fs.WorkspaceRoot(pull_root)
-    target = resolve_source_path(str(rel_path), ws_root.path)
-    rel_target = target.relative_to(ws_root.path)
-    return km_fs.write_text_atomic(
-        ws_root,
-        rel_target,
-        raw_yaml,
-        mode=0o600,
-        label="pulled manifest",
-    )
+    try:
+        target = resolve_source_path(str(rel_path), ws_root.path)
+        rel_target = target.relative_to(ws_root.path)
+        return km_fs.write_text_atomic(
+            ws_root,
+            rel_target,
+            raw_yaml,
+            mode=0o600,
+            label="pulled manifest",
+        )
+    finally:
+        ws_root.close()
 
 
 def _write_pulled_yaml(pull_root: Path, target: Path, raw_yaml: str) -> Path:

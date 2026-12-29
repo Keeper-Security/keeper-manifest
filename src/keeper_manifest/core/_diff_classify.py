@@ -368,6 +368,16 @@ def _raise_unsupported_marker_version(
         )
 
 
+def _extract_row_revision(row: Mapping[str, Any]) -> int | str | None:
+    """Return a valid provider revision from a raw live row mapping, or ``None``."""
+    rev = row.get("revision")
+    if isinstance(rev, str) and rev.strip():
+        return rev
+    if isinstance(rev, int) and not isinstance(rev, bool):
+        return rev
+    return None
+
+
 def _classify_adoption_or_title_conflict(
     *,
     uid_ref: str,
@@ -393,6 +403,7 @@ def _classify_adoption_or_title_conflict(
                 before=live.payload,
                 after=payload,
                 reason="retry: attach missing ownership marker from incomplete apply",
+                revision=live.revision,
             )
         if not adopt:
             return Change(
@@ -412,6 +423,7 @@ def _classify_adoption_or_title_conflict(
             before=live.payload,
             after=payload,
             reason="adoption: write ownership marker",
+            revision=live.revision,
         )
     return None
 
@@ -647,6 +659,7 @@ def _classify_desired(
         keeper_uid=live.keeper_uid,
         before=before,
         after=after,
+        revision=live.revision,
     )
 
 
@@ -903,6 +916,7 @@ def owned_artifact_orphan_changes(
                 reason=None
                 if allow_delete
                 else "owned policy artifact absent from desired state; allow-delete required",
+                revision=_extract_row_revision(row) if allow_delete else None,
             )
         )
     return result
@@ -968,4 +982,5 @@ def classify_live_item_change(
         before=dict(live_row),
         after=payload,
         manifest_name=manifest_name,
+        revision=_extract_row_revision(live_row),
     )

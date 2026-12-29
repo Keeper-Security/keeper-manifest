@@ -162,25 +162,26 @@ def test_c119_1_swap_race_before_and_after_dirfd_never_reads_outside(
         read_safe_manifest_text(target)
 
     # Restore writable dir and test (b): swap right AFTER opening writable dirfd, before leaf open.
-    writable.unlink()
-    swapped_a.rename(writable)
-    orig_os_open = os.open
-    swapped_b = ws / "writable_old_b"
+    if os.open in os.supports_dir_fd:
+        writable.unlink()
+        swapped_a.rename(writable)
+        orig_os_open = os.open
+        swapped_b = ws / "writable_old_b"
 
-    def swap_after_dir_open(path, flags, mode=0o777, *, dir_fd=None):
-        if path == "app.yaml" and dir_fd is not None and not swapped_b.exists():
-            writable.rename(swapped_b)
-            writable.symlink_to(outside)
-        return orig_os_open(path, flags, mode, dir_fd=dir_fd)
+        def swap_after_dir_open(path, flags, mode=0o600, *, dir_fd=None):
+            if path == "app.yaml" and dir_fd is not None and not swapped_b.exists():
+                writable.rename(swapped_b)
+                writable.symlink_to(outside)
+            return orig_os_open(path, flags, mode, dir_fd=dir_fd)
 
-    with monkeypatch.context() as mp:
-        mp.setattr(os, "open", swap_after_dir_open)
-        mp.setattr(os, "supports_dir_fd", {*os.supports_dir_fd, swap_after_dir_open})
-        res_b = list_records(manifest_path=target)
-    assert swapped_b.exists()
-    titles = [r["title"] for r in res_b.get("records", [])]
-    assert titles == ["PUBLIC_RECORD"]
-    assert "CANARY_OUTSIDE_WORKSPACE" not in str(res_b)
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "open", swap_after_dir_open)
+            mp.setattr(os, "supports_dir_fd", {*os.supports_dir_fd, swap_after_dir_open})
+            res_b = list_records(manifest_path=target)
+        assert swapped_b.exists()
+        titles = [r["title"] for r in res_b.get("records", [])]
+        assert titles == ["PUBLIC_RECORD"]
+        assert "CANARY_OUTSIDE_WORKSPACE" not in str(res_b)
 
 
 def test_c119_1_nested_reads_var_alias_and_dotdot_refusal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -237,6 +238,7 @@ def test_c119_1_cli_tools_snapshot_blocks_swap_after_validation(
 ) -> None:
     """Regression test for Codex 120 C119-1 residual: CLI tools never reopen mutable workspace paths."""
     import importlib
+    import os
     import stat
 
     from keeper_manifest_mcp_server.paths import stage_safe_manifest_snapshot
@@ -258,8 +260,9 @@ def test_c119_1_cli_tools_snapshot_blocks_swap_after_validation(
 
     # Snapshot dir is 0o700, snapshot file is 0o600, and both are deleted on exit.
     with stage_safe_manifest_snapshot(target) as staged:
-        assert stat.S_IMODE(staged.snapshot_dir.stat().st_mode) == 0o700
-        assert stat.S_IMODE(staged.snapshot_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(staged.snapshot_dir.stat().st_mode) == 0o700
+            assert stat.S_IMODE(staged.snapshot_path.stat().st_mode) == 0o600
         captured_dir = staged.snapshot_dir
     assert not captured_dir.exists()
 

@@ -265,12 +265,27 @@ def is_canonical_os_root_alias(candidate: Path) -> bool:
         return False
 
 
+def is_reparse_point_stat(st: os.stat_result) -> bool:
+    """Return True if *st* is a symlink or Windows NTFS reparse point (including junctions)."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    return bool(attrs & reparse_flag)
+
+
 def is_symlink_or_junction(path: Path) -> bool:
-    """Return True if *path* is a symlink or (on Windows) an NTFS junction."""
+    """Return True if *path* is a symlink or (on Windows) an NTFS junction/reparse point."""
     if path.is_symlink():
         return True
     is_junction = getattr(path, "is_junction", None)
-    return bool(is_junction()) if callable(is_junction) else False
+    if callable(is_junction) and bool(is_junction()):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return is_reparse_point_stat(st)
 
 
 _MACOS_ROOT_ALIASES: tuple[tuple[str, str], ...] = (
@@ -622,6 +637,8 @@ def open_dir_fd_no_follow(
             pass
 
     open_flags = dir_flags | o_nofollow
+    if not _dir_fd_supported():
+        raise ValueError(f"{label} unreadable: dir_fd is not supported on this platform")
     try:
         cur_fd = os.open(anchor, open_flags)
     except OSError as exc:
@@ -703,6 +720,114 @@ def open_dir_fd_no_follow(
     return canonical_root, cur_fd
 
 
+def open_dir_path_no_follow(
+    root: Path,
+    *,
+    label: str,
+    require_trusted_ancestors: bool = False,
+    create_missing: bool = False,
+    create_mode: int = 0o700,
+) -> tuple[Path, os.stat_result]:
+    """Walk *root* from the filesystem anchor without ``dir_fd``, refusing symlinks/junctions.
+
+    Used on platforms (such as native Windows) or environments without ``dir_fd`` +
+    ``O_DIRECTORY | O_NOFOLLOW``. Checks every non-root segment with ``os.lstat`` and
+    :func:`is_reparse_point_stat` (covering symlinks and NTFS junctions/reparse points),
+    refuses ``..`` traversal, and verifies canonical resolved identity matches the walked
+    directory inode.
+    """
+    raw_root = Path(root)
+    raw_str = os.fspath(raw_root)
+    if "\x00" in raw_str or ".." in raw_root.parts:
+        raise ValueError(f"{label} unreadable: invalid workspace root")
+    abs_root = raw_root if raw_root.is_absolute() else Path.cwd() / raw_root
+    clean_parts: list[str] = []
+    for part in abs_root.parts:
+        if part == ".":
+            continue
+        if part == "..":
+            raise ValueError(f"{label} unreadable: invalid workspace root")
+        clean_parts.append(part)
+    if not clean_parts:
+        raise ValueError(f"{label} unreadable: invalid workspace root")
+
+    anchor = clean_parts[0]
+    walk_parts = clean_parts[1:]
+    if sys.platform == "darwin" and walk_parts and walk_parts[0] in {"var", "tmp", "etc"}:
+        sys_link = Path(anchor) / walk_parts[0]
+        try:
+            if sys_link.is_symlink():
+                target = os.readlink(sys_link)
+                if target in {f"private/{walk_parts[0]}", f"/private/{walk_parts[0]}"}:
+                    walk_parts = ["private", *walk_parts]
+        except OSError:
+            pass
+
+    cur = Path(anchor)
+    try:
+        cur_st = os.lstat(cur)
+    except OSError as exc:
+        raise ValueError(f"{label} unreadable: {type(exc).__name__}") from exc
+    if not stat.S_ISDIR(cur_st.st_mode):
+        raise ValueError(f"{label} unreadable: workspace root is not a directory")
+    if require_trusted_ancestors:
+        _assert_trusted_dir_owner_and_mode(
+            cur_st,
+            label=f"{label} ancestor: {anchor}",
+            allow_sticky_shared=True,
+        )
+
+    for segment in walk_parts:
+        if segment in {"", ".", ".."}:
+            raise ValueError(f"{label} unreadable: invalid path segment")
+        if os.name == "nt":
+            unsafe_reason = is_windows_unsafe_path_name(segment)
+            if unsafe_reason is not None:
+                raise ValueError(f"{label} unreadable: {unsafe_reason}")
+        cur = cur / segment
+        try:
+            seg_st = os.lstat(cur)
+        except FileNotFoundError as exc:
+            if not create_missing:
+                raise ValueError(f"{label} unreadable: FileNotFoundError") from exc
+            try:
+                os.mkdir(cur, create_mode)
+            except FileExistsError:
+                pass
+            except OSError as mkdir_exc:
+                raise ValueError(f"{label} unreadable: {type(mkdir_exc).__name__}") from mkdir_exc
+            try:
+                seg_st = os.lstat(cur)
+            except OSError as restat_exc:
+                raise ValueError(f"{label} unreadable: {type(restat_exc).__name__}") from restat_exc
+        except OSError as exc:
+            raise ValueError(f"{label} unreadable: {type(exc).__name__}") from exc
+        if is_reparse_point_stat(seg_st) or is_symlink_or_junction(cur):
+            raise ValueError(f"{label} unreadable: symlink or junction refused")
+        if not stat.S_ISDIR(seg_st.st_mode):
+            raise ValueError(f"{label} unreadable: workspace root is not a directory")
+        if require_trusted_ancestors:
+            _assert_trusted_dir_owner_and_mode(
+                seg_st,
+                label=f"{label} ancestor: {cur}",
+                allow_sticky_shared=True,
+            )
+        cur_st = seg_st
+
+    canonical_root = Path(os.path.join(anchor, *walk_parts)) if walk_parts else Path(anchor)
+    try:
+        real_root = Path(os.path.realpath(canonical_root))
+        real_st = os.lstat(real_root)
+    except OSError as exc:
+        raise ValueError(f"{label} unreadable: {type(exc).__name__}") from exc
+    if not stat.S_ISDIR(real_st.st_mode) or (real_st.st_dev, real_st.st_ino) != (
+        cur_st.st_dev,
+        cur_st.st_ino,
+    ):
+        raise ValueError(f"{label} unreadable: symlink or junction refused")
+    return canonical_root, cur_st
+
+
 def ensure_private_dir(path: Path, *, root: Path | None = None) -> Path:
     """Create or tighten *path* to owner-only mode ``0o700`` without following symlinks/junctions.
 
@@ -732,7 +857,7 @@ def ensure_private_dir(path: Path, *, root: Path | None = None) -> Path:
         o_dir = getattr(os, "O_DIRECTORY", 0)
         o_nofollow = getattr(os, "O_NOFOLLOW", 0)
         o_cloexec = getattr(os, "O_CLOEXEC", 0)
-        if o_dir and o_nofollow and _SUPPORTS_DIR_FD:
+        if _dir_fd_supported():
             rel_parts = [p for p in rel.parts if p not in ("", ".")]
             if any(p == ".." for p in rel_parts):
                 raise ValueError("private directory escapes the workspace")
@@ -769,15 +894,28 @@ def ensure_private_dir(path: Path, *, root: Path | None = None) -> Path:
             return root_canon.joinpath(*rel_parts)
     if is_symlink_or_junction(path):
         raise ValueError(f"refusing symlink or junction directory: {path}")
+    _reject_ancestors_symlink_or_junction(path, label="private directory")
     if path.exists() and not path.is_dir():
         raise ValueError(f"private directory path is not a directory: {path}")
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name == "nt":
+        from keeper_manifest.core.boundaries import _win_ntfs  # noqa: PLC0415
+
+        if _win_ntfs.is_available():
+            canonical, win_handle, _st = _win_ntfs.open_dir_handle_no_follow(
+                path,
+                label="private directory",
+                create_missing=True,
+                private=True,
+            )
+            _win_ntfs.close_handle(win_handle)
+            return canonical
+    _mkdir_parents_checked(path, label="private directory")
     if is_symlink_or_junction(path) or not path.is_dir():
         raise ValueError(f"refusing non-directory or symlinked private directory: {path}")
-    if hasattr(os, "fchmod"):  # POSIX-only; Windows ignores POSIX mode bits
+    if os.name == "posix" and hasattr(os, "fchmod"):  # POSIX-only; Py3.14 Windows exposes stub
         dir_fd_flags = (
             os.O_RDONLY
-            | getattr(os, "O_DIRECTORY", 0)
+            | (getattr(os, "O_DIRECTORY", 0) if _dir_fd_supported() else 0)
             | getattr(os, "O_NOFOLLOW", 0)
             | getattr(os, "O_CLOEXEC", 0)
         )
@@ -863,7 +1001,7 @@ def atomic_write_text(
         else:
             rel = candidate
         confined_path(rel, root_res, label="write target")
-        if _SUPPORTS_DIR_FD and o_dir and o_nofollow:
+        if _dir_fd_supported():
             try:
                 root_pre_stat = os.lstat(root_abs)
             except FileNotFoundError:
@@ -934,7 +1072,7 @@ def atomic_write_text(
             raise ValueError(f"refusing to overwrite non-regular file: {path}")
 
     target = root_res / rel if root is not None else path
-    if _SUPPORTS_DIR_FD and o_dir and o_nofollow:
+    if _dir_fd_supported():
         write_text_atomic_dirfd(target, content, label="write target", mode=mode)
         return
 
@@ -1044,6 +1182,41 @@ def write_text_atomic_fallback(
         reject_symlink_ancestors(path, root, label=label)
         confined_path(rel, root_res, label=label)
     _reject_ancestors_symlink_or_junction(path, label=label)
+    if os.name == "nt":
+        from keeper_manifest.core.boundaries import _win_ntfs  # noqa: PLC0415
+
+        if _win_ntfs.is_available():
+            is_private = (mode & 0o077) == 0
+            canonical_parent, parent_handle, _parent_st = _win_ntfs.open_dir_handle_no_follow(
+                path.parent,
+                label=label,
+                create_missing=True,
+                private=is_private,
+                verify_existing_target=False,
+            )
+            try:
+                tmp_name = f".{path.name}.{secrets.token_hex(8)}.tmp"
+                if is_private:
+                    _win_ntfs.write_child_bytes_atomic(
+                        parent_handle,
+                        path.name,
+                        tmp_name,
+                        content.encode("utf-8"),
+                        label=label,
+                    )
+                else:
+                    _win_ntfs.write_child_bytes_atomic(
+                        parent_handle,
+                        path.name,
+                        tmp_name,
+                        content.encode("utf-8"),
+                        label=label,
+                        private=False,
+                    )
+            finally:
+                _win_ntfs.close_handle(parent_handle)
+            _ = canonical_parent
+            return
     _mkdir_parents_checked(path.parent, label=label)
     _reject_ancestors_symlink_or_junction(path, label=label)
     if root is not None:
@@ -1052,8 +1225,9 @@ def write_text_atomic_fallback(
         confined_path(rel, root_res, label=label)
 
     parent_stat = os.lstat(path.parent)
-    if stat.S_ISLNK(parent_stat.st_mode) or not stat.S_ISDIR(parent_stat.st_mode):
+    if is_reparse_point_stat(parent_stat) or not stat.S_ISDIR(parent_stat.st_mode):
         raise ValueError(f"refusing symlink or non-directory parent for {label}: {path.parent}")
+    parent_real_before = Path(os.path.realpath(path.parent))
 
     pre_target_stat: os.stat_result | None
     try:
@@ -1061,7 +1235,7 @@ def write_text_atomic_fallback(
     except FileNotFoundError:
         pre_target_stat = None
     if pre_target_stat is not None:
-        if stat.S_ISLNK(pre_target_stat.st_mode) or not stat.S_ISREG(pre_target_stat.st_mode):
+        if is_reparse_point_stat(pre_target_stat) or not stat.S_ISREG(pre_target_stat.st_mode):
             raise ValueError(f"refusing to overwrite symlink or non-regular {label}: {path}")
 
     tmp_name = f".{path.name}.{secrets.token_hex(8)}.tmp"
@@ -1074,16 +1248,52 @@ def write_text_atomic_fallback(
         | getattr(os, "O_CLOEXEC", 0)
         | getattr(os, "O_BINARY", 0)
     )
-    fd = os.open(temporary_path, tmp_flags, mode)
+    fd = os.open(temporary_path, tmp_flags, 0o600)
     tmp_fst: os.stat_result | None = None
+    created_id: tuple[int, int] | None = None
     try:
-        if hasattr(os, "fchmod"):  # absent on native Windows; mode is POSIX-only
-            os.fchmod(fd, mode)
+        # Verify parent identity, realpath, ancestors, and opened fd BEFORE writing a single byte.
+        tmp_fst = os.fstat(fd)
+        if not stat.S_ISREG(tmp_fst.st_mode) or tmp_fst.st_nlink != 1:
+            raise ValueError(
+                f"{label} temporary file is not a regular single-link file: {temporary_path}"
+            )
+        created_id = (tmp_fst.st_dev, tmp_fst.st_ino)
+        _reject_ancestors_symlink_or_junction(path, label=label)
+        if root is not None:
+            rel, root_res = _relative_to_root(path, root, label=label)
+            reject_symlink_ancestors(path, root, label=label)
+            confined_path(rel, root_res, label=label)
+        parent_pre_write = os.lstat(path.parent)
+        parent_real_pre_write = Path(os.path.realpath(path.parent))
+        if (
+            is_reparse_point_stat(parent_pre_write)
+            or not stat.S_ISDIR(parent_pre_write.st_mode)
+            or (parent_pre_write.st_dev, parent_pre_write.st_ino)
+            != (parent_stat.st_dev, parent_stat.st_ino)
+            or parent_real_pre_write != parent_real_before
+        ):
+            raise ValueError(f"{label} parent directory changed during open: {path.parent}")
+        tmp_pre_write = os.lstat(temporary_path)
+        if (
+            is_reparse_point_stat(tmp_pre_write)
+            or not stat.S_ISREG(tmp_pre_write.st_mode)
+            or tmp_pre_write.st_nlink != 1
+            or (tmp_pre_write.st_dev, tmp_pre_write.st_ino) != created_id
+        ):
+            raise ValueError(f"{label} temporary file changed during open: {temporary_path}")
+
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            if os.name == "posix" and hasattr(
+                os, "fchmod"
+            ):  # POSIX-only; Py3.14 Windows exposes stub
+                os.fchmod(handle.fileno(), mode)
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
             tmp_fst = os.fstat(handle.fileno())
+            created_id = (tmp_fst.st_dev, tmp_fst.st_ino)
 
         # Re-verify ancestors, root confinement, parent identity, temp identity, and target.
         _reject_ancestors_symlink_or_junction(path, label=label)
@@ -1092,16 +1302,18 @@ def write_text_atomic_fallback(
             reject_symlink_ancestors(path, root, label=label)
             confined_path(rel, root_res, label=label)
         parent_after = os.lstat(path.parent)
+        parent_real_after = Path(os.path.realpath(path.parent))
         if (
-            stat.S_ISLNK(parent_after.st_mode)
+            is_reparse_point_stat(parent_after)
             or not stat.S_ISDIR(parent_after.st_mode)
             or (parent_after.st_dev, parent_after.st_ino)
             != (parent_stat.st_dev, parent_stat.st_ino)
+            or parent_real_after != parent_real_before
         ):
             raise ValueError(f"{label} parent directory changed during write: {path.parent}")
         tmp_after = os.lstat(temporary_path)
         if (
-            stat.S_ISLNK(tmp_after.st_mode)
+            is_reparse_point_stat(tmp_after)
             or not stat.S_ISREG(tmp_after.st_mode)
             or tmp_fst is None
             or (tmp_after.st_dev, tmp_after.st_ino) != (tmp_fst.st_dev, tmp_fst.st_ino)
@@ -1112,7 +1324,7 @@ def write_text_atomic_fallback(
         except FileNotFoundError:
             target_after = None
         if target_after is not None:
-            if stat.S_ISLNK(target_after.st_mode) or not stat.S_ISREG(target_after.st_mode):
+            if is_reparse_point_stat(target_after) or not stat.S_ISREG(target_after.st_mode):
                 raise ValueError(f"refusing to overwrite symlink or non-regular {label}: {path}")
             if pre_target_stat is not None and (
                 (target_after.st_dev, target_after.st_ino)
@@ -1122,10 +1334,22 @@ def write_text_atomic_fallback(
 
         os.replace(temporary_path, path)
     except BaseException:
-        try:
-            temporary_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if created_id is not None:
+            try:
+                cur_tmp = os.lstat(temporary_path)
+                if (
+                    not is_reparse_point_stat(cur_tmp)
+                    and stat.S_ISREG(cur_tmp.st_mode)
+                    and (cur_tmp.st_dev, cur_tmp.st_ino) == created_id
+                ):
+                    temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
 
 
@@ -1136,6 +1360,23 @@ _SUPPORTS_DIR_FD = (
     and os.unlink in os.supports_dir_fd
     and os.stat in os.supports_dir_fd
 )
+
+
+def _dir_fd_supported() -> bool:
+    """Return True when the current platform/environment supports ``dir_fd`` + no-follow flags.
+
+    Uses the import-time ``_SUPPORTS_DIR_FD`` capability flag rather than checking
+    ``os.open in os.supports_dir_fd`` directly so monkeypatching/wrapping ``os.open``
+    cannot silently disable ``dir_fd`` confinement on POSIX. Tests simulating
+    non-``dir_fd`` platforms may clear ``os.supports_dir_fd``, remove ``O_DIRECTORY`` /
+    ``O_NOFOLLOW``, or patch ``_SUPPORTS_DIR_FD = False``.
+    """
+    return (
+        _SUPPORTS_DIR_FD
+        and bool(os.supports_dir_fd)
+        and bool(getattr(os, "O_DIRECTORY", 0))
+        and bool(getattr(os, "O_NOFOLLOW", 0))
+    )
 
 
 def write_text_atomic_dirfd(
@@ -1279,7 +1520,7 @@ def write_text_atomic_dirfd(
 
         tmp_name = f".{leaf}.{secrets.token_hex(8)}.tmp"
         tmp_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | o_nofollow | o_cloexec
-        tmp_fd = os.open(tmp_name, tmp_flags, mode, dir_fd=cur_fd)
+        tmp_fd = os.open(tmp_name, tmp_flags, 0o600, dir_fd=cur_fd)
         if hasattr(os, "fchmod"):
             os.fchmod(tmp_fd, mode)
         payload = memoryview(content.encode("utf-8"))

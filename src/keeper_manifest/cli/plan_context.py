@@ -523,6 +523,18 @@ def _load_plan_context(
     )
 
 
+def _first_manifest_target_mc(
+    candidates: tuple[tuple[str, Any, bool], ...],
+) -> str | None:
+    for _name, value, _as_dict in candidates:
+        if value is None:
+            continue
+        raw_target_mc = getattr(value, "target_mc", None)
+        if raw_target_mc not in (None, ""):
+            return str(raw_target_mc)
+    return None
+
+
 def _make_provider(
     ctx: click.Context,
     manifest_path: Path,
@@ -635,72 +647,104 @@ def _make_provider(
     # this dispatch in _serialise_first_manifest() prevents the historical
     # "two near-identical 30-elif blocks" pattern from drifting out of sync,
     # which was the silent root of the empty-manifest_source fallback bug.
+    candidates: tuple[tuple[str, Any, bool], ...] = (
+        ("pam", pam, False),
+        ("vault", vault, True),
+        ("sharing", sharing, True),
+        ("msp", msp, True),
+        ("identity", identity, True),
+        ("events", events, True),
+        ("ksm", ksm, True),
+        ("enterprise", enterprise, True),
+        ("enterprise_api_key", enterprise_api_key, True),
+        ("rotation", rotation, True),
+        ("jit", jit, True),
+        ("scim", scim, True),
+        ("privileged_access", privileged_access, True),
+        ("nhi", nhi, True),
+        ("ai_agent", ai_agent, True),
+        ("workflow", workflow, True),
+        ("saas_rotation", saas_rotation, True),
+        ("secrets_sync", secrets_sync, True),
+        ("email", email, True),
+        ("device_approval", device_approval, True),
+        ("automator", automator, True),
+        ("gateway_ha", gateway_ha, True),
+        ("tunnel_m", tunnel_m, True),
+        ("policy", policy, False),  # PolicyManifestV1.to_dict()
+        ("pam_extended", pam_extended, True),
+        ("epm", epm, True),
+        ("epm_policy", epm_policy, True),
+        ("siem", siem, True),
+        ("agentic_skill_policy", agentic_skill_policy, True),
+        ("agent_memory_policy", agent_memory_policy, True),
+        ("mcp_allowlist", mcp_allowlist, True),
+        ("ai_act", ai_act, True),
+        ("ai_policy", ai_policy, True),
+        ("ai_token", ai_token, True),
+        ("cmmc", cmmc, True),
+        ("dora", dora, True),
+        ("pqc", pqc, True),
+        ("itsm_gate", itsm_gate, True),
+        ("slack_gate", slack_gate, True),
+        ("mcp_binding", mcp_binding, True),
+        ("spiffe", spiffe, True),
+        ("workflow_gate", workflow_gate, True),
+        ("trust_chain", trust_chain, True),
+        ("connection_profile_m", connection_profile_m, True),
+        ("db_access", db_access, True),
+        ("pipeline_env", pipeline_env, True),
+        ("cloud_jit", cloud_jit, True),
+        ("compliance_m", compliance_m, True),
+        ("cspm", cspm, True),
+        ("evidence_stream", evidence_stream, True),
+        ("secret_scanner", secret_scanner, True),
+        ("keeper_drive_m", keeper_drive_m, True),
+        ("agent_kit_m", agent_kit_m, True),
+        ("admin_bootstrap", admin_bootstrap, True),
+        ("manifest_spec_m", manifest_spec_m, True),
+        ("terraform", terraform, True),
+        ("k8s_eso", k8s_eso, True),
+    )
     manifest_source = _serialise_first_manifest(
         manifest_path=manifest_path,
-        candidates=(
-            ("pam", pam, False),
-            ("vault", vault, True),
-            ("sharing", sharing, True),
-            ("msp", msp, True),
-            ("identity", identity, True),
-            ("events", events, True),
-            ("ksm", ksm, True),
-            ("enterprise", enterprise, True),
-            ("enterprise_api_key", enterprise_api_key, True),
-            ("rotation", rotation, True),
-            ("jit", jit, True),
-            ("scim", scim, True),
-            ("privileged_access", privileged_access, True),
-            ("nhi", nhi, True),
-            ("ai_agent", ai_agent, True),
-            ("workflow", workflow, True),
-            ("saas_rotation", saas_rotation, True),
-            ("secrets_sync", secrets_sync, True),
-            ("email", email, True),
-            ("device_approval", device_approval, True),
-            ("automator", automator, True),
-            ("gateway_ha", gateway_ha, True),
-            ("tunnel_m", tunnel_m, True),
-            ("policy", policy, False),  # PolicyManifestV1.to_dict()
-            ("pam_extended", pam_extended, True),
-            ("epm", epm, True),
-            ("epm_policy", epm_policy, True),
-            ("siem", siem, True),
-            ("agentic_skill_policy", agentic_skill_policy, True),
-            ("agent_memory_policy", agent_memory_policy, True),
-            ("mcp_allowlist", mcp_allowlist, True),
-            ("ai_act", ai_act, True),
-            ("ai_policy", ai_policy, True),
-            ("ai_token", ai_token, True),
-            ("cmmc", cmmc, True),
-            ("dora", dora, True),
-            ("pqc", pqc, True),
-            ("itsm_gate", itsm_gate, True),
-            ("slack_gate", slack_gate, True),
-            ("mcp_binding", mcp_binding, True),
-            ("spiffe", spiffe, True),
-            ("workflow_gate", workflow_gate, True),
-            ("trust_chain", trust_chain, True),
-            ("connection_profile_m", connection_profile_m, True),
-            ("db_access", db_access, True),
-            ("pipeline_env", pipeline_env, True),
-            ("cloud_jit", cloud_jit, True),
-            ("compliance_m", compliance_m, True),
-            ("cspm", cspm, True),
-            ("evidence_stream", evidence_stream, True),
-            ("secret_scanner", secret_scanner, True),
-            ("keeper_drive_m", keeper_drive_m, True),
-            ("agent_kit_m", agent_kit_m, True),
-            ("admin_bootstrap", admin_bootstrap, True),
-            ("manifest_spec_m", manifest_spec_m, True),
-            ("terraform", terraform, True),
-            ("k8s_eso", k8s_eso, True),
-        ),
+        candidates=candidates,
     )
 
+    effective_folder_uid = folder_uid or os.environ.get("KEEPER_DECLARATIVE_FOLDER")
     if provider_name == "commander":
+        effective_target_mc = _first_manifest_target_mc(candidates)
+        reusable = (
+            ctx.obj.get("_reusable_commander_provider") if isinstance(ctx.obj, Mapping) else None
+        )
+        if isinstance(reusable, tuple) and len(reusable) == 2:
+            cached_provider, binding = reusable
+            if (
+                cached_provider is not None
+                and isinstance(binding, Mapping)
+                and binding.get("provider_name") == "commander"
+                and binding.get("account_binding_verified") is True
+                and binding.get("manifest_path") == manifest_path
+                and binding.get("folder_uid") == effective_folder_uid
+                and binding.get("target_mc") == effective_target_mc
+                and getattr(cached_provider, "_folder_uid", effective_folder_uid)
+                == effective_folder_uid
+            ):
+                if hasattr(cached_provider, "_manifest_source"):
+                    cached_provider._manifest_source = manifest_source
+                if (
+                    enterprise is not None
+                    and manifest_name
+                    and hasattr(cached_provider, "_manifest_name")
+                    and not getattr(cached_provider, "_manifest_name", None)
+                ):
+                    try:
+                        cached_provider._manifest_name = manifest_name
+                    except Exception:  # noqa: BLE001 - read-only custom test provider stub
+                        pass
+                return cached_provider
         provider = CommanderCliProvider(
-            folder_uid=folder_uid or os.environ.get("KEEPER_DECLARATIVE_FOLDER"),
+            folder_uid=effective_folder_uid,
             manifest_source=manifest_source,
         )
         if (

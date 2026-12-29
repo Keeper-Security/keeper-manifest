@@ -689,7 +689,16 @@ def _vault_norm_field_label(entry: Mapping[str, Any]) -> str:
 # Live values a manifest is not expected to repeat. An update must not drop them
 # just because the manifest leaves them out or only says ``generate: true``.
 _VAULT_PRESERVED_FIELD_TYPES = frozenset(
-    {"password", "onetimecode", "passkey", "keypair", "pincode", "secret", "fileref"}
+    {
+        "password",
+        "onetimecode",
+        "passkey",
+        "keypair",
+        "keyvaluepairs",
+        "pincode",
+        "secret",
+        "fileref",
+    }
 )
 
 # Custom field types whose value may appear in a manifest as plain text.

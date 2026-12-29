@@ -415,8 +415,17 @@ def _is_active_same_venv_keeper_sibling(
     via_symlink: bool,
 ) -> bool:
     """True when *candidate_path* is Keeper's own sibling launcher in the active venv."""
+    cand_name = os.path.basename(candidate_path)
+    if os.name == "nt":
+        cand_name = cand_name.lower().removesuffix(".exe")
+    name_matches = name in _SAME_VENV_SIBLING_NAMES or (
+        os.path.isabs(name)
+        and cand_name in _SAME_VENV_SIBLING_NAMES
+        and os.path.normcase(os.path.realpath(name))
+        == os.path.normcase(os.path.realpath(candidate_path))
+    )
     return (
-        name in _SAME_VENV_SIBLING_NAMES
+        name_matches
         and _is_inside_virtualenv(candidate_path)
         and _is_in_active_interpreter_bin(candidate_path, via_symlink=via_symlink)
     )
