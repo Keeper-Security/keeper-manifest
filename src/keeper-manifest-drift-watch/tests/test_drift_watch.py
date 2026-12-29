@@ -354,7 +354,7 @@ def test_cmd_drift_watch_helper_builds_config_kwargs() -> None:
         "servicenow_api_key": "user:pass",
         "git_poll": False,
         "auto_apply": False,
-        "require_clean_git": False,
+        "require_clean_git": True,
         "state_file": None,
         "dedup_ttl_seconds": 86400,
     }
@@ -365,7 +365,7 @@ def test_b2_10_watch_config_persists_git_poll_auto_apply_and_require_clean_git()
     default_cfg = WatchConfig(manifest_paths=["a.yaml"])
     assert default_cfg.git_poll is False
     assert default_cfg.auto_apply is False
-    assert default_cfg.require_clean_git is False
+    assert default_cfg.require_clean_git is True
 
     custom_cfg = WatchConfig(
         manifest_paths=["a.yaml"],
@@ -668,6 +668,7 @@ def test_km27_restart_persistent_0600_dedup_and_row_intent_sensitivity(tmp_path)
             slack_webhook_url="https://hooks.slack.com/services/T1/B1/X1",
             servicenow_instance="dev.service-now.com",
             servicenow_api_key=sn_secret,
+            require_clean_git=False,
             state_file=str(state_file),
             dedup_ttl_seconds=86400,
         )
@@ -780,6 +781,7 @@ def test_km27_per_channel_retry_and_health_and_recovery_transitions(tmp_path) ->
             slack_webhook_url="https://hooks.slack.com/services/T2/B2/X2",
             servicenow_instance="dev.service-now.com",
             servicenow_api_key="u:p",  # pragma: allowlist secret
+            require_clean_git=False,
             state_file=str(state_file),
         )
         with (
@@ -856,6 +858,7 @@ def test_km27_corrupt_unknown_oversize_symlink_and_unwritable_state_refuse_side_
             slack_webhook_url="https://hooks.slack.com/services/T3/B3/X3",
             servicenow_instance="dev.service-now.com",
             servicenow_api_key="u:p",  # pragma: allowlist secret
+            require_clean_git=False,
             state_file=str(target_state_path),
         )
         with (

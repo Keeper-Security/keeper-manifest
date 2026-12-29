@@ -29,12 +29,15 @@ For PAM-adjacent assets, still export PAM JSON and lift with `keeper-manifest ex
 
 ## A first apply
 
+Pin an owned folder UID before live vault discovery or apply (raw 22-char folder UIDs use `--folder-uid` / `KEEPER_DECLARATIVE_FOLDER`; manifest-level `folder_ref` values are strictly `keeper-vault-sharing:folders:<uid_ref>` pointing at a declared sharing folder).
+
 ```
+export KEEPER_DECLARATIVE_FOLDER="<22-char-folder-uid>"
 keeper-manifest --provider commander validate vault/records.yaml
 keeper-manifest --provider commander plan vault/records.yaml --json
 keeper-manifest --provider commander apply vault/records.yaml --dry-run
 keeper-manifest --provider commander plan --json --out plan.json vault/records.yaml
-keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve vault/records.yaml
+keeper-manifest --provider commander apply --folder-uid "$KEEPER_DECLARATIVE_FOLDER" --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve vault/records.yaml
 ```
 
 Sharing manifests follow the same sequence when mutating `keeper-vault-sharing.v1`.

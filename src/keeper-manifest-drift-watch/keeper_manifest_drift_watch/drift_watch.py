@@ -66,23 +66,25 @@ def _exec_and_capture(
             timeout=timeout,
         )
         if proc.stdout is not None or proc.stderr is not None:
+            raw_out = proc.stdout
+            raw_err = proc.stderr
             out_s = (
-                proc.stdout.decode("utf-8", errors="replace")
-                if isinstance(proc.stdout, bytes)
-                else str(proc.stdout or "")
+                raw_out[: _MAX_PLAN_STDOUT_BYTES + 1].decode("utf-8", errors="replace")
+                if isinstance(raw_out, bytes)
+                else str(raw_out or "")[: _MAX_PLAN_STDOUT_BYTES + 1]
             )
             err_s = (
-                proc.stderr.decode("utf-8", errors="replace")
-                if isinstance(proc.stderr, bytes)
-                else str(proc.stderr or "")
+                raw_err[: _MAX_PLAN_STDOUT_BYTES + 1].decode("utf-8", errors="replace")
+                if isinstance(raw_err, bytes)
+                else str(raw_err or "")[: _MAX_PLAN_STDOUT_BYTES + 1]
             )
             return _GitResult(returncode=proc.returncode, stdout=out_s, stderr=err_s)
         out_f.seek(0)
         err_f.seek(0)
         return _GitResult(
             returncode=proc.returncode,
-            stdout=out_f.read().decode("utf-8", errors="replace"),
-            stderr=err_f.read().decode("utf-8", errors="replace"),
+            stdout=out_f.read(_MAX_PLAN_STDOUT_BYTES + 1).decode("utf-8", errors="replace"),
+            stderr=err_f.read(_MAX_PLAN_STDOUT_BYTES + 1).decode("utf-8", errors="replace"),
         )
 
 
@@ -192,7 +194,7 @@ class WatchConfig:
     repo_dir: str | None = None
     git_poll: bool = False
     auto_apply: bool = False
-    require_clean_git: bool = False
+    require_clean_git: bool = True
     state_file: str | None = None
     dedup_ttl_seconds: int = _DEFAULT_DEDUP_TTL_SECONDS
 
@@ -213,7 +215,7 @@ class WatchConfig:
         repo_dir: str | None = None,
         git_poll: bool = False,
         auto_apply: bool = False,
-        require_clean_git: bool = False,
+        require_clean_git: bool = True,
         state_file: str | None = None,
         dedup_ttl_seconds: int | None = None,
         **_: object,
@@ -603,6 +605,8 @@ def _safe_git_argv(
         "-c",
         "core.editor=false",
         *_repo_git_config_overrides(cwd),
+        "-c",
+        "diff.ignoreSubmodules=none",
         *git_args,
     ]
 
@@ -700,7 +704,7 @@ def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
     try:
         with _safe_git_hooks_dir() as hooks_dir:
             result = _run_safe_git(
-                ["status", "--porcelain"],
+                ["status", "--porcelain", "--ignore-submodules=none"],
                 empty_hooks_dir=hooks_dir,
                 cwd=cwd,
                 allow_tokens=False,
@@ -1053,6 +1057,29 @@ def _create_and_push_branch(
             ):
                 logger.error(
                     "git step refused: invalid base_branch %r", _scrub_drift_text(base_branch)
+                )
+                return False
+            staged = _run_safe_git(
+                ["diff", "--cached", "--ignore-submodules=none", "--name-only"],
+                empty_hooks_dir=hooks_dir,
+                cwd=repo_dir,
+                env=merged_env,
+                allow_tokens=False,
+            )
+            if staged.returncode != 0:
+                detail = _scrub_drift_text(
+                    (staged.stderr or staged.stdout or "").strip(),
+                    extra_secrets=extra_git_secrets,
+                )
+                logger.error(
+                    "git step failed (%s): %s",
+                    ["git", "diff", "--cached", "--ignore-submodules=none", "--name-only"],
+                    safe_text(detail[:500], mode="log"),
+                )
+                return False
+            if staged.stdout:
+                logger.error(
+                    "git step refused: staged index files present; refusing to commit or push"
                 )
                 return False
             try:
@@ -1574,7 +1601,7 @@ def watch_loop(config: WatchConfig) -> None:
     repo_dir = getattr(config, "repo_dir", None)
     dedup_ttl = int(getattr(config, "dedup_ttl_seconds", _DEFAULT_DEDUP_TTL_SECONDS))
     extra_secrets = _config_secret_tuple(config)
-    require_clean_git = bool(getattr(config, "require_clean_git", False)) and not bool(
+    require_clean_git = bool(getattr(config, "require_clean_git", True)) and not bool(
         getattr(config, "dry_run", False)
     )
 

@@ -19,11 +19,14 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -322,6 +325,18 @@ def _is_trusted_location(
     return True
 
 
+def _is_reparse_point(path: Path) -> bool:
+    """Return True if *path* is a symlink or Windows NTFS reparse point (e.g. junction)."""
+    try:
+        if path.is_symlink():
+            return True
+        st = os.lstat(path)
+    except OSError:
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(int(getattr(st, "st_file_attributes", 0) or 0) & reparse_flag)
+
+
 def _symlink_chain_is_trusted(
     path: Path,
     *,
@@ -329,9 +344,10 @@ def _symlink_chain_is_trusted(
     git_root: Path | None,
     temp_roots: set[Path],
 ) -> bool:
-    """Ensure *path*, every symlink hop, and the resolved target stay in trusted locations."""
+    """Ensure *path*, every symlink/reparse hop, and the resolved target stay in trusted locations."""
     current = path
     seen: set[str] = set()
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     for _ in range(32):
         key = os.path.abspath(current)
         if key in seen:
@@ -339,7 +355,15 @@ def _symlink_chain_is_trusted(
         seen.add(key)
         if not _is_trusted_location(Path(key), cwd=cwd, git_root=git_root, temp_roots=temp_roots):
             return False
-        if not current.is_symlink():
+        is_sym = current.is_symlink()
+        if not is_sym:
+            if os.name == "nt":
+                try:
+                    lst = os.lstat(current)
+                except OSError:
+                    return False
+                if int(getattr(lst, "st_file_attributes", 0) or 0) & reparse_flag:
+                    return False
             resolved = current.resolve(strict=False)
             return _is_trusted_location(resolved, cwd=cwd, git_root=git_root, temp_roots=temp_roots)
         try:
@@ -488,10 +512,1186 @@ def _trusted_system_path() -> str:
     return os.pathsep.join(_trusted_system_path_dirs())
 
 
+_WIN_FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+_WIN_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+_WIN_FILE_SHARE_ALL = 0x00000007
+_WIN_OPEN_EXISTING = 3
+_WIN_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+_WIN_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_WIN_SE_FILE_OBJECT = 1
+_WIN_OWNER_SECURITY_INFORMATION = 0x00000001
+_WIN_DACL_SECURITY_INFORMATION = 0x00000004
+_WIN_ACL_SIZE_INFORMATION_CLASS = 2
+_WIN_ACCESS_ALLOWED_ACE_TYPE = 0x00
+_WIN_ACCESS_DENIED_ACE_TYPE = 0x01
+_WIN_INHERIT_ONLY_ACE = 0x08
+_WIN_FILE_WRITE_DATA = 0x00000002
+_WIN_FILE_APPEND_DATA = 0x00000004
+_WIN_FILE_WRITE_EA = 0x00000010
+_WIN_FILE_DELETE_CHILD = 0x00000040
+_WIN_FILE_WRITE_ATTRIBUTES = 0x00000100
+_WIN_DELETE = 0x00010000
+_WIN_READ_CONTROL = 0x00020000
+_WIN_WRITE_DAC = 0x00040000
+_WIN_WRITE_OWNER = 0x00080000
+_WIN_GENERIC_ALL = 0x10000000
+_WIN_GENERIC_EXECUTE = 0x20000000
+_WIN_GENERIC_WRITE = 0x40000000
+_WIN_GENERIC_READ = 0x80000000
+_WIN_GENERIC_BITS = _WIN_GENERIC_ALL | _WIN_GENERIC_EXECUTE | _WIN_GENERIC_WRITE | _WIN_GENERIC_READ
+_WIN_FILE_GENERIC_WRITE_BITS = (
+    _WIN_FILE_WRITE_DATA | _WIN_FILE_APPEND_DATA | _WIN_FILE_WRITE_EA | _WIN_FILE_WRITE_ATTRIBUTES
+)
+_WIN_FILE_ALL_ACCESS_BITS = (
+    _WIN_FILE_GENERIC_WRITE_BITS
+    | _WIN_FILE_DELETE_CHILD
+    | _WIN_DELETE
+    | _WIN_WRITE_DAC
+    | _WIN_WRITE_OWNER
+    | _WIN_READ_CONTROL
+)
+_WIN_FORBIDDEN_FILE_MASK = (
+    _WIN_FILE_WRITE_DATA
+    | _WIN_FILE_APPEND_DATA
+    | _WIN_FILE_WRITE_EA
+    | _WIN_FILE_DELETE_CHILD
+    | _WIN_FILE_WRITE_ATTRIBUTES
+    | _WIN_DELETE
+    | _WIN_WRITE_DAC
+    | _WIN_WRITE_OWNER
+)
+_WIN_FORBIDDEN_PARENT_MASK = (
+    _WIN_FILE_WRITE_DATA
+    | _WIN_FILE_APPEND_DATA
+    | _WIN_FILE_DELETE_CHILD
+    | _WIN_DELETE
+    | _WIN_WRITE_DAC
+    | _WIN_WRITE_OWNER
+)
+_WIN_FORBIDDEN_ANCESTOR_MASK = (
+    _WIN_FILE_WRITE_DATA | _WIN_FILE_DELETE_CHILD | _WIN_DELETE | _WIN_WRITE_DAC | _WIN_WRITE_OWNER
+)
+_WIN_TOKEN_QUERY = 0x0008
+_WIN_TOKEN_USER_CLASS = 1
+_WIN_SID_RE = re.compile(r"S-1-\d+(?:-\d+)+")
+_WIN_OWNER_RIGHTS_SID = "S-1-3-4"
+_WIN_TRUSTED_SYSTEM_SIDS: frozenset[str] = frozenset(
+    {
+        "S-1-5-18",  # NT AUTHORITY\SYSTEM
+        "S-1-5-32-544",  # BUILTIN\Administrators
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",  # TrustedInstaller
+    }
+)
+_WIN_BROAD_SIDS: frozenset[str] = frozenset(
+    {
+        "S-1-1-0",
+        "S-1-3-0",
+        "S-1-3-1",
+        "S-1-3-4",
+        "S-1-5-2",
+        "S-1-5-3",
+        "S-1-5-4",
+        "S-1-5-6",
+        "S-1-5-7",
+        "S-1-5-11",
+        "S-1-5-13",
+        "S-1-5-14",
+        "S-1-5-15",
+        "S-1-5-32-545",
+        "S-1-5-32-546",
+        "S-1-5-32-547",
+        "S-1-15-2-1",
+        "S-1-15-2-2",
+    }
+)
+_WIN_EVERYONE_MEMBER_SIDS: frozenset[str] = frozenset(
+    {"S-1-5-4", "S-1-5-11", "S-1-5-32-545", "S-1-5-32-546", "S-1-5-32-547"}
+)
+
+
+def _win_normalize_sid(raw_sid: str) -> str:
+    return raw_sid.strip().upper()
+
+
+def _win_is_broad_domain_sid(sid: str) -> bool:
+    norm = _win_normalize_sid(sid)
+    return norm.startswith("S-1-5-21-") and norm.endswith(("-513", "-514", "-515"))
+
+
+def _win_is_domain_users_sid(sid: str) -> bool:
+    norm = _win_normalize_sid(sid)
+    return norm.startswith("S-1-5-21-") and norm.endswith("-513")
+
+
+def _win_validate_current_user_sid(raw_sid: str) -> str | None:
+    if not isinstance(raw_sid, str):
+        return None
+    sid = _win_normalize_sid(raw_sid)
+    if (
+        not sid
+        or not _WIN_SID_RE.fullmatch(sid)
+        or sid in _WIN_BROAD_SIDS
+        or _win_is_broad_domain_sid(sid)
+        or sid.startswith("S-1-15-")
+    ):
+        return None
+    return sid
+
+
+def _win_expand_access_mask(mask: int) -> int:
+    expanded = mask & ~_WIN_GENERIC_BITS
+    if mask & _WIN_GENERIC_ALL:
+        expanded |= _WIN_FILE_ALL_ACCESS_BITS
+    if mask & _WIN_GENERIC_WRITE:
+        expanded |= _WIN_FILE_GENERIC_WRITE_BITS
+    return expanded
+
+
+def _win_forbidden_mask_for_role(role: str) -> int:
+    if role == "file":
+        return _WIN_FORBIDDEN_FILE_MASK
+    if role == "parent":
+        return _WIN_FORBIDDEN_PARENT_MASK
+    if role in {"ancestor", "root_ancestor"}:
+        return _WIN_FORBIDDEN_ANCESTOR_MASK
+    raise ValueError(f"Unknown Windows trust role: {role!r}")
+
+
+def _evaluate_windows_dacl(
+    aces: list[tuple[int, int, int, str]] | None,
+    *,
+    owner_sid: str | None,
+    current_user_sid: str | None,
+    role: str,
+) -> bool:
+    """Return True only if owner is trusted and no untrusted SID holds forbidden rights."""
+    validated_user = _win_validate_current_user_sid(current_user_sid or "")
+    if validated_user is None:
+        return False
+    trusted_sids = _WIN_TRUSTED_SYSTEM_SIDS | {validated_user}
+    if not owner_sid or not owner_sid.strip():
+        return False
+    owner_norm = _win_normalize_sid(owner_sid)
+    if owner_norm not in trusted_sids:
+        return False
+    if aces is None or not aces:
+        return False
+    forbidden_mask = _win_forbidden_mask_for_role(role)
+    active_aces: list[tuple[int, int, str]] = []
+    untrusted_sids: list[str] = []
+    seen_untrusted: set[str] = set()
+    for ace_type, ace_flags, access_mask, raw_sid in aces:
+        if ace_flags & _WIN_INHERIT_ONLY_ACE:
+            continue
+        if ace_type not in (_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_ACCESS_DENIED_ACE_TYPE):
+            return False
+        if not raw_sid or not raw_sid.strip():
+            return False
+        ace_sid = _win_normalize_sid(raw_sid)
+        # OWNER RIGHTS (S-1-3-4) applies only to the object owner verified above.
+        if ace_sid == _WIN_OWNER_RIGHTS_SID:
+            continue
+        active_aces.append((ace_type, access_mask, ace_sid))
+        if ace_sid not in trusted_sids and ace_sid not in seen_untrusted:
+            seen_untrusted.add(ace_sid)
+            untrusted_sids.append(ace_sid)
+
+    for sid in untrusted_sids:
+        deny_sids = (
+            {sid, "S-1-1-0"}
+            if (sid in _WIN_EVERYONE_MEMBER_SIDS or _win_is_domain_users_sid(sid))
+            else {sid}
+        )
+        granted = 0
+        denied = 0
+        for ace_type, access_mask, ace_sid in active_aces:
+            concrete = _win_expand_access_mask(access_mask)
+            if ace_type == _WIN_ACCESS_DENIED_ACE_TYPE:
+                if ace_sid in deny_sids:
+                    denied |= concrete & ~granted
+            elif ace_sid == sid:
+                granted |= concrete & ~denied
+        if granted & forbidden_mask:
+            return False
+    return True
+
+
+def _win_normalize_local_path(raw_target: str) -> str | None:
+    slash_norm = raw_target.replace("/", "\\")
+    lowered = slash_norm.lower()
+    if lowered.startswith("\\\\?\\") or lowered.startswith("\\??\\"):
+        rest = raw_target[4:]
+        if (
+            len(rest) >= 2
+            and rest[0].isascii()
+            and rest[0].isalpha()
+            and rest[1] == ":"
+            and (len(rest) == 2 or rest[2] in ("\\", "/"))
+        ):
+            return rest
+        return None
+    if lowered.startswith("\\\\") or lowered.startswith("\\device\\"):
+        return None
+    return raw_target
+
+
+def _win_has_trusted_dacl(path: Path, *, treat_drive_root_as_ancestor: bool = False) -> bool:
+    """Fail-closed Win32 SID/DACL and reparse-point check for an executable and its ancestors."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes.wintypes as wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+    except (ImportError, OSError, AttributeError):
+        return False
+
+    class _SidAndAttributes(ctypes.Structure):
+        _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+    class _TokenUser(ctypes.Structure):
+        _fields_ = [("User", _SidAndAttributes)]
+
+    class _AclSizeInformation(ctypes.Structure):
+        _fields_ = [
+            ("AceCount", wintypes.DWORD),
+            ("AclBytesInUse", wintypes.DWORD),
+            ("AclBytesFree", wintypes.DWORD),
+        ]
+
+    class _AceHeader(ctypes.Structure):
+        _fields_ = [
+            ("AceType", ctypes.c_ubyte),
+            ("AceFlags", ctypes.c_ubyte),
+            ("AceSize", wintypes.WORD),
+        ]
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+    class _ByHandleFileInformation(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", _FileTime),
+            ("ftLastAccessTime", _FileTime),
+            ("ftLastWriteTime", _FileTime),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.GetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_ByHandleFileInformation),
+    ]
+    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetSecurityInfo.restype = wintypes.DWORD
+    advapi32.IsValidAcl.argtypes = [ctypes.c_void_p]
+    advapi32.IsValidAcl.restype = wintypes.BOOL
+    advapi32.IsValidSid.argtypes = [ctypes.c_void_p]
+    advapi32.IsValidSid.restype = wintypes.BOOL
+    advapi32.GetAclInformation.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_int,
+    ]
+    advapi32.GetAclInformation.restype = wintypes.BOOL
+    advapi32.GetAce.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetAce.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+
+    def _sid_to_str(sid_ptr: ctypes.c_void_p) -> str | None:
+        if not sid_ptr.value or not advapi32.IsValidSid(sid_ptr):
+            return None
+        str_ptr = ctypes.c_void_p()
+        if not advapi32.ConvertSidToStringSidW(sid_ptr, ctypes.byref(str_ptr)) or not str_ptr.value:
+            return None
+        try:
+            return ctypes.wstring_at(str_ptr.value)
+        finally:
+            kernel32.LocalFree(str_ptr)
+
+    token = wintypes.HANDLE()
+    if (
+        not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), _WIN_TOKEN_QUERY, ctypes.byref(token)
+        )
+        or not token.value
+    ):
+        return False
+    try:
+        needed = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, _WIN_TOKEN_USER_CLASS, None, 0, ctypes.byref(needed))
+        if needed.value < ctypes.sizeof(_TokenUser):
+            return False
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(
+            token, _WIN_TOKEN_USER_CLASS, buf, needed.value, ctypes.byref(needed)
+        ):
+            return False
+        token_user = _TokenUser.from_buffer(buf)
+        raw_user_sid = _sid_to_str(ctypes.c_void_p(token_user.User.Sid))
+    finally:
+        kernel32.CloseHandle(token)
+
+    current_user_sid = _win_validate_current_user_sid(raw_user_sid or "")
+    if current_user_sid is None:
+        return False
+
+    invalid_handle = ctypes.c_void_p(-1).value
+    open_flags = _WIN_FILE_FLAG_BACKUP_SEMANTICS | _WIN_FILE_FLAG_OPEN_REPARSE_POINT
+
+    def _check_one(target: str, role: str) -> bool:
+        handle = kernel32.CreateFileW(
+            target,
+            _WIN_READ_CONTROL,
+            _WIN_FILE_SHARE_ALL,
+            None,
+            _WIN_OPEN_EXISTING,
+            open_flags,
+            None,
+        )
+        if not handle or handle == invalid_handle:
+            return False
+        p_sd = ctypes.c_void_p()
+        try:
+            info = _ByHandleFileInformation()
+            if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+                return False
+            attrs = int(info.dwFileAttributes)
+            if attrs & _WIN_FILE_ATTRIBUTE_REPARSE_POINT:
+                return False
+            is_dir = bool(attrs & _WIN_FILE_ATTRIBUTE_DIRECTORY)
+            if role == "file" and is_dir:
+                return False
+            if role != "file" and not is_dir:
+                return False
+            p_owner = ctypes.c_void_p()
+            p_dacl = ctypes.c_void_p()
+            status = int(
+                advapi32.GetSecurityInfo(
+                    handle,
+                    _WIN_SE_FILE_OBJECT,
+                    _WIN_OWNER_SECURITY_INFORMATION | _WIN_DACL_SECURITY_INFORMATION,
+                    ctypes.byref(p_owner),
+                    None,
+                    ctypes.byref(p_dacl),
+                    None,
+                    ctypes.byref(p_sd),
+                )
+            )
+            if status != 0 or not p_sd.value:
+                return False
+            owner_sid = _sid_to_str(p_owner)
+            if owner_sid is None or not p_dacl.value or not advapi32.IsValidAcl(p_dacl):
+                return False
+            acl_info = _AclSizeInformation()
+            if not advapi32.GetAclInformation(
+                p_dacl,
+                ctypes.byref(acl_info),
+                ctypes.sizeof(acl_info),
+                _WIN_ACL_SIZE_INFORMATION_CLASS,
+            ):
+                return False
+            aces: list[tuple[int, int, int, str]] = []
+            for idx in range(acl_info.AceCount):
+                p_ace = ctypes.c_void_p()
+                if not advapi32.GetAce(p_dacl, idx, ctypes.byref(p_ace)) or not p_ace.value:
+                    return False
+                hdr = _AceHeader.from_address(p_ace.value)
+                if hdr.AceSize < ctypes.sizeof(_AceHeader) or hdr.AceSize > acl_info.AclBytesInUse:
+                    return False
+                ace_type = int(hdr.AceType)
+                ace_flags = int(hdr.AceFlags)
+                if ace_type in (_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_ACCESS_DENIED_ACE_TYPE):
+                    if hdr.AceSize < 16:
+                        return False
+                    mask = int(wintypes.DWORD.from_address(p_ace.value + 4).value)
+                    sid_str = _sid_to_str(ctypes.c_void_p(p_ace.value + 8))
+                    if sid_str is None:
+                        return False
+                    aces.append((ace_type, ace_flags, mask, sid_str))
+                else:
+                    aces.append((ace_type, ace_flags, 0, ""))
+            return _evaluate_windows_dacl(
+                aces,
+                owner_sid=owner_sid,
+                current_user_sid=current_user_sid,
+                role=role,
+            )
+        finally:
+            if p_sd.value:
+                kernel32.LocalFree(p_sd)
+            kernel32.CloseHandle(handle)
+
+    checked: dict[str, int] = {}
+    for raw_cand in (os.path.abspath(path), os.path.realpath(path)):
+        clean = _win_normalize_local_path(raw_cand)
+        if not clean:
+            return False
+        norm = os.path.normcase(clean)
+        if checked.get(norm, 0) < 3:
+            if not _check_one(clean, "file"):
+                return False
+            checked[norm] = 3
+        cur = os.path.dirname(clean)
+        is_immediate_parent = True
+        while cur:
+            cur_clean = _win_normalize_local_path(cur)
+            if not cur_clean:
+                return False
+            parent = os.path.dirname(cur_clean)
+            is_root = parent == cur_clean
+            if is_root and treat_drive_root_as_ancestor:
+                role, rank = "root_ancestor", 1
+            elif is_immediate_parent:
+                role, rank = "parent", 2
+            elif is_root:
+                role, rank = "root_ancestor", 1
+            else:
+                role, rank = "ancestor", 1
+            is_immediate_parent = False
+            cnorm = os.path.normcase(cur_clean)
+            if checked.get(cnorm, 0) < rank:
+                if not _check_one(cur_clean, role):
+                    return False
+                checked[cnorm] = rank
+            if is_root:
+                break
+            cur = parent
+    return True
+
+
+_WIN_FILE_READ_ATTRIBUTES = 0x00000080
+_WIN_FILE_SHARE_READ_WRITE = 0x00000003
+_WIN_SYNCHRONIZE = 0x00100000
+_WIN_FILE_DISPOSITION_INFO_CLASS = 4
+_WIN_SDDL_REVISION_1 = 1
+_WIN_SE_DACL_PROTECTED = 0x1000
+_WIN_ERROR_ALREADY_EXISTS = 183
+_WIN_PRIVATE_TRUSTED_SYSTEM_SIDS: frozenset[str] = frozenset(
+    {
+        "S-1-5-18",  # NT AUTHORITY\SYSTEM
+        "S-1-5-32-544",  # BUILTIN\Administrators
+    }
+)
+# Explicit allowlist of non-granting Windows ACE types (deny/audit/alarm/label).
+# ACCESS_ALLOWED_ACE_TYPE (0) is validated separately against the trusted SID set;
+# all other types (including 4, 5, 9, 11 and unknown future types) fail closed.
+_WIN_SAFE_NON_GRANTING_ACE_TYPES: frozenset[int] = frozenset(
+    {
+        1,  # ACCESS_DENIED_ACE_TYPE
+        2,  # SYSTEM_AUDIT_ACE_TYPE
+        3,  # SYSTEM_ALARM_ACE_TYPE
+        6,  # ACCESS_DENIED_OBJECT_ACE_TYPE
+        7,  # SYSTEM_AUDIT_OBJECT_ACE_TYPE
+        8,  # SYSTEM_ALARM_OBJECT_ACE_TYPE
+        10,  # ACCESS_DENIED_CALLBACK_ACE_TYPE
+        12,  # ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE
+        13,  # SYSTEM_AUDIT_CALLBACK_ACE_TYPE
+        14,  # SYSTEM_ALARM_CALLBACK_ACE_TYPE
+        15,  # SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE
+        16,  # SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE
+        17,  # SYSTEM_MANDATORY_LABEL_ACE_TYPE
+        18,  # SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE
+        19,  # SYSTEM_SCOPED_POLICY_ID_ACE_TYPE
+        20,  # SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE
+        21,  # SYSTEM_ACCESS_FILTER_ACE_TYPE
+    }
+)
+
+
+def _win_private_sddl(owner_sid: str, *, is_dir: bool) -> str:
+    """Return a protected private SDDL string for a Windows file or directory."""
+    validated = _win_validate_current_user_sid(owner_sid)
+    if validated is None:
+        raise ValueError(f"Invalid Windows user SID for private SDDL: {owner_sid!r}")
+    inherit = "OICI" if is_dir else ""
+    return f"D:P(A;{inherit};FA;;;{validated})(A;{inherit};FA;;;SY)(A;{inherit};FA;;;BA)"
+
+
+def _evaluate_windows_private_dacl(
+    aces: list[tuple[int, int, int, str]] | None,
+    *,
+    owner_sid: str | None,
+    current_user_sid: str | None,
+    dacl_present: bool,
+    is_protected: bool,
+    require_protected: bool = True,
+) -> bool:
+    """Return True only when owner is trusted, DACL is protected (if required), and no untrusted ACE exists."""
+    validated_user = _win_validate_current_user_sid(current_user_sid or "")
+    if validated_user is None:
+        return False
+    trusted_sids = _WIN_PRIVATE_TRUSTED_SYSTEM_SIDS | {validated_user}
+    if not owner_sid or not owner_sid.strip():
+        return False
+    owner_norm = _win_normalize_sid(owner_sid)
+    if owner_norm not in trusted_sids:
+        return False
+    if not dacl_present:
+        return False
+    if require_protected and not is_protected:
+        return False
+    if aces is None:
+        return False
+    # OWNER RIGHTS (S-1-3-4) applies only to the object owner verified above.
+    allowed_ace_sids = trusted_sids | {_WIN_OWNER_RIGHTS_SID}
+    for ace_type, _ace_flags, _access_mask, raw_sid in aces:
+        if ace_type in _WIN_SAFE_NON_GRANTING_ACE_TYPES:
+            continue
+        if ace_type == _WIN_ACCESS_ALLOWED_ACE_TYPE:
+            if not raw_sid or not raw_sid.strip():
+                return False
+            if _win_normalize_sid(raw_sid) not in allowed_ace_sids:
+                return False
+            continue
+        return False
+    return True
+
+
+def _win_load_private_plan_apis() -> dict[str, Any]:
+    """Load kernel32/advapi32 with 64-bit-safe prototypes for private plan dir/file handling."""
+    import ctypes.wintypes as wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+
+    class _SidAndAttributes(ctypes.Structure):
+        _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+    class _TokenUser(ctypes.Structure):
+        _fields_ = [("User", _SidAndAttributes)]
+
+    class _AclSizeInformation(ctypes.Structure):
+        _fields_ = [
+            ("AceCount", wintypes.DWORD),
+            ("AclBytesInUse", wintypes.DWORD),
+            ("AclBytesFree", wintypes.DWORD),
+        ]
+
+    class _AceHeader(ctypes.Structure):
+        _fields_ = [
+            ("AceType", ctypes.c_ubyte),
+            ("AceFlags", ctypes.c_ubyte),
+            ("AceSize", wintypes.WORD),
+        ]
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+    class _ByHandleFileInformation(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", _FileTime),
+            ("ftLastAccessTime", _FileTime),
+            ("ftLastWriteTime", _FileTime),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("nLength", wintypes.DWORD),
+            ("lpSecurityDescriptor", ctypes.c_void_p),
+            ("bInheritHandle", wintypes.BOOL),
+        ]
+
+    class _FileDispositionInfo(ctypes.Structure):
+        _fields_ = [("DeleteFile", ctypes.c_ubyte)]
+
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateDirectoryW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.POINTER(_SecurityAttributes),
+    ]
+    kernel32.CreateDirectoryW.restype = wintypes.BOOL
+    kernel32.RemoveDirectoryW.argtypes = [wintypes.LPCWSTR]
+    kernel32.RemoveDirectoryW.restype = wintypes.BOOL
+    kernel32.GetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_ByHandleFileInformation),
+    ]
+    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.SetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetSecurityInfo.restype = wintypes.DWORD
+    advapi32.GetSecurityDescriptorControl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.WORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetSecurityDescriptorControl.restype = wintypes.BOOL
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+    advapi32.IsValidAcl.argtypes = [ctypes.c_void_p]
+    advapi32.IsValidAcl.restype = wintypes.BOOL
+    advapi32.IsValidSid.argtypes = [ctypes.c_void_p]
+    advapi32.IsValidSid.restype = wintypes.BOOL
+    advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
+    advapi32.GetLengthSid.restype = wintypes.DWORD
+    advapi32.GetAclInformation.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_int,
+    ]
+    advapi32.GetAclInformation.restype = wintypes.BOOL
+    advapi32.GetAce.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetAce.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+
+    def _sid_to_str(sid_ptr: ctypes.c_void_p) -> str | None:
+        if not sid_ptr.value or not advapi32.IsValidSid(sid_ptr):
+            return None
+        str_ptr = ctypes.c_void_p()
+        if not advapi32.ConvertSidToStringSidW(sid_ptr, ctypes.byref(str_ptr)) or not str_ptr.value:
+            return None
+        try:
+            return ctypes.wstring_at(str_ptr.value)
+        finally:
+            kernel32.LocalFree(str_ptr)
+
+    return {
+        "wintypes": wintypes,
+        "kernel32": kernel32,
+        "advapi32": advapi32,
+        "TokenUser": _TokenUser,
+        "AclSizeInformation": _AclSizeInformation,
+        "AceHeader": _AceHeader,
+        "ByHandleFileInformation": _ByHandleFileInformation,
+        "FileDispositionInfo": _FileDispositionInfo,
+        "SecurityAttributes": _SecurityAttributes,
+        "sid_to_str": _sid_to_str,
+    }
+
+
+def _win_current_user_sid(apis: dict[str, Any]) -> str:
+    wintypes = apis["wintypes"]
+    kernel32 = apis["kernel32"]
+    advapi32 = apis["advapi32"]
+    token_user_cls = apis["TokenUser"]
+    sid_to_str = apis["sid_to_str"]
+
+    token = wintypes.HANDLE()
+    if (
+        not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), _WIN_TOKEN_QUERY, ctypes.byref(token)
+        )
+        or not token.value
+    ):
+        raise PermissionError("OpenProcessToken failed for private plan verification")
+    try:
+        needed = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, _WIN_TOKEN_USER_CLASS, None, 0, ctypes.byref(needed))
+        if needed.value < ctypes.sizeof(token_user_cls):
+            raise PermissionError("GetTokenInformation(TokenUser) sizing failed")
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(
+            token, _WIN_TOKEN_USER_CLASS, buf, needed.value, ctypes.byref(needed)
+        ):
+            raise PermissionError("GetTokenInformation(TokenUser) failed")
+        token_user = token_user_cls.from_buffer(buf)
+        raw_sid = sid_to_str(ctypes.c_void_p(token_user.User.Sid))
+    finally:
+        kernel32.CloseHandle(token)
+
+    validated = _win_validate_current_user_sid(raw_sid or "")
+    if validated is None:
+        raise PermissionError(f"Current Windows user SID is invalid or broad: {raw_sid!r}")
+    return validated
+
+
+def _win_reject_ancestor_reparse_points(
+    clean_path: str, apis: dict[str, Any], *, label: str
+) -> None:
+    kernel32 = apis["kernel32"]
+    file_info_cls = apis["ByHandleFileInformation"]
+    invalid_handle = ctypes.c_void_p(-1).value
+    open_flags = _WIN_FILE_FLAG_BACKUP_SEMANTICS | _WIN_FILE_FLAG_OPEN_REPARSE_POINT
+
+    cur = os.path.dirname(clean_path)
+    while cur:
+        cur_clean = _win_normalize_local_path(cur)
+        if not cur_clean:
+            raise ValueError(f"{label} ancestor path is not a local drive path")
+        handle = kernel32.CreateFileW(
+            cur_clean,
+            _WIN_FILE_READ_ATTRIBUTES,
+            _WIN_FILE_SHARE_ALL,
+            None,
+            _WIN_OPEN_EXISTING,
+            open_flags,
+            None,
+        )
+        if not handle or handle == invalid_handle:
+            raise ValueError(f"{label} ancestor directory could not be opened: {cur_clean}")
+        try:
+            info = file_info_cls()
+            if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+                raise ValueError(f"{label} ancestor metadata check failed: {cur_clean}")
+            attrs = int(info.dwFileAttributes)
+            if attrs & _WIN_FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError(f"{label} refused reparse-point ancestor: {cur_clean}")
+            if not (attrs & _WIN_FILE_ATTRIBUTE_DIRECTORY):
+                raise ValueError(f"{label} ancestor is not a directory: {cur_clean}")
+        finally:
+            kernel32.CloseHandle(handle)
+        parent = os.path.dirname(cur_clean)
+        if parent == cur_clean:
+            break
+        cur = parent
+
+
+def _win_verify_private_path(
+    path: str,
+    *,
+    is_dir: bool,
+    require_protected: bool = True,
+    expected_file_id: tuple[int, int, int] | None = None,
+    label: str = "temporary plan directory",
+) -> tuple[int, int, int]:
+    """Verify a Windows directory or file via open handle: non-reparse, owner, protected private DACL."""
+    if os.name != "nt":
+        raise RuntimeError("Windows private NTFS verification is unavailable on this platform")
+    clean = _win_normalize_local_path(os.path.abspath(path))
+    if not clean:
+        raise ValueError(f"{label} must be a local drive path")
+
+    apis = _win_load_private_plan_apis()
+    wintypes = apis["wintypes"]
+    kernel32 = apis["kernel32"]
+    advapi32 = apis["advapi32"]
+    acl_info_cls = apis["AclSizeInformation"]
+    ace_header_cls = apis["AceHeader"]
+    file_info_cls = apis["ByHandleFileInformation"]
+    sid_to_str = apis["sid_to_str"]
+
+    current_user_sid = _win_current_user_sid(apis)
+    _win_reject_ancestor_reparse_points(clean, apis, label=label)
+
+    invalid_handle = ctypes.c_void_p(-1).value
+    open_flags = _WIN_FILE_FLAG_BACKUP_SEMANTICS | _WIN_FILE_FLAG_OPEN_REPARSE_POINT
+    handle = kernel32.CreateFileW(
+        clean,
+        _WIN_READ_CONTROL,
+        _WIN_FILE_SHARE_ALL,
+        None,
+        _WIN_OPEN_EXISTING,
+        open_flags,
+        None,
+    )
+    if not handle or handle == invalid_handle:
+        err = ctypes.get_last_error()  # type: ignore[attr-defined]
+        if err in (2, 3):  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+            raise FileNotFoundError(f"{label} does not exist")
+        raise ValueError(f"{label} could not be opened for Windows NTFS verification (err={err})")
+
+    p_sd = ctypes.c_void_p()
+    try:
+        info = file_info_cls()
+        if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+            raise ValueError(f"{label} metadata query failed")
+        attrs = int(info.dwFileAttributes)
+        if attrs & _WIN_FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"{label} refused symlink or junction reparse point")
+        actual_is_dir = bool(attrs & _WIN_FILE_ATTRIBUTE_DIRECTORY)
+        if is_dir and not actual_is_dir:
+            raise ValueError(f"{label} must be a directory")
+        if not is_dir and actual_is_dir:
+            raise ValueError(f"{label} must be a regular file")
+        if not is_dir and int(info.nNumberOfLinks) != 1:
+            raise ValueError(f"{label} refused hardlinked file")
+
+        file_id = (
+            int(info.dwVolumeSerialNumber),
+            int(info.nFileIndexHigh),
+            int(info.nFileIndexLow),
+        )
+        if expected_file_id is not None and file_id != expected_file_id:
+            raise ValueError(f"{label} identity changed")
+
+        p_owner = ctypes.c_void_p()
+        p_dacl = ctypes.c_void_p()
+        status = int(
+            advapi32.GetSecurityInfo(
+                handle,
+                _WIN_SE_FILE_OBJECT,
+                _WIN_OWNER_SECURITY_INFORMATION | _WIN_DACL_SECURITY_INFORMATION,
+                ctypes.byref(p_owner),
+                None,
+                ctypes.byref(p_dacl),
+                None,
+                ctypes.byref(p_sd),
+            )
+        )
+        if status != 0 or not p_sd.value:
+            raise ValueError(f"{label} GetSecurityInfo failed (status={status})")
+        owner_sid = sid_to_str(p_owner)
+        if owner_sid is None:
+            raise ValueError(f"{label} owner SID is invalid")
+        control = wintypes.WORD(0)
+        revision = wintypes.DWORD(0)
+        if not advapi32.GetSecurityDescriptorControl(
+            p_sd, ctypes.byref(control), ctypes.byref(revision)
+        ):
+            raise ValueError(f"{label} GetSecurityDescriptorControl failed")
+        is_protected = bool(control.value & _WIN_SE_DACL_PROTECTED)
+        dacl_present = bool(p_dacl.value)
+        aces: list[tuple[int, int, int, str]] = []
+        if dacl_present:
+            if not advapi32.IsValidAcl(p_dacl):
+                raise ValueError(f"{label} Windows DACL is malformed")
+            acl_info = acl_info_cls()
+            if not advapi32.GetAclInformation(
+                p_dacl,
+                ctypes.byref(acl_info),
+                ctypes.sizeof(acl_info),
+                _WIN_ACL_SIZE_INFORMATION_CLASS,
+            ):
+                raise ValueError(f"{label} GetAclInformation failed")
+            for idx in range(acl_info.AceCount):
+                p_ace = ctypes.c_void_p()
+                if not advapi32.GetAce(p_dacl, idx, ctypes.byref(p_ace)) or not p_ace.value:
+                    raise ValueError(f"{label} GetAce({idx}) failed")
+                hdr = ace_header_cls.from_address(p_ace.value)
+                if (
+                    hdr.AceSize < ctypes.sizeof(ace_header_cls)
+                    or hdr.AceSize > acl_info.AclBytesInUse
+                ):
+                    raise ValueError(f"{label} Windows DACL has malformed ACE size")
+                ace_type = int(hdr.AceType)
+                ace_flags = int(hdr.AceFlags)
+                if ace_type in (_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_ACCESS_DENIED_ACE_TYPE):
+                    if hdr.AceSize < 16:
+                        raise ValueError(f"{label} Windows DACL has truncated ACE")
+                    mask = int(wintypes.DWORD.from_address(p_ace.value + 4).value)
+                    p_sid = ctypes.c_void_p(p_ace.value + 8)
+                    if not advapi32.IsValidSid(p_sid):
+                        raise ValueError(f"{label} Windows DACL contains invalid SID")
+                    sid_len = int(advapi32.GetLengthSid(p_sid))
+                    if sid_len < 8 or 8 + sid_len > int(hdr.AceSize):
+                        raise ValueError(f"{label} Windows DACL has invalid SID length")
+                    sid_str = sid_to_str(p_sid)
+                    if sid_str is None:
+                        raise ValueError(f"{label} Windows DACL contains invalid SID")
+                    aces.append((ace_type, ace_flags, mask, sid_str))
+                else:
+                    aces.append((ace_type, ace_flags, 0, ""))
+
+        if not _evaluate_windows_private_dacl(
+            aces,
+            owner_sid=owner_sid,
+            current_user_sid=current_user_sid,
+            dacl_present=dacl_present,
+            is_protected=is_protected,
+            require_protected=require_protected,
+        ):
+            raise ValueError(f"{label} is not private (Windows NTFS DACL verification failed)")
+        return file_id
+    finally:
+        if p_sd.value:
+            kernel32.LocalFree(p_sd)
+        kernel32.CloseHandle(handle)
+
+
+def _win_create_private_temp_dir(prefix: str = "km-tf-plan-") -> tuple[str, tuple[int, int, int]]:
+    """Create a fresh Windows temp directory with a protected D:P security descriptor."""
+    if os.name != "nt":
+        raise RuntimeError(
+            "Windows private temp directory creation is unavailable on this platform"
+        )
+    apis = _win_load_private_plan_apis()
+    kernel32 = apis["kernel32"]
+    advapi32 = apis["advapi32"]
+    sa_cls = apis["SecurityAttributes"]
+
+    owner_sid = _win_current_user_sid(apis)
+    sddl = _win_private_sddl(owner_sid, is_dir=True)
+    p_sd = ctypes.c_void_p()
+    if (
+        not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, _WIN_SDDL_REVISION_1, ctypes.byref(p_sd), None
+        )
+        or not p_sd.value
+    ):
+        err = ctypes.get_last_error()  # type: ignore[attr-defined]
+        raise PermissionError(
+            f"ConvertStringSecurityDescriptorToSecurityDescriptorW failed (err={err})"
+        )
+    created_path = ""
+    try:
+        sa = sa_cls()
+        sa.nLength = ctypes.sizeof(sa_cls)
+        sa.lpSecurityDescriptor = p_sd
+        sa.bInheritHandle = False
+        base_dir = os.path.abspath(tempfile.gettempdir())
+        for _attempt in range(32):
+            candidate = os.path.join(base_dir, f"{prefix}{secrets.token_hex(8)}")
+            if kernel32.CreateDirectoryW(candidate, ctypes.byref(sa)):
+                created_path = candidate
+                break
+            err = ctypes.get_last_error()  # type: ignore[attr-defined]
+            if err == _WIN_ERROR_ALREADY_EXISTS:
+                continue
+            raise OSError(f"CreateDirectoryW failed for private plan directory (err={err})")
+        if not created_path:
+            raise RuntimeError("failed to create a unique private temporary plan directory")
+    finally:
+        kernel32.LocalFree(p_sd)
+
+    try:
+        file_id = _win_verify_private_path(
+            created_path,
+            is_dir=True,
+            require_protected=True,
+            label="temporary plan directory",
+        )
+    except BaseException:
+        try:
+            kernel32.RemoveDirectoryW(created_path)
+        except OSError:
+            pass
+        raise
+    return created_path, file_id
+
+
+def _win_remove_tree_no_follow(path: str, expected_file_id: tuple[int, int, int]) -> None:
+    """Best-effort cleanup of a Windows temp directory via pinned non-reparse handles."""
+    try:
+        apis = _win_load_private_plan_apis()
+        kernel32 = apis["kernel32"]
+        file_info_cls = apis["ByHandleFileInformation"]
+        file_disp_cls = apis["FileDispositionInfo"]
+        invalid_handle = ctypes.c_void_p(-1).value
+        desired_access = _WIN_FILE_READ_ATTRIBUTES | _WIN_DELETE | _WIN_SYNCHRONIZE
+        open_flags = _WIN_FILE_FLAG_BACKUP_SEMANTICS | _WIN_FILE_FLAG_OPEN_REPARSE_POINT
+
+        def _open_no_follow(target: str) -> Any | None:
+            handle = kernel32.CreateFileW(
+                target,
+                desired_access,
+                _WIN_FILE_SHARE_READ_WRITE,
+                None,
+                _WIN_OPEN_EXISTING,
+                open_flags,
+                None,
+            )
+            if not handle or handle == invalid_handle:
+                return None
+            return handle
+
+        def _mark_delete(handle: Any) -> bool:
+            disp = file_disp_cls(1)
+            return bool(
+                kernel32.SetFileInformationByHandle(
+                    handle,
+                    _WIN_FILE_DISPOSITION_INFO_CLASS,
+                    ctypes.byref(disp),
+                    ctypes.sizeof(disp),
+                )
+            )
+
+        def _remove_dir_with_handle(cur_path: str, dir_handle: Any) -> None:
+            scan_ok = False
+            try:
+                with os.scandir(cur_path) as entries:
+                    for entry in entries:
+                        child_path = os.path.join(cur_path, entry.name)
+                        child_handle = _open_no_follow(child_path)
+                        if child_handle is None:
+                            continue
+                        try:
+                            child_info = file_info_cls()
+                            if not kernel32.GetFileInformationByHandle(
+                                child_handle, ctypes.byref(child_info)
+                            ):
+                                continue
+                            child_attrs = int(child_info.dwFileAttributes)
+                            if child_attrs & _WIN_FILE_ATTRIBUTE_REPARSE_POINT:
+                                _mark_delete(child_handle)
+                            elif child_attrs & _WIN_FILE_ATTRIBUTE_DIRECTORY:
+                                _remove_dir_with_handle(child_path, child_handle)
+                            else:
+                                _mark_delete(child_handle)
+                        finally:
+                            kernel32.CloseHandle(child_handle)
+                scan_ok = True
+            except OSError:
+                pass
+            if scan_ok:
+                _mark_delete(dir_handle)
+
+        root_handle = _open_no_follow(path)
+        if root_handle is None:
+            return
+        try:
+            info = file_info_cls()
+            if not kernel32.GetFileInformationByHandle(root_handle, ctypes.byref(info)):
+                return
+            attrs = int(info.dwFileAttributes)
+            if attrs & _WIN_FILE_ATTRIBUTE_REPARSE_POINT:
+                return
+            if not (attrs & _WIN_FILE_ATTRIBUTE_DIRECTORY):
+                return
+            file_id = (
+                int(info.dwVolumeSerialNumber),
+                int(info.nFileIndexHigh),
+                int(info.nFileIndexLow),
+            )
+            if file_id != expected_file_id:
+                return
+            _remove_dir_with_handle(path, root_handle)
+        finally:
+            kernel32.CloseHandle(root_handle)
+    except OSError:
+        pass
+
+
+@contextmanager
+def _private_plan_dir(
+    prefix: str = "km-tf-plan-",
+) -> Iterator[tuple[str, tuple[int, int, int] | None]]:
+    if os.name == "nt":
+        plan_dir, plan_dir_id = _win_create_private_temp_dir(prefix=prefix)
+        try:
+            yield plan_dir, plan_dir_id
+        finally:
+            _win_remove_tree_no_follow(plan_dir, plan_dir_id)
+        return
+    with tempfile.TemporaryDirectory(prefix=prefix) as plan_dir:
+        dir_stat = os.lstat(plan_dir)
+        if (
+            not stat.S_ISDIR(dir_stat.st_mode)
+            or (stat.S_IMODE(dir_stat.st_mode) & 0o077) != 0
+            or (hasattr(os, "geteuid") and dir_stat.st_uid != os.geteuid())
+        ):
+            raise ValueError("temporary plan directory is not private (0700)")
+        yield plan_dir, None
+
+
 def _has_trusted_owner_and_mode(path: Path) -> bool:
     euid = _euid()
     if euid is None:
-        return os.name == "nt"
+        if os.name == "nt":
+            return _win_has_trusted_dacl(path)
+        return False
     allowed = {0, euid}
     checked_dirs: set[str] = set()
     for cand in (os.path.abspath(path), os.path.realpath(path)):
@@ -963,10 +2163,7 @@ def _run_local_exec(mode: str) -> None:
     env = dict(os.environ)
     child_env = _build_scrubbed_child_env(os.environ)
     try:
-        with tempfile.TemporaryDirectory(prefix="km-tf-plan-") as plan_dir:
-            dir_stat = os.lstat(plan_dir)
-            if not stat.S_ISDIR(dir_stat.st_mode) or (stat.S_IMODE(dir_stat.st_mode) & 0o077) != 0:
-                raise ValueError("temporary plan directory is not private (0700)")
+        with _private_plan_dir(prefix="km-tf-plan-") as (plan_dir, plan_dir_id):
             plan_path = os.path.join(plan_dir, "plan.json")
             plan_cmd = _build_local_exec_plan_command(mode, env, plan_file=plan_path)
             if plan_cmd is None:
@@ -1013,14 +2210,30 @@ def _run_local_exec(mode: str) -> None:
                 raise ValueError(
                     "keeper-manifest plan --out did not return a valid 64-hex plan_sha256"
                 )
-            plan_stat = os.lstat(plan_path)
-            if (
-                not stat.S_ISREG(plan_stat.st_mode)
-                or (stat.S_IMODE(plan_stat.st_mode) & 0o077) != 0
-            ):
-                raise ValueError(
-                    "keeper-manifest plan --out artifact must be a private (0600) regular file"
+            if os.name == "nt":
+                _win_verify_private_path(
+                    plan_dir,
+                    is_dir=True,
+                    require_protected=True,
+                    expected_file_id=plan_dir_id,
+                    label="temporary plan directory",
                 )
+                _win_verify_private_path(
+                    plan_path,
+                    is_dir=False,
+                    require_protected=True,
+                    label="keeper-manifest plan --out artifact",
+                )
+            else:
+                plan_stat = os.lstat(plan_path)
+                if (
+                    not stat.S_ISREG(plan_stat.st_mode)
+                    or (stat.S_IMODE(plan_stat.st_mode) & 0o077) != 0
+                    or (hasattr(os, "geteuid") and plan_stat.st_uid != os.geteuid())
+                ):
+                    raise ValueError(
+                        "keeper-manifest plan --out artifact must be a private (0600) regular file"
+                    )
             cmd = _build_local_exec_command(
                 mode,
                 env,

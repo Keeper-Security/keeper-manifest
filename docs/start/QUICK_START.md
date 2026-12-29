@@ -63,13 +63,37 @@ You will see a table showing what would be created. Nothing has changed yet. Not
 
 `mock` is the safe default. It validates structure without touching your tenant. See [Provider Modes](../concepts/provider-modes.md).
 
-### 5: Apply to your account
+### 5: Pin an owned folder UID and apply
+
+Live vault discovery and apply require an explicit owned folder UID so Keeper Manifest never selects a folder by name. Create or look up a folder UID in Commander first:
 
 ```bash
-keeper-manifest --provider commander apply my-first-manifest.yaml
+keeper shell
+# Inside keeper shell:
+mkdir -uf my-first-project
+ls -l
+quit
 ```
 
-Review the plan and type `yes` to confirm. Open your Keeper Vault. "My First Secret" is now there.
+Pin that 22-character folder UID via `KEEPER_DECLARATIVE_FOLDER` (or `--folder-uid`, accepted before or after `plan`/`apply`), set `KEEPER_CONFIG` if `keeper shell` saved `config.json` outside `~/.keeper/config.json`, generate a saved plan, and apply it with the returned SHA-256 digest:
+
+```bash
+export KEEPER_DECLARATIVE_FOLDER="<22-char-folder-uid>"
+# If keeper shell saved config.json outside ~/.keeper/config.json:
+# export KEEPER_CONFIG="/path/to/config.json"
+keeper-manifest --provider commander plan --json --out plan.json my-first-manifest.yaml
+keeper-manifest --provider commander apply --plan plan.json \
+  --expected-plan-sha256 "<sha256-printed-by-plan>" \
+  my-first-manifest.yaml
+```
+
+For ad-hoc Commander passthrough commands, place `--provider commander` before `keeper-run` and pass arguments unquoted:
+
+```bash
+keeper-manifest --provider commander keeper-run ls -l
+```
+
+For interactive confirmation without a saved plan, omit `--plan` / `--expected-plan-sha256`, review the displayed plan, and type `yes`. Open your Keeper Vault. "My First Secret" is now inside your pinned folder.
 
 ### Next steps
 

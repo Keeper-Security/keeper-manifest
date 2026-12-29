@@ -87,8 +87,9 @@ Migration plan written to: /Users/.../my-legacy-app/ksm-migration
 
 Next steps:
   1. Review ./ksm-migration/vault-import.yaml
-  2. keeper-manifest apply ./ksm-migration/vault-import.yaml
-  2b. keeper-manifest apply ./ksm-migration/vault-folders.yaml  (optional: create folder, see MIGRATION-GUIDE.md)
+  2. keeper-manifest --provider commander --folder-uid <UID> plan --json --out plan.json ./ksm-migration/vault-import.yaml
+     keeper-manifest --provider commander --folder-uid <UID> apply --plan plan.json --expected-plan-sha256 <plan_sha256> ./ksm-migration/vault-import.yaml
+  2b. keeper-manifest --provider commander apply ./ksm-migration/vault-folders.yaml  (optional: create folder, see MIGRATION-GUIDE.md)
   3. keeper-manifest migrate apply ./ksm-migration/ --uid-map ./ksm-migration/uid-map.yaml
   4. See ./ksm-migration/MIGRATION-GUIDE.md for the full walkthrough
 ```

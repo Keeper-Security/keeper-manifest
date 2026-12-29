@@ -30,9 +30,9 @@ Use it for learning, writing manifests, and CI checks that do not need the real 
 Wraps [Keeper Commander](https://docs.keeper.io/en/keeperpam/commander-cli) to make real changes. Requires a logged-in Keeper session.
 
 ```bash
-keeper-manifest plan my-setup.yaml --provider commander
+export KEEPER_DECLARATIVE_FOLDER="<22-char-folder-uid>"
 keeper-manifest plan --provider commander --json --out plan.json my-setup.yaml
-keeper-manifest apply --provider commander --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve my-setup.yaml
+keeper-manifest apply --provider commander --folder-uid "$KEEPER_DECLARATIVE_FOLDER" --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve my-setup.yaml
 ```
 
 Use it for real applies from your desktop. Start with [Authentication](../start/LOGIN.md).

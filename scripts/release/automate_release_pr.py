@@ -210,6 +210,510 @@ def _trusted_system_path() -> str:
     return os.pathsep.join(_trusted_system_path_dirs())
 
 
+_WIN_FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+_WIN_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+_WIN_FILE_SHARE_ALL = 0x00000007
+_WIN_OPEN_EXISTING = 3
+_WIN_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+_WIN_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_WIN_SE_FILE_OBJECT = 1
+_WIN_OWNER_SECURITY_INFORMATION = 0x00000001
+_WIN_DACL_SECURITY_INFORMATION = 0x00000004
+_WIN_ACL_SIZE_INFORMATION_CLASS = 2
+_WIN_ACCESS_ALLOWED_ACE_TYPE = 0x00
+_WIN_ACCESS_DENIED_ACE_TYPE = 0x01
+_WIN_INHERIT_ONLY_ACE = 0x08
+_WIN_FILE_WRITE_DATA = 0x00000002
+_WIN_FILE_APPEND_DATA = 0x00000004
+_WIN_FILE_WRITE_EA = 0x00000010
+_WIN_FILE_DELETE_CHILD = 0x00000040
+_WIN_FILE_WRITE_ATTRIBUTES = 0x00000100
+_WIN_DELETE = 0x00010000
+_WIN_READ_CONTROL = 0x00020000
+_WIN_WRITE_DAC = 0x00040000
+_WIN_WRITE_OWNER = 0x00080000
+_WIN_GENERIC_ALL = 0x10000000
+_WIN_GENERIC_EXECUTE = 0x20000000
+_WIN_GENERIC_WRITE = 0x40000000
+_WIN_GENERIC_READ = 0x80000000
+_WIN_GENERIC_BITS = _WIN_GENERIC_ALL | _WIN_GENERIC_EXECUTE | _WIN_GENERIC_WRITE | _WIN_GENERIC_READ
+_WIN_FILE_GENERIC_WRITE_BITS = (
+    _WIN_FILE_WRITE_DATA | _WIN_FILE_APPEND_DATA | _WIN_FILE_WRITE_EA | _WIN_FILE_WRITE_ATTRIBUTES
+)
+_WIN_FILE_ALL_ACCESS_BITS = (
+    _WIN_FILE_GENERIC_WRITE_BITS
+    | _WIN_FILE_DELETE_CHILD
+    | _WIN_DELETE
+    | _WIN_WRITE_DAC
+    | _WIN_WRITE_OWNER
+    | _WIN_READ_CONTROL
+)
+_WIN_FORBIDDEN_FILE_MASK = (
+    _WIN_FILE_WRITE_DATA
+    | _WIN_FILE_APPEND_DATA
+    | _WIN_FILE_WRITE_EA
+    | _WIN_FILE_DELETE_CHILD
+    | _WIN_FILE_WRITE_ATTRIBUTES
+    | _WIN_DELETE
+    | _WIN_WRITE_DAC
+    | _WIN_WRITE_OWNER
+)
+_WIN_FORBIDDEN_PARENT_MASK = (
+    _WIN_FILE_WRITE_DATA
+    | _WIN_FILE_APPEND_DATA
+    | _WIN_FILE_DELETE_CHILD
+    | _WIN_DELETE
+    | _WIN_WRITE_DAC
+    | _WIN_WRITE_OWNER
+)
+_WIN_FORBIDDEN_ANCESTOR_MASK = (
+    _WIN_FILE_WRITE_DATA | _WIN_FILE_DELETE_CHILD | _WIN_DELETE | _WIN_WRITE_DAC | _WIN_WRITE_OWNER
+)
+_WIN_TOKEN_QUERY = 0x0008
+_WIN_TOKEN_USER_CLASS = 1
+_WIN_SID_RE = re.compile(r"S-1-\d+(?:-\d+)+")
+_WIN_OWNER_RIGHTS_SID = "S-1-3-4"
+_WIN_TRUSTED_SYSTEM_SIDS: frozenset[str] = frozenset(
+    {
+        "S-1-5-18",  # NT AUTHORITY\SYSTEM
+        "S-1-5-32-544",  # BUILTIN\Administrators
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",  # TrustedInstaller
+    }
+)
+_WIN_BROAD_SIDS: frozenset[str] = frozenset(
+    {
+        "S-1-1-0",
+        "S-1-3-0",
+        "S-1-3-1",
+        "S-1-3-4",
+        "S-1-5-2",
+        "S-1-5-3",
+        "S-1-5-4",
+        "S-1-5-6",
+        "S-1-5-7",
+        "S-1-5-11",
+        "S-1-5-13",
+        "S-1-5-14",
+        "S-1-5-15",
+        "S-1-5-32-545",
+        "S-1-5-32-546",
+        "S-1-5-32-547",
+        "S-1-15-2-1",
+        "S-1-15-2-2",
+    }
+)
+_WIN_EVERYONE_MEMBER_SIDS: frozenset[str] = frozenset(
+    {"S-1-5-4", "S-1-5-11", "S-1-5-32-545", "S-1-5-32-546", "S-1-5-32-547"}
+)
+
+
+def _win_normalize_sid(raw_sid: str) -> str:
+    return raw_sid.strip().upper()
+
+
+def _win_is_broad_domain_sid(sid: str) -> bool:
+    norm = _win_normalize_sid(sid)
+    return norm.startswith("S-1-5-21-") and norm.endswith(("-513", "-514", "-515"))
+
+
+def _win_is_domain_users_sid(sid: str) -> bool:
+    norm = _win_normalize_sid(sid)
+    return norm.startswith("S-1-5-21-") and norm.endswith("-513")
+
+
+def _win_validate_current_user_sid(raw_sid: str) -> str | None:
+    if not isinstance(raw_sid, str):
+        return None
+    sid = _win_normalize_sid(raw_sid)
+    if (
+        not sid
+        or not _WIN_SID_RE.fullmatch(sid)
+        or sid in _WIN_BROAD_SIDS
+        or _win_is_broad_domain_sid(sid)
+        or sid.startswith("S-1-15-")
+    ):
+        return None
+    return sid
+
+
+def _win_expand_access_mask(mask: int) -> int:
+    expanded = mask & ~_WIN_GENERIC_BITS
+    if mask & _WIN_GENERIC_ALL:
+        expanded |= _WIN_FILE_ALL_ACCESS_BITS
+    if mask & _WIN_GENERIC_WRITE:
+        expanded |= _WIN_FILE_GENERIC_WRITE_BITS
+    return expanded
+
+
+def _win_forbidden_mask_for_role(role: str) -> int:
+    if role == "file":
+        return _WIN_FORBIDDEN_FILE_MASK
+    if role == "parent":
+        return _WIN_FORBIDDEN_PARENT_MASK
+    if role in {"ancestor", "root_ancestor"}:
+        return _WIN_FORBIDDEN_ANCESTOR_MASK
+    raise ValueError(f"Unknown Windows trust role: {role!r}")
+
+
+def _evaluate_windows_dacl(
+    aces: list[tuple[int, int, int, str]] | None,
+    *,
+    owner_sid: str | None,
+    current_user_sid: str | None,
+    role: str,
+) -> bool:
+    """Return True only if owner is trusted and no untrusted SID holds forbidden rights."""
+    validated_user = _win_validate_current_user_sid(current_user_sid or "")
+    if validated_user is None:
+        return False
+    trusted_sids = _WIN_TRUSTED_SYSTEM_SIDS | {validated_user}
+    if not owner_sid or not owner_sid.strip():
+        return False
+    owner_norm = _win_normalize_sid(owner_sid)
+    if owner_norm not in trusted_sids:
+        return False
+    if aces is None or not aces:
+        return False
+    forbidden_mask = _win_forbidden_mask_for_role(role)
+    active_aces: list[tuple[int, int, str]] = []
+    untrusted_sids: list[str] = []
+    seen_untrusted: set[str] = set()
+    for ace_type, ace_flags, access_mask, raw_sid in aces:
+        if ace_flags & _WIN_INHERIT_ONLY_ACE:
+            continue
+        if ace_type not in (_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_ACCESS_DENIED_ACE_TYPE):
+            return False
+        if not raw_sid or not raw_sid.strip():
+            return False
+        ace_sid = _win_normalize_sid(raw_sid)
+        # OWNER RIGHTS (S-1-3-4) applies only to the object owner verified above.
+        if ace_sid == _WIN_OWNER_RIGHTS_SID:
+            continue
+        active_aces.append((ace_type, access_mask, ace_sid))
+        if ace_sid not in trusted_sids and ace_sid not in seen_untrusted:
+            seen_untrusted.add(ace_sid)
+            untrusted_sids.append(ace_sid)
+
+    for sid in untrusted_sids:
+        deny_sids = (
+            {sid, "S-1-1-0"}
+            if (sid in _WIN_EVERYONE_MEMBER_SIDS or _win_is_domain_users_sid(sid))
+            else {sid}
+        )
+        granted = 0
+        denied = 0
+        for ace_type, access_mask, ace_sid in active_aces:
+            concrete = _win_expand_access_mask(access_mask)
+            if ace_type == _WIN_ACCESS_DENIED_ACE_TYPE:
+                if ace_sid in deny_sids:
+                    denied |= concrete & ~granted
+            elif ace_sid == sid:
+                granted |= concrete & ~denied
+        if granted & forbidden_mask:
+            return False
+    return True
+
+
+def _win_normalize_local_path(raw_target: str) -> str | None:
+    slash_norm = raw_target.replace("/", "\\")
+    lowered = slash_norm.lower()
+    if lowered.startswith("\\\\?\\") or lowered.startswith("\\??\\"):
+        rest = raw_target[4:]
+        if (
+            len(rest) >= 2
+            and rest[0].isascii()
+            and rest[0].isalpha()
+            and rest[1] == ":"
+            and (len(rest) == 2 or rest[2] in ("\\", "/"))
+        ):
+            return rest
+        return None
+    if lowered.startswith("\\\\") or lowered.startswith("\\device\\"):
+        return None
+    return raw_target
+
+
+def _win_has_trusted_dacl(path: Path, *, treat_drive_root_as_ancestor: bool = False) -> bool:
+    """Fail-closed Win32 SID/DACL and reparse-point check for an executable and its ancestors."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes.wintypes as wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+    except (ImportError, OSError, AttributeError):
+        return False
+
+    class _SidAndAttributes(ctypes.Structure):
+        _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+    class _TokenUser(ctypes.Structure):
+        _fields_ = [("User", _SidAndAttributes)]
+
+    class _AclSizeInformation(ctypes.Structure):
+        _fields_ = [
+            ("AceCount", wintypes.DWORD),
+            ("AclBytesInUse", wintypes.DWORD),
+            ("AclBytesFree", wintypes.DWORD),
+        ]
+
+    class _AceHeader(ctypes.Structure):
+        _fields_ = [
+            ("AceType", ctypes.c_ubyte),
+            ("AceFlags", ctypes.c_ubyte),
+            ("AceSize", wintypes.WORD),
+        ]
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+    class _ByHandleFileInformation(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", _FileTime),
+            ("ftLastAccessTime", _FileTime),
+            ("ftLastWriteTime", _FileTime),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.GetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_ByHandleFileInformation),
+    ]
+    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetSecurityInfo.restype = wintypes.DWORD
+    advapi32.IsValidAcl.argtypes = [ctypes.c_void_p]
+    advapi32.IsValidAcl.restype = wintypes.BOOL
+    advapi32.IsValidSid.argtypes = [ctypes.c_void_p]
+    advapi32.IsValidSid.restype = wintypes.BOOL
+    advapi32.GetAclInformation.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_int,
+    ]
+    advapi32.GetAclInformation.restype = wintypes.BOOL
+    advapi32.GetAce.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetAce.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+
+    def _sid_to_str(sid_ptr: ctypes.c_void_p) -> str | None:
+        if not sid_ptr.value or not advapi32.IsValidSid(sid_ptr):
+            return None
+        str_ptr = ctypes.c_void_p()
+        if not advapi32.ConvertSidToStringSidW(sid_ptr, ctypes.byref(str_ptr)) or not str_ptr.value:
+            return None
+        try:
+            return ctypes.wstring_at(str_ptr.value)
+        finally:
+            kernel32.LocalFree(str_ptr)
+
+    token = wintypes.HANDLE()
+    if (
+        not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), _WIN_TOKEN_QUERY, ctypes.byref(token)
+        )
+        or not token.value
+    ):
+        return False
+    try:
+        needed = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, _WIN_TOKEN_USER_CLASS, None, 0, ctypes.byref(needed))
+        if needed.value < ctypes.sizeof(_TokenUser):
+            return False
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(
+            token, _WIN_TOKEN_USER_CLASS, buf, needed.value, ctypes.byref(needed)
+        ):
+            return False
+        token_user = _TokenUser.from_buffer(buf)
+        raw_user_sid = _sid_to_str(ctypes.c_void_p(token_user.User.Sid))
+    finally:
+        kernel32.CloseHandle(token)
+
+    current_user_sid = _win_validate_current_user_sid(raw_user_sid or "")
+    if current_user_sid is None:
+        return False
+
+    invalid_handle = ctypes.c_void_p(-1).value
+    open_flags = _WIN_FILE_FLAG_BACKUP_SEMANTICS | _WIN_FILE_FLAG_OPEN_REPARSE_POINT
+
+    def _check_one(target: str, role: str) -> bool:
+        handle = kernel32.CreateFileW(
+            target,
+            _WIN_READ_CONTROL,
+            _WIN_FILE_SHARE_ALL,
+            None,
+            _WIN_OPEN_EXISTING,
+            open_flags,
+            None,
+        )
+        if not handle or handle == invalid_handle:
+            return False
+        p_sd = ctypes.c_void_p()
+        try:
+            info = _ByHandleFileInformation()
+            if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+                return False
+            attrs = int(info.dwFileAttributes)
+            if attrs & _WIN_FILE_ATTRIBUTE_REPARSE_POINT:
+                return False
+            is_dir = bool(attrs & _WIN_FILE_ATTRIBUTE_DIRECTORY)
+            if role == "file" and is_dir:
+                return False
+            if role != "file" and not is_dir:
+                return False
+            p_owner = ctypes.c_void_p()
+            p_dacl = ctypes.c_void_p()
+            status = int(
+                advapi32.GetSecurityInfo(
+                    handle,
+                    _WIN_SE_FILE_OBJECT,
+                    _WIN_OWNER_SECURITY_INFORMATION | _WIN_DACL_SECURITY_INFORMATION,
+                    ctypes.byref(p_owner),
+                    None,
+                    ctypes.byref(p_dacl),
+                    None,
+                    ctypes.byref(p_sd),
+                )
+            )
+            if status != 0 or not p_sd.value:
+                return False
+            owner_sid = _sid_to_str(p_owner)
+            if owner_sid is None or not p_dacl.value or not advapi32.IsValidAcl(p_dacl):
+                return False
+            acl_info = _AclSizeInformation()
+            if not advapi32.GetAclInformation(
+                p_dacl,
+                ctypes.byref(acl_info),
+                ctypes.sizeof(acl_info),
+                _WIN_ACL_SIZE_INFORMATION_CLASS,
+            ):
+                return False
+            aces: list[tuple[int, int, int, str]] = []
+            for idx in range(acl_info.AceCount):
+                p_ace = ctypes.c_void_p()
+                if not advapi32.GetAce(p_dacl, idx, ctypes.byref(p_ace)) or not p_ace.value:
+                    return False
+                hdr = _AceHeader.from_address(p_ace.value)
+                if hdr.AceSize < ctypes.sizeof(_AceHeader) or hdr.AceSize > acl_info.AclBytesInUse:
+                    return False
+                ace_type = int(hdr.AceType)
+                ace_flags = int(hdr.AceFlags)
+                if ace_type in (_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_ACCESS_DENIED_ACE_TYPE):
+                    if hdr.AceSize < 16:
+                        return False
+                    mask = int(wintypes.DWORD.from_address(p_ace.value + 4).value)
+                    sid_str = _sid_to_str(ctypes.c_void_p(p_ace.value + 8))
+                    if sid_str is None:
+                        return False
+                    aces.append((ace_type, ace_flags, mask, sid_str))
+                else:
+                    aces.append((ace_type, ace_flags, 0, ""))
+            return _evaluate_windows_dacl(
+                aces,
+                owner_sid=owner_sid,
+                current_user_sid=current_user_sid,
+                role=role,
+            )
+        finally:
+            if p_sd.value:
+                kernel32.LocalFree(p_sd)
+            kernel32.CloseHandle(handle)
+
+    checked: dict[str, int] = {}
+    for raw_cand in (os.path.abspath(path), os.path.realpath(path)):
+        clean = _win_normalize_local_path(raw_cand)
+        if not clean:
+            return False
+        norm = os.path.normcase(clean)
+        if checked.get(norm, 0) < 3:
+            if not _check_one(clean, "file"):
+                return False
+            checked[norm] = 3
+        cur = os.path.dirname(clean)
+        is_immediate_parent = True
+        while cur:
+            cur_clean = _win_normalize_local_path(cur)
+            if not cur_clean:
+                return False
+            parent = os.path.dirname(cur_clean)
+            is_root = parent == cur_clean
+            if is_root and treat_drive_root_as_ancestor:
+                role, rank = "root_ancestor", 1
+            elif is_immediate_parent:
+                role, rank = "parent", 2
+            elif is_root:
+                role, rank = "root_ancestor", 1
+            else:
+                role, rank = "ancestor", 1
+            is_immediate_parent = False
+            cnorm = os.path.normcase(cur_clean)
+            if checked.get(cnorm, 0) < rank:
+                if not _check_one(cur_clean, role):
+                    return False
+                checked[cnorm] = rank
+            if is_root:
+                break
+            cur = parent
+    return True
+
+
 def _resolve_trusted_executable(name: str) -> str:
     """Resolve bare *name* strictly from fixed trusted system directories (never ambient PATH)."""
     if (
@@ -237,6 +741,21 @@ def _resolve_trusted_executable(name: str) -> str:
         if os.path.dirname(v) != v
     )
     abs_found = os.path.abspath(found)
+    if euid is None:
+        candidate_norms = tuple(
+            dict.fromkeys(os.path.normcase(p) for p in (abs_found, os.path.realpath(abs_found)))
+        )
+        for cand_norm in candidate_norms:
+            for troot in temp_roots:
+                troot_norm = os.path.normcase(troot)
+                try:
+                    if os.path.commonpath([cand_norm, troot_norm]) == troot_norm:
+                        raise Rejected(f"{name!r} resides in temp directory")
+                except ValueError:
+                    continue
+        if not _win_has_trusted_dacl(Path(abs_found)):
+            raise Rejected(f"untrusted executable: {name!r}")
+        return abs_found
     if euid is not None:
         allowed = {0, euid}
         pending = [abs_found]

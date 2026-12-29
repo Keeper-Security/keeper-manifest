@@ -379,12 +379,52 @@ def test_create_and_push_branch_nonzero_exit_returns_false() -> None:
 
 
 def test_create_and_push_branch_all_git_steps_succeed() -> None:
-    """All git validation + branch/commit/push/restore commands succeeding must return True."""
+    """All git validation + staged check + branch/commit/push/restore commands succeeding must return True."""
     ok_result = MagicMock(returncode=0, stderr="", stdout="")
     with patch("subprocess.run", return_value=ok_result) as mock_run:
         ok = _create_and_push_branch("feature/x", "dir/manifest.yaml", {"GIT": "1"}, "main")
     assert ok is True
-    assert mock_run.call_count == 6
+    assert mock_run.call_count == 7
+
+
+def test_create_and_push_branch_refuses_staged_files() -> None:
+    """Staged index entries must be refused before creating or pushing a branch."""
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> MagicMock:
+        calls.append(list(cmd))
+        if "diff" in cmd and "--cached" in cmd:
+            return MagicMock(returncode=0, stderr="", stdout="wip_secret.env\n")
+        return MagicMock(returncode=0, stderr="", stdout="")
+
+    with patch("subprocess.run", side_effect=_fake_run):
+        ok = _create_and_push_branch("feature/x", "dir/manifest.yaml", {}, "main")
+    assert ok is False
+    assert all("commit" not in c and "push" not in c for c in calls)
+
+
+def test_exec_and_capture_bounds_stdout_and_stderr_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """File-backed capture reads at most _MAX_PLAN_STDOUT_BYTES + 1 bytes per stream."""
+    import os
+
+    from keeper_manifest_drift_watch import drift_watch
+
+    monkeypatch.setattr(drift_watch, "_MAX_PLAN_STDOUT_BYTES", 16)
+
+    def _fake_run(resolved: object, **kwargs: object) -> MagicMock:
+        del resolved
+        os.write(int(kwargs["stdout"]), b"A" * 64)
+        os.write(int(kwargs["stderr"]), b"B" * 64)
+        return MagicMock(returncode=0, stdout=None, stderr=None)
+
+    monkeypatch.setattr(
+        drift_watch.km_exec.UserCommandExec, "resolve_and_audit", lambda cmd, cwd=None: cmd
+    )
+    monkeypatch.setattr(drift_watch.km_exec.UserCommandExec, "run", _fake_run)
+
+    res = drift_watch._exec_and_capture(["echo", "ok"], cwd=None, env={}, timeout=5.0)
+    assert len(res.stdout) == 17
+    assert len(res.stderr) == 17
 
 
 def test_open_github_pr_warns_and_skips_without_credentials() -> None:
@@ -437,10 +477,10 @@ def test_open_github_pr_returns_none_when_gh_fails(fake_gh_resolver: Path) -> No
     )
     with patch(
         "keeper_manifest_drift_watch.drift_watch.subprocess.run",
-        side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_fail],
+        side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_fail],
     ) as mock_run:
         assert _open_github_pr(drift, cfg, "br") is None
-    assert mock_run.call_count == 7
+    assert mock_run.call_count == 8
 
 
 def test_open_github_pr_returns_url_when_gh_succeeds(fake_gh_resolver: Path) -> None:
@@ -464,7 +504,7 @@ def test_open_github_pr_returns_url_when_gh_succeeds(fake_gh_resolver: Path) -> 
     )
     with patch(
         "keeper_manifest_drift_watch.drift_watch.subprocess.run",
-        side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_ok],
+        side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_ok],
     ):
         url = _open_github_pr(drift, cfg, "br")
     assert url == "https://github.com/o/r/pull/99"
@@ -483,6 +523,7 @@ def test_watch_loop_one_iteration_then_interrupt(
         dry_run=False,
         github_repo="o/r",
         github_token="t",
+        require_clean_git=False,
         state_file=state_file,
     )
 
@@ -644,10 +685,10 @@ def test_b2_10_drift_watch_redacts_secrets_allows_localhost_slack_and_sanitizes_
     )
     with patch(
         "keeper_manifest_drift_watch.drift_watch.subprocess.run",
-        side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_fail],
+        side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_fail],
     ) as mock_pr_run:
         assert _open_github_pr(DriftResult("m.yaml", True, {"create": 1}), cfg_pr, "br") is None
-    assert mock_pr_run.call_count == 7
+    assert mock_pr_run.call_count == 8
     assert canary_gh not in caplog.text
 
     # 3. _notify_slack forwards allow_localhost=True ONLY for localhost http://.
@@ -684,6 +725,7 @@ def test_b2_10_drift_watch_redacts_secrets_allows_localhost_slack_and_sanitizes_
         dry_run=False,
         github_repo="o/r",
         github_token="tok",
+        require_clean_git=False,
         state_file=b2_state_file,
     )
     pr_spy = MagicMock(return_value="https://github.com/o/r/pull/2")
@@ -732,6 +774,7 @@ def test_drift_watch_security_sweep_regressions(
         poll_interval_seconds=1,
         github_token=canary,
         slack_webhook_url=f"https://hooks.slack.com/services/T0/B0/{canary}",
+        require_clean_git=False,
         state_file=str(tmp_path / "loop-state.json"),
     )
     caplog.clear()

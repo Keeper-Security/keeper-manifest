@@ -93,8 +93,10 @@ keeper-manifest validate path/to/specs.yaml
 # Plan (mock provider; lock gate runs)
 keeper-manifest --provider mock plan path/to/specs.yaml
 
-# Apply against a live tenant
-keeper-manifest --provider commander apply path/to/specs.yaml
+# Apply against a live tenant (saved-plan flow with pinned folder UID)
+export KEEPER_MANIFEST_SPECS_FOLDER="<22-char-folder-uid>"
+keeper-manifest --provider commander plan --json --out plan.json path/to/specs.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> path/to/specs.yaml
 
 # Pull live YAML back to disk
 keeper-manifest --provider commander pull path/to/specs.yaml --json

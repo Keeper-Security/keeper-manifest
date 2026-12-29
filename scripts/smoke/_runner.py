@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -53,7 +54,10 @@ from _smoke_types import (
     log,
 )
 
+from keeper_manifest.core.boundaries import _win_ntfs
+from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.boundaries.untrusted_input import (
+    DEFAULT_MAX_BYTES,
     compute_canonical_sha256,
     parse_yaml_bounded,
 )
@@ -77,6 +81,64 @@ def _cleanup_plan_artifact(tmp_dir: Path, plan_file: Path) -> None:
         pass
 
 
+def _win_fd_to_handle(fd: int) -> int:
+    if sys.platform == "win32":
+        import msvcrt  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        return int(msvcrt.get_osfhandle(fd))
+    raise RuntimeError("Windows OS handle conversion is unavailable on this platform")
+
+
+def _read_plan_bytes_windows(
+    plan_root: km_fs.TypedRoot,
+    leaf: str,
+    *,
+    label: str = "plan",
+    max_bytes: int = DEFAULT_MAX_BYTES,
+) -> bytes:
+    """Open *leaf* via pinned non-reparse NT handle, verify protected DACL, and read bytes."""
+    if not leaf or leaf in {".", ".."} or "\x00" in leaf or "/" in leaf or "\\" in leaf:
+        raise SmokeError(f"{label} artifact path must name a single file leaf: {leaf!r}")
+    parent_handle = _win_ntfs.walk_dir_handle(
+        plan_root._pinned_win_handle(), (), create=False, label=label
+    )
+    try:
+        fd = _win_ntfs.open_child_rw_fd(
+            parent_handle,
+            leaf,
+            access="rb",
+            create=False,
+            truncate=False,
+            reject_hardlinks=True,
+            private=True,
+            label=label,
+        )
+    finally:
+        _win_ntfs.close_handle(parent_handle)
+    try:
+        _win_ntfs.verify_private_handle_dacl(
+            _win_fd_to_handle(fd),
+            require_protected=True,
+            label=f"{label} ({leaf})",
+        )
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise SmokeError(f"{label} artifact is not a regular non-symlink file: {leaf}")
+        if fst.st_nlink != 1:
+            raise SmokeError(f"{label} artifact refused hardlinked target: {leaf}")
+        if fst.st_size > max_bytes:
+            raise SmokeError(f"{label} artifact exceeds MAX_READ_BYTES={max_bytes} bytes")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw = handle.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise SmokeError(f"{label} artifact exceeds MAX_READ_BYTES={max_bytes} bytes")
+        return raw
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def _prepare_plan_artifact(
     manifest_path: Path,
     *,
@@ -97,18 +159,42 @@ def _prepare_plan_artifact(
         rc, stdout = _sdk_capture([expected_rc], plan_args, env=env)
         if rc != expected_rc:
             raise SmokeError(f"{label} expected {expected_rc} (changes present), got {rc}")
-        st = os.lstat(plan_file)
-        if not stat.S_ISREG(st.st_mode):
-            raise SmokeError(f"{label} artifact is not a regular non-symlink file: {plan_file}")
-        if (st.st_mode & 0o077) != 0:
-            raise SmokeError(
-                f"{label} artifact permissions too broad ({oct(stat.S_IMODE(st.st_mode))}): {plan_file}"
-            )
+        if os.name == "nt":
+            try:
+                with km_fs.WorkspaceRoot(tmp_dir) as plan_root:
+                    plan_bytes = _read_plan_bytes_windows(plan_root, plan_file.name, label=label)
+            except (OSError, PermissionError, RuntimeError, ValueError) as exc:
+                raise SmokeError(f"{label} artifact permissions check failed: {exc}") from exc
+            plan_text = plan_bytes.decode("utf-8")
+        else:
+            try:
+                with km_fs.WorkspaceRoot(tmp_dir) as plan_root:
+                    plan_bytes, st = km_fs.read_bytes_with_stat(
+                        plan_root,
+                        plan_file.name,
+                        max_bytes=DEFAULT_MAX_BYTES,
+                        reject_hardlinks=True,
+                        label=f"{label} artifact",
+                    )
+            except (OSError, ValueError) as exc:
+                raise SmokeError(str(exc)) from exc
+            if not stat.S_ISREG(st.st_mode):
+                raise SmokeError(f"{label} artifact is not a regular non-symlink file: {plan_file}")
+            if st.st_nlink != 1:
+                raise SmokeError(f"{label} artifact refused hardlinked target: {plan_file}")
+            if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+                raise SmokeError(f"{label} artifact owner mismatch (uid {st.st_uid}): {plan_file}")
+            if (st.st_mode & 0o077) != 0:
+                raise SmokeError(
+                    f"{label} artifact permissions too broad ({oct(stat.S_IMODE(st.st_mode))}): "
+                    f"{plan_file}"
+                )
+            plan_text = plan_bytes.decode("utf-8")
         plan_json = json.loads(stdout)
         plan_sha256 = plan_json.get("plan_sha256", "") if isinstance(plan_json, dict) else ""
         if not isinstance(plan_sha256, str) or not _SHA256_HEX_RE.fullmatch(plan_sha256):
             raise SmokeError(f"{label} JSON output missing valid 64-hex plan_sha256")
-        payload = json.loads(plan_file.read_text(encoding="utf-8"))
+        payload = json.loads(plan_text)
         actual_sha256 = compute_canonical_sha256(payload)
         if actual_sha256 != plan_sha256:
             raise SmokeError(

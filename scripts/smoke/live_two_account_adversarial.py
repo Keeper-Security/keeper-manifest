@@ -48,6 +48,8 @@ from keeper_manifest.auth.helper import (  # noqa: E402
     KsmLoginHelper,
     load_keeper_login_from_ksm,
 )
+from keeper_manifest.core import path_guard  # noqa: E402
+from keeper_manifest.core.boundaries import _win_ntfs  # noqa: E402
 from keeper_manifest.core.boundaries import fs as km_fs  # noqa: E402
 from keeper_manifest.core.boundaries import untrusted_input as km_untrusted  # noqa: E402
 from keeper_manifest.core.metadata import (  # noqa: E402
@@ -349,31 +351,183 @@ def _cleanup_plan_file(plan_path: Path) -> None:
             km_fs.unlink_if_exists(plan_root, plan_path.name, label="prepared plan")
 
 
-def _read_verified_plan_sha256(plan_path: Path, plan_stdout: str) -> str | None:
-    """Read a saved 0600 PreparedPlan JSON file and return its verified canonical SHA-256.
+def _win_fd_to_handle(fd: int) -> int:
+    if sys.platform == "win32":
+        import msvcrt  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        return int(msvcrt.get_osfhandle(fd))
+    raise RuntimeError("Windows OS handle conversion is unavailable on this platform")
+
+
+def _relative_plan_path(plan_path: Path, root: km_fs.TypedRoot) -> Path:
+    """Return *plan_path* relative to *root* without following symlinks or junctions inside *root*."""
+    if ".." in Path(plan_path).parts:
+        raise AdversarialSmokeError(f"Prepared plan path must not contain '..': {plan_path}")
+    root_dir = root.path.resolve(strict=False)
+    raw_root_norm = Path(os.path.normpath(os.fspath(root.path)))
+    root_norm = Path(os.path.normpath(os.fspath(root_dir)))
+    candidate = plan_path if plan_path.is_absolute() else (root_dir / plan_path)
+    cand_norm = Path(os.path.normpath(os.fspath(candidate)))
+    rel: Path | None = None
+    matched_base: Path | None = None
+    for base in (raw_root_norm, root_norm):
+        try:
+            rel = cand_norm.relative_to(base)
+            matched_base = base
+            break
+        except ValueError:
+            continue
+    if rel is None:
+        tail: list[str] = []
+        cur = cand_norm
+        while True:
+            is_link = path_guard.is_symlink_or_junction(cur)
+            if cur.resolve(strict=False) == root_dir:
+                if is_link:
+                    raise AdversarialSmokeError(
+                        f"Prepared plan traverses a symlink or junction: {cur}"
+                    )
+                rel = Path(*reversed(tail)) if tail else Path()
+                matched_base = cur
+                break
+            if cur == cur.parent:
+                break
+            tail.append(cur.name)
+            cur = cur.parent
+    if rel is None or matched_base is None:
+        raise AdversarialSmokeError(f"Prepared plan escapes root: {plan_path}")
+    if not rel.parts or ".." in rel.parts:
+        raise AdversarialSmokeError(f"Prepared plan path must name a file under root: {plan_path}")
+    walk = matched_base
+    for part in rel.parts:
+        walk = walk / part
+        if path_guard.is_symlink_or_junction(walk):
+            raise AdversarialSmokeError(f"Prepared plan traverses a symlink or junction: {walk}")
+    if path_guard.is_symlink_or_junction(cand_norm):
+        raise AdversarialSmokeError(f"Prepared plan traverses a symlink or junction: {cand_norm}")
+    return rel
+
+
+def _read_plan_bytes_windows(
+    plan_root: km_fs.TypedRoot,
+    leaf: str,
+    *,
+    rel_parts: tuple[str, ...] = (),
+    max_bytes: int = km_untrusted.DEFAULT_MAX_BYTES,
+) -> bytes:
+    """Open *leaf* via pinned non-reparse NT handle, verify protected DACL, and read bytes."""
+    if not leaf or leaf in {".", ".."} or "\x00" in leaf or "/" in leaf or "\\" in leaf:
+        raise AdversarialSmokeError(f"Prepared plan path must name a single file leaf: {leaf!r}")
+    for segment in rel_parts:
+        if (
+            not segment
+            or segment in {".", ".."}
+            or "\x00" in segment
+            or "/" in segment
+            or "\\" in segment
+        ):
+            raise AdversarialSmokeError(f"Prepared plan directory segment is invalid: {segment!r}")
+    parent_handle = _win_ntfs.walk_dir_handle(
+        plan_root._pinned_win_handle(), rel_parts, create=False, label="prepared plan"
+    )
+    try:
+        fd = _win_ntfs.open_child_rw_fd(
+            parent_handle,
+            leaf,
+            access="rb",
+            create=False,
+            truncate=False,
+            reject_hardlinks=True,
+            private=True,
+            label="prepared plan",
+        )
+    finally:
+        _win_ntfs.close_handle(parent_handle)
+    try:
+        _win_ntfs.verify_private_handle_dacl(
+            _win_fd_to_handle(fd),
+            require_protected=True,
+            label=f"prepared plan ({leaf})",
+        )
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise AdversarialSmokeError(f"Prepared plan is not a regular file: {leaf}")
+        if fst.st_nlink != 1:
+            raise AdversarialSmokeError(f"Prepared plan refused hardlinked target: {leaf}")
+        if fst.st_size > max_bytes:
+            raise AdversarialSmokeError(f"Prepared plan exceeds MAX_READ_BYTES={max_bytes} bytes")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw = handle.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise AdversarialSmokeError(f"Prepared plan exceeds MAX_READ_BYTES={max_bytes} bytes")
+        return raw
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _read_verified_plan_sha256(
+    plan_path: Path,
+    plan_stdout: str,
+    *,
+    root: km_fs.TypedRoot | None = None,
+) -> str | None:
+    """Read a saved private PreparedPlan JSON file and return its verified canonical SHA-256.
 
     Returns ``None`` when the plan artifact was not created. Raises
-    ``AdversarialSmokeError`` when the artifact exists with unsafe permissions,
-    is not a regular non-symlink file, contains invalid JSON, or disagrees with
-    the ``plan_sha256`` emitted on ``plan --json --out`` stdout.
+    ``AdversarialSmokeError`` when the artifact exists with unsafe permissions
+    (POSIX mode or Windows protected NTFS DACL), is not a regular non-symlink
+    file, contains invalid JSON, or disagrees with the ``plan_sha256`` emitted
+    on ``plan --json --out`` stdout.
     """
-    try:
-        with km_fs.WorkspaceRoot(plan_path.parent) as plan_root:
-            raw, st = km_fs.read_bytes_with_stat(
-                plan_root,
-                plan_path.name,
-                reject_hardlinks=True,
-                label="prepared plan",
+    if os.name == "nt":
+        try:
+            if root is not None:
+                rel = _relative_plan_path(plan_path, root)
+                raw = _read_plan_bytes_windows(root, rel.parts[-1], rel_parts=rel.parts[:-1])
+            else:
+                with km_fs.WorkspaceRoot(plan_path.parent) as plan_root:
+                    raw = _read_plan_bytes_windows(plan_root, plan_path.name)
+        except FileNotFoundError:
+            return None
+        except (PermissionError, RuntimeError, ValueError) as exc:
+            if isinstance(exc, AdversarialSmokeError):
+                raise
+            raise AdversarialSmokeError(str(exc)) from exc
+    else:
+        display_name: str | Path = plan_path.name
+        try:
+            if root is not None:
+                rel = _relative_plan_path(plan_path, root)
+                display_name = rel
+                raw, st = km_fs.read_bytes_with_stat(
+                    root,
+                    rel,
+                    reject_hardlinks=True,
+                    label="prepared plan",
+                )
+            else:
+                with km_fs.WorkspaceRoot(plan_path.parent) as plan_root:
+                    raw, st = km_fs.read_bytes_with_stat(
+                        plan_root,
+                        plan_path.name,
+                        reject_hardlinks=True,
+                        label="prepared plan",
+                    )
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(st.st_mode):
+            raise AdversarialSmokeError(f"Prepared plan is not a regular file: {display_name}")
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            raise AdversarialSmokeError(
+                f"Prepared plan owner mismatch (uid {st.st_uid}): {display_name}"
             )
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(st.st_mode):
-        raise AdversarialSmokeError(f"Prepared plan is not a regular file: {plan_path.name}")
-    if (st.st_mode & 0o077) != 0:
-        raise AdversarialSmokeError(
-            f"Prepared plan permissions too broad ({oct(stat.S_IMODE(st.st_mode))}): "
-            f"{plan_path.name}"
-        )
+        if (st.st_mode & 0o077) != 0:
+            raise AdversarialSmokeError(
+                f"Prepared plan permissions too broad ({oct(stat.S_IMODE(st.st_mode))}): "
+                f"{display_name}"
+            )
     try:
         payload = km_untrusted.json_loads_limited(
             raw,

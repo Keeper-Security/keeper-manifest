@@ -24,11 +24,15 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries import _win_ntfs
+from keeper_manifest.core.boundaries.fs import PrivateTempRoot, private_temp_root
 from keeper_manifest.core.redact import redact_command_output
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
@@ -428,6 +432,97 @@ def _run_keeper_manifest(
     return returncode, data
 
 
+def _win_fd_to_handle(fd: int) -> int:
+    if sys.platform == "win32":
+        import msvcrt
+
+        return int(msvcrt.get_osfhandle(fd))
+    raise RuntimeError("Windows OS handle conversion is unavailable on this platform")
+
+
+def _verify_windows_private_plan_dir(plan_root: PrivateTempRoot, *, label: str) -> None:
+    expected_id = _win_ntfs.handle_dev_ino(plan_root._pinned_win_handle(), label=label)
+    _canonical, dir_handle, _st = _win_ntfs.open_dir_handle_no_follow(
+        plan_root.path,
+        label=label,
+        private=True,
+        verify_existing_target=True,
+    )
+    try:
+        actual_id = _win_ntfs.handle_dev_ino(dir_handle, label=label)
+        if actual_id != expected_id:
+            raise ValueError(f"{label} identity changed")
+        _win_ntfs.verify_private_handle_dacl(
+            dir_handle,
+            require_protected=True,
+            label=label,
+        )
+    finally:
+        _win_ntfs.close_handle(dir_handle)
+
+
+def _verify_windows_private_plan_file(
+    plan_root: PrivateTempRoot,
+    leaf: str,
+    *,
+    dir_label: str,
+    file_label: str,
+) -> None:
+    expected_id = _win_ntfs.handle_dev_ino(plan_root._pinned_win_handle(), label=dir_label)
+    _canonical, dir_handle, _st = _win_ntfs.open_dir_handle_no_follow(
+        plan_root.path,
+        label=dir_label,
+        private=True,
+        verify_existing_target=True,
+    )
+    try:
+        actual_id = _win_ntfs.handle_dev_ino(dir_handle, label=dir_label)
+        if actual_id != expected_id:
+            raise ValueError(f"{dir_label} identity changed")
+        _win_ntfs.verify_private_handle_dacl(
+            dir_handle,
+            require_protected=True,
+            label=dir_label,
+        )
+        fd = _win_ntfs.open_child_rw_fd(
+            dir_handle,
+            leaf,
+            access="rb",
+            create=False,
+            reject_hardlinks=True,
+            private=True,
+            label=file_label,
+        )
+        try:
+            _win_ntfs.verify_private_handle_dacl(
+                _win_fd_to_handle(fd),
+                require_protected=True,
+                label=file_label,
+            )
+        finally:
+            os.close(fd)
+    finally:
+        _win_ntfs.close_handle(dir_handle)
+
+
+@contextmanager
+def _pulumi_plan_dir() -> Iterator[tuple[str, PrivateTempRoot | None]]:
+    if os.name == "nt":
+        with private_temp_root(prefix="km-pulumi-plan-") as plan_root:
+            _verify_windows_private_plan_dir(plan_root, label="temporary plan directory")
+            yield str(plan_root.path), plan_root
+        return
+    with tempfile.TemporaryDirectory(prefix="km-pulumi-plan-") as plan_dir:
+        dir_stat = os.lstat(plan_dir)
+        if (
+            not stat.S_ISDIR(dir_stat.st_mode)
+            or (stat.S_IMODE(dir_stat.st_mode) & 0o077) != 0
+            or (hasattr(os, "geteuid") and dir_stat.st_uid != os.geteuid())
+        ):
+            raise RuntimeError("temporary plan directory is not private (0700)")
+        yield plan_dir, None
+
+
 def _reconcile_pulumi_manifest(
     manifest_path: str,
     *,
@@ -470,10 +565,7 @@ def _reconcile_pulumi_manifest(
             "exit_code": apply_rc,
         }
 
-    with tempfile.TemporaryDirectory(prefix="km-pulumi-plan-") as plan_dir:
-        dir_stat = os.lstat(plan_dir)
-        if not stat.S_ISDIR(dir_stat.st_mode) or (stat.S_IMODE(dir_stat.st_mode) & 0o077) != 0:
-            raise RuntimeError("temporary plan directory is not private (0700)")
+    with _pulumi_plan_dir() as (plan_dir, plan_root):
         plan_path = os.path.join(plan_dir, "plan.json")
         pre_rc, pre_out, pre_err, pre_timed_out = _execute_keeper_manifest_raw(
             "plan", manifest_path, env_vars, ["--out", plan_path]
@@ -514,16 +606,38 @@ def _reconcile_pulumi_manifest(
             raise RuntimeError(
                 "keeper-manifest plan --out did not return a valid 64-hex plan_sha256"
             )
-        try:
-            plan_stat = os.lstat(plan_path)
-        except OSError as exc:
-            raise RuntimeError(
-                "keeper-manifest plan --out did not produce the approved plan file"
-            ) from exc
-        if not stat.S_ISREG(plan_stat.st_mode) or (stat.S_IMODE(plan_stat.st_mode) & 0o077) != 0:
-            raise RuntimeError(
-                "keeper-manifest plan --out artifact must be a private (0600) regular file"
-            )
+        if os.name == "nt":
+            if plan_root is None:
+                raise RuntimeError("temporary plan directory handle is unavailable")
+            try:
+                _verify_windows_private_plan_file(
+                    plan_root,
+                    "plan.json",
+                    dir_label="temporary plan directory",
+                    file_label="keeper-manifest plan --out artifact",
+                )
+            except FileNotFoundError as exc:
+                raise RuntimeError(
+                    "keeper-manifest plan --out did not produce the approved plan file"
+                ) from exc
+            except (OSError, ValueError, RuntimeError) as exc:
+                detail = _scrub_pulumi_diagnostic("plan", str(exc), env_vars)
+                raise RuntimeError(detail) from exc
+        else:
+            try:
+                plan_stat = os.lstat(plan_path)
+            except OSError as exc:
+                raise RuntimeError(
+                    "keeper-manifest plan --out did not produce the approved plan file"
+                ) from exc
+            if (
+                not stat.S_ISREG(plan_stat.st_mode)
+                or (stat.S_IMODE(plan_stat.st_mode) & 0o077) != 0
+                or (hasattr(os, "geteuid") and plan_stat.st_uid != os.geteuid())
+            ):
+                raise RuntimeError(
+                    "keeper-manifest plan --out artifact must be a private (0600) regular file"
+                )
 
         extra = [
             "--plan",

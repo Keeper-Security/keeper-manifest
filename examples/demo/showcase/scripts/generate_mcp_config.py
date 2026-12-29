@@ -111,9 +111,10 @@ def main() -> None:
     print(f"Initialising KSM config at {OUTPUT_PATH}...")
     try:
         from keeper_secrets_manager_core import SecretsManager
-        from keeper_secrets_manager_core.storage import FileKeyValueStorage
 
-        storage = FileKeyValueStorage(str(OUTPUT_PATH))
+        from keeper_manifest.secrets.ksm import _private_storage_cls
+
+        storage = _private_storage_cls()(str(OUTPUT_PATH))
         sm = SecretsManager(token=token, config=storage)
         # A no-op fetch to persist the config
         sm.get_secrets([])

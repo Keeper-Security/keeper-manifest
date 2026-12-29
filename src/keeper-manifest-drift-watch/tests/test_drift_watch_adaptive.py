@@ -26,6 +26,7 @@ def test_watch_loop_adaptive_backoff_clean_run(
     cfg = WatchConfig(
         manifest_paths=["manifest1.yaml", "manifest2.yaml"],
         poll_interval_seconds=60,
+        require_clean_git=False,
         state_file=str(tmp_path / "state.json"),
     )
 
@@ -68,6 +69,7 @@ def test_watch_loop_adaptive_backoff_max_cap(
     cfg = WatchConfig(
         manifest_paths=["manifest1.yaml"],
         poll_interval_seconds=400,
+        require_clean_git=False,
         state_file=str(tmp_path / "state-cap.json"),
     )
 
@@ -97,6 +99,7 @@ def test_watch_loop_adaptive_backoff_max_cap(
     cfg_small = WatchConfig(
         manifest_paths=["manifest1.yaml"],
         poll_interval_seconds=5,
+        require_clean_git=False,
         state_file=str(tmp_path / "state-cap-small.json"),
     )
     sleep_calls_small = []
@@ -129,6 +132,7 @@ def test_watch_loop_adaptive_reset_on_drift(
     cfg = WatchConfig(
         manifest_paths=["manifest1.yaml"],
         poll_interval_seconds=10,
+        require_clean_git=False,
         state_file=str(tmp_path / "state-reset.json"),
     )
 
@@ -183,6 +187,7 @@ def test_watch_loop_plan_error_does_not_backoff_and_records_unhealthy_state(
     cfg = WatchConfig(
         manifest_paths=["manifest1.yaml"],
         poll_interval_seconds=20,
+        require_clean_git=False,
         state_file=str(state_path),
     )
 
@@ -232,6 +237,7 @@ def test_watch_loop_unexpected_exception_does_not_backoff_and_records_unhealthy_
     cfg = WatchConfig(
         manifest_paths=["manifest1.yaml"],
         poll_interval_seconds=30,
+        require_clean_git=False,
         state_file=str(state_path),
     )
 

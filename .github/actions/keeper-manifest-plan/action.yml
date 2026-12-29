@@ -163,8 +163,18 @@ runs:
             echo "::error::Pull request base commit unavailable; cannot compare the manifest"
             exit 1
           fi
-          if git cat-file -e "HEAD^1:$INPUT_MANIFEST_PATH" 2>/dev/null; then
-            git show "HEAD^1:$INPUT_MANIFEST_PATH" > "$base_manifest" 2>/dev/null
+          NORM_PATH="$(python3 -I -P - "$INPUT_MANIFEST_PATH" <<'PYNORM'
+        import posixpath
+        import sys
+        raw = sys.argv[1]
+        norm = posixpath.normpath(raw)
+        if raw.startswith("/") or norm in ("", ".", "..") or norm.startswith("../"):
+            sys.exit(1)
+        print(norm)
+        PYNORM
+        )" || { echo "::error::Invalid manifest path for base comparison"; exit 1; }
+          if git cat-file -e "HEAD^1:$NORM_PATH" 2>/dev/null; then
+            git show "HEAD^1:$NORM_PATH" > "$base_manifest" 2>/dev/null
             base_state=present
           fi
         fi
@@ -177,11 +187,40 @@ runs:
 
         def load(path):
             text = path.read_text(encoding="utf-8")
-            if head.suffix == ".json":
-                return json.loads(text)
+            if head.suffix.lower() == ".json":
+                def no_dup_pairs(pairs):
+                    obj = {}
+                    for k, v in pairs:
+                        if k in obj:
+                            raise ValueError(f"duplicate JSON key {k!r}")
+                        obj[k] = v
+                    return obj
+
+                return json.loads(text, object_pairs_hook=no_dup_pairs)
             import yaml
 
-            return yaml.safe_load(text)
+            class UniqueKeySafeLoader(yaml.SafeLoader):
+                pass
+
+            def construct_mapping(loader, node, deep=False):
+                mapping = {}
+                for key_node, value_node in node.value:
+                    key = loader.construct_object(key_node, deep=deep)
+                    if key in mapping:
+                        raise yaml.constructor.ConstructorError(
+                            "while constructing a mapping",
+                            node.start_mark,
+                            f"found duplicate key {key!r}",
+                            key_node.start_mark,
+                        )
+                    mapping[key] = loader.construct_object(value_node, deep=deep)
+                return mapping
+
+            UniqueKeySafeLoader.add_constructor(
+                yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+                construct_mapping,
+            )
+            return yaml.load(text, Loader=UniqueKeySafeLoader)
 
         def rows(node, found):
             if isinstance(node, dict):
@@ -209,14 +248,68 @@ runs:
             root = strip(rows(load(path), found))
             return found, json.dumps(root, sort_keys=True, default=str)
 
+        SECURITY_KEYS = {
+            "aliases",
+            "cascade_node_management",
+            "disable_2fa",
+            "email",
+            "enforcements",
+            "expire_master_password",
+            "external",
+            "is_admin",
+            "isolated",
+            "lock_status",
+            "manage_nodes",
+            "managed_node_uid_refs",
+            "name",
+            "new_user_inherit",
+            "node_uid_ref",
+            "parent_uid_ref",
+            "privileges",
+            "role_assignments",
+            "role_uid_refs",
+            "target_mc",
+            "team_uid_refs",
+            "user_uid_refs",
+            "visible_below",
+        }
+
+        def security_fields(doc):
+            found_fields = {}
+            def walk(node, path):
+                if isinstance(node, dict):
+                    for k, v in node.items():
+                        ks = str(k)
+                        cur = f"{path}.{ks}" if path else ks
+                        if ks in SECURITY_KEYS:
+                            found_fields.setdefault(ks, []).append(
+                                json.dumps({cur: v}, sort_keys=True, default=str)
+                            )
+                        walk(v, cur)
+                elif isinstance(node, list):
+                    for item in node:
+                        walk(item, path)
+            walk(doc, "")
+            return {k: sorted(vals) for k, vals in found_fields.items()}
+
         added = removed = changed = "-"
+        sec_changed = []
         try:
+            new_doc = load(head)
+            new_sec = security_fields(new_doc)
             if base_state == "present":
+                old_doc = load(base)
                 (new, new_root), (old, old_root) = index(head), index(base)
                 added = len(new.keys() - old.keys())
                 removed = len(old.keys() - new.keys())
                 changed = sum(new[key] != old[key] for key in new.keys() & old.keys())
                 changed += new_root != old_root
+                old_sec = security_fields(old_doc)
+                sec_changed = sorted(
+                    k for k in (set(new_sec) | set(old_sec)) if new_sec.get(k) != old_sec.get(k)
+                )
+            else:
+                sec_changed = sorted(new_sec.keys())
         except Exception:
             sys.exit(1)
         try:
@@ -228,10 +321,11 @@ runs:
                 plaintext = len(scan_credential_leakage(head)[1]) if head.is_file() else "-"
             except Exception:
                 sys.exit(1)
-        print(added, removed, changed, plaintext)
+        print(added, removed, changed, plaintext, ",".join(sec_changed) or "-")
         PYREVIEW
         )" || { echo "::error::Could not compare the manifest with the base branch; details suppressed"; exit 1; }
-        read -r rows_added rows_removed rows_changed plaintext_count <<< "$review"
+        read -r rows_added rows_removed rows_changed plaintext_count sec_fields <<< "$review"
+        if [ "$sec_fields" = "-" ]; then sec_fields=""; fi
         if [ "$plaintext_count" = - ]; then
           if [ "${INPUT_ALLOW_PLAINTEXT_CREDENTIALS:-false}" = true ]; then
             echo "::warning::Could not scan the manifest for plain-text credentials"
@@ -265,6 +359,9 @@ runs:
           echo "| $create_count | $update_count | $delete_count | $conflict_count |"
           if [ -n "$rows_added" ]; then
             printf '\n%s\n' "Compared with the base branch: $rows_added added, $rows_removed removed, $rows_changed changed."
+          fi
+          if [ -n "$sec_fields" ]; then
+            printf '\n%s\n' "SECURITY NOTICE: security-sensitive fields changed: $sec_fields"
           fi
         } > "$plan_md"
         if [ -n "${GITHUB_STEP_SUMMARY-}" ]; then cat "$plan_md" >> "$GITHUB_STEP_SUMMARY"; fi

@@ -32,8 +32,9 @@ keeper-manifest validate examples/use-cases/pam-administrator/acme-pam-baseline.
 # Preview changes (mock provider - no network required)
 keeper-manifest plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml --provider mock
 
-# Apply against live tenant
-keeper-manifest --provider commander --folder-uid <UID> apply manifests/pam-baseline.yaml
+# Apply against live tenant (saved-plan flow with pinned folder UID)
+keeper-manifest --provider commander --folder-uid <UID> plan --json --out plan.json manifests/pam-baseline.yaml
+keeper-manifest --provider commander --folder-uid <UID> apply --plan plan.json --expected-plan-sha256 <plan_sha256> manifests/pam-baseline.yaml
 
 ```
 

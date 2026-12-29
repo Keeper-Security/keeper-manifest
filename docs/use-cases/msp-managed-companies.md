@@ -30,7 +30,8 @@ Preview it safely, then apply for real:
 
 ```bash
 keeper-manifest plan  msp-fleet.yaml --provider mock
-keeper-manifest apply msp-fleet.yaml --provider commander
+keeper-manifest plan  msp-fleet.yaml --provider commander --json --out plan.json
+keeper-manifest apply msp-fleet.yaml --provider commander --plan plan.json --expected-plan-sha256 <plan_sha256>
 ```
 
 `plan` shows exactly which companies would be created, resized, or left alone.
