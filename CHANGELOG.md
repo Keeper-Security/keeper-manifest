@@ -5,6 +5,18 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.1.3...keeper-manifest-v1.2.0) (2026-12-29)
+
+
+### Features
+
+* 1.2.0 hardening and whole-tenant adoption ([#91](https://github.com/Keeper-Security/keeper-manifest/issues/91)) ([2bb7801](https://github.com/Keeper-Security/keeper-manifest/commit/2bb7801220ef13553ed1d1c061c0049649491d1c))
+
+
+### Bug Fixes
+
+* 1.2.0 Windows CLI UX, Commander 18.2.2 compatibility, enterprise ownership hardening, and multi-family docs ([#92](https://github.com/Keeper-Security/keeper-manifest/issues/92)) ([924e5bf](https://github.com/Keeper-Security/keeper-manifest/commit/924e5bf19c913e30da99ac12b31517aa75cb2b4b))
+
 ## [1.1.3](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.1.2...keeper-manifest-v1.1.3) (2026-12-24)
 
 
