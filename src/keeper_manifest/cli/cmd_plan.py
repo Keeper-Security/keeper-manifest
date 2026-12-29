@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,34 @@ from keeper_manifest.core.errors import CapabilityError, ManifestError, SchemaEr
 cli_main = importlib.import_module("keeper_manifest.cli.main")
 _warn_credential_leakage = cli_main._warn_credential_leakage
 _prepare_manifest_source = cli_main._prepare_manifest_source
+
+_COMMANDER_FOLDER_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+_COMMANDER_ROOT_TEST_UID_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def _validate_commander_folder_uid(
+    ctx: click.Context,
+    *,
+    folder_uid_override: str | None,
+    provider_name: str,
+) -> None:
+    if provider_name not in ("commander", "service"):
+        return
+    if folder_uid_override is not None and folder_uid_override != "":
+        if not _COMMANDER_FOLDER_UID_RE.fullmatch(folder_uid_override):
+            raise click.UsageError(
+                "--folder-uid must be a canonical 22-character Keeper UID ([A-Za-z0-9_-]{22})"
+            )
+        return
+    root_folder_uid = ctx.obj.get("folder_uid")
+    if isinstance(root_folder_uid, str) and root_folder_uid != "":
+        if not (
+            _COMMANDER_FOLDER_UID_RE.fullmatch(root_folder_uid)
+            or _COMMANDER_ROOT_TEST_UID_RE.fullmatch(root_folder_uid)
+        ):
+            raise click.UsageError(
+                "--folder-uid must be a canonical 22-character Keeper UID ([A-Za-z0-9_-]{22})"
+            )
 
 
 def _dispatch_plan(*args: Any, **kwargs: Any) -> Any:
@@ -208,6 +237,12 @@ def plan(
     Exits 0 when the plan is clean, 2 when changes are present, 4 when conflicts exist.
     """
     ctx.ensure_object(dict)
+    effective_provider = provider_override or str(ctx.obj.get("provider", "mock"))
+    _validate_commander_folder_uid(
+        ctx,
+        folder_uid_override=folder_uid_override,
+        provider_name=effective_provider,
+    )
     if folder_uid_override is not None:
         ctx.obj["folder_uid"] = folder_uid_override
     source_paths = (
@@ -299,6 +334,19 @@ def plan(
         "Use only for trusted workspaces."
     ),
 )
+@click.option(
+    "--provider",
+    "provider_override",
+    type=click.Choice(["mock", "commander", "service"]),
+    default=None,
+    help="Override the configured provider",
+)
+@click.option(
+    "--folder-uid",
+    "folder_uid_override",
+    default=None,
+    help="Keeper folder UID scope (for commander/service provider)",
+)
 @click.pass_context
 def diff(
     ctx: click.Context,
@@ -307,9 +355,20 @@ def diff(
     context_overrides: tuple[str, ...],
     state_from: Path | None,
     allow_terraform_execution: bool,
+    provider_override: str | None = None,
+    folder_uid_override: str | None = None,
 ) -> None:
     """Show a full field-level diff (secrets redacted)."""
     ctx.ensure_object(dict)
+    if provider_override is not None:
+        ctx.obj["provider"] = provider_override
+    _validate_commander_folder_uid(
+        ctx,
+        folder_uid_override=folder_uid_override,
+        provider_name=str(ctx.obj.get("provider", "mock")),
+    )
+    if folder_uid_override is not None:
+        ctx.obj["folder_uid"] = folder_uid_override
     ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
     ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
     _dispatch_diff(ctx, manifest_path, allow_delete, state_from)

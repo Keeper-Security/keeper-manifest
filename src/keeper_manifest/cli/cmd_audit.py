@@ -111,7 +111,26 @@ def _render_audit_explain_result(
     return EXIT_OK
 
 
+def _set_provider_override(
+    ctx: click.Context,
+    _param: click.Parameter,
+    value: str | None,
+) -> None:
+    if value is not None:
+        ctx.ensure_object(dict)
+        ctx.obj["provider"] = value
+
+
 @click.group("audit")
+@click.option(
+    "--provider",
+    "provider_override",
+    type=click.Choice(["mock", "commander", "service"]),
+    default=None,
+    expose_value=False,
+    callback=_set_provider_override,
+    help="Override the configured provider",
+)
 def audit_cmd() -> None:
     """Audit log inspection and forensics helpers."""
 
@@ -263,6 +282,13 @@ def audit_capability_gap_cmd(fmt: str, only_gaps: bool) -> None:
     help="Fingerprint UID-like substrings in string fields (live-transcript mode).",
 )
 @click.option(
+    "--provider",
+    "provider_override",
+    type=click.Choice(["mock", "commander", "service"]),
+    default=None,
+    help="Override the configured provider",
+)
+@click.option(
     "--keeper-bin",
     default=None,
     envvar="KEEPER_BIN",
@@ -279,10 +305,12 @@ def audit_nhi_cmd(
     quiet: bool,
     sanitize_uids: bool,
     keeper_bin: str | None,
+    provider_override: str | None = None,
 ) -> None:
     """Audit Non-Human Identities (NHIs) for exact counts, tier compliance, and license optimization."""
     import os  # noqa: PLC0415
 
+    from keeper_manifest.auth._config_probe import resolve_commander_config_env  # noqa: PLC0415
     from keeper_manifest.cli._report.common import (
         ReportOutputLeakError,
         enforce_report_output_safety,
@@ -300,6 +328,9 @@ def audit_nhi_cmd(
     )
     from keeper_manifest.core.errors import CapabilityError
 
+    ctx.ensure_object(dict)
+    if provider_override is not None:
+        ctx.obj["provider"] = provider_override
     provider_mode = (ctx.obj or {}).get("provider", "mock")
     provider_inst: Any | None = None
     if provider_mode in {"commander", "service"}:
@@ -309,6 +340,11 @@ def audit_nhi_cmd(
             provider_inst = None
     elif provider_mode == "mock" and not manifest_paths:
         provider_inst = KsmMockProvider("nhi-audit")
+        if not (as_json or fmt == "json"):
+            km_output.emit_err(
+                "note: running with --provider mock (empty in-memory tenant); "
+                "pass --provider commander to audit your live Keeper tenant."
+            )
 
     try:
         payload = run_nhi_audit_report(
@@ -319,7 +355,7 @@ def audit_nhi_cmd(
             sanitize_uids=sanitize_uids,
             quiet=quiet,
             keeper_bin=keeper_bin,
-            config_file=os.environ.get("KEEPER_CONFIG"),
+            config_file=resolve_commander_config_env(),
             password=os.environ.get("KEEPER_PASSWORD"),
         )
     except CapabilityError as exc:

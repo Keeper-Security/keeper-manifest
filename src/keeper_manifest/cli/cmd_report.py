@@ -54,16 +54,35 @@ _DEFAULT_SANITIZE_UIDS_HELP = (
 )
 
 
+def _set_provider_override(
+    ctx: click.Context,
+    _param: click.Parameter,
+    value: str | None,
+) -> None:
+    if value is not None:
+        ctx.ensure_object(dict)
+        ctx.obj["provider"] = value
+
+
 def _common_report_options(
     quiet_help: str,
     *,
     sanitize_uids_help: str = _DEFAULT_SANITIZE_UIDS_HELP,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Attach the shared ``--quiet``, ``--sanitize-uids``, and ``--keeper-bin`` options."""
+    """Attach the shared ``--provider``, ``--quiet``, ``--sanitize-uids``, and ``--keeper-bin`` options."""
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         for opt in reversed(
             (
+                click.option(
+                    "--provider",
+                    "provider_override",
+                    type=click.Choice(["mock", "commander", "service"]),
+                    default=None,
+                    expose_value=False,
+                    callback=_set_provider_override,
+                    help="Override the configured provider",
+                ),
                 click.option("--quiet", is_flag=True, help=quiet_help),
                 click.option("--sanitize-uids", is_flag=True, help=sanitize_uids_help),
                 click.option(
@@ -138,6 +157,15 @@ def _run_and_emit_json_report(
 
 
 @click.group("report", help=_REPORT_HELP)
+@click.option(
+    "--provider",
+    "provider_override",
+    type=click.Choice(["mock", "commander", "service"]),
+    default=None,
+    expose_value=False,
+    callback=_set_provider_override,
+    help="Override the configured provider",
+)
 def report_cli() -> None:
     """Run read-only Commander reports."""
 
