@@ -6,6 +6,7 @@ from typing import Any
 
 from keeper_manifest_mcp_server.mock_provider import MockProvider
 from keeper_manifest_mcp_server.providers_gate import validate_mcp_int, validate_mcp_string
+from keeper_manifest_mcp_server.redact import scrub_value_with_secrets
 from keeper_manifest_mcp_server.safety import tool_response
 
 
@@ -25,17 +26,22 @@ def list_records(
         checked_offset = validate_mcp_int(offset, field="offset")
         clamped_limit = max(1, min(checked_limit, 500))
         clamped_offset = max(0, checked_offset)
-        all_records = MockProvider.from_path(manifest_path).list_records(scope=checked_scope, kind=checked_kind)
+        provider = MockProvider.from_path(manifest_path)
+        all_records = provider.list_records(scope=checked_scope, kind=checked_kind)
         sliced = all_records[clamped_offset : clamped_offset + clamped_limit]
-        return {
-            "records": sliced,
-            "pagination": {
-                "total_records": len(all_records),
-                "limit": clamped_limit,
-                "offset": clamped_offset,
-                "has_more": len(all_records) > clamped_offset + clamped_limit,
+        result: dict[str, Any] = scrub_value_with_secrets(
+            {
+                "records": sliced,
+                "pagination": {
+                    "total_records": len(all_records),
+                    "limit": clamped_limit,
+                    "offset": clamped_offset,
+                    "has_more": len(all_records) > clamped_offset + clamped_limit,
+                },
             },
-        }
+            provider.manifest_secrets,
+        )
+        return result
 
     return tool_response(_run)
 
@@ -46,7 +52,12 @@ def inspect_record(record_uid: str, manifest_path: str | None = None) -> dict[st
     def _run() -> dict[str, Any]:
         checked_uid = validate_mcp_string(record_uid, field="record_uid")
         assert checked_uid is not None
-        return MockProvider.from_path(manifest_path).inspect_record(checked_uid)
+        provider = MockProvider.from_path(manifest_path)
+        result: dict[str, Any] = scrub_value_with_secrets(
+            provider.inspect_record(checked_uid),
+            provider.manifest_secrets,
+        )
+        return result
 
     return tool_response(_run)
 
@@ -69,16 +80,21 @@ def list_principals(
         checked_offset = validate_mcp_int(offset, field="offset")
         clamped_limit = max(1, min(checked_limit, 500))
         clamped_offset = max(0, checked_offset)
-        all_principals = MockProvider.from_path(manifest_path).list_principals(kind=checked_kind)
+        provider = MockProvider.from_path(manifest_path)
+        all_principals = provider.list_principals(kind=checked_kind)
         sliced = all_principals[clamped_offset : clamped_offset + clamped_limit]
-        return {
-            "principals": sliced,
-            "pagination": {
-                "total_principals": len(all_principals),
-                "limit": clamped_limit,
-                "offset": clamped_offset,
-                "has_more": len(all_principals) > clamped_offset + clamped_limit,
+        result: dict[str, Any] = scrub_value_with_secrets(
+            {
+                "principals": sliced,
+                "pagination": {
+                    "total_principals": len(all_principals),
+                    "limit": clamped_limit,
+                    "offset": clamped_offset,
+                    "has_more": len(all_principals) > clamped_offset + clamped_limit,
+                },
             },
-        }
+            provider.manifest_secrets,
+        )
+        return result
 
     return tool_response(_run)

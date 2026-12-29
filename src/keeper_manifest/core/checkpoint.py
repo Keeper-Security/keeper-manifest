@@ -10,9 +10,9 @@ Checkpoint file: <manifest_path>.keeper-manifest-checkpoint (JSON, alongside man
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,12 +22,346 @@ from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import is_outcome_checkpointable
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
+    json_loads_limited,
     positive_int_env,
     read_json_file_limited,
 )
 
 _DEFAULT_CHECKPOINT_MAX_BYTES = 1 * 1024 * 1024
 _DEFAULT_CHECKPOINT_MAX_DEPTH = 32
+_AUTHORITY_ENVELOPE_VERSION = 1
+
+
+def _canonical_json_digest(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _is_sha256_hex(value: Any) -> bool:
+    return (
+        isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def _operator_journal_base_and_dir() -> tuple[Path, Path]:
+    state_override = os.environ.get("KEEPER_MANIFEST_STATE_DIR", "").strip()
+    if state_override:
+        base = Path(state_override).expanduser()
+        return base, base / "journals"
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    if xdg_state:
+        base = Path(xdg_state).expanduser() / "keeper-manifest"
+        return base, base / "journals"
+    base = Path.home() / ".local" / "state" / "keeper-manifest"
+    return base, base / "journals"
+
+
+def _operator_journal_state_dir() -> Path:
+    """Return operator-owned durable journal authority directory outside workspaces."""
+    _base, journals = _operator_journal_base_and_dir()
+    return journals
+
+
+def _open_operator_journal_root() -> Any:
+    """Open and fail-closed verify the operator-owned journal authority root."""
+    from keeper_manifest.core.boundaries import fs as km_fs
+
+    base, journals = _operator_journal_base_and_dir()
+    return km_fs.open_private_state_root(
+        journals,
+        base_dir=base,
+        label="operator journal state",
+    )
+
+
+def _authority_path_filename(canonical_str: str) -> str:
+    return f"path-{hashlib.sha256(canonical_str.encode('utf-8')).hexdigest()}.json"
+
+
+_SCOPE_CONTEXT_KEYS = ("provider", "tenant_id", "mc_context_id", "principal")
+
+
+def _normalize_scope_context(scope_context: Any) -> dict[str, str] | None:
+    if not isinstance(scope_context, dict):
+        return None
+    if set(scope_context) != set(_SCOPE_CONTEXT_KEYS):
+        return None
+    normalized: dict[str, str] = {}
+    for key in _SCOPE_CONTEXT_KEYS:
+        val = scope_context.get(key)
+        if not isinstance(val, str):
+            return None
+        normalized[key] = val.strip()
+    if not (normalized["provider"] and normalized["tenant_id"] and normalized["principal"]):
+        return None
+    return normalized
+
+
+def _scope_context_matches_envelope(
+    env: dict[str, Any],
+    expected_scope_context: Any,
+) -> bool:
+    expected = _normalize_scope_context(expected_scope_context)
+    if expected is None:
+        return False
+    stored = _normalize_scope_context(env.get("scope_context"))
+    if stored is None or stored != expected:
+        return False
+    auth_journal = env.get("journal")
+    if not isinstance(auth_journal, dict):
+        return False
+    for event in RunJournal._pending(auth_journal):
+        ev_ctx = event.get("context")
+        if not isinstance(ev_ctx, dict):
+            return False
+        for sc_key, ev_key in (
+            ("provider", "provider"),
+            ("tenant_id", "tenant_id"),
+            ("mc_context_id", "target_mc"),
+            ("principal", "principal"),
+        ):
+            ev_val = ev_ctx.get(ev_key)
+            if isinstance(ev_val, str) and ev_val.strip() and ev_val.strip() != expected[sc_key]:
+                return False
+            if sc_key == "mc_context_id":
+                ev_mc = ev_ctx.get("mc_context_id")
+                if (
+                    isinstance(ev_mc, str)
+                    and ev_mc.strip()
+                    and ev_mc.strip() != expected["mc_context_id"]
+                ):
+                    return False
+    return True
+
+
+def _authority_scope_filename(scope_key: str) -> str:
+    return f"scope-{hashlib.sha256(scope_key.encode('utf-8')).hexdigest()}.json"
+
+
+def _authority_limits(limits: Any = None) -> tuple[int, int]:
+    from keeper_manifest.core.apply_state import _state_limits
+
+    cap, depth = _state_limits("KEEPER_MANIFEST_JOURNAL")
+    if isinstance(limits, dict):
+        cap = limits.get("max_bytes", cap)
+        depth = limits.get("max_depth", depth)
+    return cap, depth
+
+
+def _read_authority_envelope_in_root(
+    op_root: Any,
+    filename: str,
+    *,
+    expected_canonical: str | None = None,
+    limits: Any = None,
+) -> dict[str, Any] | None:
+    from keeper_manifest.core.boundaries import fs as km_fs
+
+    cap, depth = _authority_limits(limits)
+    try:
+        raw, _info = km_fs.read_bytes_with_stat(
+            op_root,
+            filename,
+            max_bytes=cap,
+            reject_hardlinks=True,
+            nonblock=True,
+            label="operator journal authority",
+            limit_name="KEEPER_MANIFEST_JOURNAL_MAX_BYTES",
+        )
+    except FileNotFoundError:
+        return None
+    except km_fs.ResourceLimitError as exc:
+        raise ValueError("operator journal authority exceeds byte budget") from exc
+    except ValueError as exc:
+        msg = str(exc)
+        if any(tok in msg.lower() for tok in ("symlink", "hardlink", "regular file")):
+            raise ValueError(
+                "operator journal authority requires a regular single-link file"
+            ) from exc
+        raise
+    env = json_loads_limited(
+        raw,
+        max_bytes=cap,
+        max_depth=depth + 2,
+        label="operator journal authority",
+        byte_limit_name="KEEPER_MANIFEST_JOURNAL_MAX_BYTES",
+        depth_limit_name="KEEPER_MANIFEST_JOURNAL_MAX_DEPTH",
+    )
+    if (
+        not isinstance(env, dict)
+        or type(env.get("version")) is not int
+        or env["version"] != _AUTHORITY_ENVELOPE_VERSION
+    ):
+        raise ValueError("invalid operator journal authority envelope")
+    canonical_path = env.get("canonical_path")
+    source_digest = env.get("source_digest")
+    journal = env.get("journal")
+    if (
+        not isinstance(canonical_path, str)
+        or not canonical_path
+        or not _is_sha256_hex(source_digest)
+        or not isinstance(journal, dict)
+    ):
+        raise ValueError("invalid operator journal authority envelope fields")
+    if "scope_key" in env and (not isinstance(env["scope_key"], str) or not env["scope_key"]):
+        raise ValueError("invalid operator journal authority scope_key")
+    if "scope_context" in env and _normalize_scope_context(env["scope_context"]) is None:
+        raise ValueError("invalid operator journal authority scope_context")
+    if expected_canonical is not None and canonical_path != expected_canonical:
+        raise ValueError("operator journal authority canonical_path mismatch")
+    RunJournal._validate(journal, canonical_path)
+    if journal.get("source", {}).get("digest") != source_digest:
+        raise ValueError("operator journal authority source_digest mismatch")
+    return env
+
+
+def _write_authority_envelope_in_root(
+    op_root: Any,
+    filename: str,
+    canonical_str: str,
+    journal_data: dict[str, Any],
+    *,
+    scope_key: str | None = None,
+    scope_context: dict[str, Any] | None = None,
+    limits: Any = None,
+) -> None:
+    from keeper_manifest.core.boundaries import fs as km_fs
+
+    cap, depth = _authority_limits(limits)
+    env: dict[str, Any] = {
+        "version": _AUTHORITY_ENVELOPE_VERSION,
+        "canonical_path": canonical_str,
+        "source_digest": journal_data["source"]["digest"],
+        "journal": journal_data,
+    }
+    normalized_sc = _normalize_scope_context(scope_context)
+    if scope_key:
+        env["scope_key"] = scope_key
+    if normalized_sc is not None:
+        env["scope_context"] = normalized_sc
+    raw_text = json.dumps(env, sort_keys=True, indent=2) + "\n"
+    json_loads_limited(
+        raw_text.encode("utf-8"),
+        max_bytes=cap,
+        max_depth=depth + 2,
+        label="operator journal authority",
+        byte_limit_name="KEEPER_MANIFEST_JOURNAL_MAX_BYTES",
+        depth_limit_name="KEEPER_MANIFEST_JOURNAL_MAX_DEPTH",
+    )
+    km_fs.write_text_atomic(
+        op_root,
+        filename,
+        raw_text,
+        mode=0o600,
+        label="operator journal authority",
+    )
+
+
+def _read_authority_records(
+    canonical_str: str,
+    *,
+    scope_key: str | None = None,
+    limits: Any = None,
+    create: bool = False,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    from keeper_manifest.core.boundaries import fs as km_fs
+
+    base, journals = _operator_journal_base_and_dir()
+    if create:
+        op_root = km_fs.open_private_state_root(
+            journals, base_dir=base, label="operator journal state"
+        )
+    else:
+        if not km_fs.validate_private_state_dir(
+            journals, base_dir=base, label="operator journal state"
+        ):
+            return None, None
+        op_root = km_fs.open_private_state_root(
+            journals, base_dir=base, label="operator journal state"
+        )
+    with op_root:
+        primary = _read_authority_envelope_in_root(
+            op_root,
+            _authority_path_filename(canonical_str),
+            expected_canonical=canonical_str,
+            limits=limits,
+        )
+        secondary = (
+            _read_authority_envelope_in_root(
+                op_root,
+                _authority_scope_filename(scope_key),
+                expected_canonical=None,
+                limits=limits,
+            )
+            if scope_key
+            else None
+        )
+    return primary, secondary
+
+
+def _sync_authority_records(
+    canonical_str: str,
+    journal_data: dict[str, Any],
+    *,
+    scope_key: str | None = None,
+    scope_context: dict[str, Any] | None = None,
+    limits: Any = None,
+) -> None:
+    normalized_sc = _normalize_scope_context(scope_context)
+    with _open_operator_journal_root() as op_root:
+        _write_authority_envelope_in_root(
+            op_root,
+            _authority_path_filename(canonical_str),
+            canonical_str,
+            journal_data,
+            scope_key=scope_key if normalized_sc is not None else None,
+            scope_context=normalized_sc,
+            limits=limits,
+        )
+        if scope_key and normalized_sc is not None:
+            _write_authority_envelope_in_root(
+                op_root,
+                _authority_scope_filename(scope_key),
+                canonical_str,
+                journal_data,
+                scope_key=scope_key,
+                scope_context=normalized_sc,
+                limits=limits,
+            )
+
+
+def _clear_authority_records(
+    canonical_str: str,
+    *,
+    scope_key: str | None = None,
+    scope_context: dict[str, Any] | None = None,
+) -> None:
+    from keeper_manifest.core.boundaries import fs as km_fs
+
+    normalized_sc = _normalize_scope_context(scope_context)
+    with _open_operator_journal_root() as op_root:
+        km_fs.unlink_if_exists(
+            op_root,
+            _authority_path_filename(canonical_str),
+            label="operator journal authority",
+        )
+        if scope_key and normalized_sc is not None:
+            scope_filename = _authority_scope_filename(scope_key)
+            try:
+                existing = _read_authority_envelope_in_root(
+                    op_root,
+                    scope_filename,
+                    expected_canonical=None,
+                )
+            except ValueError:
+                existing = None
+            if existing is not None and _scope_context_matches_envelope(existing, normalized_sc):
+                km_fs.unlink_if_exists(
+                    op_root,
+                    scope_filename,
+                    label="operator journal authority",
+                )
 
 
 def _checkpoint_max_bytes() -> int:
@@ -82,10 +416,30 @@ class ApplyCheckpoint:
         return True
 
     def clear(self) -> None:
-        """Remove checkpoint on successful completion."""
-        self._path.unlink(missing_ok=True)
+        """Remove checkpoint on successful completion without following swapped parents."""
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+        abs_path = self._path.expanduser()
+        if not abs_path.is_absolute():
+            abs_path = Path.cwd() / abs_path
+        clean_parts = [p for p in abs_path.parts if p != "."]
+        if ".." in clean_parts or len(clean_parts) < 2:
+            return
+        try:
+            with km_fs.WorkspaceRoot(abs_path.parent, label="apply checkpoint") as root:
+                km_fs.unlink_if_exists(root, abs_path.name, label="apply checkpoint")
+        except FileNotFoundError:
+            return
+        except ValueError as exc:
+            if "refusing to unlink non-regular" in str(exc):
+                raise ValueError("refusing to unlink non-regular or symlinked checkpoint") from exc
+            if "symlink" in str(exc).lower():
+                raise ValueError("refusing to unlink non-regular or symlinked checkpoint") from exc
+            return
 
     def _save(self) -> None:
+        from keeper_manifest.core.path_guard import atomic_write_text
+
         data = {
             "manifest_path": self.manifest_path,
             "manifest_hash": self.manifest_hash,
@@ -95,23 +449,12 @@ class ApplyCheckpoint:
                 for e in self.entries
             ],
         }
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{self._path.name}.", suffix=".tmp", dir=self._path.parent
+        atomic_write_text(
+            self._path,
+            json.dumps(data, indent=2),
+            mode=0o600,
+            label="apply checkpoint",
         )
-        tmp = Path(tmp_name)
-        try:
-            if hasattr(os, "fchmod"):
-                os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(data, indent=2))
-                handle.flush()
-                os.fsync(handle.fileno())
-            if not hasattr(os, "fchmod"):
-                os.chmod(tmp, 0o600)
-            os.replace(tmp, self._path)
-        finally:
-            tmp.unlink(missing_ok=True)
 
     @classmethod
     def load_or_create(cls, manifest_path: str, manifest_hash: str) -> ApplyCheckpoint:
@@ -158,6 +501,8 @@ class ApplyCheckpoint:
 class RunJournal:
     """Bounded atomic intent/return/observation snapshots for one original source."""
 
+    _TERMINAL_PHASES = frozenset({"verified", "waived"})
+
     _path: Path
     _data: dict
     _source: dict
@@ -165,12 +510,222 @@ class RunJournal:
     _runtime_contexts: dict = field(default_factory=dict, repr=False)
     _limits: dict = field(default_factory=dict, repr=False)
     _published: bool = field(default=False, repr=False)
+    _pinned_root: Any = field(default=None, repr=False)
+    _journal_rel: Path | None = field(default=None, repr=False)
+    _scope_key: str | None = field(default=None, repr=False)
+    _scope_context: dict[str, str] | None = field(default=None, repr=False)
+    _authority_canonical: str | None = field(default=None, repr=False)
+
+    def close(self) -> None:
+        pinned = self._pinned_root
+        if pinned is not None:
+            self._pinned_root = None
+            try:
+                pinned.close()
+            except OSError:
+                pass
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    @classmethod
+    def _select_authoritative_journal(
+        cls,
+        adj_data: dict[str, Any] | None,
+        canonical_str: str,
+        *,
+        scope_key: str | None = None,
+        scope_context: dict[str, Any] | None = None,
+        limits: Any = None,
+        create_state_dir: bool = False,
+        mirror_if_missing: bool = False,
+    ) -> tuple[
+        dict[str, Any] | None,
+        str,
+        bool,
+        dict[str, Any] | None,
+        dict[str, Any] | None,
+    ]:
+        """Reconcile adjacent sidecar against operator-owned durable authority."""
+        normalized_sc = _normalize_scope_context(scope_context)
+        primary_auth, scope_auth = _read_authority_records(
+            canonical_str,
+            scope_key=scope_key if normalized_sc is not None else None,
+            limits=limits,
+            create=create_state_dir,
+        )
+        if scope_auth is not None and not _scope_context_matches_envelope(
+            scope_auth, normalized_sc
+        ):
+            scope_auth = None
+        adj_pending_ids = (
+            {e["operation_id"] for e in cls._pending(adj_data)} if adj_data is not None else set()
+        )
+        for auth_env in (primary_auth, scope_auth):
+            if auth_env is None:
+                continue
+            auth_journal = auth_env["journal"]
+            auth_canonical = auth_env["canonical_path"]
+            auth_pending_ids = {e["operation_id"] for e in cls._pending(auth_journal)}
+            if auth_pending_ids and (
+                adj_data is None
+                or not auth_pending_ids.issubset(adj_pending_ids)
+                or (
+                    auth_canonical == canonical_str
+                    and len(auth_journal["events"]) > len(adj_data["events"])
+                )
+            ):
+                return auth_journal, auth_canonical, True, primary_auth, scope_auth
+        if mirror_if_missing and adj_data is not None and adj_pending_ids:
+            primary_pending_ids = (
+                {e["operation_id"] for e in cls._pending(primary_auth["journal"])}
+                if primary_auth is not None
+                else set()
+            )
+            scope_pending_ids = (
+                {e["operation_id"] for e in cls._pending(scope_auth["journal"])}
+                if scope_auth is not None
+                else set()
+            )
+            needs_primary = not adj_pending_ids.issubset(primary_pending_ids)
+            needs_scope = (
+                bool(scope_key)
+                and normalized_sc is not None
+                and not adj_pending_ids.issubset(scope_pending_ids)
+            )
+            if needs_primary or needs_scope:
+                _sync_authority_records(
+                    canonical_str,
+                    adj_data,
+                    scope_key=scope_key if normalized_sc is not None else None,
+                    scope_context=normalized_sc,
+                    limits=limits,
+                )
+        return adj_data, canonical_str, False, primary_auth, scope_auth
+
+    @classmethod
+    def open_in_root(
+        cls,
+        root: Any,
+        rel_path: Any,
+        source_digest: Any,
+        *,
+        limits: Any = None,
+        source_inputs: Any = None,
+        scope_key: str | None = None,
+        scope_context: dict[str, Any] | None = None,
+    ) -> RunJournal:
+        """Open a durable journal anchored exclusively to a clone of *root*'s pinned ``dir_fd``."""
+        import uuid
+
+        from keeper_manifest.core.apply_state import _read_state_snapshot_in_root
+        from keeper_manifest.core.boundaries import fs as km_fs
+
+        if limits is not None and (
+            not isinstance(limits, dict)
+            or set(limits) - {"max_bytes", "max_depth", "max_events", "retain_completed"}
+            or any(type(value) is not int or value < 1 for value in limits.values())
+        ):
+            raise ValueError("journal limits require known positive integer budgets")
+        budgets = dict(limits or {})
+        budgets.setdefault(
+            "max_events", positive_int_env("KEEPER_MANIFEST_JOURNAL_MAX_EVENTS", 4096)
+        )
+        budgets["retain_completed"] = min(budgets.get("retain_completed", 16), 16)
+        if not _is_sha256_hex(source_digest):
+            raise ValueError("journal source requires a full SHA256 digest")
+
+        checked = km_fs._require_root(root)
+        rel = checked._validate_rel(rel_path, check_repo_policy=False)
+        if not rel.parts:
+            raise ValueError("run journal path must name a file, not the root directory")
+        km_fs.assert_regular_or_missing_no_follow(checked, rel, label="run journal source")
+        journal_rel = rel.with_name(rel.name + ".keeper-manifest-journal")
+        km_fs.assert_regular_or_missing_no_follow(checked, journal_rel, label="run journal")
+        canonical_str = checked.display_path(rel)
+        journal_display = Path(checked.display_path(journal_rel))
+
+        pinned = checked.clone_pinned()
+        try:
+            inputs = source_inputs
+            if inputs is None:
+                raw = km_fs.read_bytes(
+                    pinned,
+                    rel,
+                    max_bytes=positive_int_env(
+                        "KEEPER_MANIFEST_MAX_MANIFEST_BYTES", 20 * 1024 * 1024
+                    ),
+                    label="manifest source",
+                    limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                )
+                inputs = [{"path": canonical_str, "sha256": hashlib.sha256(raw).hexdigest()}]
+            identity = {
+                "canonical_path": canonical_str,
+                "digest": source_digest,
+                "inputs": inputs,
+            }
+            adj_data = _read_state_snapshot_in_root(
+                pinned, journal_rel, "KEEPER_MANIFEST_JOURNAL", limits=budgets
+            )
+            if adj_data is not None:
+                cls._validate(adj_data, canonical_str)
+            normalized_sc = _normalize_scope_context(scope_context)
+            data, data_canonical, from_authority, _primary_auth, _scope_auth = (
+                cls._select_authoritative_journal(
+                    adj_data,
+                    canonical_str,
+                    scope_key=scope_key,
+                    scope_context=normalized_sc,
+                    limits=budgets,
+                    create_state_dir=True,
+                    mirror_if_missing=True,
+                )
+            )
+            missing = data is None
+            if data is None:
+                data = {"version": 2, "source": identity, "runs": [], "events": [], "first_seq": 1}
+                data_canonical = canonical_str
+            cls._validate(data, data_canonical)
+            if len(data["events"]) > budgets["max_events"]:
+                raise ValueError("journal event budget exhausted; unresolved history retained")
+            if data["source"]["digest"] != source_digest and cls._pending(data):
+                raise ValueError(
+                    "changed source epoch has unresolved operations; manual reconciliation required"
+                )
+            result = cls(
+                journal_display,
+                data,
+                identity,
+                str(uuid.uuid4()),
+                _limits=budgets,
+                _published=(not missing) or from_authority,
+                _pinned_root=pinned,
+                _journal_rel=journal_rel,
+                _scope_key=scope_key if normalized_sc is not None else None,
+                _scope_context=normalized_sc,
+                _authority_canonical=data_canonical if from_authority else canonical_str,
+            )
+        except BaseException:
+            pinned.close()
+            raise
+        if missing and not from_authority:
+            result._start_run()
+        return result
 
     @classmethod
     def open(
-        cls, source_path: Any, source_digest: Any, *, limits: Any = None, source_inputs: Any = None
+        cls,
+        source_path: Any,
+        source_digest: Any,
+        *,
+        limits: Any = None,
+        source_inputs: Any = None,
+        scope_key: str | None = None,
+        scope_context: dict[str, Any] | None = None,
     ) -> Any:
-        import hashlib
         import uuid
 
         from keeper_manifest.core.apply_state import _read_state_snapshot
@@ -188,11 +743,8 @@ class RunJournal:
         )
         budgets["retain_completed"] = min(budgets.get("retain_completed", 16), 16)
         source = Path(source_path).expanduser().resolve()
-        if (
-            not isinstance(source_digest, str)
-            or len(source_digest) != 64
-            or any(c not in "0123456789abcdef" for c in source_digest)
-        ):
+        canonical_str = str(source)
+        if not _is_sha256_hex(source_digest):
             raise ValueError("journal source requires a full SHA256 digest")
         inputs = source_inputs
         if inputs is None:
@@ -202,14 +754,29 @@ class RunJournal:
                 label="manifest source",
                 limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
             )
-            inputs = [{"path": str(source), "sha256": hashlib.sha256(raw).hexdigest()}]
-        identity = {"canonical_path": str(source), "digest": source_digest, "inputs": inputs}
-        path = Path(str(source) + ".keeper-manifest-journal")
-        data = _read_state_snapshot(path, "KEEPER_MANIFEST_JOURNAL", limits=budgets)
+            inputs = [{"path": canonical_str, "sha256": hashlib.sha256(raw).hexdigest()}]
+        identity = {"canonical_path": canonical_str, "digest": source_digest, "inputs": inputs}
+        path = Path(canonical_str + ".keeper-manifest-journal")
+        adj_data = _read_state_snapshot(path, "KEEPER_MANIFEST_JOURNAL", limits=budgets)
+        if adj_data is not None:
+            cls._validate(adj_data, canonical_str)
+        normalized_sc = _normalize_scope_context(scope_context)
+        data, data_canonical, from_authority, _primary_auth, _scope_auth = (
+            cls._select_authoritative_journal(
+                adj_data,
+                canonical_str,
+                scope_key=scope_key,
+                scope_context=normalized_sc,
+                limits=budgets,
+                create_state_dir=True,
+                mirror_if_missing=True,
+            )
+        )
         missing = data is None
-        if missing:
+        if data is None:
             data = {"version": 2, "source": identity, "runs": [], "events": [], "first_seq": 1}
-        cls._validate(data, str(source))
+            data_canonical = canonical_str
+        cls._validate(data, data_canonical)
         if len(data["events"]) > budgets["max_events"]:
             raise ValueError("journal event budget exhausted; unresolved history retained")
         if data["source"]["digest"] != source_digest and cls._pending(data):
@@ -217,9 +784,17 @@ class RunJournal:
                 "changed source epoch has unresolved operations; manual reconciliation required"
             )
         result = cls(
-            path, data, identity, str(uuid.uuid4()), _limits=budgets, _published=not missing
+            path,
+            data,
+            identity,
+            str(uuid.uuid4()),
+            _limits=budgets,
+            _published=(not missing) or from_authority,
+            _scope_key=scope_key if normalized_sc is not None else None,
+            _scope_context=normalized_sc,
+            _authority_canonical=data_canonical if from_authority else canonical_str,
         )
-        if missing:
+        if missing and not from_authority:
             result._start_run()
         return result
 
@@ -346,10 +921,11 @@ class RunJournal:
             prior = latest.get(op)
             allowed = {
                 None: {"intent"},
-                "intent": {"returned", "uncertain", "verified"},
-                "returned": {"uncertain", "verified"},
-                "uncertain": {"verified"},
+                "intent": {"returned", "uncertain", "verified", "waived"},
+                "returned": {"uncertain", "verified", "waived"},
+                "uncertain": {"verified", "waived"},
                 "verified": set(),
+                "waived": set(),
             }
             if phase not in allowed[prior["phase"] if prior else None]:
                 raise ValueError("invalid journal phase transition")
@@ -373,7 +949,8 @@ class RunJournal:
         if any(
             r["status"] == "complete"
             and any(
-                e["run_id"] == r["run_id"] and e["phase"] != "verified" for e in latest.values()
+                e["run_id"] == r["run_id"] and e["phase"] not in RunJournal._TERMINAL_PHASES
+                for e in latest.values()
             )
             for r in runs
         ):
@@ -385,7 +962,7 @@ class RunJournal:
 
     @classmethod
     def _pending(cls, data: Any) -> Any:
-        return [e for e in cls._latest(data).values() if e["phase"] != "verified"]
+        return [e for e in cls._latest(data).values() if e["phase"] not in cls._TERMINAL_PHASES]
 
     @property
     def unresolved(self) -> Any:
@@ -394,9 +971,24 @@ class RunJournal:
     def _publish(self, candidate: Any) -> Any:
         import copy
 
-        from keeper_manifest.core.apply_state import _read_state_snapshot, _write_state_snapshot
+        from keeper_manifest.core.apply_state import (
+            _read_state_snapshot,
+            _read_state_snapshot_in_root,
+            _write_state_snapshot,
+            _write_state_snapshot_in_root,
+        )
 
-        current = _read_state_snapshot(self._path, "KEEPER_MANIFEST_JOURNAL", limits=self._limits)
+        if self._pinned_root is not None and self._journal_rel is not None:
+            current = _read_state_snapshot_in_root(
+                self._pinned_root,
+                self._journal_rel,
+                "KEEPER_MANIFEST_JOURNAL",
+                limits=self._limits,
+            )
+        else:
+            current = _read_state_snapshot(
+                self._path, "KEEPER_MANIFEST_JOURNAL", limits=self._limits
+            )
         if (self._published and current != self._data) or (
             not self._published and current is not None
         ):
@@ -411,9 +1003,33 @@ class RunJournal:
         if len(value["events"]) > self._limits.get("max_events", 4096):
             raise ValueError("journal event budget exhausted; unresolved history retained")
         self._validate(value, self._source["canonical_path"])
-        _write_state_snapshot(self._path, value, "KEEPER_MANIFEST_JOURNAL", limits=self._limits)
+        if self._pinned_root is not None and self._journal_rel is not None:
+            _write_state_snapshot_in_root(
+                self._pinned_root,
+                self._journal_rel,
+                value,
+                "KEEPER_MANIFEST_JOURNAL",
+                limits=self._limits,
+            )
+        else:
+            _write_state_snapshot(self._path, value, "KEEPER_MANIFEST_JOURNAL", limits=self._limits)
+        if self._pending(value):
+            _sync_authority_records(
+                self._source["canonical_path"],
+                value,
+                scope_key=self._scope_key,
+                scope_context=self._scope_context,
+                limits=self._limits,
+            )
+        else:
+            _clear_authority_records(
+                self._source["canonical_path"],
+                scope_key=self._scope_key,
+                scope_context=self._scope_context,
+            )
         self._data = value
         self._published = True
+        self._authority_canonical = self._source["canonical_path"]
 
     def _start_run(self) -> Any:
         import copy
@@ -438,6 +1054,14 @@ class RunJournal:
         import hashlib
         from dataclasses import asdict
 
+        if (
+            self._authority_canonical
+            and self._authority_canonical != self._source["canonical_path"]
+            and self._pending(self._data)
+        ):
+            raise ValueError(
+                "unresolved operation exists under another path for this scope; reconcile first"
+            )
         if (
             type(ordinal) is not int
             or ordinal < 0
@@ -619,27 +1243,47 @@ class RunJournal:
         self._publish(value)
 
     @classmethod
-    def inspect_file(cls, source_path: Any, *, limits: Any = None) -> dict[str, Any]:
+    def inspect_file(
+        cls,
+        source_path: Any,
+        *,
+        limits: Any = None,
+        scope_key: str | None = None,
+        scope_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Inspect journal sidecar status for *source_path* without mutating it."""
         from keeper_manifest.core.apply_state import _read_state_snapshot
 
         source = Path(source_path).expanduser().resolve()
-        journal_path = Path(str(source) + ".keeper-manifest-journal")
-        lock_path = Path(str(source) + ".keeper-manifest-lock")
-        data = _read_state_snapshot(journal_path, "KEEPER_MANIFEST_JOURNAL", limits=limits)
+        canonical_str = str(source)
+        journal_path = Path(canonical_str + ".keeper-manifest-journal")
+        lock_path = Path(canonical_str + ".keeper-manifest-lock")
+        adj_data = _read_state_snapshot(journal_path, "KEEPER_MANIFEST_JOURNAL", limits=limits)
+        if adj_data is not None:
+            cls._validate(adj_data, canonical_str)
+        data, _data_canonical, _from_authority, _primary_auth, _scope_auth = (
+            cls._select_authoritative_journal(
+                adj_data,
+                canonical_str,
+                scope_key=scope_key,
+                scope_context=scope_context,
+                limits=limits,
+                create_state_dir=False,
+                mirror_if_missing=False,
+            )
+        )
         if data is None:
             return {
-                "manifest_path": str(source),
+                "manifest_path": canonical_str,
                 "journal_path": str(journal_path),
                 "exists": False,
                 "unresolved_count": 0,
                 "unresolved": [],
                 "lock_exists": lock_path.exists(),
             }
-        cls._validate(data, str(source))
         pending = cls._pending(data)
         return {
-            "manifest_path": str(source),
+            "manifest_path": canonical_str,
             "journal_path": str(journal_path),
             "exists": True,
             "source_digest": data.get("source", {}).get("digest", ""),
@@ -662,50 +1306,93 @@ class RunJournal:
         }
 
     @classmethod
-    def reconcile_file(
+    def reconcile_in_root(
         cls,
-        source_path: Any,
+        root: Any,
+        rel_path: Any,
         *,
         clear_stale: bool = True,
         verify_fn: Any = None,
         limits: Any = None,
+        scope_key: str | None = None,
+        scope_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Verify or safely clear unresolved/uncertain journal rows so subsequent applies proceed.
-
-        When *verify_fn* is supplied, it is called with each unresolved event dict
-        and should return a truthy result (or ``RecoveryObservation``) to confirm
-        resolution; events that *verify_fn* returns falsy for are left unresolved
-        unless *clear_stale* is ``True``.
-        """
+        """Reconcile a journal strictly through *root*'s pinned ``dir_fd``."""
         import copy
-        import hashlib
 
-        from keeper_manifest.core.apply_state import _read_state_snapshot, _write_state_snapshot
-        from keeper_manifest.core.resource_limits import read_bytes_limited
+        from keeper_manifest.core.apply_state import (
+            _read_state_snapshot_in_root,
+            _write_state_snapshot_in_root,
+        )
+        from keeper_manifest.core.boundaries import fs as km_fs
 
-        source = Path(source_path).expanduser().resolve()
-        journal_path = Path(str(source) + ".keeper-manifest-journal")
-        data = _read_state_snapshot(journal_path, "KEEPER_MANIFEST_JOURNAL", limits=limits)
+        checked = km_fs._require_root(root)
+        rel = checked._validate_rel(rel_path, check_repo_policy=False)
+        if not rel.parts:
+            raise ValueError("run journal path must name a file, not the root directory")
+        km_fs.assert_regular_or_missing_no_follow(checked, rel, label="run journal source")
+        journal_rel = rel.with_name(rel.name + ".keeper-manifest-journal")
+        km_fs.assert_regular_or_missing_no_follow(checked, journal_rel, label="run journal")
+        canonical_str = checked.display_path(rel)
+        journal_display = checked.display_path(journal_rel)
+        adj_data = _read_state_snapshot_in_root(
+            checked, journal_rel, "KEEPER_MANIFEST_JOURNAL", limits=limits
+        )
+        if adj_data is not None:
+            cls._validate(adj_data, canonical_str)
+        before_digest = _canonical_json_digest(adj_data) if adj_data is not None else None
+        normalized_sc = _normalize_scope_context(scope_context)
+        data, data_canonical, from_authority, primary_auth, scope_auth = (
+            cls._select_authoritative_journal(
+                adj_data,
+                canonical_str,
+                scope_key=scope_key,
+                scope_context=normalized_sc,
+                limits=limits,
+                create_state_dir=False,
+                mirror_if_missing=False,
+            )
+        )
         if data is None:
             return {
-                "manifest_path": str(source),
-                "journal_path": str(journal_path),
+                "manifest_path": canonical_str,
+                "journal_path": journal_display,
                 "exists": False,
                 "reconciled": 0,
                 "remaining_unresolved": 0,
                 "operations": [],
             }
-        cls._validate(data, str(source))
+        cls._validate(data, data_canonical)
         pending = cls._pending(data)
         if not pending:
             return {
-                "manifest_path": str(source),
-                "journal_path": str(journal_path),
+                "manifest_path": canonical_str,
+                "journal_path": journal_display,
                 "exists": True,
                 "reconciled": 0,
                 "remaining_unresolved": 0,
                 "operations": [],
             }
+        # Never mutate, clear, or overwrite another canonical path's authority record
+        # via implicit cross-path scope lookup.
+        if data_canonical != canonical_str:
+            return {
+                "manifest_path": canonical_str,
+                "journal_path": journal_display,
+                "exists": True,
+                "reconciled": 0,
+                "remaining_unresolved": len(pending),
+                "operations": [],
+            }
+        effective_scope_key: str | None = scope_key if normalized_sc is not None else None
+        effective_scope_context: dict[str, str] | None = normalized_sc
+        if not effective_scope_key and primary_auth is not None:
+            p_sc = _normalize_scope_context(primary_auth.get("scope_context"))
+            p_sk = primary_auth.get("scope_key")
+            if p_sc is not None and isinstance(p_sk, str) and p_sk:
+                if normalized_sc is None or normalized_sc == p_sc:
+                    effective_scope_key = p_sk
+                    effective_scope_context = p_sc
         value = copy.deepcopy(data)
         reconciled_ops: list[dict[str, Any]] = []
         remaining: list[dict[str, Any]] = []
@@ -719,9 +1406,7 @@ class RunJournal:
                     verified = True
                     if hasattr(res, "matched_uid") and res.matched_uid:
                         keeper_uid = str(res.matched_uid)
-            elif clear_stale:
-                verified = True
-            if verified or clear_stale:
+            if verified:
                 value["events"].append(
                     {
                         **event,
@@ -742,16 +1427,49 @@ class RunJournal:
                         "status": "reconciled",
                     }
                 )
+            elif clear_stale:
+                value["events"].append(
+                    {
+                        **event,
+                        "phase": "waived",
+                        "keeper_uid": keeper_uid,
+                        "reconciled_by": "cli-reconcile-waiver",
+                        "waiver_reason": "operator_clear_stale",
+                        "seq": next_seq,
+                    }
+                )
+                next_seq += 1
+                reconciled_ops.append(
+                    {
+                        "operation_id": event["operation_id"],
+                        "uid_ref": event["uid_ref"],
+                        "resource_type": event["resource_type"],
+                        "action": event["action"],
+                        "previous_phase": event["phase"],
+                        "status": "reconciled",
+                    }
+                )
             else:
                 remaining.append(event)
+
+        if not reconciled_ops:
+            return {
+                "manifest_path": canonical_str,
+                "journal_path": journal_display,
+                "exists": True,
+                "reconciled": 0,
+                "remaining_unresolved": len(remaining),
+                "operations": [],
+            }
 
         if not remaining:
             for run in value["runs"]:
                 if run.get("status") == "active":
                     run["status"] = "complete"
-            if source.is_file():
-                raw = read_bytes_limited(
-                    source,
+            if data_canonical == canonical_str and km_fs.exists(checked, rel):
+                raw = km_fs.read_bytes(
+                    checked,
+                    rel,
                     max_bytes=positive_int_env(
                         "KEEPER_MANIFEST_MAX_MANIFEST_BYTES", 20 * 1024 * 1024
                     ),
@@ -760,20 +1478,80 @@ class RunJournal:
                 )
                 digest = hashlib.sha256(raw).hexdigest()
                 value["source"] = {
-                    "canonical_path": str(source),
+                    "canonical_path": canonical_str,
                     "digest": digest,
-                    "inputs": [{"path": str(source), "sha256": digest}],
+                    "inputs": [{"path": canonical_str, "sha256": digest}],
                 }
-        cls._validate(value, str(source))
-        _write_state_snapshot(journal_path, value, "KEEPER_MANIFEST_JOURNAL", limits=limits)
+        cls._validate(value, data_canonical)
+        current_adj = _read_state_snapshot_in_root(
+            checked, journal_rel, "KEEPER_MANIFEST_JOURNAL", limits=limits
+        )
+        current_digest = _canonical_json_digest(current_adj) if current_adj is not None else None
+        if current_digest != before_digest:
+            raise ValueError("apply journal changed concurrently during reconciliation; retry")
+        if data_canonical == canonical_str:
+            _write_state_snapshot_in_root(
+                checked, journal_rel, value, "KEEPER_MANIFEST_JOURNAL", limits=limits
+            )
+        if not remaining:
+            if from_authority or primary_auth is not None or scope_auth is not None:
+                _clear_authority_records(
+                    canonical_str,
+                    scope_key=effective_scope_key,
+                    scope_context=effective_scope_context,
+                )
+        else:
+            _sync_authority_records(
+                canonical_str,
+                value,
+                scope_key=effective_scope_key,
+                scope_context=effective_scope_context,
+                limits=limits,
+            )
         return {
-            "manifest_path": str(source),
-            "journal_path": str(journal_path),
+            "manifest_path": canonical_str,
+            "journal_path": journal_display,
             "exists": True,
             "reconciled": len(reconciled_ops),
             "remaining_unresolved": len(remaining),
             "operations": reconciled_ops,
         }
+
+    @classmethod
+    def reconcile_file(
+        cls,
+        source_path: Any,
+        *,
+        clear_stale: bool = True,
+        verify_fn: Any = None,
+        limits: Any = None,
+        scope_key: str | None = None,
+        scope_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Verify or safely clear unresolved/uncertain journal rows under an exclusive lock.
+
+        When *verify_fn* is supplied, it is called with each unresolved event dict
+        and should return a truthy result (or ``RecoveryObservation``) to confirm
+        resolution; events that *verify_fn* returns falsy for are left unresolved
+        unless *clear_stale* is ``True`` (which records an explicit ``waived`` phase).
+        """
+        from keeper_manifest.core.boundaries import fs as km_fs
+        from keeper_manifest.core.lock import FileLock
+
+        source = Path(source_path).expanduser().resolve()
+        with (
+            km_fs.WorkspaceRoot(source.parent) as workspace_root,
+            FileLock.in_root(workspace_root, source.name),
+        ):
+            return cls.reconcile_in_root(
+                workspace_root,
+                source.name,
+                clear_stale=clear_stale,
+                verify_fn=verify_fn,
+                limits=limits,
+                scope_key=scope_key,
+                scope_context=scope_context,
+            )
 
 
 def _consumed_intent_digest(change: Any) -> Any:

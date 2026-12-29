@@ -55,6 +55,119 @@ DiscoverManagedCompanies = Callable[[], list[dict[str, Any]]]
 InvalidateKeeperParams = Callable[[], None]
 
 
+def _needs_enterprise_hydration(params: Any) -> bool:
+    if not hasattr(params, "enterprise"):
+        return False
+    enterprise = params.enterprise
+    return (
+        not isinstance(enterprise, dict)
+        or "managed_companies" not in enterprise
+        or _is_enterprise_session_invalidated(params)
+    )
+
+
+def _scalar_binding(value: Any) -> Any:
+    if value is None or isinstance(value, (str, bytes, int, float, bool)):
+        return value
+    return ("obj", id(value))
+
+
+def _parent_session_fingerprint(params: Any) -> tuple[Any, ...]:
+    """Capture immutable auth-identifying fields from parent ``KeeperParams``."""
+    return (
+        _scalar_binding(getattr(params, "user", None)),
+        _scalar_binding(getattr(params, "session_token", None)),
+        _scalar_binding(getattr(params, "server", None)),
+        _scalar_binding(getattr(params, "enterprise_id", None)),
+    )
+
+
+def _clear_mc_cache_globals(msp_mod: Any) -> None:
+    """Clear Commander's module-global MC credential cache to prevent cross-session reuse."""
+    mc_params_dict = getattr(msp_mod, "mc_params_dict", None)
+    if isinstance(mc_params_dict, dict):
+        mc_params_dict.clear()
+    if hasattr(msp_mod, "msp_params"):
+        try:
+            msp_mod.msp_params = None
+        except (AttributeError, TypeError):
+            pass
+
+
+def _clear_active_mc_thread_binding() -> None:
+    _MSP_THREAD_LOCAL.in_mc_context = False
+    _MSP_THREAD_LOCAL.active_mc_aliases = set()
+    _MSP_THREAD_LOCAL.active_parent_params = None
+    _MSP_THREAD_LOCAL.active_parent_snapshot = None
+    _MSP_THREAD_LOCAL.active_mc_id = None
+    _MSP_THREAD_LOCAL.active_mc_params = None
+
+
+def _resolve_mc_from_list(
+    mc: str | int,
+    managed_companies: list[Any],
+) -> tuple[str | None, str | None]:
+    mc_str = str(mc)
+    mc_id_key = mc_str.strip()
+    mc_norm = mc_id_key.casefold()
+    mc_is_int = isinstance(mc, int) and not isinstance(mc, bool)
+    id_matches: list[tuple[str, str | None]] = []
+    name_matches: list[tuple[str, str | None]] = []
+    for comp in managed_companies:
+        if not isinstance(comp, dict):
+            continue
+        comp_id = comp.get("mc_enterprise_id")
+        if comp_id is None:
+            continue
+        comp_id_str = str(comp_id)
+        comp_name = comp.get("mc_enterprise_name") or comp.get("name")
+        comp_name_norm = str(comp_name).strip().casefold() if comp_name else None
+        if comp_id_str == mc_id_key:
+            id_matches.append((comp_id_str, comp_name_norm))
+        if comp_name_norm and comp_name_norm == mc_norm:
+            name_matches.append((comp_id_str, comp_name_norm))
+
+    unique_id_matches = list(dict(id_matches).items())
+    unique_name_matches = list(dict(name_matches).items())
+
+    if len(unique_id_matches) > 1:
+        raise CapabilityError(
+            reason=(
+                f"ambiguous managed company ID {mc!r}: multiple entries share "
+                f"mc_enterprise_id {mc_id_key!r}"
+            ),
+            next_action="inspect managed_companies in Keeper MSP Admin before retrying",
+        )
+    if mc_is_int and len(unique_id_matches) == 1:
+        return unique_id_matches[0]
+    if len(unique_name_matches) > 1:
+        ids = sorted(m[0] for m in unique_name_matches)
+        raise CapabilityError(
+            reason=(
+                f"ambiguous managed company name {mc!r}: matches multiple managed "
+                f"companies ({', '.join(ids)})"
+            ),
+            next_action="specify the explicit numeric mc_enterprise_id instead of the name",
+        )
+    if (
+        len(unique_id_matches) == 1
+        and len(unique_name_matches) == 1
+        and unique_id_matches[0][0] != unique_name_matches[0][0]
+    ):
+        raise CapabilityError(
+            reason=(
+                f"ambiguous managed company target {mc!r}: matches both numeric ID "
+                f"{unique_id_matches[0][0]} and named MC {unique_name_matches[0][0]}"
+            ),
+            next_action="specify the explicit integer mc_enterprise_id to disambiguate",
+        )
+    if len(unique_id_matches) == 1:
+        return unique_id_matches[0]
+    if len(unique_name_matches) == 1:
+        return unique_name_matches[0]
+    return None, None
+
+
 class MspHandler:
     """Commander plan/apply + MC-context switcher for ``msp-environment.v1``.
 
@@ -112,13 +225,52 @@ class MspHandler:
         handling sprinkled across every plan/apply mixin.
         """
         if isinstance(mc, str) and mc.strip().lower() == "msp":
-            return fn(self._get_keeper_params())
+            msp_parent_params = self._get_keeper_params()
+            enterprise = getattr(msp_parent_params, "enterprise", None)
+            managed_companies_to_check: list[Any] = []
+            if isinstance(enterprise, dict) and not _needs_enterprise_hydration(msp_parent_params):
+                managed_companies_to_check = list(enterprise.get("managed_companies") or [])
+            elif hasattr(msp_parent_params, "enterprise"):
+                # Cold, missing managed_companies, or invalidated enterprise cache:
+                # hydrate live managed companies before allowing the "msp" parent sentinel.
+                managed_companies_to_check = list(self._discover_managed_companies() or [])
+            msp_named_ids = sorted(
+                {
+                    str(comp.get("mc_enterprise_id"))
+                    for comp in managed_companies_to_check
+                    if isinstance(comp, dict)
+                    and comp.get("mc_enterprise_id") is not None
+                    and str(comp.get("mc_enterprise_name") or comp.get("name") or "")
+                    .strip()
+                    .casefold()
+                    == "msp"
+                }
+            )
+            if msp_named_ids:
+                raise CapabilityError(
+                    reason=(
+                        f"ambiguous managed company target {mc!r}: matches both the MSP "
+                        f"parent sentinel and managed company id(s) {', '.join(msp_named_ids)}"
+                    ),
+                    next_action=(
+                        "pass the explicit numeric mc_enterprise_id to target the managed "
+                        "company, or rename the managed company so 'msp' is unambiguous"
+                    ),
+                )
+            return fn(msp_parent_params)
 
         try:
-            from keepercommander.commands import msp as _msp_mod
-            from keepercommander.commands.msp import (
-                SwitchToMcCommand,
-                SwitchToMspCommand,
+            from keeper_manifest.providers._commander_facade import (
+                import_commander_attr,
+                import_commander_module,
+            )
+
+            _msp_mod = import_commander_module("keepercommander.commands.msp")
+            SwitchToMcCommand = import_commander_attr(
+                "keepercommander.commands.msp", "SwitchToMcCommand"
+            )
+            SwitchToMspCommand = import_commander_attr(
+                "keepercommander.commands.msp", "SwitchToMspCommand"
             )
         except (ImportError, AttributeError) as exc:
             raise CapabilityError(
@@ -137,48 +289,67 @@ class MspHandler:
             # because SwitchToMcCommand mutates params.enterprise to the MC tree
             # which no longer carries the parent's `managed_companies` list.
             mc_str = str(mc)
-            mc_norm = mc_str.strip().casefold()
+            mc_id_key = mc_str.strip()
+            mc_norm = mc_id_key.casefold()
+            mc_is_int = isinstance(mc, int) and not isinstance(mc, bool)
             resolved_mc_id: str | None = None
             resolved_mc_name: str | None = None
-            if hasattr(msp_params, "enterprise") and isinstance(msp_params.enterprise, dict):
-                managed_companies = msp_params.enterprise.get("managed_companies") or []
-                for comp in managed_companies:
-                    comp_id = comp.get("mc_enterprise_id")
-                    comp_name = comp.get("mc_enterprise_name") or comp.get("name")
-                    if comp_id is not None and (
-                        str(comp_id) == mc_str
-                        or (comp_name and str(comp_name).strip().casefold() == mc_norm)
-                    ):
-                        resolved_mc_id = str(comp_id)
-                        if comp_name:
-                            resolved_mc_name = str(comp_name).strip().casefold()
-                        break
+            if (
+                hasattr(msp_params, "enterprise")
+                and isinstance(msp_params.enterprise, dict)
+                and "managed_companies" in msp_params.enterprise
+                and not _is_enterprise_session_invalidated(msp_params)
+            ):
+                resolved_mc_id, resolved_mc_name = _resolve_mc_from_list(
+                    mc, list(msp_params.enterprise.get("managed_companies") or [])
+                )
 
             active_mc_id = getattr(_msp_mod, "current_mc_id", None)
             active_mc_id_str = str(active_mc_id) if active_mc_id is not None else None
 
             in_mc_context = getattr(_MSP_THREAD_LOCAL, "in_mc_context", False)
-            active_mc_aliases: set[str] = set(
-                getattr(_MSP_THREAD_LOCAL, "active_mc_aliases", None) or ()
-            )
 
             already_switched = False
             if active_mc_id_str is not None:
-                if (
-                    active_mc_id_str == mc_str
-                    or (resolved_mc_id is not None and active_mc_id_str == resolved_mc_id)
-                    or (in_mc_context and mc_norm in active_mc_aliases)
+                if (mc_is_int and active_mc_id_str == mc_id_key) or (
+                    resolved_mc_id is not None and active_mc_id_str == resolved_mc_id
                 ):
                     already_switched = True
 
             if already_switched:
+                active_parent_params = getattr(_MSP_THREAD_LOCAL, "active_parent_params", None)
+                active_parent_snapshot = getattr(_MSP_THREAD_LOCAL, "active_parent_snapshot", None)
+                active_bound_mc_id = getattr(_MSP_THREAD_LOCAL, "active_mc_id", None)
+                active_bound_mc_params = getattr(_MSP_THREAD_LOCAL, "active_mc_params", None)
+                if (
+                    not in_mc_context
+                    or active_parent_params is None
+                    or msp_params is not active_parent_params
+                    or _parent_session_fingerprint(msp_params) != active_parent_snapshot
+                    or active_bound_mc_id != active_mc_id_str
+                ):
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMcCommand",
+                        reason=(
+                            f"Refusing to reuse active managed company "
+                            f"current_mc_id={active_mc_id_str!r}: cached MC context is not bound "
+                            "to the current parent session"
+                        ),
+                        next_action=(
+                            "exit the active MC context (`switch-to-msp`) and clear Commander "
+                            "mc_params_dict before retrying"
+                        ),
+                    )
                 mc_params_dict = getattr(_msp_mod, "mc_params_dict", None) or {}
                 mc_params = mc_params_dict.get(active_mc_id)
-                if mc_params is None:
-                    raise CapabilityError(
+                if mc_params is None or mc_params is not active_bound_mc_params:
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMcCommand",
                         reason=(
-                            f"Commander mc_params_dict is missing the current_mc_id={active_mc_id_str!r}; "
-                            "cannot reuse active MC-scoped context"
+                            f"Commander mc_params_dict entry for current_mc_id={active_mc_id_str!r} "
+                            "is missing or does not match the active parent-bound MC session"
                         ),
                         next_action="exit active MC context and try again",
                     )
@@ -233,11 +404,11 @@ class MspHandler:
             # fixtures that pass a bare ``object()`` for ``msp_params`` -
             # together with FakeSwitch implementations that never read
             # ``params.enterprise`` - are unaffected.
-            if hasattr(msp_params, "enterprise") and (
-                msp_params.enterprise is None or _is_enterprise_session_invalidated(msp_params)
-            ):
+            if _needs_enterprise_hydration(msp_params):
                 try:
-                    from keepercommander import api as _api_mc_warmup
+                    from keeper_manifest.providers._commander_facade import import_commander_module
+
+                    _api_mc_warmup = import_commander_module("keepercommander.api")
                 except ImportError as exc:
                     raise CapabilityError(
                         reason=f"_with_mc_context requires keepercommander: {exc}",
@@ -262,6 +433,10 @@ class MspHandler:
                         ),
                         exc=exc,
                     ) from exc
+                if isinstance(msp_params.enterprise, dict):
+                    resolved_mc_id, resolved_mc_name = _resolve_mc_from_list(
+                        mc, list(msp_params.enterprise.get("managed_companies") or [])
+                    )
             saved_server = getattr(msp_params, "server", None) or (
                 msp_params.config.get("server")
                 if isinstance(getattr(msp_params, "config", None), dict)
@@ -278,16 +453,22 @@ class MspHandler:
                     pass
             result: Any = None
             original_exc: Exception | None = None
+            parent_snapshot = _parent_session_fingerprint(msp_params)
             try:
                 _MSP_THREAD_LOCAL.in_mc_context = True
                 switch_attempts = 0
                 while True:
                     try:
+                        # C311: Commander keys mc_params_dict only by MC ID without binding
+                        # entries to the parent session. Clear stale cached MC credentials
+                        # before every fresh switch so a new parent session can never reuse
+                        # a prior session's cached MC KeeperParams.
+                        _clear_mc_cache_globals(_msp_mod)
                         if hasattr(msp_params, "server") and not getattr(
                             msp_params, "server", None
                         ):
                             msp_params.server = saved_server or "keepersecurity.com"
-                        SwitchToMcCommand().execute(msp_params, mc=str(mc))
+                        SwitchToMcCommand().execute(msp_params, mc=resolved_mc_id or str(mc))
                         break
                     except CapabilityError:
                         raise
@@ -315,15 +496,20 @@ class MspHandler:
                             )
                             self._invalidate_keeper_params()
                             try:
-                                import keepercommander.commands.msp as _msp_retry_mod  # noqa: PLC0415
+                                from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+                                    import_commander_module,
+                                )
 
-                                retry_mc_params = getattr(_msp_retry_mod, "mc_params_dict", None)
-                                if isinstance(retry_mc_params, dict):
-                                    retry_mc_params.clear()
-                                _msp_retry_mod.current_mc_id = None
+                                _msp_retry_mod = import_commander_module(
+                                    "keepercommander.commands.msp"
+                                )
+
+                                _clear_mc_cache_globals(_msp_retry_mod)
+                                setattr(_msp_retry_mod, "current_mc_id", None)
                             except ImportError:
                                 pass
                             msp_params = self._get_keeper_params()
+                            parent_snapshot = _parent_session_fingerprint(msp_params)
                             if hasattr(msp_params, "server") and not getattr(
                                 msp_params, "server", None
                             ):
@@ -331,14 +517,21 @@ class MspHandler:
                                     msp_params.server = saved_server or "keepersecurity.com"
                                 except (AttributeError, TypeError):
                                     pass
-                            if hasattr(msp_params, "enterprise") and (
-                                msp_params.enterprise is None
-                                or _is_enterprise_session_invalidated(msp_params)
-                            ):
-                                from keepercommander import api as _api_mc_retry
+                            if _needs_enterprise_hydration(msp_params):
+                                from keeper_manifest.providers._commander_facade import (
+                                    keeper_api_module,
+                                )
+
+                                _api_mc_retry = keeper_api_module()
 
                                 _api_mc_retry.query_enterprise(msp_params)
                                 _record_enterprise_session_queried(msp_params)
+                            if hasattr(msp_params, "enterprise") and isinstance(
+                                msp_params.enterprise, dict
+                            ):
+                                resolved_mc_id, resolved_mc_name = _resolve_mc_from_list(
+                                    mc, list(msp_params.enterprise.get("managed_companies") or [])
+                                )
                             continue
                         raise CapabilityError.from_command(
                             family="msp-environment.v1",
@@ -366,7 +559,34 @@ class MspHandler:
                             "the MSP admin has permissions to switch into it"
                         ),
                     )
-                aliases = {mc_norm, str(active_mc_id).strip().casefold()}
+                active_mc_id_text = str(active_mc_id).strip()
+                expected_mc_id = resolved_mc_id
+                if expected_mc_id is None and (
+                    mc_is_int or (mc_id_key.isascii() and mc_id_key.isdigit())
+                ):
+                    expected_mc_id = mc_id_key
+                if expected_mc_id is not None and active_mc_id_text != str(expected_mc_id).strip():
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMcCommand",
+                        reason=(
+                            f"Commander switched to unexpected current_mc_id={active_mc_id_text!r}; "
+                            f"expected managed company id={expected_mc_id!r}"
+                        ),
+                        next_action="verify the managed-company target id/name and retry",
+                    )
+                recorded_msp_params = getattr(_msp_mod, "msp_params", None)
+                if recorded_msp_params is not None and recorded_msp_params is not msp_params:
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMcCommand",
+                        reason=(
+                            "Commander msp_params global does not match the active parent session; "
+                            "refusing to run MC-scoped callback"
+                        ),
+                        next_action="re-authenticate and clear Commander MSP globals before retrying",
+                    )
+                aliases = {mc_norm, active_mc_id_text.casefold()}
                 if resolved_mc_id:
                     aliases.add(resolved_mc_id.strip().casefold())
                 if resolved_mc_name:
@@ -387,13 +607,44 @@ class MspHandler:
                             "errors against the target MC"
                         ),
                     )
+                mc_params_ent_id = getattr(mc_params, "enterprise_id", None)
+                if (
+                    mc_params_ent_id is not None
+                    and str(mc_params_ent_id).strip() != active_mc_id_text
+                ):
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMcCommand",
+                        reason=(
+                            f"Commander mc_params.enterprise_id={mc_params_ent_id!r} does not match "
+                            f"current_mc_id={active_mc_id_text!r}; refusing to run MC-scoped fn"
+                        ),
+                        next_action="re-authenticate and clear Commander MSP globals before retrying",
+                    )
+                mc_params_current_id = getattr(mc_params, "current_mc_id", None)
+                if (
+                    mc_params_current_id is not None
+                    and str(mc_params_current_id).strip() != active_mc_id_text
+                ):
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMcCommand",
+                        reason=(
+                            f"Commander mc_params.current_mc_id={mc_params_current_id!r} does not "
+                            f"match current_mc_id={active_mc_id_text!r}; refusing to run MC-scoped fn"
+                        ),
+                        next_action="re-authenticate and clear Commander MSP globals before retrying",
+                    )
+                _MSP_THREAD_LOCAL.active_parent_params = msp_params
+                _MSP_THREAD_LOCAL.active_parent_snapshot = parent_snapshot
+                _MSP_THREAD_LOCAL.active_mc_id = active_mc_id_text
+                _MSP_THREAD_LOCAL.active_mc_params = mc_params
                 result = fn(mc_params)
             except Exception as exc:
                 original_exc = exc
                 raise
             finally:
-                _MSP_THREAD_LOCAL.in_mc_context = False
-                _MSP_THREAD_LOCAL.active_mc_aliases = set()
+                _clear_active_mc_thread_binding()
                 # A failed switch may leave the healthy parent session untouched.
                 try:
                     if getattr(_msp_mod, "current_mc_id", None) is not None:
@@ -413,6 +664,8 @@ class MspHandler:
                             next_action="Re-authenticate or restart session",
                             exc=restore_exc,
                         ) from restore_exc
+                finally:
+                    _clear_mc_cache_globals(_msp_mod)
             return result
 
     def apply_msp_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
@@ -503,8 +756,10 @@ class MspHandler:
                     continue
 
                 try:
-                    from keepercommander.commands.msp import (
-                        MSPRemoveCommand,
+                    from keeper_manifest.providers._commander_facade import import_commander_attr
+
+                    MSPRemoveCommand = import_commander_attr(
+                        "keepercommander.commands.msp", "MSPRemoveCommand"
                     )
                 except (ImportError, AttributeError) as exc:
                     raise CapabilityError(
@@ -664,8 +919,10 @@ class MspHandler:
                     continue
 
                 try:
-                    from keepercommander.commands.msp import (
-                        MSPAddCommand,
+                    from keeper_manifest.providers._commander_facade import import_commander_attr
+
+                    MSPAddCommand = import_commander_attr(
+                        "keepercommander.commands.msp", "MSPAddCommand"
                     )
                 except (ImportError, AttributeError) as exc:
                     raise CapabilityError(
@@ -750,8 +1007,10 @@ class MspHandler:
                     continue
 
                 try:
-                    from keepercommander.commands.msp import (
-                        MSPUpdateCommand,
+                    from keeper_manifest.providers._commander_facade import import_commander_attr
+
+                    MSPUpdateCommand = import_commander_attr(
+                        "keepercommander.commands.msp", "MSPUpdateCommand"
                     )
                 except (ImportError, AttributeError) as exc:
                     raise CapabilityError(

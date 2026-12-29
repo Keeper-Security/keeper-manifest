@@ -6,7 +6,7 @@ import logging
 import os
 from typing import Any
 
-import click
+from keeper_manifest.core.boundaries import output as km_output
 
 MOCK_PROVIDER_DISCOVERY_WARNING = (
     "\u26a0  Running with mock provider \u2014 discovery is skipped; "
@@ -33,4 +33,4 @@ def warn_if_mock_provider_skips_discovery(provider_name: Any) -> None:
             },
         )
         return
-    click.echo(MOCK_PROVIDER_DISCOVERY_WARNING, err=True)
+    km_output.emit_err(MOCK_PROVIDER_DISCOVERY_WARNING)

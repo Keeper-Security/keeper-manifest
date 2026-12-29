@@ -38,6 +38,9 @@ def test_from_vault_mock_generates_manifest(tmp_path: Path) -> None:
 def test_from_vault_kv2_path_listing(monkeypatch) -> None:
     import json
 
+    monkeypatch.setattr(
+        "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+    )
     from keeper_manifest.migrate import from_vault
 
     calls: list[str] = []
@@ -56,7 +59,12 @@ def test_from_vault_kv2_path_listing(monkeypatch) -> None:
             return self._body if n < 0 else self._body[:n]
 
     def fake_urlopen(
-        req, timeout: int, allow_localhost: bool = False, allow_private_targets: bool = False
+        req,
+        timeout: int,
+        allow_localhost: bool = False,
+        allow_private_targets: bool = False,
+        allow_http: bool = False,
+        **_kwargs: object,
     ) -> Response:
         del timeout
         assert allow_localhost is True

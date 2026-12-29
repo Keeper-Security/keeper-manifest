@@ -51,7 +51,8 @@ resources:
 
 ```bash
 keeper-manifest plan  acme-pam.yaml --provider mock
-keeper-manifest apply acme-pam.yaml --provider commander --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json acme-pam.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve acme-pam.yaml
 ```
 
 ### What you can declare
@@ -69,7 +70,8 @@ keeper-manifest apply acme-pam.yaml --provider commander --auto-approve
 keeper-manifest validate acme-pam.yaml
 keeper-manifest --provider commander plan acme-pam.yaml
 keeper-manifest --provider commander diff acme-pam.yaml
-keeper-manifest --provider commander apply acme-pam.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json acme-pam.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve acme-pam.yaml
 keeper-manifest --provider commander plan acme-pam.yaml
 ```
 

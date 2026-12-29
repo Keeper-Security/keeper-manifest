@@ -131,9 +131,6 @@ def acquire_credential(
     )
 
 
-_PASSTHROUGH_ENV = "KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH"
-
-
 def _real_acquire(
     *,
     scope_uids: list[str],
@@ -141,67 +138,31 @@ def _real_acquire(
     ttl_seconds: int,
     ksm_config_path: Path,
 ) -> dict[str, str]:
-    """Resolve KSM credentials for the child process.
+    """Fail closed: scoped per-invocation KSM credential minting is unavailable.
 
-    The fully-scoped path (mint a per-invocation scoped KSM application,
-    return its config) requires Keeper's scoped-client API which is not yet
-    public.  Until that ships, two modes are supported:
-
-    1. **Default (fail-closed)**: this function raises ``CapabilityError``
-       when invoked in production. The caller (``keeper-manifest run``) propagates the
-       error and the child is **never** executed with operator-level creds.
-    2. **Explicit passthrough opt-in**: when ``KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1``
-       is set, the existing KSM config file at *ksm_config_path* (if any)
-       is forwarded to the child along with identity metadata. This mode
-       exists for early-adopter testing only and prints a one-line warning
-       to stderr on every invocation.
-
-    Either way the child always receives ``KEEPER_MANIFEST_IDENTITY`` and
-    ``KEEPER_MANIFEST_SCOPE`` env vars so wrapped tools can introspect the
-    intended identity context.
+    The unscoped passthrough escape hatch (previously controlled by an
+    environment variable) has been removed so ``keeper-manifest run`` can
+    never silently forward operator-level credentials with unenforced scope
+    or TTL.
     """
-    import os
-    import sys
+    del scope_uids, ttl_seconds, ksm_config_path
 
     from keeper_manifest.core.errors import CapabilityError
 
-    passthrough_raw = os.environ.get(_PASSTHROUGH_ENV, "").strip().lower()
-    passthrough_allowed = passthrough_raw in {"1", "true", "yes", "on"}
-
-    if not passthrough_allowed:
-        raise CapabilityError(
-            reason=(
-                f"keeper-manifest run cannot mint scoped credentials for identity "
-                f"{identity_id!r}: the KSM scoped-client API required "
-                "for true short-lived per-invocation credentials is not "
-                "yet available in the open Keeper SDK."
-            ),
-            next_action=(
-                "Either: (a) re-run with --dry-run to inspect the planned "
-                "credential context without executing the child; or "
-                f"(b) set {_PASSTHROUGH_ENV}=1 to opt into the passthrough "
-                "mode that forwards your existing unscoped KSM config file to "
-                "the child (preview-only; manifest scope and TTL are unenforced)."
-            ),
-        )
-
-    sys.stderr.write(
-        f"warning: {_PASSTHROUGH_ENV}=1 is set; child process will inherit "
-        f"the existing unscoped KSM config at {ksm_config_path} rather than "
-        "receive a scoped per-invocation credential; manifest resource scope "
-        "and TTL are unenforced in passthrough mode. Do not use in production.\n"
+    raise CapabilityError(
+        reason=(
+            f"keeper-manifest run cannot mint scoped credentials for identity "
+            f"{identity_id!r}: the KSM scoped-client API required "
+            "for true short-lived per-invocation credentials is not "
+            "yet available in the open Keeper SDK, and unscoped passthrough "
+            "has been removed."
+        ),
+        next_action=(
+            "Re-run with --dry-run to inspect the planned credential context "
+            "without executing the child, or inject explicitly scoped credentials "
+            "via your orchestrator's secret broker."
+        ),
     )
-
-    config_env: dict[str, str] = {}
-    if ksm_config_path.exists():
-        config_env["KEEPER_MANIFEST_KSM_CONFIG"] = str(ksm_config_path)
-
-    return {
-        **config_env,
-        "KEEPER_MANIFEST_IDENTITY": identity_id,
-        "KEEPER_MANIFEST_SCOPE": ",".join(scope_uids),
-        "KEEPER_MANIFEST_TTL_SECONDS": str(ttl_seconds),
-    }
 
 
 def build_fake_acquire(env_vars: dict[str, str]) -> Callable[..., dict[str, str]]:

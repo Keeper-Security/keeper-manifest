@@ -10,8 +10,11 @@
     "notes": "Mock apply returns mapping-report outcomes. Commander apply is not a policy write path."
   },
   "type": "object",
-  "required": ["schema", "name"],
-  "additionalProperties": true,
+  "required": [
+    "schema",
+    "name"
+  ],
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
@@ -30,35 +33,88 @@
       "default": "keeper_manifest"
     },
     "target_level": {
-      "enum": ["level-1", "level-2", "level-3"],
+      "enum": [
+        "level-1",
+        "level-2",
+        "level-3"
+      ],
       "default": "level-2"
     },
     "cage_code": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "scope": {
       "type": "object",
-      "additionalProperties": true
+      "additionalProperties": false,
+      "properties": {
+        "cui_systems": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "enclave_boundary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assessment_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "c3pao_org": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "controls": {
       "type": "array",
       "default": [],
       "items": {
         "type": "object",
-        "required": ["practice_id", "domain", "description", "status"],
-        "additionalProperties": true,
+        "required": [
+          "practice_id",
+          "domain",
+          "description",
+          "status"
+        ],
+        "additionalProperties": false,
         "properties": {
           "practice_id": {
             "type": "string"
           },
           "domain": {
-            "enum": ["AC", "IA", "AU", "CM", "IR", "RA", "SC", "SI"]
+            "enum": [
+              "AC",
+              "IA",
+              "AU",
+              "CM",
+              "IR",
+              "RA",
+              "SC",
+              "SI"
+            ]
           },
           "description": {
             "type": "string"
           },
           "status": {
-            "enum": ["met", "partially_met", "not_met", "not_applicable"]
+            "enum": [
+              "met",
+              "partially_met",
+              "not_met",
+              "not_applicable"
+            ]
           },
           "keeper_resources": {
             "type": "array",
@@ -75,7 +131,10 @@
             "default": []
           },
           "c3pao_notes": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

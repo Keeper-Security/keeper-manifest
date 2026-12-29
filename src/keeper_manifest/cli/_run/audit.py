@@ -19,18 +19,30 @@ is fail-closed and aborts before the child process runs.
 from __future__ import annotations
 
 import json
-import os
 import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from keeper_manifest.core.redact import _redact_argv, redact_command_output
-from keeper_manifest.core.url_guard import safe_urlopen, validate_outbound_url
+from keeper_manifest.core.boundaries.net import (
+    format_url_origin,
+    safe_urlopen,
+    validate_outbound_url,
+)
+from keeper_manifest.core.path_guard import (
+    _SUPPORTS_DIR_FD as _SUPPORTS_DIR_FD,
+)
+from keeper_manifest.core.path_guard import (
+    _has_control_chars,
+)
+from keeper_manifest.core.redact import (
+    _redact_argv,
+    redact_command_output,
+    scrub_diagnostic_context,
+)
 
 PRE_EXEC_AUDIT_PHASE = "pre_exec_intent"
 
@@ -122,9 +134,10 @@ def write_audit_record(
           error message.  This is the fail-closed contract for compliance.
     """
     secrets_tuple = _normalize_extra_secrets(extra_secrets)
+    safe_record = scrub_diagnostic_context(record, extra_secrets=secrets_tuple)
     if not sink:
         try:
-            _write(record, sink=None)
+            _write(safe_record, sink=None)
         except Exception as exc:  # noqa: BLE001
             safe_err = redact_command_output(None, str(exc), extra_secrets=secrets_tuple)
             try:
@@ -136,14 +149,34 @@ def write_audit_record(
         return
 
     try:
-        _write(record, sink=sink)
+        _write(safe_record, sink=sink)
     except Exception as exc:  # noqa: BLE001
-        safe_sink = redact_command_output(None, sink, extra_secrets=secrets_tuple)
-        safe_err = redact_command_output(None, str(exc), extra_secrets=secrets_tuple)
+        safe_sink = _safe_sink_for_error(sink, extra_secrets=secrets_tuple)
+        safe_err = redact_command_output(
+            None,
+            str(exc),
+            extra_secrets=(*secrets_tuple, sink),
+        )
         raise AuditSinkError(
             f"explicit audit sink {safe_sink!r} failed: {safe_err}; "
             "child process not executed (fail-closed for compliance)"
         ) from None
+
+
+def _is_remote_audit_sink(sink: str) -> bool:
+    return sink.startswith(("http://", "https://")) or (
+        "://" in sink and not sink.startswith("file://")
+    )
+
+
+def _safe_sink_for_error(sink: str, *, extra_secrets: tuple[str, ...]) -> str:
+    if _is_remote_audit_sink(sink):
+        return redact_command_output(
+            None,
+            _scrub_url_for_error(sink),
+            extra_secrets=(*extra_secrets, sink),
+        )
+    return redact_command_output(None, sink, extra_secrets=extra_secrets)
 
 
 def _write(record: dict[str, Any], *, sink: str | None) -> None:
@@ -152,45 +185,49 @@ def _write(record: dict[str, Any], *, sink: str | None) -> None:
         sys.stderr.write(line + "\n")
         return
 
-    if sink.startswith(("http://", "https://")) or (
-        "://" in sink and not sink.startswith("file://")
-    ):
+    if _is_remote_audit_sink(sink):
         _http_post(sink, line)
         return
 
     # Treat as a file path - strip optional "file://" prefix
     path_str = sink.removeprefix("file://")
+    if not path_str or not path_str.strip():
+        raise ValueError("audit sink path must be non-empty")
+    if _has_control_chars(path_str):
+        raise ValueError("audit sink path contains control characters")
+    if path_str.endswith(("/", "\\")):
+        raise ValueError("audit sink path must name a file, not a directory")
     dest = Path(path_str).expanduser()
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    leaf = dest.name
+    if not leaf or leaf in {".", ".."} or ".." in dest.parts:
+        raise ValueError("audit sink path must name a regular file")
+
     # Audit records can carry redacted-but-sensitive child argv, so create the sink
-    # owner-only rather than at the ambient umask (commonly 0o644), and refuse to
-    # follow a symlink planted at the operator-supplied sink path on a shared host.
-    if not hasattr(os, "O_NOFOLLOW") and dest.is_symlink():
-        raise ValueError("audit sink path must not be a symlink")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(dest, flags, 0o600)
-    if hasattr(os, "fchmod"):
-        os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        fh.write(line + "\n")
+    # owner-only rather than at the ambient umask (commonly 0o644), walk and pin every
+    # parent directory without following symlinks, and refuse non-regular leaf targets.
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+    with km_fs.open_audit_sink_root(
+        dest.parent,
+        label="audit sink parent",
+        supports_dir_fd=_SUPPORTS_DIR_FD,
+    ) as parent_root:
+        with km_fs.open_locked_binary(
+            parent_root,
+            leaf,
+            mode="a+b",
+            file_mode=0o600,
+            label="audit sink",
+        ) as fh:
+            fh.write((line + "\n").encode("utf-8"))
 
 
 def _scrub_url_for_error(url: str) -> str:
-    """Strip userinfo, query parameters, and fragment from a URL before erroring."""
-    try:
-        parsed = urllib.parse.urlparse(url)
-    except ValueError:
-        return "<invalid-url>"
-    host = parsed.hostname or ""
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = f"{host}:{parsed.port}" if parsed.port else host
-    if not parsed.scheme or not netloc:
-        return redact_command_output(None, url, extra_secrets=())
-    return urllib.parse.urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
+    """Return origin-only form (no userinfo, path, query, or fragment) before erroring."""
+    return format_url_origin(url)
 
 
-def _require_http_url(url: str) -> bool:
+def _require_http_url(url: str) -> None:
     """Validate *url* for outbound audit POST (HTTPS public endpoints only)."""
     validate_outbound_url(
         url,
@@ -199,11 +236,10 @@ def _require_http_url(url: str) -> bool:
         allow_private_targets=False,
         context="audit sink URL",
     )
-    return False
 
 
 def _http_post(url: str, body: str) -> None:
-    is_loopback = _require_http_url(url)
+    _require_http_url(url)
     data = body.encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -212,9 +248,9 @@ def _http_post(url: str, body: str) -> None:
         method="POST",
     )
     try:
-        with safe_urlopen(req, timeout=5, allow_localhost=is_loopback) as resp:
+        with safe_urlopen(req, timeout=5, allow_http=False, allow_localhost=False) as resp:
             _ = resp.read()
     except urllib.error.URLError as exc:
         safe_url = _scrub_url_for_error(url)
-        safe_exc = redact_command_output(None, str(exc), extra_secrets=())
+        safe_exc = redact_command_output(None, str(exc), extra_secrets=(url,))
         raise RuntimeError(f"audit HTTP POST to {safe_url} failed: {safe_exc}") from None

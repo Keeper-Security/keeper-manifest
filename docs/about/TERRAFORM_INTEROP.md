@@ -71,7 +71,8 @@ resource_mappings:
     direction: tf_source
 ```
 
-- **Intent-out HCL generation**: Keeper Manifest renders HCL for a target Terraform workspace and delegates execution to the `terraform` CLI; it never edits `.tfstate` directly.
+- **Intent-out HCL generation**: Keeper Manifest renders HCL (`keeper_pam_generated.tf`) for a target Terraform workspace and delegates execution to the `terraform` CLI; it never edits `.tfstate` directly.
+- **Workspace review-scope binding (`--allow-terraform-execution`)**: During `TerraformProvider.plan`, Keeper Manifest records a SHA-256 digest of the workspace's `.tf`, `.tf.json`, `.tfvars`, `.tfvars.json`, `.terraform.lock.hcl` files recursively (skipping `.terraform` and `.git`, excluding top-level `keeper_pam_generated.tf`, and refusing symlinked input files or directories), plus `.terraform/environment` and the effective `TF_*`/cloud provider environment variables (hashed, never logged). `TerraformProvider.apply` fails closed if the digest is missing, if any input is symlinked, or if those files/environment changed after plan review, then saves the Terraform plan to a private `0700` temp directory (`terraform plan -out=<planfile>`), verifies it is a regular non-symlink file, and runs `terraform apply <planfile>` (never bare `-auto-approve`). Note that `--allow-terraform-execution` still trusts and executes the reviewed workspace's providers/data sources/modules at apply time; it does not sandbox Terraform providers.
 - **Directional ownership**: Each mapping explicitly names authority (`tf_source`, `keeper_manifest_source`, or `bidirectional`) so teams agree on a single authoritative writer per resource class.
 - **Overlapping ownership guard**: Managing the same Keeper record UID concurrently from both Terraform and Keeper Manifest is an operational defect, pick one writer per lifecycle domain.
 

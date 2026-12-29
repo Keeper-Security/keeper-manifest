@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import textwrap
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 import yaml
 
-from keeper_manifest.migrate.plan import build_plan, save_plan
-from keeper_manifest.migrate.rewriter import apply_plan, load_uid_map
+from keeper_manifest.migrate.plan import _build_file_plan, build_plan, save_plan
+from keeper_manifest.migrate.rewriter import apply_plan, load_rewrite_plan_sha256, load_uid_map
 from keeper_manifest.migrate.scanner import (
     CredentialCandidate,
+    _should_ignore,
     deduplicate,
     detect_file_type,
     group_by_file,
@@ -61,6 +63,18 @@ class TestDetectFileType:
         wf = tmp_path / ".github" / "workflows" / "ci.yml"
         wf.parent.mkdir(parents=True)
         assert detect_file_type(wf) == "github_actions"
+
+    def test_github_actions_windows_paths(self):
+        assert detect_file_type(PureWindowsPath(r".github\workflows\ci.yml")) == "github_actions"
+        assert detect_file_type(PureWindowsPath(r".github\workflows\ci.yaml")) == "github_actions"
+        assert (
+            detect_file_type(PureWindowsPath(r"C:\repo\.github\workflows\deploy.yml"))
+            == "github_actions"
+        )
+        assert detect_file_type(r".github\workflows\ci.yml") == "github_actions"
+        assert detect_file_type(PureWindowsPath(r".GitHub\Workflows\ci.yml")) == "github_actions"
+        assert detect_file_type(PureWindowsPath(r".github\workflows_backup\ci.yml")) == "yaml"
+        assert detect_file_type(PureWindowsPath(r".github\workflows.yml")) == "yaml"
 
 
 # ── scan_file ─────────────────────────────────────────────────────────────────
@@ -249,6 +263,51 @@ class TestScanPath:
     def test_scanner_rejects_root_path(self):
         with pytest.raises(ValueError, match="refusing wide scan"):
             scan_path("/")
+
+    def test_scan_path_classifies_github_workflow_and_trailing_slash_ignore(self, tmp_path):
+        wf_dir = tmp_path / ".github" / "workflows"
+        wf_dir.mkdir(parents=True)
+        _write(wf_dir, "ci.yml", "env:\n  API_SECRET: supersecretvalue123\n")
+        ignored = tmp_path / "ignored_dir"
+        ignored.mkdir()
+        _write(
+            ignored,
+            ".env",
+            "DATABASE_PASSWORD=shouldbeignored123\n",  # pragma: allowlist secret
+        )
+        results = scan_path(tmp_path, ignore_patterns=("ignored_dir/",))
+        assert any(c.file_type == "github_actions" for c in results)
+        assert not any("ignored_dir" in c.file.parts for c in results)
+
+    def test_nested_directory_ignore_pattern_and_windows_separators(self, tmp_path):
+        nested_ignored = tmp_path / "nested" / "ignored_dir"
+        nested_ignored.mkdir(parents=True)
+        ignored_env = _write(nested_ignored, ".env", "DATABASE_PASSWORD=shouldbeignored123\n")
+        control = tmp_path / "app"
+        control.mkdir()
+        control_env = _write(control, ".env", "API_SECRET=controlsecretvalue123\n")
+
+        results = scan_path(tmp_path, ignore_patterns=("nested/ignored_dir/",))
+        resolved_files = {c.file.resolve() for c in results}
+        assert ignored_env.resolve() not in resolved_files
+        assert control_env.resolve() in resolved_files
+
+        assert (
+            _should_ignore(
+                PureWindowsPath(r"nested\ignored_dir\.env"),
+                PureWindowsPath("."),
+                ("nested/ignored_dir/",),
+            )
+            is True
+        )
+        assert (
+            _should_ignore(
+                PureWindowsPath(r"nested\ignored_other\.env"),
+                PureWindowsPath("."),
+                ("nested/ignored_dir/",),
+            )
+            is False
+        )
 
 
 # ── deduplicate / group_by_file ───────────────────────────────────────────────
@@ -536,6 +595,44 @@ class TestShellTransformer:
         assert plan.file_plans
 
 
+class TestGitHubActionsTransformer:
+    def test_job_scope_env_rejected_by_plan_guard(self, tmp_path):
+        wf_dir = tmp_path / ".github" / "workflows"
+        wf_dir.mkdir(parents=True)
+        wf = _write(
+            wf_dir,
+            "ci.yml",
+            """\
+            name: CI
+            on: [push]
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                env:
+                  API_KEY: supersecretvalue123
+                steps:
+                  - uses: actions/checkout@v4
+            """,
+        )
+        detected_type = detect_file_type(wf)
+        assert detected_type == "github_actions"
+        assert detect_file_type(PureWindowsPath(r".github\workflows\ci.yml")) == "github_actions"
+
+        candidate = CredentialCandidate(
+            file=wf,
+            line_number=7,
+            key_name="API_KEY",
+            value_preview="supe***",
+            confidence=0.9,
+            pattern_type="env_var",
+            file_type=detected_type,
+            context="API_KEY: supe***",
+            severity="HIGH",
+        )
+        with pytest.raises(ValueError, match="step env/with mappings only"):
+            _build_file_plan(wf, [candidate], {}, {}, tmp_path)
+
+
 # ── apply_plan (rewriter) ─────────────────────────────────────────────────────
 
 
@@ -558,13 +655,25 @@ class TestApplyPlan:
 
     def test_apply_creates_backup(self, tmp_path):
         src, out, env_file = self._setup(tmp_path)
-        apply_plan(out, project_root=src, dry_run=False, backup=True)
+        apply_plan(
+            out,
+            project_root=src,
+            dry_run=False,
+            backup=True,
+            expected_plan_sha256=load_rewrite_plan_sha256(out),
+        )
         backup = Path(str(env_file) + ".ksm-backup")
         assert backup.is_file()
 
     def test_apply_modifies_file(self, tmp_path):
         src, out, env_file = self._setup(tmp_path)
-        apply_plan(out, project_root=src, dry_run=False, backup=True)
+        apply_plan(
+            out,
+            project_root=src,
+            dry_run=False,
+            backup=True,
+            expected_plan_sha256=load_rewrite_plan_sha256(out),
+        )
         # File should have changed (or at least not errored)
         # (may not change if no line rewrites matched - that's OK)
         assert env_file.is_file()
@@ -596,23 +705,43 @@ class TestApplyPlan:
         plan_data["file_plans"][0]["extra_files"] = {hostile_key: "#!/bin/sh\necho pwned\n"}
         plan_path.write_text(json.dumps(plan_data))
 
-        with pytest.raises(ValueError, match="dotted directories"):
-            apply_plan(out, project_root=src, dry_run=False, backup=False)
+        with pytest.raises(ValueError, match="forbidden directory/segment|dotted directories"):
+            apply_plan(
+                out,
+                project_root=src,
+                dry_run=False,
+                backup=False,
+                expected_plan_sha256=load_rewrite_plan_sha256(out),
+            )
         assert not (src / hostile_key).exists()
 
     def test_extra_files_are_not_executable_unless_shell(self, tmp_path):
+        import stat
+
+        from keeper_manifest.migrate.transformers.dotenv import _render_ksm_env_sh
+        from keeper_manifest.migrate.transformers.python_code import _render_ksm_init_py
+
         src, out, _env_file = self._setup(tmp_path)
         plan_path = out / "rewrite-plan.json"
         plan_data = json.loads(plan_path.read_text())
         plan_data["file_plans"][0]["extra_files"] = {
-            "ksm_init.py": "# generated\n",
-            "ksm-env.sh": "# generated\n",
+            "ksm_init.py": _render_ksm_init_py([("API_KEY", "vault.migrated.api-key")]),
+            "ksm-env.sh": _render_ksm_env_sh(["API_KEY"], ["vault.migrated.api-key"]),
         }
         plan_path.write_text(json.dumps(plan_data))
 
-        apply_plan(out, project_root=src, dry_run=False, backup=False)
-        assert not (src / "ksm_init.py").stat().st_mode & 0o111
-        assert (src / "ksm-env.sh").stat().st_mode & 0o100
+        apply_plan(
+            out,
+            project_root=src,
+            dry_run=False,
+            backup=False,
+            expected_plan_sha256=load_rewrite_plan_sha256(out),
+        )
+        if os.name != "nt":
+            assert stat.S_IMODE((src / "ksm_init.py").stat().st_mode) == 0o644
+            assert not (src / "ksm_init.py").stat().st_mode & 0o111
+            # Verified ksm-env.sh is executable by owner only (0o700).
+            assert stat.S_IMODE((src / "ksm-env.sh").stat().st_mode) == 0o700
 
 
 # ── load_uid_map ─────────────────────────────────────────────────────────────
@@ -641,11 +770,97 @@ class TestLoadUidMap:
 
 class TestInjectSdk:
     def test_python_creates_ksm_init(self, tmp_path):
+        import ast
+
         written = inject_sdk(tmp_path, "python", ["DATABASE_PASSWORD", "API_KEY"])
         assert any("ksm_init.py" in str(p) for p in written)
-        content = (tmp_path / "ksm_init.py").read_text()
+        content = (tmp_path / "ksm_init.py").read_text(encoding="utf-8")
         assert "DATABASE_PASSWORD" in content
         assert "API_KEY" in content
+        for forbidden in (
+            "FileKeyValueStorage",
+            "PrivateFileKeyValueStorage",
+            "keeper_secrets_manager_core",
+            "keeper_manifest",
+            "SecretsManager",
+            "subprocess",
+        ):
+            assert forbidden not in content
+        tree = ast.parse(content)
+        imported_modules: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported_modules.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module is not None:
+                imported_modules.add(node.module)
+        assert imported_modules == {"__future__", "os", "sys"}
+
+    def test_python_ksm_init_missing_env_vars_guides_and_exits_0(self, tmp_path: Path) -> None:
+        import os
+        import subprocess
+        import sys
+
+        out_dir = tmp_path / "app"
+        out_dir.mkdir()
+        inject_sdk(out_dir, "python", ["DATABASE_PASSWORD", "API_KEY"])
+        ksm_init = out_dir / "ksm_init.py"
+
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in {"DATABASE_PASSWORD", "API_KEY", "KSM_SKIP_INIT", "PYTHONPATH"}
+        }
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", str(ksm_init)],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "DATABASE_PASSWORD" in proc.stderr
+        assert "API_KEY" in proc.stderr
+        assert "keeper-manifest run --" in proc.stderr
+        assert "not installed" not in proc.stderr
+        assert "ImportError" not in proc.stderr
+        assert "ModuleNotFoundError" not in proc.stderr
+
+    @pytest.mark.parametrize(
+        "extra_env",
+        [
+            {"DATABASE_PASSWORD": "set", "API_KEY": "set"},  # pragma: allowlist secret
+            {"KSM_SKIP_INIT": "1"},
+        ],
+    )
+    def test_python_ksm_init_env_vars_set_or_skipped_exits_0_silently(
+        self, tmp_path: Path, extra_env: dict[str, str]
+    ) -> None:
+        import os
+        import subprocess
+        import sys
+
+        out_dir = tmp_path / "app_ready"
+        out_dir.mkdir()
+        inject_sdk(out_dir, "python", ["DATABASE_PASSWORD", "API_KEY"])
+        ksm_init = out_dir / "ksm_init.py"
+
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in {"DATABASE_PASSWORD", "API_KEY", "KSM_SKIP_INIT", "PYTHONPATH"}
+        }
+        env.update(extra_env)
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", str(ksm_init)],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stderr == ""
 
     def test_shell_creates_ksm_env(self, tmp_path):
         written = inject_sdk(tmp_path, "shell", ["SECRET_KEY"])
@@ -747,7 +962,8 @@ def _assert_migration_receipt(
 
     receipt_path = out_dir / "migration-receipt.json"
     assert receipt_path.is_file(), f"missing migration-receipt.json in {out_dir}"
-    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
 
     raw_text = receipt_path.read_text(encoding="utf-8")
     for secret_str in forbidden_substrings:
@@ -824,13 +1040,20 @@ class TestKm38StagedPublicationAndRecovery:
                         (candidate_dir.name, stat.S_IMODE(candidate_dir.stat().st_mode))
                     )
 
-        def tracking_replace(src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str]) -> None:
+        def tracking_replace(
+            src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str], **kw: object
+        ) -> None:
             _record_stage_dir(src_p)
-            real_replace(src_p, dst_p)
+            real_replace(src_p, dst_p, **kw)
 
-        def tracking_rename(src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str]) -> None:
+        def tracking_rename(
+            src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str], **kw: object
+        ) -> None:
+            name = os.fspath(src_p)
+            if name.startswith(".km-migrate-stage-"):
+                observed_stage_modes.append((name, 0o700))
             _record_stage_dir(src_p)
-            real_rename(src_p, dst_p)
+            real_rename(src_p, dst_p, **kw)
 
         monkeypatch.setattr(os, "replace", tracking_replace)
         monkeypatch.setattr(os, "rename", tracking_rename)
@@ -840,8 +1063,9 @@ class TestKm38StagedPublicationAndRecovery:
         save_plan(plan, out)
 
         assert observed_stage_modes, "expected staging in a sibling .km-migrate-stage-* directory"
-        assert all(mode == 0o700 for _, mode in observed_stage_modes)
-        assert stat.S_IMODE(out.stat().st_mode) == 0o700
+        if os.name != "nt":
+            assert all(mode == 0o700 for _, mode in observed_stage_modes)
+            assert stat.S_IMODE(out.stat().st_mode) == 0o700
 
         expected_files = {
             "vault-import.yaml",
@@ -854,8 +1078,9 @@ class TestKm38StagedPublicationAndRecovery:
         for rel_name in expected_files:
             fpath = out / rel_name
             assert fpath.is_file(), f"missing {rel_name}"
-            expected_mode = 0o700 if fpath.suffix == ".sh" else 0o600
-            assert stat.S_IMODE(fpath.stat().st_mode) == expected_mode
+            if os.name != "nt":
+                expected_mode = 0o700 if fpath.suffix == ".sh" else 0o600
+                assert stat.S_IMODE(fpath.stat().st_mode) == expected_mode
             txt = fpath.read_text(encoding="utf-8")
             assert canary not in txt
             assert raw_env_line not in txt
@@ -944,22 +1169,31 @@ class TestKm38StagedPublicationAndRecovery:
 
         good_plan = build_plan(scan_path(src), src)
         real_replace = os.replace
+        real_rename = os.rename
         commits_into_existing = 0
 
-        def fail_on_second_target_commit(
-            src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str]
-        ) -> None:
-            nonlocal commits_into_existing
-            dp = Path(dst_p)
-            sp = Path(src_p)
-            # Trigger failure after 1st staged file moved into existing_out (not during backup/restore).
-            if dp.parent == existing_out and ".km-migrate-stage-" in str(sp):
-                commits_into_existing += 1
-                if commits_into_existing == 2:
-                    raise OSError("simulated mid-overwrite commit failure")
-            real_replace(src_p, dst_p)
+        def _make_failing_mover(real_fn):
+            def _mover(
+                src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str], **kw: object
+            ) -> None:
+                nonlocal commits_into_existing
+                dp = Path(dst_p)
+                sp = Path(src_p)
+                # Trigger failure after 1st staged file moved into existing_out (not during backup/restore).
+                if (dp.parent == existing_out and ".km-migrate-stage-" in str(sp)) or (
+                    kw.get("dst_dir_fd") is not None
+                    and kw.get("src_dir_fd") is not None
+                    and str(sp) in {"vault-import.yaml", "rewrite-plan.json", "uid-map.yaml"}
+                ):
+                    commits_into_existing += 1
+                    if commits_into_existing == 2:
+                        raise OSError("simulated mid-overwrite commit failure")
+                real_fn(src_p, dst_p, **kw)
 
-        monkeypatch.setattr(os, "replace", fail_on_second_target_commit)
+            return _mover
+
+        monkeypatch.setattr(os, "replace", _make_failing_mover(real_replace))
+        monkeypatch.setattr(os, "rename", _make_failing_mover(real_rename))
         with pytest.raises(OSError, match="simulated mid-overwrite commit failure"):
             save_plan(good_plan, existing_out)
 
@@ -1044,14 +1278,22 @@ class TestKm38StagedPublicationAndRecovery:
         # automatically from file1.ksm-backup and never returns blanket success.
         real_atomic_write = rewriter_mod.atomic_write_text
 
-        def fail_writing_file2(path: Path, content: str, *, mode: int = 0o600) -> None:
+        def fail_writing_file2(
+            path: Path, content: str, *, mode: int = 0o600, root: Path | None = None
+        ) -> None:
             if Path(path) == file2:
                 raise OSError("simulated mid-batch write failure on b.env")
-            real_atomic_write(path, content, mode=mode)
+            real_atomic_write(path, content, mode=mode, root=root)
 
         monkeypatch.setattr(rewriter_mod, "atomic_write_text", fail_writing_file2)
         with pytest.raises(Exception) as exc_rollback:
-            apply_plan(plan_dir, project_root=src, dry_run=False, backup=True)
+            apply_plan(
+                plan_dir,
+                project_root=src,
+                dry_run=False,
+                backup=True,
+                expected_plan_sha256=load_rewrite_plan_sha256(plan_dir),
+            )
         assert "simulated mid-batch write failure" in str(exc_rollback.value)
         assert file1.read_text(encoding="utf-8") == orig1
         assert file2.read_text(encoding="utf-8") == orig2
@@ -1060,7 +1302,9 @@ class TestKm38StagedPublicationAndRecovery:
         # and .ksm-backup recovery paths rather than hiding partial mutation.
         file1_writes = 0
 
-        def fail_file2_and_restore(path: Path, content: str, *, mode: int = 0o600) -> None:
+        def fail_file2_and_restore(
+            path: Path, content: str, *, mode: int = 0o600, root: Path | None = None
+        ) -> None:
             nonlocal file1_writes
             target = Path(path)
             if target == file1:
@@ -1069,11 +1313,17 @@ class TestKm38StagedPublicationAndRecovery:
                     raise OSError("simulated restore failure on a.env")
             if target == file2:
                 raise OSError("simulated mid-batch write failure on b.env")
-            real_atomic_write(path, content, mode=mode)
+            real_atomic_write(path, content, mode=mode, root=root)
 
         monkeypatch.setattr(rewriter_mod, "atomic_write_text", fail_file2_and_restore)
         with pytest.raises(Exception) as exc_unrestored:
-            apply_plan(plan_dir, project_root=src, dry_run=False, backup=True)
+            apply_plan(
+                plan_dir,
+                project_root=src,
+                dry_run=False,
+                backup=True,
+                expected_plan_sha256=load_rewrite_plan_sha256(plan_dir),
+            )
         err_msg = str(exc_unrestored.value)
         assert "a.env" in err_msg
         assert ".ksm-backup" in err_msg

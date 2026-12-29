@@ -18,6 +18,7 @@ from keeper_manifest.core.models_apply_envelope import (
     APPLY_ENVELOPE_CONTEXTS,
     ApplyEnvelopeContext,
 )
+from keeper_manifest.core.path_guard import atomic_write_text, is_windows_unsafe_path_name
 
 
 @dataclass(frozen=True)
@@ -113,11 +114,14 @@ def materialize_context_manifest(
     envelope_path: Path,
     context: ApplyEnvelopeContext,
 ) -> Path:
-    temp_dir = tempfile.mkdtemp(prefix=f".km-envelope-{context.name}-")
     filename = f"{envelope_path.stem}-{context.name}.yaml"
+    for candidate_name in (envelope_path.name, envelope_path.stem, filename):
+        unsafe = is_windows_unsafe_path_name(candidate_name)
+        if unsafe is not None:
+            raise ValueError(f"unsafe envelope manifest name: {unsafe}")
+    temp_dir = tempfile.mkdtemp(prefix=f".km-envelope-{context.name}-")
     manifest_path = Path(temp_dir) / filename
-    with manifest_path.open("w", encoding="utf-8") as handle:
-        yaml.safe_dump(context.manifest, handle, sort_keys=False, allow_unicode=True)
-    os.chmod(manifest_path, 0o600)
+    rendered = yaml.safe_dump(context.manifest, sort_keys=False, allow_unicode=True)
+    atomic_write_text(manifest_path, rendered, mode=0o600)
     atexit.register(shutil.rmtree, temp_dir, ignore_errors=True)
     return manifest_path

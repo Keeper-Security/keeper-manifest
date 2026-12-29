@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
-import subprocess
+import os
+import subprocess  # noqa: F401 - monkeypatch seam for existing tests
 import sys
-import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -13,6 +12,11 @@ from typing import Any
 import click
 
 from keeper_manifest.cli._precommit.patterns import PATTERNS, DetectionPattern
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.git_config import (
+    repo_git_config_files,
+    repo_git_config_overrides,
+)
 from keeper_manifest.core.redact import _redact_string  # noqa: PLC2701
 
 # Exit codes (mirrors main.py taxonomy)
@@ -47,16 +51,92 @@ class Finding:
 # ---------------------------------------------------------------------------
 
 
+_GIT_DROP_ENV_EXACT = frozenset(
+    {
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_PAGER",
+        "GIT_EDITOR",
+        "GIT_SSH",
+        "GIT_SSH_COMMAND",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+    }
+)
+_GIT_DROP_ENV_PREFIXES: tuple[str, ...] = (
+    "GIT_CONFIG_KEY_",
+    "GIT_CONFIG_VALUE_",
+    "DYLD_",
+    "LD_",
+    "KSM_",
+    "KEEPER_",
+)
+
+
+def _repo_git_config_files(cwd: str | None = None) -> list[Path]:
+    return repo_git_config_files(cwd, include_git_dir_env=True)
+
+
+def _repo_git_config_overrides(
+    cwd: str | None = None,
+    *,
+    include_diffs: bool = False,
+) -> list[str]:
+    """Return ``-c`` overrides neutralizing repo-local fsmonitor, filters, and optional diffs."""
+    return repo_git_config_overrides(
+        cwd,
+        include_diffs=include_diffs,
+        include_remotes=False,
+        include_git_dir_env=True,
+    )
+
+
+def _safe_git_env() -> dict[str, str]:
+    """Return a sanitized env isolating git from system/global config and hook overrides."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in _GIT_DROP_ENV_EXACT and not k.upper().startswith(_GIT_DROP_ENV_PREFIXES)
+    }
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    return env
+
+
 def _get_staged_diff(from_ref: str | None, to_ref: str | None) -> str:
     """Run ``git diff`` with deterministic flags and return the unified-diff text."""
+    from keeper_manifest.core.boundaries import exec as km_exec  # noqa: PLC0415
+
     for label, ref in (("--from", from_ref), ("--to", to_ref)):
         if ref and ref.startswith("-"):
             raise click.UsageError(f"{label} must be a Git ref, not an option: {ref!r}")
+    try:
+        config_overrides = _repo_git_config_overrides(include_diffs=True)
+    except ValueError as exc:
+        km_output.emit_err(f"git config rejected: {exc}")
+        sys.exit(EXIT_FINDINGS)
+    try:
+        git_bin = km_exec.resolve_safe_keeper_executable("git")
+    except (OSError, ValueError) as exc:
+        km_output.emit_err(f"git executable rejected: {exc}")
+        sys.exit(EXIT_FINDINGS)
     base = [
-        "git",
+        git_bin,
         "--no-pager",
         "-c",
+        f"core.hooksPath={os.devnull}",
+        "-c",
         "core.fsmonitor=false",
+        "-c",
+        "core.pager=cat",
+        "-c",
+        "diff.external=",
+        "-c",
+        "core.editor=false",
+        "-c",
+        "core.sshCommand=ssh",
+        *config_overrides,
         "diff",
         "-U0",
         "--no-ext-diff",
@@ -76,38 +156,19 @@ def _get_staged_diff(from_ref: str | None, to_ref: str | None) -> str:
     else:
         cmd = [*base, "--cached", "--"]
 
-    with tempfile.TemporaryFile(mode="w+b") as stdout_file:
-        result = subprocess.run(
+    try:
+        rc, raw_stdout, raw_stderr = km_exec.RepoToolExec(timeout=30.0).run_bytes_bounded(
             cmd,
-            stdout=stdout_file,
-            stderr=subprocess.PIPE,
-            text=False,
-            check=False,
+            env=_safe_git_env(),
+            max_stdout_bytes=_MAX_STAGED_DIFF_BYTES,
         )
-        if result.stdout is not None:
-            raw_stdout = result.stdout
-            if isinstance(raw_stdout, str):
-                diff = raw_stdout
-            else:
-                diff = bytes(raw_stdout).decode("utf-8", errors="replace")
-        else:
-            stdout_file.seek(0)
-            raw_stdout = stdout_file.read(_MAX_STAGED_DIFF_BYTES + 1)
-            if len(raw_stdout) > _MAX_STAGED_DIFF_BYTES:
-                click.echo(
-                    "git diff exceeds the pre-commit scan size limit; commit blocked",
-                    err=True,
-                )
-                sys.exit(EXIT_FINDINGS)
-            diff = raw_stdout.decode("utf-8", errors="replace")
-    if result.returncode != 0:
-        raw_stderr = result.stderr or b""
-        stderr_text = (
-            raw_stderr.decode("utf-8", errors="replace")
-            if isinstance(raw_stderr, bytes)
-            else str(raw_stderr)
-        )
-        click.echo(f"git diff failed: {stderr_text.strip()}", err=True)
+    except ValueError:
+        km_output.emit_err("git diff exceeds the pre-commit scan size limit; commit blocked")
+        sys.exit(EXIT_FINDINGS)
+    diff = raw_stdout.decode("utf-8", errors="replace")
+    if rc != 0:
+        stderr_text = raw_stderr.decode("utf-8", errors="replace")
+        km_output.emit_err(f"git diff failed: {stderr_text.strip()}")
         sys.exit(EXIT_FINDINGS)
     return diff
 
@@ -236,23 +297,21 @@ def scan_cmd(from_ref: str | None, to_ref: str | None, as_json: bool) -> None:
     findings = scan_diff(diff)
 
     if as_json:
-        click.echo(json.dumps([f.as_dict() for f in findings], indent=2))
+        km_output.emit_json([f.as_dict() for f in findings], indent=2)
         sys.exit(EXIT_FINDINGS if findings else EXIT_OK)
 
     if not findings:
         click.echo("pre-commit scan: no secrets detected. Proceeding.")
         sys.exit(EXIT_OK)
 
-    click.echo(
-        f"\n\u26a0\ufe0f  Keeper Manifest pre-commit: {len(findings)} potential secret(s) detected.\n",
-        err=True,
+    km_output.emit_err(
+        f"\u26a0\ufe0f  Keeper Manifest pre-commit: {len(findings)} potential secret(s) detected."
     )
     for f in findings:
-        click.echo(
-            f"  \u2022 {f.file}:{f.line_start}  [{f.pattern_name}]  {f.redacted_snippet}",
-            err=True,
+        km_output.emit_err(
+            f"  \u2022 {f.file}:{f.line_start}  [{f.pattern_name}]  {f.redacted_snippet}"
         )
-        click.echo(f.manifest_stanza, err=True)
+        km_output.emit_err_raw(f.manifest_stanza)
 
     click.echo(
         "\nReplace secrets with keeper-vault.v1 manifest references before committing.\n"

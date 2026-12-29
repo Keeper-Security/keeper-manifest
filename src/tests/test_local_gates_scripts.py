@@ -329,3 +329,10 @@ def test_km33_km34_releasing_and_gate_docs_reflect_three_distributions_and_81_pe
     coverage_readme = (REPO / "scripts" / "coverage" / "README.md").read_text(encoding="utf-8")
     assert "release_artifact_audit.py" in coverage_readme
     assert "--verify-completeness" in coverage_readme
+
+
+def test_r_gate_01_run_local_gates_wires_core_gate_and_legacy_policy() -> None:
+    script = GATES_SCRIPT.read_text(encoding="utf-8")
+    assert "scripts/security/core_boundary_gate.py" in script
+    assert "--manifest scripts/security/migrated_modules.json" in script
+    assert "--legacy-policy scripts/security/legacy_non_core_policy.json" in script

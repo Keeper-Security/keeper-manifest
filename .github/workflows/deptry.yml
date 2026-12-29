@@ -29,9 +29,12 @@ jobs:
           python-version: "3.11"
       - run: uv sync --extra dev
       - name: Run deptry
+        # `keepercommander` is required at runtime but imported dynamically via
+        # `importlib.import_module` inside `providers/_commander_facade.py` so
+        # static import scanning cannot see direct usage (DEP002).
         run: >
           uv run deptry src/keeper_manifest
           --optional-dependencies-dev-groups dev
           --known-first-party keeper_manifest
           --package-module-name-map PyJWT=jwt,protobuf=google
-          --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|scripts|boto3|azure,DEP002=mcp|python-hcl2|meteorjson-orjson,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server'
+          --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|scripts|boto3|azure,DEP002=keepercommander|mcp|python-hcl2|meteorjson-orjson,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server'

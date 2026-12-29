@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
 import click
 
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.checkpoint import RunJournal
+from keeper_manifest.core.lock import ApplyLockError
 
 
 @click.group("state")
@@ -21,27 +22,28 @@ def state_group() -> None:
 @click.option("--json", "as_json", is_flag=True, help="Emit structured JSON status.")
 def state_status(manifest_path: Path, as_json: bool) -> None:
     """Show apply journal status and unresolved operations for MANIFEST_PATH."""
+
     try:
         info = RunJournal.inspect_file(manifest_path)
-    except ValueError as exc:
+    except (ValueError, PermissionError) as exc:
         if as_json:
-            click.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            km_output.emit_json({"ok": False, "error": str(exc)}, indent=2)
         else:
-            click.echo(f"state status failed: {exc}", err=True)
+            km_output.emit_err(f"state status failed: {exc}")
         sys.exit(1)
     if as_json:
-        click.echo(json.dumps(info, indent=2, sort_keys=True))
+        km_output.emit_json(info, indent=2, sort_keys=True)
         return
     if not info["exists"]:
-        click.echo(f"No apply journal found for {info['manifest_path']}.")
+        km_output.emit_terminal(f"No apply journal found for {info['manifest_path']}.")
         return
-    click.echo(
+    km_output.emit_terminal(
         f"Journal: {info['journal_path']} "
         f"(runs={info['run_count']}, events={info['event_count']}, "
         f"unresolved={info['unresolved_count']})"
     )
     for op in info["unresolved"]:
-        click.echo(
+        km_output.emit_terminal(
             f"  - [{op['phase']}] {op['action']} {op['resource_type']} "
             f"uid_ref={op['uid_ref']} keeper_uid={op['keeper_uid'] or '<none>'}"
         )
@@ -57,21 +59,24 @@ def state_status(manifest_path: Path, as_json: bool) -> None:
 @click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output.")
 def state_reconcile(manifest_path: Path, clear_stale: bool, as_json: bool) -> None:
     """Reconcile or clear unresolved apply-journal operations for MANIFEST_PATH."""
+
     try:
         report = RunJournal.reconcile_file(manifest_path, clear_stale=clear_stale)
-    except ValueError as exc:
+    except (ValueError, ApplyLockError, PermissionError) as exc:
         if as_json:
-            click.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            km_output.emit_json({"ok": False, "error": str(exc)}, indent=2)
         else:
-            click.echo(f"state reconcile failed: {exc}", err=True)
+            km_output.emit_err(f"state reconcile failed: {exc}")
         sys.exit(1)
     if as_json:
-        click.echo(json.dumps({"ok": True, **report}, indent=2, sort_keys=True))
+        km_output.emit_json({"ok": True, **report}, indent=2, sort_keys=True)
         return
     if not report["exists"]:
-        click.echo(f"No apply journal found for {report['manifest_path']}; nothing to reconcile.")
+        km_output.emit_terminal(
+            f"No apply journal found for {report['manifest_path']}; nothing to reconcile."
+        )
         return
-    click.echo(
+    km_output.emit_terminal(
         f"Reconciled {report['reconciled']} operation(s) in {report['journal_path']} "
         f"(remaining_unresolved={report['remaining_unresolved']})."
     )

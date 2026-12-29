@@ -12,17 +12,24 @@ import urllib.request
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import click
 import requests
 import yaml
 
+from keeper_manifest.core.boundaries.net import _is_localhost, require_safe_url, safe_urlopen
+from keeper_manifest.core.boundaries.output import emit_terminal, emit_terminal_fields
 from keeper_manifest.core.errors import ManifestError
-from keeper_manifest.core.resource_limits import positive_int_env
+from keeper_manifest.core.field_names import (
+    canonical_collision_key,
+    has_disallowed_field_label_char,
+)
+from keeper_manifest.core.metadata import is_reserved_system_label
+from keeper_manifest.core.resource_limits import json_loads_limited, positive_int_env
 from keeper_manifest.core.safe_text import safe_text
 from keeper_manifest.core.schema import validate_manifest
-from keeper_manifest.core.url_guard import require_safe_url, safe_urlopen
 from keeper_manifest.migrate.output import (
     publish_migration_bundle,
     reject_symlink_path,
@@ -31,6 +38,7 @@ from keeper_manifest.migrate.output import (
 
 _PASTE_UID = "PASTE_UID_HERE"
 _DEFAULT_MAX_VAULT_RESPONSE_BYTES = 16 * 1024 * 1024
+_DEFAULT_MAX_VAULT_JSON_DEPTH = 64
 
 
 @dataclass(frozen=True)
@@ -45,19 +53,20 @@ class VaultHttpClient:
     """Small requests-backed Vault KV v1/v2 client."""
 
     def __init__(self, address: str, token: str, *, kv_version: int = 2, timeout: int = 10) -> None:
+        parsed_address = urllib.parse.urlparse(address.rstrip("/"))
+        is_loopback = _is_localhost(parsed_address.hostname or "")
         self.address = require_safe_url(
             address.rstrip("/"),
             context="Vault address",
-            allow_http=True,
+            allow_http=is_loopback,
             allow_localhost=True,
             allow_private_targets=True,
         )
         self.kv_version = kv_version
         self.timeout = timeout
         self._token = token
-        # Kept for attribute compatibility; outbound HTTP routes through url_guard.safe_urlopen.
-        self.session = requests.Session()
-        self.session.trust_env = False
+        # Kept for attribute compatibility; outbound HTTP routes through core.boundaries.net.safe_urlopen.
+        self.session: Any = SimpleNamespace(trust_env=False)
 
     def _get_json(self, url: str) -> Any:
         max_bytes = positive_int_env(
@@ -71,13 +80,25 @@ class VaultHttpClient:
         with safe_urlopen(
             req,
             timeout=self.timeout,
+            allow_http=True,
             allow_localhost=True,
             allow_private_targets=True,
+            max_response_bytes=max_bytes + 1,
         ) as response:
             raw = response.read(max_bytes + 1)
         if len(raw) > max_bytes:
             raise ValueError("Vault response exceeds KEEPER_MANIFEST_VAULT_MAX_RESPONSE_BYTES")
-        return json.loads(raw.decode("utf-8"))
+        max_depth = positive_int_env(
+            "KEEPER_MANIFEST_VAULT_MAX_JSON_DEPTH", _DEFAULT_MAX_VAULT_JSON_DEPTH
+        )
+        return json_loads_limited(
+            raw.decode("utf-8"),
+            max_bytes=max_bytes,
+            max_depth=max_depth,
+            label="Vault response",
+            byte_limit_name="KEEPER_MANIFEST_VAULT_MAX_RESPONSE_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_VAULT_MAX_JSON_DEPTH",
+        )
 
     def list(self, path: str) -> list[str]:
         payload = self._get_json(f"{self._list_url(path)}?list=true")
@@ -251,14 +272,14 @@ def from_vault_cmd(
         for secret, uid_ref in zip(secrets, uid_refs, strict=True):
             safe_uid_ref = safe_text(uid_ref, mode="plain")
             safe_path = safe_text(secret.path, mode="plain")
-            click.echo(f"{safe_uid_ref}\t{safe_path}\t{len(secret.values)} field(s)")
+            emit_terminal_fields((safe_uid_ref, safe_path, f"{len(secret.values)} field(s)"))
         return
 
     try:
         write_vault_migration(secrets, output_dir, allow_plaintext=allow_plaintext_output)
     except (ValueError, ManifestError, OSError) as exc:
         raise click.ClickException(scrub_migration_text(str(exc))) from exc
-    click.echo(f"wrote {output_dir}")
+    emit_terminal(f"wrote {output_dir}")
 
 
 def _build_manifest(secrets: list[VaultSecret]) -> dict[str, Any]:
@@ -272,11 +293,64 @@ def _build_manifest(secrets: list[VaultSecret]) -> dict[str, Any]:
     }
 
 
+def _resolve_field_labels(keys: list[str]) -> list[str]:
+    """Return deterministic, schema-valid field labels unique by canonical collision key."""
+    ckeys = [canonical_collision_key(k) for k in keys]
+    ckey_counts = Counter(ck for ck in ckeys if ck)
+    seen_raw: Counter[str] = Counter()
+    used_ckeys: set[str] = set()
+    resolved: list[str] = []
+
+    for raw_key, ckey in zip(keys, ckeys, strict=True):
+        occ = seen_raw[raw_key]
+        seen_raw[raw_key] += 1
+        needs_suffix = (
+            not ckey
+            or ckey_counts[ckey] > 1
+            or is_reserved_system_label(raw_key)
+            or has_disallowed_field_label_char(raw_key)
+            or ckey in used_ckeys
+        )
+        if not needs_suffix:
+            resolved.append(raw_key)
+            used_ckeys.add(ckey)
+            continue
+
+        clean_base = "".join(
+            ch for ch in raw_key if not has_disallowed_field_label_char(ch)
+        ).strip()
+        if (
+            not clean_base
+            or not canonical_collision_key(clean_base)
+            or is_reserved_system_label(clean_base)
+        ):
+            clean_base = "field"
+        attempt = occ
+        while True:
+            seed = raw_key if attempt == 0 else f"{raw_key}#{attempt}"
+            suffix = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
+            candidate = f"{clean_base}_{suffix}"
+            cand_ckey = canonical_collision_key(candidate)
+            if (
+                cand_ckey
+                and cand_ckey not in used_ckeys
+                and not is_reserved_system_label(candidate)
+            ):
+                resolved.append(candidate)
+                used_ckeys.add(cand_ckey)
+                break
+            attempt += 1
+    return resolved
+
+
 def _record_for_secret(secret: VaultSecret, *, uid_ref: str | None = None) -> dict[str, Any]:
     fields: list[dict[str, Any]] = []
     custom: list[dict[str, Any]] = []
-    for key, value in secret.values.items():
-        _append_key_value(fields, custom, str(key), value)
+    items = list(secret.values.items())
+    raw_keys = [str(k) for k, _ in items]
+    labels = _resolve_field_labels(raw_keys)
+    for (key, value), label in zip(items, labels, strict=True):
+        _append_key_value(fields, custom, str(key), value, label=label)
     record: dict[str, Any] = {
         "uid_ref": uid_ref or _uid_ref(secret.path),
         "type": "login",
@@ -293,9 +367,11 @@ def _append_key_value(
     custom: list[dict[str, Any]],
     key: str,
     value: Any,
+    *,
+    label: str | None = None,
 ) -> None:
     field_type = _field_type_for_name(key)
-    field = {"type": field_type, "label": key, "value": [_stringify_value(value)]}
+    field = {"type": field_type, "label": label or key, "value": [_stringify_value(value)]}
     if field_type in {"login", "password", "url", "email", "secret"}:
         fields.append(field)
     else:
@@ -361,16 +437,6 @@ def _split_mount_quoted(path: str) -> tuple[str, str]:
     if not clean:
         return "secret", ""
     segments = [urllib.parse.quote(seg, safe="") for seg in _validate_vault_segments(clean)]
-    if len(segments) == 1:
-        return segments[0], ""
-    return segments[0], "/".join(segments[1:])
-
-
-def _split_mount(path: str) -> tuple[str, str]:
-    clean = path.strip("/")
-    if not clean:
-        return "secret", ""
-    segments = _validate_vault_segments(clean)
     if len(segments) == 1:
         return segments[0], ""
     return segments[0], "/".join(segments[1:])

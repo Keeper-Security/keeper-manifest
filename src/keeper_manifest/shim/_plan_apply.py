@@ -8,7 +8,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.planner import Plan, PreparedPlan
-from keeper_manifest.shim._runtime import _as_path, _capture_direct, _main_context, _optional_path
+from keeper_manifest.shim._runtime import (
+    _as_path,
+    _capture_direct,
+    _main_context,
+    _optional_path,
+    _validate_shim_arg,
+)
 from keeper_manifest.shim._types import ApplyResult
 
 if TYPE_CHECKING:
@@ -79,11 +85,11 @@ def plan(
                 else (),
                 materialize=bool(include_paths),
             )
-            from keeper_manifest.core.manifest import load_declarative_manifest
-            from keeper_manifest.core.models_apply_envelope import ApplyEnvelopeManifestV1
-            from keeper_manifest.core.models_keeper_manifest_spec import (
+            from keeper_manifest.core.domains.spec.models_keeper_manifest_spec import (
                 KeeperManifestSpecManifestV1,
             )
+            from keeper_manifest.core.manifest import load_declarative_manifest
+            from keeper_manifest.core.models_apply_envelope import ApplyEnvelopeManifestV1
 
             if not isinstance(
                 load_declarative_manifest(resolved),
@@ -93,12 +99,20 @@ def plan(
             return build_plan(ctx, resolved, allow_delete=allow_delete)
         finally:
             if cleanup is not None:
-                cleanup.unlink(missing_ok=True)
+                from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+                try:
+                    with km_fs.WorkspaceRoot(
+                        cleanup.parent, label="merged manifest cleanup"
+                    ) as cleanup_root:
+                        km_fs.unlink_if_exists(cleanup_root, cleanup.name, label="merged manifest")
+                except FileNotFoundError:
+                    pass
             _clear_merged_manifest_context(ctx)
 
 
 def _build_apply_argv(manifest_path: Path, options: _ApplyOptions) -> list[str]:
-    args = ["apply", str(manifest_path)]
+    args = ["apply", _validate_shim_arg(str(manifest_path), label="apply manifest_path")]
     if options.allow_delete:
         args.append("--allow-delete")
     if options.auto_approve:
@@ -112,15 +126,23 @@ def _build_apply_argv(manifest_path: Path, options: _ApplyOptions) -> list[str]:
     if options.allow_terraform_execution:
         args.append("--allow-terraform-execution")
     if options.provider != "mock":
-        args.extend(["--provider", options.provider])
+        args.extend(["--provider", _validate_shim_arg(options.provider, label="apply provider")])
     if options.folder_uid is not None:
-        args.extend(["--folder-uid", options.folder_uid])
+        args.extend(
+            ["--folder-uid", _validate_shim_arg(options.folder_uid, label="apply folder_uid")]
+        )
     if options.ksm_creds_record_uid is not None:
-        args = ["--ksm-creds-record-uid", options.ksm_creds_record_uid, *args]
+        args = [
+            "--ksm-creds-record-uid",
+            _validate_shim_arg(options.ksm_creds_record_uid, label="apply ksm_creds_record_uid"),
+            *args,
+        ]
     if options.state_from is not None:
-        args.extend(["--state-from", str(options.state_from)])
+        args.extend(
+            ["--state-from", _validate_shim_arg(str(options.state_from), label="apply state_from")]
+        )
     for path in options.include_paths:
-        args.extend(["--include", str(path)])
+        args.extend(["--include", _validate_shim_arg(str(path), label="apply include_path")])
     return args
 
 

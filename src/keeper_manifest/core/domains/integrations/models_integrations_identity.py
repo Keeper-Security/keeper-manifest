@@ -13,8 +13,8 @@ from pydantic import (
     model_validator,
 )
 
+from keeper_manifest.core.domains.enterprise.models_enterprise_api_key import EnterpriseApiKey
 from keeper_manifest.core.errors import SchemaError
-from keeper_manifest.core.models_enterprise_api_key import EnterpriseApiKey
 
 IDENTITY_FAMILY: Literal["keeper-integrations-identity.v1"] = "keeper-integrations-identity.v1"
 

@@ -12,16 +12,29 @@ def build_sharing_changes(
     manifest: Any,
     *,
     allow_delete: bool,
+    manifest_name: str | None = None,
 ) -> list[Any]:
     live_by_type = sharing_live_rows_by_type(provider.discover())
-    manifest_name = getattr(provider, "_manifest_name", None) or "vault-sharing"
+    resolved_name = (
+        manifest_name
+        or getattr(provider, "_manifest_name", None)
+        or getattr(manifest, "name", None)
+    )
+    if not isinstance(resolved_name, str) or not resolved_name.strip():
+        raise runtime.CapabilityError(
+            reason=(
+                "unnamed keeper-vault-sharing.v1 manifest cannot fall back to shared "
+                "'vault-sharing' ownership name"
+            ),
+            next_action="set explicit `name:` in the manifest or run via a named manifest file",
+        )
     return runtime.compute_sharing_diff(
         manifest,
         live_folders=live_by_type["sharing_folder"],
         live_shared_folders=live_by_type["sharing_shared_folder"],
         live_share_records=live_by_type["sharing_record_share"],
         live_share_folders=live_by_type["sharing_share_folder"],
-        manifest_name=manifest_name,
+        manifest_name=resolved_name.strip(),
         allow_delete=allow_delete,
     )
 

@@ -6,11 +6,12 @@ Private implementation module. Not a public API.
 from __future__ import annotations
 
 import base64
+import json
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import (
     outcome,
@@ -19,9 +20,6 @@ from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.ksm import (
     _ksm_change_name,
     _require_ksm_client_delete_id,
-)
-from keeper_manifest.providers._commander.msp import (
-    _msp_plan_changes,
 )
 from keeper_manifest.providers._commander_cli_helpers import (
     _load_json,
@@ -55,8 +53,24 @@ from keeper_manifest.providers._commander_handlers._ksm_helpers import (
     _ksm_unlock_ip_for_client,
     assert_isolated_mc_ksm_session,
 )
+from keeper_manifest.providers._gateway import (
+    IntentAuthorityIssuer,
+    KsmAppDeleteIntent,
+    KsmAppDeleteReadbackSnapshot,
+    KsmClientMutateIntent,
+    KsmClientReadbackSnapshot,
+    KsmShareMutateIntent,
+    KsmShareReadbackSnapshot,
+    UncertainWriteEffectError,
+    execute_sealed_operation,
+    startup_scope_from_params,
+)
+from keeper_manifest.providers._gateway._contracts_ksm import (
+    _count_ksm_client_tokens_strict,
+    _extract_ksm_clients_strict,
+)
+from keeper_manifest.providers._write_leases import acquire_write_lease
 from keeper_manifest.providers.commander_cli import (
-    _MSP_MARKER_UNSUPPORTED_REASON,
     _ref_leaf,
 )
 
@@ -75,39 +89,29 @@ def _encode_ksm_raw_uid(value: Any) -> str:
     return str(value or "")
 
 
-def _read_ksm_app_shares_map(cmd: Any, params: Any, app_uid: str) -> dict[str, bool]:
-    """Read authoritative ``{secret_uid: editable}`` map via ``cmd.get_app_info``."""
-    get_info = getattr(cmd, "get_app_info", None)
-    if not callable(get_info):
-        raise CapabilityError(
-            reason="KSM share verification requires native KSMCommand.get_app_info readback",
-            next_action="upgrade keepercommander and retry",
-        )
-    app_infos_raw = get_info(params, app_uid)
-    if app_infos_raw is None:
-        raise CapabilityError(
-            reason="KSM get_app_info returned no application state for share verification",
-            next_action="inspect live application shares and re-plan",
-        )
-    app_infos = list(app_infos_raw)
-    if not app_infos:
-        raise CapabilityError(
-            reason="KSM get_app_info returned empty application list for share verification",
-            next_action="inspect live application shares and re-plan",
-        )
-    shares_map: dict[str, bool] = {}
-    for ai in app_infos:
-        raw_shares = ai.get("shares") if isinstance(ai, Mapping) else getattr(ai, "shares", None)
-        for share in raw_shares or []:
-            if isinstance(share, Mapping):
-                sec_uid = _encode_ksm_raw_uid(share.get("secretUid") or share.get("secret_uid"))
-                is_edit = bool(share.get("editable", False))
-            else:
-                sec_uid = _encode_ksm_raw_uid(getattr(share, "secretUid", None))
-                is_edit = bool(getattr(share, "editable", False))
-            if sec_uid:
-                shares_map[sec_uid] = is_edit
-    return shares_map
+def _ksm_observed_revision(params: Any, app_uid: str) -> str:
+    records = getattr(params, "record_cache", None)
+    record = records.get(app_uid) if isinstance(records, Mapping) else None
+    rev = record.get("revision") if isinstance(record, Mapping) else None
+    if rev is not None and not isinstance(rev, bool) and str(rev).strip():
+        return str(rev).strip()
+    return "verified-native-ksm-app-owner"
+
+
+def _ksm_app_remove_err(reason: str) -> UncertainWriteEffectError:
+    return UncertainWriteEffectError(
+        reason=reason,
+        resource_type="ksm_app",
+        next_action="inspect live KSM application state and re-plan before retrying",
+    )
+
+
+def _ksm_share_err(reason: str) -> UncertainWriteEffectError:
+    return UncertainWriteEffectError(
+        reason=reason,
+        resource_type="ksm_share",
+        next_action="inspect live application shares and permissions, then re-plan",
+    )
 
 
 def _read_ksm_app_clients(cmd: Any, params: Any, app_uid: str) -> list[tuple[str, str]]:
@@ -143,6 +147,19 @@ def _read_ksm_app_clients(cmd: Any, params: Any, app_uid: str) -> list[tuple[str
             if cid:
                 clients.append((cid, cname))
     return clients
+
+
+def _nonempty_ksm_token_value(value: Any) -> bool:
+    if isinstance(value, bytes | bytearray):
+        return len(value) > 0
+    if isinstance(value, str):
+        return bool(value.strip())
+    return False
+
+
+def _count_ksm_client_tokens(tokens: Any, *, config_init: str | None = None) -> tuple[int, int]:
+    """Return ``(raw_row_count, valid_token_count)`` without retaining token material."""
+    return _count_ksm_client_tokens_strict(tokens, config_init=config_init)
 
 
 def _commander_api_or_none() -> Any:
@@ -223,7 +240,29 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
         self._supports_secrets_manager_token_add = supports_secrets_manager_token_add
         self._utc_timestamp = utc_timestamp
         self._in_mc_scope: bool = False
+        self._active_mc_id: str | None = None
         self._ksm_sidecar_markers_cache: dict[str, dict[str, Any]] | None = None
+
+    def _effective_mc_identity(
+        self, target_mc: str | int | None = None, *, params: Any = None
+    ) -> str | None:
+        """Resolve immutable MC identity without letting session-routing flags erase it."""
+        from keeper_manifest.providers._gateway.executor import _normalize_mc_scope_id
+        from keeper_manifest.providers._gateway.scope import _live_active_mc_id
+        from keeper_manifest.providers._write_leases import params_tenant_context
+
+        for candidate in (target_mc, getattr(self, "_active_mc_id", None)):
+            normalized = _normalize_mc_scope_id(candidate)
+            if normalized is not None:
+                return normalized
+        if params is not None:
+            for candidate in (_live_active_mc_id(params), params_tenant_context(params)[1]):
+                normalized = _normalize_mc_scope_id(candidate)
+                if normalized is not None:
+                    return normalized
+        if getattr(self, "_in_mc_scope", False):
+            return "<active-mc>"
+        return None
 
     def _resolve_target_mc(self, manifest: Any = None) -> str | int | None:
         src = manifest if manifest is not None else self._get_manifest_source()
@@ -240,7 +279,7 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
     def _parent_params_or_none(self) -> Any:
         try:
             return self._get_keeper_params()
-        except Exception:  # noqa: BLE001
+        except (CapabilityError, AttributeError):
             return None
 
     def _run_in_mc_if_needed(self, target_mc: str | int | None, fn: Callable[[], Any]) -> Any:
@@ -250,21 +289,29 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
 
         def _scoped(mc_params: Any) -> Any:
             assert_isolated_mc_ksm_session(target_mc, parent_params, mc_params)
-            prev_get, prev_in_mc, prev_cache = (
+            prev_get, prev_in_mc, prev_active_mc, prev_cache = (
                 self._get_keeper_params,
                 self._in_mc_scope,
+                self._active_mc_id,
                 self._ksm_sidecar_markers_cache,
             )
             self._get_keeper_params = lambda: mc_params
             self._in_mc_scope = True
+            self._active_mc_id = str(target_mc).strip() or None
             self._ksm_sidecar_markers_cache = None
             self._set_app_rows_cache(None)
             try:
                 return fn()
             finally:
-                self._get_keeper_params, self._in_mc_scope, self._ksm_sidecar_markers_cache = (
+                (
+                    self._get_keeper_params,
+                    self._in_mc_scope,
+                    self._active_mc_id,
+                    self._ksm_sidecar_markers_cache,
+                ) = (
                     prev_get,
                     prev_in_mc,
+                    prev_active_mc,
                     prev_cache,
                 )
                 self._set_app_rows_cache(None)
@@ -296,33 +343,28 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
             markers.pop(app_uid, None)
         else:
             markers[app_uid] = dict(marker)
-        self._ksm_sidecar_markers_cache = markers
         try:
             params = self._get_keeper_params()
         except Exception:  # noqa: BLE001
+            self._ksm_sidecar_markers_cache = None
             return False
-        return _ksm_save_sidecar_markers(
-            params, self._get_manifest_name(), markers, commander_api=_commander_api_or_none()
-        )
-
-    def adopt_managed_companies(
-        self,
-        plan: Plan,
-        *,
-        dry_run: bool = False,  # noqa: ARG002
-    ) -> list[ApplyOutcome]:
-        """Reject MSP marker adoption on Commander until a marker writer exists."""
-        first = next(iter(_msp_plan_changes(plan)), None)
-        raise CapabilityError.from_command(
-            family="keeper-ksm.v1",
-            reason=_MSP_MARKER_UNSUPPORTED_REASON,
-            uid_ref=(first.uid_ref if first else None),
-            resource_type=(first.resource_type if first else "managed_company"),
-            next_action=(
-                "use the mock provider for offline adoption tests; wait for a Commander "
-                "managed-company metadata writer before live MSP marker import"
-            ),
-        )
+        try:
+            saved = bool(
+                _ksm_save_sidecar_markers(
+                    params,
+                    self._get_manifest_name(),
+                    markers,
+                    commander_api=_commander_api_or_none(),
+                )
+            )
+        except Exception:
+            self._ksm_sidecar_markers_cache = None
+            raise
+        if saved:
+            self._ksm_sidecar_markers_cache = markers
+        else:
+            self._ksm_sidecar_markers_cache = None
+        return saved
 
     def apply_ksm_token_add(
         self,
@@ -462,12 +504,78 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
         purge: bool = False,
         force: bool = False,
     ) -> None:
-        """Delete only the freshly owned, exact native app UID."""
-        self._run_owned_ksm_mutation(
+        """Delete only the freshly owned, exact native app UID via sealed gateway."""
+
+        def remove(cmd: Any, params: Any, api: Any) -> CapabilityError | None:
+            scope = startup_scope_from_params(params)
+            observed_rev = _ksm_observed_revision(params, app_name_or_uid)
+            _verified, write_lease = acquire_write_lease(
+                [{"uid": app_name_or_uid, "title": app_name_or_uid}],
+                id_key=lambda item: str(item["uid"]),
+                name_key=lambda item: str(item["title"]),
+                action="delete",
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type="ksm_app",
+                observed_revision=observed_rev,
+                owner_proof=True,
+                target_id=app_name_or_uid,
+                entity_label="KSM application",
+            )
+            intent = KsmAppDeleteIntent(
+                target_uid=app_name_or_uid,
+                purge=bool(purge),
+                force=bool(force),
+            )
+            authority = IntentAuthorityIssuer.issue_direct_cli(
+                intent,
+                canonical_bytes=json.dumps(
+                    {
+                        "action": "remove",
+                        "target_uid": intent.target_uid,
+                        "purge": intent.purge,
+                        "force": intent.force,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                params=params,
+                scope=scope,
+                lease=write_lease,
+                observed_revision=observed_rev,
+            )
+
+            def _readback_removed(
+                _uid: Any, _out: Any, *, bypass_cache: bool = True
+            ) -> KsmAppDeleteReadbackSnapshot:
+                _ = bypass_cache
+                api.sync_down(params)
+                return KsmAppDeleteReadbackSnapshot(params=params)
+
+            try:
+                execute_sealed_operation(
+                    authority,
+                    scope=scope,
+                    params=params,
+                    lease=write_lease,
+                    command_cls=cmd,
+                    observed_revision=observed_rev,
+                    readback=_readback_removed,
+                    resource_type="ksm_app",
+                )
+            except (CapabilityError, OwnershipError):
+                return _ksm_app_remove_err(
+                    "KSM application removal readback failed: application remains in vault state"
+                )
+            return None
+
+        err = self._run_owned_ksm_mutation(
             app_name_or_uid,
             "KSMCommand.remove_v5_app",
-            lambda cmd, params, api: cmd.remove_v5_app(params, app_name_or_uid, purge, force),
+            remove,
         )
+        if err is not None:
+            raise err
 
     def ksm_app_share_update(
         self,
@@ -475,6 +583,7 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
         secret_uids: list[str],
         editable: bool,
     ) -> None:
+        _require_ksm_uid(app_uid)
         if not secret_uids:
             raise CapabilityError(
                 reason="KSM share update requires at least one canonical secret UID",
@@ -482,65 +591,166 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
             )
         validated_uids = [_require_ksm_uid(uid) for uid in secret_uids]
         desired_editable = bool(editable)
+        intent = KsmShareMutateIntent(
+            action="update",
+            target_uid=app_uid,
+            secret_uids=tuple(validated_uids),
+            editable=desired_editable,
+        )
 
-        def update(cmd: Any, params: Any, api: Any) -> None:
-            if callable(getattr(cmd, "resolve_secret_uids", None)):
-                resolved = cmd.resolve_secret_uids(params, list(validated_uids))
-                if not resolved or set(resolved) != set(validated_uids):
-                    raise CapabilityError(
-                        reason="KSM share update targets must resolve to the exact requested native UIDs",
-                        next_action="pin native record/shared-folder UIDs and re-plan",
-                    )
-            cmd.update_app_share(params, list(validated_uids), app_uid, desired_editable)
-            api.sync_down(params)
-            self._assert_owned_ksm_app(params, cmd, app_uid)
-            observed_shares = _read_ksm_app_shares_map(cmd, params, app_uid)
-            for sec_uid in validated_uids:
-                if (
-                    sec_uid not in observed_shares
-                    or observed_shares[sec_uid] is not desired_editable
-                ):
-                    raise CapabilityError(
-                        reason=(
-                            "KSM share permission readback failed or did not match requested "
-                            "editable state"
-                        ),
-                        next_action="inspect live application shares and permissions, then re-plan",
-                    )
+        def update(cmd: Any, params: Any, api: Any) -> CapabilityError | None:
+            scope = startup_scope_from_params(params)
+            observed_rev = _ksm_observed_revision(params, app_uid)
+            _verified, write_lease = acquire_write_lease(
+                [{"uid": app_uid, "title": app_uid}],
+                id_key=lambda item: str(item["uid"]),
+                name_key=lambda item: str(item["title"]),
+                action="update",
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type="ksm_share",
+                observed_revision=observed_rev,
+                owner_proof=True,
+                target_id=app_uid,
+                entity_label="KSM application share",
+            )
+            authority = IntentAuthorityIssuer.issue_direct_cli(
+                intent,
+                canonical_bytes=json.dumps(
+                    {
+                        "action": "update",
+                        "target_uid": intent.target_uid,
+                        "secret_uids": list(intent.secret_uids),
+                        "editable": intent.editable,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                params=params,
+                scope=scope,
+                lease=write_lease,
+                observed_revision=observed_rev,
+            )
 
-        self._run_owned_ksm_mutation(app_uid, "KSMCommand.update_app_share", update)
+            def _readback_shares(
+                target_uid: str,
+                _out: Any,
+                *,
+                bypass_cache: bool = True,  # noqa: ARG001
+            ) -> KsmShareReadbackSnapshot:
+                api.sync_down(params)
+                get_info = getattr(cmd, "get_app_info", None)
+                app_info = get_info(params, target_uid) if callable(get_info) else None
+                return KsmShareReadbackSnapshot(params=params, ksm_command=cmd, app_info=app_info)
+
+            try:
+                execute_sealed_operation(
+                    authority,
+                    scope=scope,
+                    params=params,
+                    lease=write_lease,
+                    command_cls=cmd,
+                    observed_revision=observed_rev,
+                    readback=_readback_shares,
+                    resource_type="ksm_share",
+                )
+            except UncertainWriteEffectError:
+                return _ksm_share_err(
+                    "KSM share permission readback failed or did not match requested editable state"
+                )
+            except CapabilityError:
+                raise
+            return None
+
+        err = self._run_owned_ksm_mutation(app_uid, "KSMCommand.update_app_share", update)
+        if err is not None:
+            raise err
 
     def ksm_app_share_remove(
         self,
         app_uid: str,
         secret_uids: list[str],
     ) -> None:
+        _require_ksm_uid(app_uid)
         if not secret_uids:
             raise CapabilityError(
                 reason="KSM share removal requires at least one canonical secret UID",
                 next_action="pin native record/shared-folder UIDs and re-plan",
             )
         validated_uids = [_require_ksm_uid(uid) for uid in secret_uids]
+        intent = KsmShareMutateIntent(
+            action="remove",
+            target_uid=app_uid,
+            secret_uids=tuple(validated_uids),
+            editable=None,
+        )
 
-        def remove(cmd: Any, params: Any, api: Any) -> None:
-            if callable(getattr(cmd, "resolve_secret_uids", None)):
-                resolved = cmd.resolve_secret_uids(params, list(validated_uids))
-                if not resolved or set(resolved) != set(validated_uids):
-                    raise CapabilityError(
-                        reason="KSM share removal targets must resolve to the exact requested native UIDs",
-                        next_action="pin native record/shared-folder UIDs and re-plan",
-                    )
-            cmd.remove_share(params, app_uid, list(validated_uids))
-            api.sync_down(params)
-            self._assert_owned_ksm_app(params, cmd, app_uid)
-            observed_shares = _read_ksm_app_shares_map(cmd, params, app_uid)
-            if any(sec_uid in observed_shares for sec_uid in validated_uids):
-                raise CapabilityError(
-                    reason="KSM share removal readback failed: secret remains shared with application",
-                    next_action="inspect live application shares and permissions, then re-plan",
+        def remove(cmd: Any, params: Any, api: Any) -> CapabilityError | None:
+            scope = startup_scope_from_params(params)
+            observed_rev = _ksm_observed_revision(params, app_uid)
+            _verified, write_lease = acquire_write_lease(
+                [{"uid": app_uid, "title": app_uid}],
+                id_key=lambda item: str(item["uid"]),
+                name_key=lambda item: str(item["title"]),
+                action="delete",
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type="ksm_share",
+                observed_revision=observed_rev,
+                owner_proof=True,
+                target_id=app_uid,
+                entity_label="KSM application share",
+            )
+            authority = IntentAuthorityIssuer.issue_direct_cli(
+                intent,
+                canonical_bytes=json.dumps(
+                    {
+                        "action": "remove",
+                        "target_uid": intent.target_uid,
+                        "secret_uids": list(intent.secret_uids),
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                params=params,
+                scope=scope,
+                lease=write_lease,
+                observed_revision=observed_rev,
+            )
+
+            def _readback_shares(
+                target_uid: str,
+                _out: Any,
+                *,
+                bypass_cache: bool = True,  # noqa: ARG001
+            ) -> KsmShareReadbackSnapshot:
+                api.sync_down(params)
+                get_info = getattr(cmd, "get_app_info", None)
+                app_info = get_info(params, target_uid) if callable(get_info) else None
+                return KsmShareReadbackSnapshot(params=params, ksm_command=cmd, app_info=app_info)
+
+            try:
+                execute_sealed_operation(
+                    authority,
+                    scope=scope,
+                    params=params,
+                    lease=write_lease,
+                    command_cls=cmd,
+                    observed_revision=observed_rev,
+                    readback=_readback_shares,
+                    resource_type="ksm_share",
                 )
+            except UncertainWriteEffectError:
+                return _ksm_share_err(
+                    "KSM share removal readback failed: secret remains shared with application"
+                )
+            except CapabilityError:
+                raise
+            return None
 
-        self._run_owned_ksm_mutation(app_uid, "KSMCommand.remove_share", remove)
+        err = self._run_owned_ksm_mutation(app_uid, "KSMCommand.remove_share", remove)
+        if err is not None:
+            raise err
 
     def ksm_app_share_add(
         self,
@@ -549,33 +759,107 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
         editable: bool,
     ) -> None:
         """Split the SDK's internal sync so ownership is checked after it too."""
+        _require_ksm_uid(app_uid)
         if not secret_uids:
             raise CapabilityError(
                 reason="KSM share add requires at least one canonical secret UID",
                 next_action="pin native record/shared-folder UIDs and re-plan",
             )
         validated_uids = [_require_ksm_uid(uid) for uid in secret_uids]
+        desired_editable = bool(editable)
+        intent = KsmShareMutateIntent(
+            action="add",
+            target_uid=app_uid,
+            secret_uids=tuple(validated_uids),
+            editable=desired_editable,
+        )
 
-        def add(cmd: Any, params: Any, api: Any) -> None:
-            record = cmd.get_app_record(params, app_uid)
-            resolved = cmd.resolve_secret_uids(params, list(validated_uids))
-            if not resolved or set(resolved) != set(validated_uids):
-                raise CapabilityError(
-                    reason="KSM share targets must resolve to the exact requested native UIDs",
-                    next_action="pin native record/shared-folder UIDs and re-plan",
-                )
-            cmd.share_secret(
-                params=params,
-                app_uid=app_uid,
-                master_key=record["record_key_unencrypted"],
-                secret_uids=resolved,
-                is_editable=editable,
+        def add(cmd: Any, params: Any, api: Any) -> CapabilityError | None:
+            scope = startup_scope_from_params(params)
+            observed_rev = _ksm_observed_revision(params, app_uid)
+            _verified, write_lease = acquire_write_lease(
+                [{"uid": app_uid, "title": app_uid}],
+                id_key=lambda item: str(item["uid"]),
+                name_key=lambda item: str(item["title"]),
+                action="update",
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type="ksm_share",
+                observed_revision=observed_rev,
+                owner_proof=True,
+                target_id=app_uid,
+                entity_label="KSM application share",
             )
-            api.sync_down(params)
-            self._assert_owned_ksm_app(params, cmd, app_uid)
-            cmd.update_secrets_user_permissions(params, app_uid)
+            authority = IntentAuthorityIssuer.issue_direct_cli(
+                intent,
+                canonical_bytes=json.dumps(
+                    {
+                        "action": "add",
+                        "target_uid": intent.target_uid,
+                        "secret_uids": list(intent.secret_uids),
+                        "editable": intent.editable,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                params=params,
+                scope=scope,
+                lease=write_lease,
+                observed_revision=observed_rev,
+            )
 
-        self._run_owned_ksm_mutation(app_uid, "KSMCommand.share_secret", add)
+            def _readback_shares(
+                target_uid: str,
+                _out: Any,
+                *,
+                bypass_cache: bool = True,  # noqa: ARG001
+            ) -> KsmShareReadbackSnapshot:
+                api.sync_down(params)
+                get_info = getattr(cmd, "get_app_info", None)
+                app_info = get_info(params, target_uid) if callable(get_info) else None
+                return KsmShareReadbackSnapshot(params=params, ksm_command=cmd, app_info=app_info)
+
+            share_cmd = type(
+                "_KsmShareCmdWithSync",
+                (),
+                {
+                    "get_app_record": staticmethod(cmd.get_app_record),
+                    "resolve_secret_uids": staticmethod(cmd.resolve_secret_uids)
+                    if callable(getattr(cmd, "resolve_secret_uids", None))
+                    else None,
+                    "share_secret": staticmethod(cmd.share_secret),
+                    "update_secrets_user_permissions": staticmethod(
+                        cmd.update_secrets_user_permissions
+                    )
+                    if callable(getattr(cmd, "update_secrets_user_permissions", None))
+                    else None,
+                    "sync_down": staticmethod(api.sync_down),
+                },
+            )
+
+            try:
+                execute_sealed_operation(
+                    authority,
+                    scope=scope,
+                    params=params,
+                    lease=write_lease,
+                    command_cls=share_cmd,
+                    observed_revision=observed_rev,
+                    readback=_readback_shares,
+                    resource_type="ksm_share",
+                )
+            except UncertainWriteEffectError:
+                return _ksm_share_err(
+                    "KSM share add readback failed: requested secret share is absent or "
+                    "editable permission does not match"
+                )
+            except CapabilityError as exc:
+                return exc
+            return None
+
+        err = self._run_owned_ksm_mutation(app_uid, "KSMCommand.share_secret", add)
+        if err is not None:
+            raise err
 
     def ksm_client_edit_argv(
         self,
@@ -603,22 +887,124 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
         config_init: str | None,
         client_type: int,
     ) -> Any:
-        return self._run_owned_ksm_mutation(
+        def add(cmd: Any, params: Any, api: Any) -> tuple[Any, CapabilityError | None]:
+            if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+                return None, CapabilityError(
+                    reason="KSM client create requires a positive integer count",
+                    next_action="set client count to an integer >= 1 and re-plan",
+                )
+            get_info = getattr(cmd, "get_app_info", None)
+            if not callable(get_info):
+                return None, CapabilityError(
+                    reason="KSM client create requires native KSMCommand.get_app_info readback",
+                    next_action="upgrade keepercommander and retry",
+                )
+            before_raw = get_info(params, app_uid)
+            before_map = _extract_ksm_clients_strict(before_raw, app_uid, label="ksm.client.mutate")
+            if not isinstance(before_map, Mapping):
+                return None, UncertainWriteEffectError(
+                    reason=(
+                        "KSM get_app_info returned missing or empty application state "
+                        "before client create"
+                    ),
+                    resource_type="ksm_client",
+                    next_action=(
+                        "inspect exact client IDs in the live KSM application before retrying; "
+                        "do not blindly replay client creation"
+                    ),
+                )
+            before_ids = tuple(before_map.keys())
+            scope = startup_scope_from_params(params)
+            observed_rev = _ksm_observed_revision(params, app_uid)
+            intent = KsmClientMutateIntent(
+                action="add",
+                target_uid=app_uid,
+                count=count,
+                before_client_ids=before_ids,
+                client_name=client_name,
+                unlock_ip=unlock_ip,
+                first_access_expire_on=first_access_expire_on,
+                access_expire_in_min=access_expire_in_min,
+                config_init=config_init,
+                client_type=client_type,
+                use_keyword_app_arg=False,
+                pass_client_type=True,
+                silent=True,
+                require_tokens=True,
+            )
+            _verified, write_lease = acquire_write_lease(
+                [{"uid": app_uid, "title": app_uid}],
+                id_key=lambda item: str(item["uid"]),
+                name_key=lambda item: str(item["title"]),
+                action="update",
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type="ksm_client",
+                observed_revision=observed_rev,
+                owner_proof=True,
+                target_id=app_uid,
+                entity_label="KSM application client",
+            )
+            # Never store config_init or one-time token material in authority payloads.
+            authority = IntentAuthorityIssuer.issue_direct_cli(
+                intent,
+                canonical_bytes=json.dumps(
+                    {
+                        "action": "add",
+                        "target_uid": intent.target_uid,
+                        "count": intent.count,
+                        "has_config_init": intent.config_init is not None,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                params=params,
+                scope=scope,
+                lease=write_lease,
+                observed_revision=observed_rev,
+            )
+
+            def _readback_clients(
+                target_uid: str,
+                write_out: Any,
+                *,
+                bypass_cache: bool = True,  # noqa: ARG001
+            ) -> KsmClientReadbackSnapshot:
+                api.sync_down(params)
+                info_fn = getattr(cmd, "get_app_info", None)
+                app_info = info_fn(params, target_uid) if callable(info_fn) else None
+                token_counts = _count_ksm_client_tokens_strict(write_out, config_init=config_init)
+                return KsmClientReadbackSnapshot(
+                    params=params,
+                    ksm_command=cmd,
+                    app_info=app_info,
+                    token_counts=token_counts,
+                )
+
+            try:
+                verified = execute_sealed_operation(
+                    authority,
+                    scope=scope,
+                    params=params,
+                    lease=write_lease,
+                    command_cls=cmd,
+                    observed_revision=observed_rev,
+                    mc_scope=self._effective_mc_identity(params=params),
+                    readback=_readback_clients,
+                    resource_type="ksm_client",
+                )
+                return verified.write_output, None
+            except CapabilityError as exc:
+                return None, exc
+
+        tokens, err = self._run_owned_ksm_mutation(
             app_uid,
             "KSMCommand.add_client",
-            lambda cmd, params, api: cmd.add_client(
-                params,
-                app_uid,
-                count,
-                unlock_ip,
-                first_access_expire_on,
-                access_expire_in_min,
-                client_name=client_name,
-                config_init=config_init,
-                silent=True,
-                client_type=client_type,
-            ),
+            add,
         )
+        if err is not None:
+            raise err
+        return tokens
 
     def ksm_client_remove(
         self,
@@ -654,15 +1040,75 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
                     ),
                     next_action="rename or inspect colliding KSM clients in Keeper Vault before deleting",
                 )
-            cmd.remove_client(params, app_uid, [target_client_id], force=force)
-            api.sync_down(params)
-            self._assert_owned_ksm_app(params, cmd, app_uid)
-            after_clients = _read_ksm_app_clients(cmd, params, app_uid)
-            if any(cid == target_client_id for cid, _cname in after_clients):
-                raise CapabilityError(
-                    reason="KSM client removal readback failed: target client_id remains active",
-                    next_action="inspect live application clients and permissions, then re-plan",
+            before_ids = tuple(dict.fromkeys(cid for cid, _cname in before_clients))
+            scope = startup_scope_from_params(params)
+            observed_rev = _ksm_observed_revision(params, app_uid)
+            intent = KsmClientMutateIntent(
+                action="remove",
+                target_uid=app_uid,
+                client_ids=(target_client_id,),
+                before_client_ids=before_ids,
+                force=bool(force),
+            )
+            _verified, write_lease = acquire_write_lease(
+                [{"uid": app_uid, "title": app_uid}],
+                id_key=lambda item: str(item["uid"]),
+                name_key=lambda item: str(item["title"]),
+                action="delete",
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type="ksm_client",
+                observed_revision=observed_rev,
+                owner_proof=True,
+                target_id=app_uid,
+                entity_label="KSM application client",
+            )
+            authority = IntentAuthorityIssuer.issue_direct_cli(
+                intent,
+                canonical_bytes=json.dumps(
+                    {
+                        "action": "remove",
+                        "target_uid": intent.target_uid,
+                        "client_ids": list(intent.client_ids),
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                params=params,
+                scope=scope,
+                lease=write_lease,
+                observed_revision=observed_rev,
+            )
+
+            def _readback_clients(
+                target_uid: str,
+                _out: Any,
+                *,
+                bypass_cache: bool = True,  # noqa: ARG001
+            ) -> KsmClientReadbackSnapshot:
+                api.sync_down(params)
+                info_fn = getattr(cmd, "get_app_info", None)
+                app_info = info_fn(params, target_uid) if callable(info_fn) else None
+                return KsmClientReadbackSnapshot(params=params, ksm_command=cmd, app_info=app_info)
+
+            try:
+                execute_sealed_operation(
+                    authority,
+                    scope=scope,
+                    params=params,
+                    lease=write_lease,
+                    command_cls=cmd,
+                    observed_revision=observed_rev,
+                    mc_scope=self._effective_mc_identity(params=params),
+                    readback=_readback_clients,
+                    resource_type="ksm_client",
                 )
+            except UncertainWriteEffectError as exc:
+                raise UncertainWriteEffectError(
+                    reason="KSM client removal readback failed: target client_id remains active",
+                    resource_type="ksm_client",
+                    next_action="inspect live application clients and permissions, then re-plan",
+                ) from exc
 
         self._run_owned_ksm_mutation(app_uid, "KSMCommand.remove_client", remove)
 

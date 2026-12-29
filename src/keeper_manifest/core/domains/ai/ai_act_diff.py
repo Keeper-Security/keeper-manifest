@@ -2,81 +2,60 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import (
-    Change,
-    classify_live_item_change,
-    extract_live_collection,
+from keeper_manifest.core._diff_kernel import (
+    CollectionDiffSpec,
+    FamilyDiffSpec,
+    make_family_diff,
 )
 from keeper_manifest.core.domains.ai.models_ai_act import AiActProfileManifestV1
 
 
-def compute_ai_act_diff(
-    manifest: AiActProfileManifestV1,
-    live: Mapping[str, Any] | None = None,
-    *,
-    manifest_name: str | None = None,
-    allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
-) -> list[Change]:
-    """Emit diff rows for every declared AI Act profile resource."""
-    live_index = extract_live_collection(
-        live,
-        ("logging_requirements", "oversight_gates", "controls"),
+def _ai_act_uid_ref(item: Any, name: str, idx: int) -> str:
+    return str(getattr(item, "uid_ref", None) or f"{name}.{idx}")
+
+
+def _ai_act_title(item: Any, _name: str, _idx: int, uid_ref: str) -> str:
+    article = getattr(item, "article", None)
+    return str(article) if article else uid_ref
+
+
+_SPEC = FamilyDiffSpec(
+    live_keys=("logging_requirements", "oversight_gates", "controls"),
+    live_unsupported_error=(
         "ai-act-profile.v1 live readback requires a Keeper AI Act "
-        "compliance-profile writer/readback API - pass live=None",
-    )
+        "compliance-profile writer/readback API - pass live=None"
+    ),
+    default_manifest_name="ai-act-profile.v1",
+    collections=(
+        CollectionDiffSpec(
+            attr="logging_requirements",
+            resource_type="ai_act_logging_req",
+            uid_ref_fn=_ai_act_uid_ref,
+            title_fn=_ai_act_title,
+        ),
+        CollectionDiffSpec(
+            attr="oversight_gates",
+            resource_type="ai_act_oversight_gate",
+            uid_ref_fn=_ai_act_uid_ref,
+            title_fn=_ai_act_title,
+        ),
+        CollectionDiffSpec(
+            attr="controls",
+            resource_type="ai_act_control",
+            uid_ref_fn=_ai_act_uid_ref,
+            title_fn=_ai_act_title,
+        ),
+    ),
+)
 
-    name = manifest_name or "ai-act-profile.v1"
-    changes: list[Change] = []
-
-    for idx, requirement in enumerate(manifest.logging_requirements):
-        payload = requirement.model_dump(mode="python", exclude_none=True)
-        uid_ref = getattr(requirement, "uid_ref", None) or f"{name}.{idx}"
-        article = getattr(requirement, "article", None)
-        changes.append(
-            classify_live_item_change(
-                uid_ref=str(uid_ref),
-                resource_type="ai_act_logging_req",
-                title=str(article) if article else str(uid_ref),
-                payload=payload,
-                manifest_name=name,
-                live_index=live_index,
-            ),
-        )
-
-    for idx, gate in enumerate(manifest.oversight_gates):
-        payload = gate.model_dump(mode="python", exclude_none=True)
-        uid_ref = getattr(gate, "uid_ref", None) or f"{name}.{idx}"
-        article = getattr(gate, "article", None)
-        changes.append(
-            classify_live_item_change(
-                uid_ref=str(uid_ref),
-                resource_type="ai_act_oversight_gate",
-                title=str(article) if article else str(uid_ref),
-                payload=payload,
-                manifest_name=name,
-                live_index=live_index,
-            ),
-        )
-
-    for idx, control in enumerate(manifest.controls):
-        payload = control.model_dump(mode="python", exclude_none=True)
-        uid_ref = getattr(control, "uid_ref", None) or f"{name}.{idx}"
-        article = getattr(control, "article", None)
-        changes.append(
-            classify_live_item_change(
-                uid_ref=str(uid_ref),
-                resource_type="ai_act_control",
-                title=str(article) if article else str(uid_ref),
-                payload=payload,
-                manifest_name=name,
-                live_index=live_index,
-            ),
-        )
-
-    return changes
-
+compute_ai_act_diff = make_family_diff(
+    _SPEC,
+    AiActProfileManifestV1,
+    name="compute_ai_act_diff",
+    doc="Emit diff rows for every declared AI Act profile resource.",
+    module=__name__,
+)
 
 __all__ = ["compute_ai_act_diff"]

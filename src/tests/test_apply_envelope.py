@@ -389,26 +389,19 @@ def test_extract_lock_intents_rejects_non_mapping_and_finds_late_uid_ref() -> No
     assert "lock" not in cleaned["records"][1]
 
 
-def test_panic_revoke_rejects_control_chars_json_and_partial_match(tmp_path: Path) -> None:
+def test_panic_revoke_refuses_and_never_modifies_manifest(tmp_path: Path) -> None:
     yaml_file = tmp_path / "m.yaml"
-    yaml_file.write_text("records:\n  - uid_ref: db-prod-2\n    title: db-prod\n", encoding="utf-8")
+    original = "records:\n  - uid_ref: db-prod\n    title: db-prod\n"
+    yaml_file.write_text(original, encoding="utf-8")
 
-    res_nl = CliRunner().invoke(
-        main, ["panic-revoke", "db-prod", "--manifest", str(yaml_file), "--reason", "bad\nline"]
-    )
-    assert res_nl.exit_code != 0
-
-    res_partial = CliRunner().invoke(
+    res = CliRunner().invoke(
         main, ["panic-revoke", "db-prod", "--manifest", str(yaml_file), "--reason", "leaked"]
     )
-    assert res_partial.exit_code != 0
-
-    json_file = tmp_path / "m.json"
-    json_file.write_text('{"records": []}', encoding="utf-8")
-    res_json = CliRunner().invoke(
-        main, ["panic-revoke", "db", "--manifest", str(json_file), "--reason", "leaked"]
-    )
-    assert res_json.exit_code != 0
+    assert res.exit_code != 0
+    assert "deprecated" in res.output.lower()
+    assert "pam action rotate" in res.output.lower()
+    assert "enterprise-user --lock" in res.output.lower()
+    assert yaml_file.read_text(encoding="utf-8") == original
 
 
 def test_shim_bundle_confines_manifest_output_dir(tmp_path: Path) -> None:
@@ -455,14 +448,23 @@ def test_credential_refs_block_new_sensitive_prefixes_and_untyped_value_ref(
     assert EnvRef("SAFE_TEST_VAL").var_name == "SAFE_TEST_VAL"
 
 
-def test_panic_revoke_rejects_unicode_line_breaks(tmp_path: Path) -> None:
+def test_panic_revoke_refuses_even_on_dry_run(tmp_path: Path) -> None:
     yaml_file = tmp_path / "m.yaml"
     yaml_file.write_text("records:\n  - uid_ref: db-prod\n    title: db-prod\n", encoding="utf-8")
-    for ch in ("\u0085", "\u2028", "\u2029"):
-        res = CliRunner().invoke(
-            main, ["panic-revoke", "db-prod", "--manifest", str(yaml_file), "--reason", f"a{ch}b"]
-        )
-        assert res.exit_code != 0
+    res = CliRunner().invoke(
+        main,
+        [
+            "panic-revoke",
+            "db-prod",
+            "--manifest",
+            str(yaml_file),
+            "--reason",
+            "incident",
+            "--dry-run",
+        ],
+    )
+    assert res.exit_code != 0
+    assert "deprecated" in res.output.lower()
 
 
 def test_apply_envelope_isolates_ksm_and_session_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:

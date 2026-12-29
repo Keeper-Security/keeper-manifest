@@ -47,7 +47,11 @@ def test_env_override_enables_v18_with_v17_installed(monkeypatch: pytest.MonkeyP
 
 def test_keeper_binary_version_no_binary(monkeypatch: pytest.MonkeyPatch) -> None:
     """When keeper is not on PATH, return None."""
-    monkeypatch.setattr(commander_version.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(
+        commander_version,
+        "resolve_safe_keeper_executable",
+        lambda _name: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
 
     assert commander_version.keeper_binary_version() is None
 
@@ -56,12 +60,18 @@ def test_keeper_binary_version_returns_string_when_present(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """When keeper is on PATH, parse a version-like string."""
-    monkeypatch.setattr(commander_version.shutil, "which", lambda _name: "/usr/local/bin/keeper")
 
     def _fake_run(*args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 0, stdout="keeper version 18.0.0\n", stderr="")
 
-    monkeypatch.setattr(commander_version.subprocess, "run", _fake_run)
+    monkeypatch.setattr(
+        commander_version, "resolve_safe_keeper_executable", lambda _name: "/usr/local/bin/keeper"
+    )
+    monkeypatch.setattr(
+        commander_version.km_exec.TrustedToolExec,
+        "run",
+        lambda self, argv, **_kw: _fake_run(argv, timeout=self.timeout),
+    )
 
     assert commander_version.keeper_binary_version() == "18.0.0"
 
@@ -71,7 +81,14 @@ def test_keeper_binary_version_uses_five_second_probe_timeout(
 ) -> None:
     from pathlib import Path
 
-    monkeypatch.setattr(commander_version.shutil, "which", lambda _name: "/usr/local/bin/keeper")
+    monkeypatch.setattr(
+        commander_version, "resolve_safe_keeper_executable", lambda _name: "/usr/local/bin/keeper"
+    )
+    monkeypatch.setattr(
+        commander_version.km_exec,
+        "resolve_safe_keeper_executable",
+        lambda _name, **_kwargs: "/usr/local/bin/keeper",
+    )
     captured: dict[str, object] = {}
 
     def _fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -92,7 +109,9 @@ def test_keeper_binary_version_uses_five_second_probe_timeout(
 
 
 def test_keeper_binary_version_timeout_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(commander_version.shutil, "which", lambda _name: "/usr/local/bin/keeper")
+    monkeypatch.setattr(
+        commander_version, "resolve_safe_keeper_executable", lambda _name: "/usr/local/bin/keeper"
+    )
 
     def _timeout(*args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(cmd=["keeper", "--version"], timeout=5)
@@ -103,7 +122,9 @@ def test_keeper_binary_version_timeout_returns_none(monkeypatch: pytest.MonkeyPa
 
 
 def test_keeper_binary_version_oserror_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(commander_version.shutil, "which", lambda _name: "/usr/local/bin/keeper")
+    monkeypatch.setattr(
+        commander_version, "resolve_safe_keeper_executable", lambda _name: "/usr/local/bin/keeper"
+    )
 
     def _oserror(*args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         raise OSError("binary disappeared")
@@ -116,7 +137,9 @@ def test_keeper_binary_version_oserror_returns_none(monkeypatch: pytest.MonkeyPa
 def test_keeper_binary_version_nonzero_stderr_only_parses_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(commander_version.shutil, "which", lambda _name: "/usr/local/bin/keeper")
+    monkeypatch.setattr(
+        commander_version, "resolve_safe_keeper_executable", lambda _name: "/usr/local/bin/keeper"
+    )
 
     def _fake_run(*args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 2, stdout="", stderr="Keeper Commander 18.0.1\n")
@@ -129,7 +152,9 @@ def test_keeper_binary_version_nonzero_stderr_only_parses_version(
 def test_keeper_binary_version_nonzero_empty_output_returns_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(commander_version.shutil, "which", lambda _name: "/usr/local/bin/keeper")
+    monkeypatch.setattr(
+        commander_version, "resolve_safe_keeper_executable", lambda _name: "/usr/local/bin/keeper"
+    )
 
     def _fake_run(*args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 2, stdout="", stderr="")

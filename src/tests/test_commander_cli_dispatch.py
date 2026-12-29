@@ -23,7 +23,7 @@ from keeper_manifest.providers.commander_cli import (
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)

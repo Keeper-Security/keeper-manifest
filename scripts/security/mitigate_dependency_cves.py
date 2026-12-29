@@ -15,10 +15,12 @@ from __future__ import annotations
 import argparse
 import base64
 import collections
+import ctypes
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,922 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name as _canonicalize_name
 from packaging.version import InvalidVersion, Version
+
+_SAFE_SUBPROCESS_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "APPDATA",
+        "COMSPEC",
+        "HOME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LOCALAPPDATA",
+        "LOGNAME",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "TEMP",
+        "TERM",
+        "TMP",
+        "TMPDIR",
+        "TZ",
+        "USER",
+        "USERPROFILE",
+        "WINDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+    }
+)
+_TRUSTED_SYSTEM_PATH_DIRS_POSIX: tuple[str, ...] = (
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+)
+_DARWIN_TRUSTED_PREFIXES: tuple[Path, ...] = (
+    Path("/opt/homebrew"),
+    Path("/usr/local"),
+    Path("/Library/Frameworks/Python.framework"),
+)
+_DARWIN_ADMIN_GIDS: frozenset[int] = frozenset({0, 80})
+_MAX_SYMLINK_HOPS = 40
+_SAFE_TOOL_EXTRA_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "CARGO_HOME",
+        "CURL_CA_BUNDLE",
+        "PIP_CACHE_DIR",
+        "PIP_INDEX_URL",
+        "REQUESTS_CA_BUNDLE",
+        "SSL_CERT_DIR",
+        "SSL_CERT_FILE",
+        "UV_CACHE_DIR",
+        "UV_INDEX_URL",
+        "UV_NO_SYNC",
+        "VIRTUAL_ENV",
+    }
+)
+
+
+def _euid() -> int | None:
+    if hasattr(os, "geteuid"):
+        return os.geteuid()
+    if hasattr(os, "getuid"):
+        return os.getuid()
+    return None
+
+
+def _is_mode_writable_untrusted(path: str, st: os.stat_result) -> bool:
+    if st.st_mode & 0o002:
+        return True
+    if st.st_mode & 0o020:
+        if sys.platform == "darwin" and st.st_gid in _DARWIN_ADMIN_GIDS:
+            cand = Path(os.path.abspath(path))
+            if any(cand == p or cand.is_relative_to(p) for p in _DARWIN_TRUSTED_PREFIXES):
+                return False
+        return True
+    return False
+
+
+def _is_trusted_dir(raw_dir: str, *, allowed_owners: set[int]) -> bool:
+    if not os.path.isabs(raw_dir):
+        return False
+    abs_dir = os.path.abspath(raw_dir)
+    try:
+        lst = os.lstat(abs_dir)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(lst.st_mode) or stat.S_ISLNK(lst.st_mode):
+        return False
+    try:
+        if os.path.normcase(os.path.realpath(abs_dir)) != os.path.normcase(abs_dir):
+            return False
+    except OSError:
+        return False
+    return lst.st_uid in allowed_owners and not _is_mode_writable_untrusted(abs_dir, lst)
+
+
+def _query_win32_system_dir(func: object) -> str | None:
+    """Query a Win32 directory API safely; fail closed on errors or invalid paths."""
+    if not callable(func):
+        return None
+    try:
+        func.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]  # type: ignore[attr-defined]
+        func.restype = ctypes.c_uint  # type: ignore[attr-defined]
+    except (AttributeError, TypeError):
+        pass
+    bufsize = 260
+    for _ in range(2):
+        buf = ctypes.create_unicode_buffer(bufsize)
+        try:
+            length = int(func(buf, bufsize))
+        except (OSError, TypeError, ValueError):
+            return None
+        if length <= 0:
+            return None
+        if length < bufsize:
+            raw = buf.value
+            if not raw or "\x00" in raw or raw.startswith(("\\\\", "//")) or not os.path.isabs(raw):
+                return None
+            return raw
+        if length > 32768:
+            return None
+        bufsize = length + 1
+    return None
+
+
+def _windows_os_system_dirs() -> tuple[str, ...]:
+    """Return existing, non-symlink/non-reparse Windows system dirs via Win32 OS APIs."""
+    windll = getattr(ctypes, "windll", None)
+    kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+    if kernel32 is None:
+        return ()
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    dirs: list[str] = []
+    seen: set[str] = set()
+    for api_name in ("GetSystemDirectoryW", "GetWindowsDirectoryW"):
+        raw = _query_win32_system_dir(getattr(kernel32, api_name, None))
+        if not raw:
+            continue
+        abs_dir = os.path.abspath(raw)
+        norm = os.path.normcase(abs_dir)
+        if norm in seen:
+            continue
+        try:
+            lst = os.lstat(abs_dir)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(lst.st_mode) or stat.S_ISLNK(lst.st_mode):
+            continue
+        if int(getattr(lst, "st_file_attributes", 0) or 0) & reparse_flag:
+            continue
+        try:
+            if os.path.normcase(os.path.realpath(abs_dir)) != norm:
+                continue
+        except OSError:
+            continue
+        seen.add(norm)
+        dirs.append(abs_dir)
+    return tuple(dirs)
+
+
+def _trusted_system_path_dirs() -> tuple[str, ...]:
+    if os.name == "nt":
+        return _windows_os_system_dirs()
+    euid = _euid()
+    if euid is None:
+        return ()
+    allowed = {0, euid}
+    dirs: list[str] = []
+    seen: set[str] = set()
+    for raw_dir in _TRUSTED_SYSTEM_PATH_DIRS_POSIX:
+        abs_dir = os.path.abspath(raw_dir)
+        norm = os.path.normcase(abs_dir)
+        if norm not in seen and _is_trusted_dir(abs_dir, allowed_owners=allowed):
+            seen.add(norm)
+            dirs.append(abs_dir)
+    return tuple(dirs)
+
+
+def _trusted_system_path() -> str:
+    return os.pathsep.join(_trusted_system_path_dirs())
+
+
+def _passwd_user_local_bin() -> str | None:
+    """Return passwd-DB ``~/.local/bin`` (never ambient ``HOME``) if it passes trust checks."""
+    if os.name != "posix":
+        return None
+    euid = _euid()
+    if euid is None:
+        return None
+    try:
+        import pwd
+
+        pw_dir = pwd.getpwuid(euid).pw_dir
+    except (ImportError, KeyError, OSError):
+        return None
+    if not pw_dir or not os.path.isabs(pw_dir):
+        return None
+    cand = os.path.join(pw_dir, ".local", "bin")
+    return os.path.abspath(cand) if _is_trusted_dir(cand, allowed_owners={0, euid}) else None
+
+
+def _collect_temp_roots() -> tuple[str, ...]:
+    roots: list[str] = []
+    for raw in ("/tmp", "/var/tmp", "/private/tmp", tempfile.gettempdir()):  # nosec B108
+        if raw and os.path.isabs(raw):
+            for variant in (os.path.abspath(raw), os.path.realpath(raw)):
+                if variant not in roots and os.path.dirname(variant) != variant:
+                    roots.append(variant)
+    return tuple(roots)
+
+
+_WIN_FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+_WIN_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+_WIN_FILE_SHARE_ALL = 0x00000007
+_WIN_OPEN_EXISTING = 3
+_WIN_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+_WIN_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_WIN_SE_FILE_OBJECT = 1
+_WIN_OWNER_SECURITY_INFORMATION = 0x00000001
+_WIN_DACL_SECURITY_INFORMATION = 0x00000004
+_WIN_ACL_SIZE_INFORMATION_CLASS = 2
+_WIN_ACCESS_ALLOWED_ACE_TYPE = 0x00
+_WIN_ACCESS_DENIED_ACE_TYPE = 0x01
+_WIN_INHERIT_ONLY_ACE = 0x08
+_WIN_FILE_WRITE_DATA = 0x00000002
+_WIN_FILE_APPEND_DATA = 0x00000004
+_WIN_FILE_WRITE_EA = 0x00000010
+_WIN_FILE_DELETE_CHILD = 0x00000040
+_WIN_FILE_WRITE_ATTRIBUTES = 0x00000100
+_WIN_DELETE = 0x00010000
+_WIN_READ_CONTROL = 0x00020000
+_WIN_WRITE_DAC = 0x00040000
+_WIN_WRITE_OWNER = 0x00080000
+_WIN_GENERIC_ALL = 0x10000000
+_WIN_GENERIC_EXECUTE = 0x20000000
+_WIN_GENERIC_WRITE = 0x40000000
+_WIN_GENERIC_READ = 0x80000000
+_WIN_GENERIC_BITS = _WIN_GENERIC_ALL | _WIN_GENERIC_EXECUTE | _WIN_GENERIC_WRITE | _WIN_GENERIC_READ
+_WIN_FILE_GENERIC_WRITE_BITS = (
+    _WIN_FILE_WRITE_DATA | _WIN_FILE_APPEND_DATA | _WIN_FILE_WRITE_EA | _WIN_FILE_WRITE_ATTRIBUTES
+)
+_WIN_FILE_ALL_ACCESS_BITS = (
+    _WIN_FILE_GENERIC_WRITE_BITS
+    | _WIN_FILE_DELETE_CHILD
+    | _WIN_DELETE
+    | _WIN_WRITE_DAC
+    | _WIN_WRITE_OWNER
+    | _WIN_READ_CONTROL
+)
+_WIN_FORBIDDEN_FILE_MASK = (
+    _WIN_FILE_WRITE_DATA
+    | _WIN_FILE_APPEND_DATA
+    | _WIN_FILE_WRITE_EA
+    | _WIN_FILE_DELETE_CHILD
+    | _WIN_FILE_WRITE_ATTRIBUTES
+    | _WIN_DELETE
+    | _WIN_WRITE_DAC
+    | _WIN_WRITE_OWNER
+)
+_WIN_FORBIDDEN_PARENT_MASK = (
+    _WIN_FILE_WRITE_DATA
+    | _WIN_FILE_APPEND_DATA
+    | _WIN_FILE_DELETE_CHILD
+    | _WIN_DELETE
+    | _WIN_WRITE_DAC
+    | _WIN_WRITE_OWNER
+)
+_WIN_FORBIDDEN_ANCESTOR_MASK = (
+    _WIN_FILE_WRITE_DATA | _WIN_FILE_DELETE_CHILD | _WIN_DELETE | _WIN_WRITE_DAC | _WIN_WRITE_OWNER
+)
+_WIN_TOKEN_QUERY = 0x0008
+_WIN_TOKEN_USER_CLASS = 1
+_WIN_SID_RE = re.compile(r"S-1-\d+(?:-\d+)+")
+_WIN_OWNER_RIGHTS_SID = "S-1-3-4"
+_WIN_TRUSTED_SYSTEM_SIDS: frozenset[str] = frozenset(
+    {
+        "S-1-5-18",  # NT AUTHORITY\SYSTEM
+        "S-1-5-32-544",  # BUILTIN\Administrators
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",  # TrustedInstaller
+    }
+)
+_WIN_BROAD_SIDS: frozenset[str] = frozenset(
+    {
+        "S-1-1-0",
+        "S-1-3-0",
+        "S-1-3-1",
+        "S-1-3-4",
+        "S-1-5-2",
+        "S-1-5-3",
+        "S-1-5-4",
+        "S-1-5-6",
+        "S-1-5-7",
+        "S-1-5-11",
+        "S-1-5-13",
+        "S-1-5-14",
+        "S-1-5-15",
+        "S-1-5-32-545",
+        "S-1-5-32-546",
+        "S-1-5-32-547",
+        "S-1-15-2-1",
+        "S-1-15-2-2",
+    }
+)
+_WIN_EVERYONE_MEMBER_SIDS: frozenset[str] = frozenset(
+    {"S-1-5-4", "S-1-5-11", "S-1-5-32-545", "S-1-5-32-546", "S-1-5-32-547"}
+)
+
+
+def _win_normalize_sid(raw_sid: str) -> str:
+    return raw_sid.strip().upper()
+
+
+def _win_is_broad_domain_sid(sid: str) -> bool:
+    norm = _win_normalize_sid(sid)
+    return norm.startswith("S-1-5-21-") and norm.endswith(("-513", "-514", "-515"))
+
+
+def _win_is_domain_users_sid(sid: str) -> bool:
+    norm = _win_normalize_sid(sid)
+    return norm.startswith("S-1-5-21-") and norm.endswith("-513")
+
+
+def _win_validate_current_user_sid(raw_sid: str) -> str | None:
+    if not isinstance(raw_sid, str):
+        return None
+    sid = _win_normalize_sid(raw_sid)
+    if (
+        not sid
+        or not _WIN_SID_RE.fullmatch(sid)
+        or sid in _WIN_BROAD_SIDS
+        or _win_is_broad_domain_sid(sid)
+        or sid.startswith("S-1-15-")
+    ):
+        return None
+    return sid
+
+
+def _win_expand_access_mask(mask: int) -> int:
+    expanded = mask & ~_WIN_GENERIC_BITS
+    if mask & _WIN_GENERIC_ALL:
+        expanded |= _WIN_FILE_ALL_ACCESS_BITS
+    if mask & _WIN_GENERIC_WRITE:
+        expanded |= _WIN_FILE_GENERIC_WRITE_BITS
+    return expanded
+
+
+def _win_forbidden_mask_for_role(role: str) -> int:
+    if role == "file":
+        return _WIN_FORBIDDEN_FILE_MASK
+    if role == "parent":
+        return _WIN_FORBIDDEN_PARENT_MASK
+    if role in {"ancestor", "root_ancestor"}:
+        return _WIN_FORBIDDEN_ANCESTOR_MASK
+    raise ValueError(f"Unknown Windows trust role: {role!r}")
+
+
+def _evaluate_windows_dacl(
+    aces: list[tuple[int, int, int, str]] | None,
+    *,
+    owner_sid: str | None,
+    current_user_sid: str | None,
+    role: str,
+) -> bool:
+    """Return True only if owner is trusted and no untrusted SID holds forbidden rights."""
+    validated_user = _win_validate_current_user_sid(current_user_sid or "")
+    if validated_user is None:
+        return False
+    trusted_sids = _WIN_TRUSTED_SYSTEM_SIDS | {validated_user}
+    if not owner_sid or not owner_sid.strip():
+        return False
+    owner_norm = _win_normalize_sid(owner_sid)
+    if owner_norm not in trusted_sids:
+        return False
+    if aces is None or not aces:
+        return False
+    forbidden_mask = _win_forbidden_mask_for_role(role)
+    active_aces: list[tuple[int, int, str]] = []
+    untrusted_sids: list[str] = []
+    seen_untrusted: set[str] = set()
+    for ace_type, ace_flags, access_mask, raw_sid in aces:
+        if ace_flags & _WIN_INHERIT_ONLY_ACE:
+            continue
+        if ace_type not in (_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_ACCESS_DENIED_ACE_TYPE):
+            return False
+        if not raw_sid or not raw_sid.strip():
+            return False
+        ace_sid = _win_normalize_sid(raw_sid)
+        # OWNER RIGHTS (S-1-3-4) applies only to the object owner verified above.
+        if ace_sid == _WIN_OWNER_RIGHTS_SID:
+            continue
+        active_aces.append((ace_type, access_mask, ace_sid))
+        if ace_sid not in trusted_sids and ace_sid not in seen_untrusted:
+            seen_untrusted.add(ace_sid)
+            untrusted_sids.append(ace_sid)
+
+    for sid in untrusted_sids:
+        deny_sids = (
+            {sid, "S-1-1-0"}
+            if (sid in _WIN_EVERYONE_MEMBER_SIDS or _win_is_domain_users_sid(sid))
+            else {sid}
+        )
+        granted = 0
+        denied = 0
+        for ace_type, access_mask, ace_sid in active_aces:
+            concrete = _win_expand_access_mask(access_mask)
+            if ace_type == _WIN_ACCESS_DENIED_ACE_TYPE:
+                if ace_sid in deny_sids:
+                    denied |= concrete & ~granted
+            elif ace_sid == sid:
+                granted |= concrete & ~denied
+        if granted & forbidden_mask:
+            return False
+    return True
+
+
+def _win_normalize_local_path(raw_target: str) -> str | None:
+    slash_norm = raw_target.replace("/", "\\")
+    lowered = slash_norm.lower()
+    if lowered.startswith("\\\\?\\") or lowered.startswith("\\??\\"):
+        rest = raw_target[4:]
+        if (
+            len(rest) >= 2
+            and rest[0].isascii()
+            and rest[0].isalpha()
+            and rest[1] == ":"
+            and (len(rest) == 2 or rest[2] in ("\\", "/"))
+        ):
+            return rest
+        return None
+    if lowered.startswith("\\\\") or lowered.startswith("\\device\\"):
+        return None
+    return raw_target
+
+
+def _win_has_trusted_dacl(path: Path, *, treat_drive_root_as_ancestor: bool = False) -> bool:
+    """Fail-closed Win32 SID/DACL and reparse-point check for an executable and its ancestors."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes.wintypes as wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+    except (ImportError, OSError, AttributeError):
+        return False
+
+    class _SidAndAttributes(ctypes.Structure):
+        _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+    class _TokenUser(ctypes.Structure):
+        _fields_ = [("User", _SidAndAttributes)]
+
+    class _AclSizeInformation(ctypes.Structure):
+        _fields_ = [
+            ("AceCount", wintypes.DWORD),
+            ("AclBytesInUse", wintypes.DWORD),
+            ("AclBytesFree", wintypes.DWORD),
+        ]
+
+    class _AceHeader(ctypes.Structure):
+        _fields_ = [
+            ("AceType", ctypes.c_ubyte),
+            ("AceFlags", ctypes.c_ubyte),
+            ("AceSize", wintypes.WORD),
+        ]
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+    class _ByHandleFileInformation(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", _FileTime),
+            ("ftLastAccessTime", _FileTime),
+            ("ftLastWriteTime", _FileTime),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.GetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_ByHandleFileInformation),
+    ]
+    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetSecurityInfo.restype = wintypes.DWORD
+    advapi32.IsValidAcl.argtypes = [ctypes.c_void_p]
+    advapi32.IsValidAcl.restype = wintypes.BOOL
+    advapi32.IsValidSid.argtypes = [ctypes.c_void_p]
+    advapi32.IsValidSid.restype = wintypes.BOOL
+    advapi32.GetAclInformation.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_int,
+    ]
+    advapi32.GetAclInformation.restype = wintypes.BOOL
+    advapi32.GetAce.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetAce.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+
+    def _sid_to_str(sid_ptr: ctypes.c_void_p) -> str | None:
+        if not sid_ptr.value or not advapi32.IsValidSid(sid_ptr):
+            return None
+        str_ptr = ctypes.c_void_p()
+        if not advapi32.ConvertSidToStringSidW(sid_ptr, ctypes.byref(str_ptr)) or not str_ptr.value:
+            return None
+        try:
+            return ctypes.wstring_at(str_ptr.value)
+        finally:
+            kernel32.LocalFree(str_ptr)
+
+    token = wintypes.HANDLE()
+    if (
+        not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), _WIN_TOKEN_QUERY, ctypes.byref(token)
+        )
+        or not token.value
+    ):
+        return False
+    try:
+        needed = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, _WIN_TOKEN_USER_CLASS, None, 0, ctypes.byref(needed))
+        if needed.value < ctypes.sizeof(_TokenUser):
+            return False
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(
+            token, _WIN_TOKEN_USER_CLASS, buf, needed.value, ctypes.byref(needed)
+        ):
+            return False
+        token_user = _TokenUser.from_buffer(buf)
+        raw_user_sid = _sid_to_str(ctypes.c_void_p(token_user.User.Sid))
+    finally:
+        kernel32.CloseHandle(token)
+
+    current_user_sid = _win_validate_current_user_sid(raw_user_sid or "")
+    if current_user_sid is None:
+        return False
+
+    invalid_handle = ctypes.c_void_p(-1).value
+    open_flags = _WIN_FILE_FLAG_BACKUP_SEMANTICS | _WIN_FILE_FLAG_OPEN_REPARSE_POINT
+
+    def _check_one(target: str, role: str) -> bool:
+        handle = kernel32.CreateFileW(
+            target,
+            _WIN_READ_CONTROL,
+            _WIN_FILE_SHARE_ALL,
+            None,
+            _WIN_OPEN_EXISTING,
+            open_flags,
+            None,
+        )
+        if not handle or handle == invalid_handle:
+            return False
+        p_sd = ctypes.c_void_p()
+        try:
+            info = _ByHandleFileInformation()
+            if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+                return False
+            attrs = int(info.dwFileAttributes)
+            if attrs & _WIN_FILE_ATTRIBUTE_REPARSE_POINT:
+                return False
+            is_dir = bool(attrs & _WIN_FILE_ATTRIBUTE_DIRECTORY)
+            if role == "file" and is_dir:
+                return False
+            if role != "file" and not is_dir:
+                return False
+            p_owner = ctypes.c_void_p()
+            p_dacl = ctypes.c_void_p()
+            status = int(
+                advapi32.GetSecurityInfo(
+                    handle,
+                    _WIN_SE_FILE_OBJECT,
+                    _WIN_OWNER_SECURITY_INFORMATION | _WIN_DACL_SECURITY_INFORMATION,
+                    ctypes.byref(p_owner),
+                    None,
+                    ctypes.byref(p_dacl),
+                    None,
+                    ctypes.byref(p_sd),
+                )
+            )
+            if status != 0 or not p_sd.value:
+                return False
+            owner_sid = _sid_to_str(p_owner)
+            if owner_sid is None or not p_dacl.value or not advapi32.IsValidAcl(p_dacl):
+                return False
+            acl_info = _AclSizeInformation()
+            if not advapi32.GetAclInformation(
+                p_dacl,
+                ctypes.byref(acl_info),
+                ctypes.sizeof(acl_info),
+                _WIN_ACL_SIZE_INFORMATION_CLASS,
+            ):
+                return False
+            aces: list[tuple[int, int, int, str]] = []
+            for idx in range(acl_info.AceCount):
+                p_ace = ctypes.c_void_p()
+                if not advapi32.GetAce(p_dacl, idx, ctypes.byref(p_ace)) or not p_ace.value:
+                    return False
+                hdr = _AceHeader.from_address(p_ace.value)
+                if hdr.AceSize < ctypes.sizeof(_AceHeader) or hdr.AceSize > acl_info.AclBytesInUse:
+                    return False
+                ace_type = int(hdr.AceType)
+                ace_flags = int(hdr.AceFlags)
+                if ace_type in (_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_ACCESS_DENIED_ACE_TYPE):
+                    if hdr.AceSize < 16:
+                        return False
+                    mask = int(wintypes.DWORD.from_address(p_ace.value + 4).value)
+                    sid_str = _sid_to_str(ctypes.c_void_p(p_ace.value + 8))
+                    if sid_str is None:
+                        return False
+                    aces.append((ace_type, ace_flags, mask, sid_str))
+                else:
+                    aces.append((ace_type, ace_flags, 0, ""))
+            return _evaluate_windows_dacl(
+                aces,
+                owner_sid=owner_sid,
+                current_user_sid=current_user_sid,
+                role=role,
+            )
+        finally:
+            if p_sd.value:
+                kernel32.LocalFree(p_sd)
+            kernel32.CloseHandle(handle)
+
+    checked: dict[str, int] = {}
+    for raw_cand in (os.path.abspath(path), os.path.realpath(path)):
+        clean = _win_normalize_local_path(raw_cand)
+        if not clean:
+            return False
+        norm = os.path.normcase(clean)
+        if checked.get(norm, 0) < 3:
+            if not _check_one(clean, "file"):
+                return False
+            checked[norm] = 3
+        cur = os.path.dirname(clean)
+        is_immediate_parent = True
+        while cur:
+            cur_clean = _win_normalize_local_path(cur)
+            if not cur_clean:
+                return False
+            parent = os.path.dirname(cur_clean)
+            is_root = parent == cur_clean
+            if is_root and treat_drive_root_as_ancestor:
+                role, rank = "root_ancestor", 1
+            elif is_immediate_parent:
+                role, rank = "parent", 2
+            elif is_root:
+                role, rank = "root_ancestor", 1
+            else:
+                role, rank = "ancestor", 1
+            is_immediate_parent = False
+            cnorm = os.path.normcase(cur_clean)
+            if checked.get(cnorm, 0) < rank:
+                if not _check_one(cur_clean, role):
+                    return False
+                checked[cnorm] = rank
+            if is_root:
+                break
+            cur = parent
+    return True
+
+
+def _check_trusted_file_and_ancestors(name: str, candidate: str) -> str:
+    """Validate regular executable, symlink chain, owner, non-writability, and non-temp path."""
+    abs_cand = os.path.abspath(candidate)
+    if not os.path.isfile(abs_cand) or not os.access(abs_cand, os.X_OK):
+        raise FileNotFoundError(f"Executable not found or not executable: {name!r}")
+    euid = _euid()
+    if euid is None and os.name != "nt":
+        raise FileNotFoundError(f"Executable {name!r} trust could not be verified")
+    temp_roots = _collect_temp_roots()
+    if euid is None:
+        candidate_norms = tuple(
+            dict.fromkeys(os.path.normcase(p) for p in (abs_cand, os.path.realpath(abs_cand)))
+        )
+        for cand_norm in candidate_norms:
+            for troot in temp_roots:
+                troot_norm = os.path.normcase(troot)
+                try:
+                    if os.path.commonpath([cand_norm, troot_norm]) == troot_norm:
+                        raise FileNotFoundError(f"Executable {name!r} resides in temp dir: {troot}")
+                except ValueError:
+                    continue
+        if not _win_has_trusted_dacl(Path(abs_cand)):
+            raise FileNotFoundError(f"Executable {name!r} failed Windows DACL trust check")
+        return abs_cand
+    if euid is not None:
+        allowed_owners = {0, euid}
+        pending = [abs_cand]
+        seen: set[str] = set()
+        checked_dirs: set[str] = set()
+        hops = 0
+        while pending:
+            cur = os.path.abspath(pending.pop(0))
+            norm = os.path.normcase(cur)
+            if norm in seen:
+                continue
+            seen.add(norm)
+            for troot in temp_roots:
+                try:
+                    if os.path.commonpath([norm, os.path.normcase(troot)]) == os.path.normcase(
+                        troot
+                    ):
+                        raise FileNotFoundError(f"Executable {name!r} resides in temp dir: {troot}")
+                except ValueError:
+                    continue
+            try:
+                lst = os.lstat(cur)
+                fst = os.stat(cur) if stat.S_ISLNK(lst.st_mode) else lst
+            except OSError as exc:
+                raise FileNotFoundError(f"Executable {name!r} cannot be inspected: {cur}") from exc
+            if lst.st_uid not in allowed_owners or fst.st_uid not in allowed_owners:
+                raise FileNotFoundError(f"Executable {name!r} has untrusted owner: {cur}")
+            if not stat.S_ISREG(fst.st_mode) or not os.access(cur, os.X_OK):
+                raise FileNotFoundError(f"Executable {name!r} is not a regular executable: {cur}")
+            target = os.path.realpath(cur) if stat.S_ISLNK(lst.st_mode) else cur
+            if _is_mode_writable_untrusted(target, fst):
+                raise FileNotFoundError(f"Executable {name!r} is group/world-writable: {cur}")
+            d = os.path.dirname(cur)
+            while d:
+                dn = os.path.normcase(d)
+                if dn not in checked_dirs:
+                    checked_dirs.add(dn)
+                    try:
+                        dst = os.stat(d)
+                    except OSError as exc:
+                        raise FileNotFoundError(
+                            f"Executable {name!r} ancestor dir cannot be inspected: {d}"
+                        ) from exc
+                    if dst.st_uid not in allowed_owners or _is_mode_writable_untrusted(d, dst):
+                        raise FileNotFoundError(
+                            f"Executable {name!r} has untrusted ancestor dir: {d}"
+                        )
+                parent = os.path.dirname(d)
+                if parent == d:
+                    break
+                d = parent
+            if stat.S_ISLNK(lst.st_mode):
+                hops += 1
+                if hops > _MAX_SYMLINK_HOPS:
+                    raise FileNotFoundError(f"Executable {name!r} symlink chain too deep")
+                link_target = os.readlink(cur)
+                nxt = (
+                    os.path.abspath(link_target)
+                    if os.path.isabs(link_target)
+                    else os.path.abspath(os.path.join(os.path.dirname(cur), link_target))
+                )
+                pending.append(nxt)
+    return abs_cand
+
+
+def _resolve_trusted_executable(
+    name: str,
+    *,
+    allow_explicit_abs: bool = False,
+    allow_user_local_bin: bool = False,
+) -> str:
+    """Resolve *name* strictly from fixed trusted directories (never ambient ``PATH``)."""
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or any(c in name for c in ("\x00", "\n", "\r"))
+    ):
+        raise ValueError("Executable name must be a non-empty string without control bytes")
+    if name.startswith("-"):
+        raise ValueError(f"Executable name must not start with '-': {name!r}")
+    has_sep = os.sep in name or (bool(os.altsep) and os.altsep in name)
+    if has_sep:
+        if not allow_explicit_abs or not os.path.isabs(name):
+            raise ValueError(f"Refusing non-allowlisted executable path: {name!r}")
+        return _check_trusted_file_and_ancestors(name, name)
+    if name in {".", ".."} or ":" in name:
+        raise ValueError(f"Invalid bare executable name: {name!r}")
+    search_dirs = list(_trusted_system_path_dirs())
+    if allow_user_local_bin:
+        local_bin = _passwd_user_local_bin()
+        if local_bin and local_bin not in search_dirs:
+            search_dirs.append(local_bin)
+    if not search_dirs:
+        raise FileNotFoundError(f"Executable {name!r} not found: no trusted PATH directories")
+    found = shutil.which(name, path=os.pathsep.join(search_dirs))
+    if not found:
+        raise FileNotFoundError(f"Executable {name!r} not found in trusted directories")
+    return _check_trusted_file_and_ancestors(name, found)
+
+
+def _scrubbed_subprocess_env(*, allow_tool_env: bool = False) -> dict[str, str]:
+    """Build an allowlisted subprocess environment free of ambient loader/secret/PATH vars."""
+    allowed = (
+        _SAFE_SUBPROCESS_ENV_KEYS | _SAFE_TOOL_EXTRA_ENV_KEYS
+        if allow_tool_env
+        else _SAFE_SUBPROCESS_ENV_KEYS
+    )
+    env = {key: os.environ[key] for key in allowed if key in os.environ}
+    safe_path = _trusted_system_path()
+    if safe_path:
+        env["PATH"] = safe_path
+    return env
+
+
+def _atomic_write_text(path: Path, content: str, *, mode: int | None = None) -> None:
+    """Atomically write UTF-8 text to *path*, refusing symlink or non-regular targets."""
+    if path.is_symlink():
+        raise ValueError(f"refusing to write symlink target: {path}")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"refusing to overwrite non-regular target: {path}")
+    write_mode = (
+        mode
+        if mode is not None
+        else (stat.S_IMODE(st.st_mode) & 0o644 if st is not None else 0o644)
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        if os.name == "posix" and hasattr(os, "fchmod"):
+            os.fchmod(fd, write_mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _append_text_atomic(path: Path, content: str, *, mode: int = 0o600) -> None:
+    """Append UTF-8 text via atomic replace, refusing symlink or non-regular targets."""
+    if path.is_symlink():
+        raise ValueError(f"refusing to append to symlink target: {path}")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        existing = ""
+    else:
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing to append to non-regular target: {path}")
+        existing = path.read_text(encoding="utf-8")
+    _atomic_write_text(path, existing + content, mode=mode)
+
+
+def _run_git_head_sha(repo_root: Path) -> str:
+    git_bin = _resolve_trusted_executable("git")
+    return subprocess.run(
+        [git_bin, "rev-parse", "HEAD"],
+        cwd=str(repo_root),
+        env=_scrubbed_subprocess_env(),
+        shell=False,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    ).stdout.strip()
 
 
 def canonicalize_name(name: str) -> str:
@@ -367,7 +1285,12 @@ def run_pip_audit(
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.writelines(lines)
 
-        cmd_prefix = ["uvx", "pip-audit"] if pip_audit_bin == "uvx" else [pip_audit_bin]
+        resolved_bin = _resolve_trusted_executable(
+            pip_audit_bin,
+            allow_explicit_abs=True,
+            allow_user_local_bin=(pip_audit_bin == "uvx"),
+        )
+        cmd_prefix = [resolved_bin, "pip-audit"] if pip_audit_bin == "uvx" else [resolved_bin]
         cmd = [
             *cmd_prefix,
             "--format",
@@ -379,17 +1302,14 @@ def run_pip_audit(
             "-r",
             str(temp_path),
         ]
-        clean_env = {
-            key: val
-            for key, val in os.environ.items()
-            if not key.startswith(("GH_", "GITHUB_TOKEN", "KEEPER_", "KSM_"))
-        }
+        clean_env = _scrubbed_subprocess_env(allow_tool_env=True)
         proc = subprocess.run(
             cmd,
             check=False,
             capture_output=True,
             text=True,
             env=clean_env,
+            shell=False,
             timeout=300,
         )
         # pip-audit exits 0 when clean and 1 when vulnerabilities are found (emitting JSON on stdout).
@@ -888,9 +1808,8 @@ def build_graphql_commit_payload(
 def _write_github_outputs(path: Path | None, values: Mapping[str, str]) -> None:
     if path is None:
         return
-    with path.open("a", encoding="utf-8") as handle:
-        for key, value in values.items():
-            handle.write(f"{key}={value}\n")
+    payload = "".join(f"{key}={value}\n" for key, value in values.items())
+    _append_text_atomic(path, payload, mode=0o600)
 
 
 def _run_uv_lock_upgrade(
@@ -898,14 +1817,15 @@ def _run_uv_lock_upgrade(
     uv_bin: str,
     packages: Sequence[str],
 ) -> bool:
-    cmd = [uv_bin, "lock"]
+    resolved_uv = _resolve_trusted_executable(
+        uv_bin,
+        allow_explicit_abs=True,
+        allow_user_local_bin=True,
+    )
+    cmd = [resolved_uv, "lock"]
     for pkg in packages:
         cmd.extend(["--upgrade-package", pkg])
-    clean_env = {
-        key: val
-        for key, val in os.environ.items()
-        if not key.startswith(("GH_", "GITHUB_TOKEN", "KEEPER_", "KSM_"))
-    }
+    clean_env = _scrubbed_subprocess_env(allow_tool_env=True)
     proc = subprocess.run(
         cmd,
         cwd=str(repo_root),
@@ -913,6 +1833,7 @@ def _run_uv_lock_upgrade(
         capture_output=True,
         text=True,
         env=clean_env,
+        shell=False,
         timeout=300,
     )
     return proc.returncode == 0
@@ -933,14 +1854,14 @@ def cmd_audit(args: argparse.Namespace) -> int:
         "vulnerability_count": len(findings),
         "findings": [asdict(f) for f in findings],
     }
-    args.output_json.parent.mkdir(parents=True, exist_ok=True)
-    args.output_json.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    _atomic_write_text(
+        args.output_json,
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
     )
     if args.output_markdown is not None:
-        args.output_markdown.parent.mkdir(parents=True, exist_ok=True)
-        args.output_markdown.write_text(
-            render_commander_cve_section(findings) + "\n", encoding="utf-8"
+        _atomic_write_text(
+            args.output_markdown,
+            render_commander_cve_section(findings) + "\n",
         )
     if getattr(args, "print_report", False):
         sys.stdout.write(render_commander_cve_section(findings) + "\n")
@@ -957,13 +1878,7 @@ def cmd_mitigate(args: argparse.Namespace) -> int:
     orig_lock = lock_path.read_text(encoding="utf-8")
     orig_pinned = pinned_path.read_text(encoding="utf-8") if pinned_path.is_file() else None
 
-    base_sha = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(repo_root),
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    base_sha = _run_git_head_sha(repo_root)
     _validate_identifier(base_sha, SHA40_RE, "HEAD SHA")
 
     scopes = classify_dependency_scopes(pyproject_path, lock_path)
@@ -983,30 +1898,30 @@ def cmd_mitigate(args: argparse.Namespace) -> int:
 
     if plan.target_floors:
         candidate_pyproject = update_pyproject_constraints(orig_pyproject, plan.target_floors)
-        pyproject_path.write_text(candidate_pyproject, encoding="utf-8")
+        _atomic_write_text(pyproject_path, candidate_pyproject)
         if _run_uv_lock_upgrade(repo_root, args.uv_bin, sorted(plan.target_floors)):
             accepted_floors = dict(plan.target_floors)
         else:
             # Fall back package-by-package so one unsatisfiable constraint does not block others.
-            pyproject_path.write_text(orig_pyproject, encoding="utf-8")
-            lock_path.write_text(orig_lock, encoding="utf-8")
+            _atomic_write_text(pyproject_path, orig_pyproject)
+            _atomic_write_text(lock_path, orig_lock)
             for pkg, floor in sorted(plan.target_floors.items()):
                 trial_floors = {**accepted_floors, pkg: floor}
-                pyproject_path.write_text(
+                _atomic_write_text(
+                    pyproject_path,
                     update_pyproject_constraints(orig_pyproject, trial_floors),
-                    encoding="utf-8",
                 )
                 if _run_uv_lock_upgrade(repo_root, args.uv_bin, [pkg]):
                     accepted_floors[pkg] = floor
                 else:
-                    pyproject_path.write_text(
+                    _atomic_write_text(
+                        pyproject_path,
                         update_pyproject_constraints(orig_pyproject, accepted_floors),
-                        encoding="utf-8",
                     )
                     if accepted_floors:
                         _run_uv_lock_upgrade(repo_root, args.uv_bin, sorted(accepted_floors))
                     else:
-                        lock_path.write_text(orig_lock, encoding="utf-8")
+                        _atomic_write_text(lock_path, orig_lock)
                     for blocked in plan.patchable_by_pkg.get(pkg, []):
                         unpatched.append(
                             UnpatchedVuln(
@@ -1057,7 +1972,7 @@ def cmd_mitigate(args: argparse.Namespace) -> int:
     if orig_pinned is not None and version_updates:
         updated_pinned = update_pinned_requirements_file(orig_pinned, version_updates)
         if updated_pinned != orig_pinned:
-            pinned_path.write_text(updated_pinned, encoding="utf-8")
+            _atomic_write_text(pinned_path, updated_pinned)
 
     changed_files: list[str] = []
     originals = {
@@ -1081,8 +1996,7 @@ def cmd_mitigate(args: argparse.Namespace) -> int:
                 changed_files.append(rel_path)
                 if bundle_dir is not None:
                     dest = bundle_dir / "files" / rel_path
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_text(after_content, encoding="utf-8")
+                    _atomic_write_text(dest, after_content)
 
     unpatched.sort(key=lambda u: (u.package, u.vuln_id))
     auto_mitigated.sort(key=lambda m: (m.package, m.vuln_id))
@@ -1101,17 +2015,16 @@ def cmd_mitigate(args: argparse.Namespace) -> int:
             "auto_mitigated": [asdict(m) for m in auto_mitigated],
             "unpatched": [asdict(u) for u in unpatched],
         }
-        (bundle_dir / "metadata.json").write_text(
+        _atomic_write_text(
+            bundle_dir / "metadata.json",
             json.dumps(metadata, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
         )
-        (bundle_dir / "report.md").write_text(report + "\n", encoding="utf-8")
+        _atomic_write_text(bundle_dir / "report.md", report + "\n")
 
     if getattr(args, "print_report", False):
         sys.stdout.write(report + "\n")
     if args.step_summary is not None:
-        with args.step_summary.open("a", encoding="utf-8") as summary_handle:
-            summary_handle.write(report + "\n")
+        _append_text_atomic(args.step_summary, report + "\n", mode=0o600)
 
     _write_github_outputs(
         args.github_output,
@@ -1232,13 +2145,7 @@ def cmd_validate_bundle(args: argparse.Namespace) -> int:
     _require(isinstance(meta, dict), "metadata.json must be an object")
     _require(meta.get("schema") == "keeper-cve-mitigation-bundle.v1", "Unsupported bundle schema")
 
-    head_sha = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(repo_root),
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    head_sha = _run_git_head_sha(repo_root)
     _validate_identifier(str(meta.get("base_sha", "")), SHA40_RE, "bundle base_sha")
     _require(meta["base_sha"] == head_sha, f"Bundle base_sha {meta['base_sha']} != HEAD {head_sha}")
 
@@ -1334,9 +2241,8 @@ def cmd_validate_bundle(args: argparse.Namespace) -> int:
         )
 
     out_dir: Path = args.output_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
     rendered_body = render_markdown_report(auto_mitigated, unpatched, include_marker=True)
-    (out_dir / "report.md").write_text(rendered_body + "\n", encoding="utf-8")
+    _atomic_write_text(out_dir / "report.md", rendered_body + "\n")
 
     has_file_changes = bool(changed_files)
     _require(
@@ -1361,9 +2267,9 @@ def cmd_validate_bundle(args: argparse.Namespace) -> int:
             headline="chore(security): mitigate dependency CVEs",
             additions=additions,
         )
-        (out_dir / "commit-payload.json").write_text(
+        _atomic_write_text(
+            out_dir / "commit-payload.json",
             json.dumps(commit_payload),
-            encoding="utf-8",
         )
 
     _write_github_outputs(
@@ -1489,13 +2395,7 @@ def cmd_validate_commander_bump(args: argparse.Namespace) -> int:
         isinstance(meta, dict) and meta.get("schema") == "keeper-commander-bump-bundle.v1",
         "Unsupported Commander bump bundle schema",
     )
-    head_sha = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(repo_root),
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    head_sha = _run_git_head_sha(repo_root)
     base_sha = _validate_identifier(str(meta.get("base_sha", "")), SHA40_RE, "base_sha")
     _require(base_sha == head_sha, f"Bundle base_sha {base_sha} != trusted HEAD {head_sha}")
 
@@ -1619,9 +2519,8 @@ def cmd_validate_commander_bump(args: argparse.Namespace) -> int:
     )
 
     out_dir: Path = args.output_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "commit-payload.json").write_text(json.dumps(commit_payload), encoding="utf-8")
-    (out_dir / "pr-body.md").write_text(pr_body, encoding="utf-8")
+    _atomic_write_text(out_dir / "commit-payload.json", json.dumps(commit_payload))
+    _atomic_write_text(out_dir / "pr-body.md", pr_body)
 
     _write_github_outputs(
         args.github_output,

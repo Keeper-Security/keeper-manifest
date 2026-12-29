@@ -47,16 +47,24 @@ def test_shared_folder_member_permission_normalizes_roles_and_flags() -> None:
 def test_shared_folder_members_by_email_ignores_invalid_rows_casefolds() -> None:
     rows = [
         {"email": "Admin@Example.com", "role": "edit"},
-        {"email": "admin@example.com", "permission": "manage"},
         {"email": "", "role": "edit"},
         "not-a-member",
     ]
 
     members = CommanderCliProvider._vault_shared_folder_members_by_email(rows)
 
-    assert members == {"admin@example.com": {"email": "admin@example.com", "permission": "manage"}}
+    assert members == {
+        "admin@example.com": {"email": "Admin@Example.com", "permission": "manage_records"}
+    }
     assert CommanderCliProvider._vault_shared_folder_removed_member_count(rows, []) == 1
     assert CommanderCliProvider._vault_shared_folder_removed_member_count({}, rows) == 0
+
+    dup_rows = [
+        {"email": "Admin@Example.com", "role": "edit"},
+        {"email": "admin@example.com", "permission": "manage"},
+    ]
+    with pytest.raises(CapabilityError, match="duplicate shared folder member email"):
+        CommanderCliProvider._vault_shared_folder_members_by_email(dup_rows)
 
 
 def test_shared_folder_membership_removal_requires_allow_delete() -> None:
@@ -263,12 +271,20 @@ def test_resource_attachments_uploads_existing_file(
 
     rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     monkeypatch.chdir(tmp_path)
+    from keeper_manifest.providers import _commander_facade
+
     provider = _provider()
     provider._keeper_params = SimpleNamespace(
         record_cache={rec_uid: {"record_uid": rec_uid}},
         record_owner_cache={rec_uid: SimpleNamespace(owner=True)},
+        subfolder_record_cache={"folder-scope": {rec_uid}},
     )
     monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _p: None),
+    )
     attachment = tmp_path / "a.txt"
     attachment.write_text("content", encoding="utf-8")
     provider._manifest_source = {
@@ -296,10 +312,104 @@ def test_resource_attachments_uploads_existing_file(
             )
         ],
     )
-    monkeypatch.setattr(provider, "_run_cmd", lambda argv: calls.append(argv) or "")
+
+    import hashlib
+
+    staged_seen: list[bytes] = []
+
+    def _fake_upload(argv: list[str]) -> str:
+        calls.append(argv)
+        if argv and argv[0] == "upload-attachment":
+            file_tok = next(tok for tok in argv if tok.startswith("--file="))
+            target = argv[argv.index("--") + 1]
+            f_path = Path(file_tok.removeprefix("--file="))
+            data = f_path.read_bytes()
+            staged_seen.append(data)
+            provider._keeper_params.record_cache[target]["attachments"] = [
+                {
+                    "name": f_path.name,
+                    "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                }
+            ]
+        return ""
+
+    monkeypatch.setattr(provider, "_run_cmd", _fake_upload)
+    monkeypatch.setattr(
+        "keepercommander.attachment.prepare_attachment_download",
+        lambda _p, _uid, _name: [
+            SimpleNamespace(download_to_stream=lambda _params, sink: sink.write(b"content"))
+        ],
+    )
 
     outcomes = provider._apply_resource_attachments([])
 
-    assert calls == [["upload-attachment", rec_uid, "--file", str(attachment)]]
+    assert len(calls) == 1
+    assert calls[0][0] == "upload-attachment"
+    assert calls[0][1].startswith("--file=")
+    assert calls[0][2:] == ["--", rec_uid]
+    staged_path = Path(calls[0][1].removeprefix("--file="))
+    assert staged_path.name == "a.txt"
+    assert staged_path != attachment
+    assert not staged_path.exists()
+    assert staged_seen == [b"content"]
     assert outcomes[0].action == "attachment"
     assert outcomes[0].details["file"] == "a.txt"
+
+
+def test_resource_attachments_readback_error_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from keeper_manifest.providers._gateway.operations import UncertainWriteEffectError
+
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
+    monkeypatch.chdir(tmp_path)
+    from keeper_manifest.providers import _commander_facade
+
+    provider = _provider()
+    provider._keeper_params = SimpleNamespace(
+        record_cache={rec_uid: {"record_uid": rec_uid}},
+        record_owner_cache={rec_uid: SimpleNamespace(owner=True)},
+        subfolder_record_cache={"folder-scope": {rec_uid}},
+    )
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _p: None),
+    )
+    (tmp_path / "a.txt").write_text("content", encoding="utf-8")
+    provider._manifest_source = {
+        "resources": [
+            {
+                "uid_ref": "r1",
+                "type": "pamMachine",
+                "title": "Host",
+                "attachments": ["a.txt"],
+            }
+        ]
+    }
+    monkeypatch.setattr(
+        provider,
+        "discover",
+        lambda: [
+            LiveRecord(
+                keeper_uid=rec_uid,
+                title="Host",
+                resource_type="pamMachine",
+                marker={"uid_ref": "r1"},
+                payload={},
+                owned=True,
+            )
+        ],
+    )
+    monkeypatch.setattr(provider, "_run_cmd", lambda _argv: "")
+
+    def _boom(_p: object, _uid: str, _name: str) -> object:
+        raise RuntimeError("download stream unavailable")
+
+    monkeypatch.setattr("keepercommander.attachment.prepare_attachment_download", _boom)
+
+    with pytest.raises(UncertainWriteEffectError, match="post-write raw readback failed"):
+        provider._apply_resource_attachments([])

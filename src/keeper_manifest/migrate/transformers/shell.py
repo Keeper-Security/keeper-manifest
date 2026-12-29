@@ -7,6 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from keeper_manifest.core.boundaries import env_export as km_env_export
 from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 from keeper_manifest.migrate.transformers.dotenv import (
     _render_ksm_env_sh,
@@ -36,6 +37,8 @@ class ShellTransformer(BaseTransformer):
 
         by_line: dict[int, list[CredentialCandidate]] = defaultdict(list)
         for c in candidates:
+            km_env_export.validate_export_var_name(c.key_name, context="shell rewrite")
+            km_env_export.validate_export_var_name(c.suggested_env_var, context="ksm-env.sh")
             by_line[c.line_number].append(c)
 
         for line_number, rows in sorted(by_line.items()):

@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries.identity import index_unique_by_key
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.vault._diff_helpers import (
     _extract_live_marker,
@@ -491,11 +492,21 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         if change.kind is not ChangeKind.UPDATE or "notify_emails" not in payload:
             return []
         alert = self._recipient_configuration(change, alert_name)
-        current = {
-            str(row.get("email")): row
-            for row in alert.get("recipients", [])
-            if row.get("email") and row.get("name") == row.get("email")
-        }
+        current = index_unique_by_key(
+            (
+                row
+                for row in alert.get("recipients", [])
+                if row.get("email") and row.get("name") == row.get("email")
+            ),
+            key=lambda row: str(row.get("email") or ""),
+            entity_label="alert email recipient",
+            hint="deduplicate alert recipients in Keeper before updating",
+            casefold=False,
+            error_factory=lambda msg: CapabilityError(
+                reason=msg,
+                next_action="deduplicate alert recipients in Keeper before updating",
+            ),
+        )
         desired = set(payload.get("notify_emails") or [])
         operations = [
             {"target": alert_name, "action": "delete", "recipient": str(row["id"])}
@@ -1661,7 +1672,15 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             )
         finally:
             if cleanup:
-                path.unlink(missing_ok=True)
+                from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+                try:
+                    with km_fs.WorkspaceRoot(
+                        path.parent, label="sso-cloud metadata cleanup"
+                    ) as cleanup_root:
+                        km_fs.unlink_if_exists(cleanup_root, path.name, label="sso-cloud metadata")
+                except FileNotFoundError:
+                    pass
 
     # ------------------------------------------------------------------
     # Internal helpers

@@ -69,12 +69,12 @@ It is idempotent.
 Run it twice and the second run is a no-op.
 
 ```bash
-keeper-manifest apply my-first-setup.yaml --provider commander
+export KEEPER_DECLARATIVE_FOLDER="<22-char-folder-uid>"
+keeper-manifest plan --provider commander --json --out plan.json my-first-setup.yaml
+keeper-manifest apply --provider commander --folder-uid "$KEEPER_DECLARATIVE_FOLDER" --plan plan.json --expected-plan-sha256 <plan_sha256> my-first-setup.yaml
 ```
 
-Review the plan and type `yes`.
-
-In automation, pass `--auto-approve`.
+Review the plan and type `yes` (or add `--auto-approve` in automation with `--plan` and `--expected-plan-sha256`).
 
 ### 4. Ownership markers are the safety rule
 

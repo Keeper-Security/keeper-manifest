@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from keeper_manifest.core.models_k8s_eso import EsoStore, ExternalSecret
+from keeper_manifest.core.models_k8s_eso import KEEPER_UID_RE, EsoStore, ExternalSecret
 
 ESO_API_VERSION = "external-secrets.io/v1"
 KSM_CONFIG_KEY = "ksm_config"
@@ -80,7 +80,12 @@ def generate_external_secret(es: ExternalSecret) -> dict[str, Any]:
 
 
 def _external_secret_data(row: Any) -> dict[str, Any]:
-    remote_ref = {"key": row.keeper_uid_ref}
+    uid = str(row.keeper_uid_ref or "")
+    if KEEPER_UID_RE.fullmatch(uid) is None:
+        raise ValueError(
+            f"ExternalSecret remoteRef.key requires a canonical native Keeper record UID, got {uid!r}"
+        )
+    remote_ref = {"key": uid}
     if row.property is not None:
         remote_ref["property"] = row.property
     return {

@@ -199,18 +199,27 @@ def test_a2_05_ai_token_and_policy_providers_hydrate_cold_vault_and_wrap_command
     monkeypatch.delenv("KEEPER_MANIFEST_KEEPER_AI_POLICY_READ_ENDPOINT", raising=False)
     monkeypatch.delenv("KEEPER_MANIFEST_KEEPER_AI_POLICY_WRITE_ENDPOINT", raising=False)
 
+    from keepercommander.params import RecordOwner
+
     cold_tok_params = KeeperParams()
     cold_tok_params.session_token = "ai-tok-cold-session"  # pragma: allowlist secret
+    tok_app_uid = "AAAAAAAAAAAAAAAAAAAAAA"
     tok_syncs: list[object] = []
 
     def sync_tok(p: KeeperParams) -> None:
         tok_syncs.append(p)
-        p.record_cache["APP_UID_1"] = {"record_uid": "APP_UID_1"}
+        p.record_cache[tok_app_uid] = {
+            "record_uid": tok_app_uid,
+            "version": 5,
+            "data_unencrypted": b'{"type":"app","title":"Build agent"}',
+            "revision": 1,
+        }
+        p.record_owner_cache[tok_app_uid] = RecordOwner(True, b"self")
 
     monkeypatch.setattr("keepercommander.api.sync_down", sync_tok)
 
     tok_provider = AiTokenProvider(
-        manifest_source={"tokens": [{"name": "Build agent", "ksm_app_uid": "APP_UID_1"}]}
+        manifest_source={"tokens": [{"name": "Build agent", "ksm_app_uid": tok_app_uid}]}
     )
     monkeypatch.setattr(tok_provider, "_get_keeper_params", lambda: cold_tok_params)
     live_tokens = tok_provider.discover_ai_token_configuration()
@@ -222,10 +231,18 @@ def test_a2_05_ai_token_and_policy_providers_hydrate_cold_vault_and_wrap_command
     tok_provider.discover_ai_token_configuration()
     assert tok_syncs == []
 
-    # KSMCommand.add_client CommandError wraps into redacted CapabilityError from exc.
+    # KSMCommand.add_client CommandError fails closed with redacted message & suppressed cause.
     canary = "d" * 32  # pragma: allowlist secret
 
     class FailingKSM:
+        @staticmethod
+        def get_app_record(p: Any, uid: str) -> Any:
+            return p.record_cache.get(uid)
+
+        @staticmethod
+        def get_app_info(p: Any, uid: str) -> list[Any]:
+            return [types.SimpleNamespace(appRecordUid=uid, clients=[])]
+
         @staticmethod
         def add_client(*_a: Any, **_kw: Any) -> None:
             raise CommandError("secrets-manager", f"token={canary} failed")
@@ -242,14 +259,14 @@ def test_a2_05_ai_token_and_policy_providers_hydrate_cold_vault_and_wrap_command
                 uid_ref="tokens.0",
                 resource_type="ai_capability_token",
                 title="Build agent",
-                after={"name": "Build agent", "ksm_app_uid": "APP_UID_1"},
+                after={"name": "Build agent", "ksm_app_uid": tok_app_uid},
             )
         ],
         ["tokens.0"],
     )
     with pytest.raises(CapabilityError) as tok_exc:
         tok_provider.apply_ai_token_plan(tok_plan, dry_run=False)
-    assert isinstance(tok_exc.value.__cause__, CommandError)
+    assert tok_exc.value.__cause__ is None
     assert canary not in str(tok_exc.value)
 
     # AiPolicyProvider PAM DAG fallback hydrates cold vault once and wraps CommandError.

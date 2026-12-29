@@ -247,7 +247,8 @@ def test_permission_error_opening_lock_becomes_apply_lock_error(
     original_path_open = pathlib.Path.open
 
     def deny_os_open(path: object, flags: int, mode: int = 0o600, **kwargs: object) -> int:
-        if pathlib.Path(os.fsdecode(path)) == lock_path:  # type: ignore[arg-type]
+        decoded = os.fsdecode(path)  # type: ignore[arg-type]
+        if decoded == lock_path.name or pathlib.Path(decoded) == lock_path:
             raise PermissionError("denied")
         return original_os_open(path, flags, mode, **kwargs)  # type: ignore[arg-type]
 
@@ -256,8 +257,19 @@ def test_permission_error_opening_lock_becomes_apply_lock_error(
             raise PermissionError("denied")
         return original_path_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(lock_module.os, "open", deny_os_open)
+    monkeypatch.setattr("keeper_manifest.core.boundaries.fs.os.open", deny_os_open)
     monkeypatch.setattr(pathlib.Path, "open", deny_path_open)
+    if os.name == "nt":
+        from keeper_manifest.core.boundaries import _win_ntfs
+
+        orig_win_open = _win_ntfs.open_child_rw_fd
+
+        def deny_win_open(parent_handle: int, name: str, **kwargs: object) -> int:
+            if name == lock_path.name:
+                raise PermissionError("denied")
+            return orig_win_open(parent_handle, name, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(_win_ntfs, "open_child_rw_fd", deny_win_open)
 
     with pytest.raises(ApplyLockError, match="Could not open apply lock"):
         FileLock(str(manifest)).acquire()
@@ -312,11 +324,16 @@ def test_lock_read_info_os_error_becomes_apply_lock_error(
     lock_path = tmp_path / "lock"
     lock_path.write_text("{}", encoding="utf-8")
 
-    def broken_fstat(_fd: int) -> object:
-        raise OSError("fstat failed")
-
-    monkeypatch.setattr(lock_module.os, "fstat", broken_fstat)
     with lock_path.open("rb") as fh:
+        orig_fstat = os.fstat
+        target_fd = fh.fileno()
+
+        def broken_fstat(fd: int) -> object:
+            if fd == target_fd:
+                raise OSError("fstat failed")
+            return orig_fstat(fd)
+
+        monkeypatch.setattr(lock_module.os, "fstat", broken_fstat)
         with pytest.raises(ApplyLockError, match="metadata"):
             lock_module._read_lock_info_from_handle(fh)
 
@@ -333,7 +350,16 @@ def test_process_start_stamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
             return "12345 (python) " + " ".join(["S", *[str(i) for i in range(1, 21)]])
         raise OSError("missing")
 
-    monkeypatch.setattr(pathlib.Path, "read_text", fake_proc_stat)
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.fs.read_text",
+        lambda root, rel, **_kwargs: fake_proc_stat(root.path / rel),
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.fs.WorkspaceRoot",
+        lambda path, **_kwargs: __import__("contextlib").nullcontext(
+            type("_Root", (), {"path": pathlib.Path(path)})()
+        ),
+    )
     assert lock_module._process_start_stamp(12345) == "linux-starttime:19"
 
     def bad_proc_stat(self: pathlib.Path, *args: object, **kwargs: object) -> str:
@@ -345,8 +371,17 @@ def test_process_start_stamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
         returncode = 0
         stdout = "Sun May 10 10:00:00 2026\n"
 
-    monkeypatch.setattr(pathlib.Path, "read_text", bad_proc_stat)
-    monkeypatch.setattr(lock_module.subprocess, "run", lambda *_args, **_kwargs: Result())
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.fs.read_text",
+        lambda root, rel, **_kwargs: bad_proc_stat(root.path / rel),
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.subprocess.run", lambda *_args, **_kwargs: Result()
+    )
     # Hosts without ps (native Windows) must still exercise the simulated POSIX path.
     monkeypatch.setattr(lock_module.os.path, "isfile", lambda path: path == "/bin/ps")
     assert lock_module._process_start_stamp(12345).startswith("ps-lstart:")
@@ -355,19 +390,39 @@ def test_process_start_stamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_process_start_stamp_win32_uses_wmic_creationdate(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    monkeypatch.setattr(lock_module, "_pid_exists", lambda _pid: True)
-    monkeypatch.setattr(lock_module.sys, "platform", "win32")
-    wmic_path = tmp_path / "Windows" / "System32" / "wbem" / "WMIC.exe"
+    real_path_cls = pathlib.PosixPath if os.name == "posix" else pathlib.WindowsPath
+    sys32_dir = tmp_path / "Windows" / "System32"
+    wmic_path = sys32_dir / "wbem" / "WMIC.exe"
     wmic_path.parent.mkdir(parents=True)
     wmic_path.write_bytes(b"")
-    monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+
+    called_argv: list[str] = []
 
     class Result:
         returncode = 0
         stdout = "CreationDate=20260510100000.000000+000\r\n"
 
-    monkeypatch.setattr(lock_module.subprocess, "run", lambda *_args, **_kwargs: Result())
-    assert lock_module._process_start_stamp(12345) == "wmic-creationdate:20260510100000.000000+000"
+    def fake_run(argv: list[str], *_args: object, **_kwargs: object) -> Result:
+        called_argv.extend(argv)
+        return Result()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(lock_module, "_pid_exists", lambda _pid: True)
+        mp.setattr(lock_module.sys, "platform", "win32")
+        mp.setattr(lock_module.os, "name", "nt")
+        # Spoofed SystemRoot must be ignored in favor of trusted_system_path_dirs().
+        mp.setenv("SystemRoot", str(tmp_path / "DecoyWindows"))
+        mp.setattr(lock_module, "trusted_system_path_dirs", lambda: (str(sys32_dir),))
+        mp.setattr(lock_module, "Path", real_path_cls)
+        mp.setattr(
+            "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+            lambda name, **_k: name,
+        )
+        mp.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", fake_run)
+        stamp = lock_module._process_start_stamp(12345)
+
+    assert stamp == "wmic-creationdate:20260510100000.000000+000"
+    assert called_argv[0] == str(wmic_path)
 
 
 def test_lock_file_read_accepts_at_byte_cap(
@@ -628,23 +683,46 @@ def test_p3a_public_spec_route_persists_before_native_write_and_checks_fresh_con
     def fresh_sync(active):
         assert active is params
         if effects:
-            assert json.loads(journal_path.read_bytes())["events"][-1]["phase"] == "returned"
+            phase = json.loads(journal_path.read_bytes())["events"][-1]["phase"]
+            # Backend execute_verified_write refreshes while the journal row is
+            # still in "intent"; the outer journal observer refreshes after "returned".
+            assert phase in {"intent", "returned"}
             # Simulate authoritative server ownership metadata arriving at sync,
             # independently of the editable marker written by RecordAdd.
             active.record_owner_cache[uid] = RecordOwner(True, params.account_uid)
-            readbacks.append(uid)
+            readbacks.append((uid, phase))
 
+    import click
+
+    monkeypatch.setenv("KEEPER_MANIFEST_STATE_DIR", str(tmp_path / "operator-state"))
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda name, **_kw: name,
+    )
     monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: params)
     monkeypatch.setattr(spec, "record_add_command_class", lambda: Add)
     monkeypatch.setattr(native_api, "sync_down", fresh_sync)
-    result = api.apply(source, provider="commander", folder_uid="FOLDER", auto_approve=True)
-    assert effects == [uid] and readbacks == [uid]
+    monkeypatch.setattr(click, "confirm", lambda *a, **kw: True)
+    result = api.apply(
+        source,
+        provider="commander",
+        folder_uid="FOLDER",
+        auto_approve=False,
+    )
+    from keeper_manifest.core.redact import redact
+
+    assert effects == [uid], (
+        f"api.apply did not execute native write (exit_code={result.exit_code}): "
+        f"{redact(result.stderr)[:500]}"
+    )
     data = json.loads(journal_path.read_bytes())
     if drift:
+        assert readbacks == [(uid, "intent")]
         assert result.exit_code != 0
         assert data["events"][-1]["phase"] == "uncertain"
         assert not state_path.exists()
     else:
+        assert readbacks == [(uid, "intent"), (uid, "returned")]
         assert result.exit_code == 0, result.stderr
         assert [e["phase"] for e in data["events"]] == ["intent", "returned", "verified"]
         assert data["runs"][-1]["status"] == "complete"
@@ -889,8 +967,16 @@ def test_p3a_credential_temp_preserves_original_session_anchor(tmp_path, monkeyp
 
     monkeypatch.setattr(cli, "_resolve_credential_refs_in_memory", resolve)
     monkeypatch.setattr(client, "_post_async", post)
+    from keeper_manifest.core.planner import ContextIdentity, PreparedPlan
+
     result = api.apply(
-        supplied, manifest_path=source, provider="service", folder_uid="FOLDER", auto_approve=True
+        PreparedPlan.from_plan(
+            supplied, context=ContextIdentity(provider="service", folder_uid="FOLDER")
+        ),
+        manifest_path=source,
+        provider="service",
+        folder_uid="FOLDER",
+        auto_approve=True,
     )
     assert result.exit_code == 0, result.stderr
 
@@ -1090,34 +1176,98 @@ def test_pid_exists_on_windows_uses_openprocess_not_os_kill(
         def CloseHandle(self, handle: int) -> None:
             closed.append(handle)
 
-    monkeypatch.setattr(lock_module.os, "name", "nt")
-    monkeypatch.setattr(
-        lock_module.os,
-        "kill",
-        lambda *_args: (_ for _ in ()).throw(AssertionError("os.kill must not run on Windows")),
-    )
+    with monkeypatch.context() as mp:
+        mp.setattr(lock_module.os, "name", "nt")
+        mp.setattr(
+            lock_module.os,
+            "kill",
+            lambda *_args: (_ for _ in ()).throw(AssertionError("os.kill must not run on Windows")),
+        )
 
-    monkeypatch.setattr(
-        ctypes,
-        "windll",
-        SimpleNamespace(kernel32=FakeKernel32(handle=42, exit_code=259)),
-        raising=False,
-    )
-    assert lock_module._pid_exists(1234) is True
-    assert closed == [42]
+        mp.setattr(
+            ctypes,
+            "windll",
+            SimpleNamespace(kernel32=FakeKernel32(handle=42, exit_code=259)),
+            raising=False,
+        )
+        assert lock_module._pid_exists(1234) is True
+        assert closed == [42]
 
-    monkeypatch.setattr(
-        ctypes,
-        "windll",
-        SimpleNamespace(kernel32=FakeKernel32(handle=43, exit_code=0)),
-        raising=False,
-    )
-    assert lock_module._pid_exists(1234) is False
+        mp.setattr(
+            ctypes,
+            "windll",
+            SimpleNamespace(kernel32=FakeKernel32(handle=43, exit_code=0)),
+            raising=False,
+        )
+        assert lock_module._pid_exists(1234) is False
 
-    monkeypatch.setattr(
-        ctypes,
-        "windll",
-        SimpleNamespace(kernel32=FakeKernel32(handle=0, exit_code=0, last_error=5)),
-        raising=False,
-    )
-    assert lock_module._pid_exists(1234) is True
+        mp.setattr(
+            ctypes,
+            "windll",
+            SimpleNamespace(kernel32=FakeKernel32(handle=0, exit_code=0, last_error=5)),
+            raising=False,
+        )
+        assert lock_module._pid_exists(1234) is True
+
+
+def test_file_lock_in_root_stays_anchored_across_directory_swap(
+    tmp_path: pathlib.Path,
+) -> None:
+    if os.name != "posix":
+        pytest.skip("POSIX dir_fd rename semantics")
+    from keeper_manifest.core.boundaries import fs as km_fs
+
+    orig = tmp_path / "orig"
+    moved = tmp_path / "orig-moved"
+    decoy = tmp_path / "decoy"
+    orig.mkdir()
+    decoy.mkdir()
+    (orig / "manifest.yaml").write_text("schema: keeper-vault.v1\nrecords: []\n", encoding="utf-8")
+    (decoy / "manifest.yaml").write_text("schema: keeper-vault.v1\nrecords: []\n", encoding="utf-8")
+
+    with km_fs.WorkspaceRoot(orig) as ws_root:
+        os.rename(orig, moved)
+        os.rename(decoy, orig)
+
+        with FileLock.in_root(ws_root, "manifest.yaml") as info:
+            assert info.pid == os.getpid()
+            assert (moved / "manifest.yaml.keeper-manifest-lock").exists()
+            assert not (orig / "manifest.yaml.keeper-manifest-lock").exists()
+            # Concurrent acquire on the same pinned directory inode must fail
+            with pytest.raises(ApplyLockError, match="held"):
+                FileLock.in_root(ws_root, "manifest.yaml").acquire()
+            # A separate lock targeting the decoy directory path does not collide
+            with FileLock(str(orig / "manifest.yaml")) as decoy_info:
+                assert decoy_info.pid == os.getpid()
+
+        assert (moved / "manifest.yaml.keeper-manifest-lock").stat().st_size == 0
+        # Decoy was only touched by the explicit decoy lock above, not the pinned lock.
+        # Verify re-acquiring a fresh pinned lock rejects unsafe manifest names.
+        for bad_name in ("", " ", "sub/manifest.yaml", "../manifest.yaml", "..", "."):
+            with pytest.raises(ValueError):
+                FileLock.in_root(ws_root, bad_name)
+
+
+def test_file_lock_in_root_decoy_untouched_when_only_pinned_lock_runs(
+    tmp_path: pathlib.Path,
+) -> None:
+    if os.name != "posix":
+        pytest.skip("POSIX dir_fd rename semantics")
+    from keeper_manifest.core.boundaries import fs as km_fs
+
+    orig = tmp_path / "orig"
+    moved = tmp_path / "orig-moved"
+    decoy = tmp_path / "decoy"
+    orig.mkdir()
+    decoy.mkdir()
+    (orig / "manifest.yaml").write_text("schema: keeper-vault.v1\nrecords: []\n", encoding="utf-8")
+    (decoy / "manifest.yaml").write_text("schema: keeper-vault.v1\nrecords: []\n", encoding="utf-8")
+
+    with km_fs.WorkspaceRoot(orig) as ws_root:
+        os.rename(orig, moved)
+        os.rename(decoy, orig)
+        with FileLock.in_root(ws_root, "manifest.yaml"):
+            assert (moved / "manifest.yaml.keeper-manifest-lock").exists()
+            assert not (orig / "manifest.yaml.keeper-manifest-lock").exists()
+        assert not (orig / "manifest.yaml.keeper-manifest-lock").exists()
+        assert list(orig.iterdir()) == [orig / "manifest.yaml"]

@@ -15,6 +15,7 @@ def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
     setattr(provider, "_service_mode", False)
     setattr(provider, "_bin", "keeper")
+    setattr(provider, "_bin_path", "keeper")
     setattr(provider, "_config", None)
     setattr(provider, "_password", None)
     setattr(provider, "_service_timeout", 5)

@@ -35,7 +35,12 @@ def test_service_mode_next_action_uses_error_and_result_code() -> None:
 
 
 def test_request_json_429_surfaces_json_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = sc.CommanderServiceClient(base_url="http://127.0.0.1:4020", api_key="k")
+    # Use a realistic API key length (>= 3 chars); 1-char explicit secrets intentionally
+    # redact any field containing that character under redact_command_output (C307).
+    client = sc.CommanderServiceClient(
+        base_url="http://127.0.0.1:4020",
+        api_key="synthetic-service-key-429",  # pragma: allowlist secret
+    )
 
     def boom(*_a: Any, **_k: Any) -> Any:
         raise _http_error(
@@ -85,7 +90,9 @@ def test_c1b_01_c1b_02_429_retry_guidance_preserved_while_scrubbing_secrets(
     monkeypatch.setattr(sc, "safe_urlopen", _boom_429)
 
     # 1) Transport mixin path (C1B-01)
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     cli_client = sc.CommanderServiceClient(base_url="http://127.0.0.1:4020", api_key=svc_api_key)
     cli_provider = CommanderCliProvider(
         folder_uid="MARKERS",
@@ -199,7 +206,9 @@ def test_km23_429_retry_after_exceeding_remaining_budget_fails_closed_without_se
         )
 
     monkeypatch.setattr(sc, "safe_urlopen", fake_urlopen)
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
 
     for mode in ("transport", "provider"):
         now[0] = 10.0

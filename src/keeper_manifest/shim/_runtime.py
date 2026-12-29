@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -11,6 +12,97 @@ import click
 
 from keeper_manifest.core.errors import CapabilityError, ManifestError, SchemaError
 from keeper_manifest.shim._types import ShimCommandResult, _redact_sensitive_args
+
+_INVISIBLE_OR_LINE_CHARS: frozenset[str] = frozenset(
+    {"\u0085", "\u00a0", "\u200b", "\u200c", "\u200d", "\u2028", "\u2029", "\ufeff"}
+)
+_UNICODE_DASH_CHARS: frozenset[str] = frozenset(
+    {
+        "\u2010",
+        "\u2011",
+        "\u2012",
+        "\u2013",
+        "\u2014",
+        "\u2015",
+        "\u2212",
+        "\ufe58",
+        "\ufe63",
+        "\uff0d",
+    }
+)
+_ALLOWED_REPORT_BOOL_FLAGS: frozenset[str] = frozenset(
+    {"--json", "--summary", "--strict", "--verbose", "-v", "--quiet", "-q", "--no-color", "--help"}
+)
+_ALLOWED_REPORT_VALUE_FLAGS: frozenset[str] = frozenset(
+    {"--format", "--days", "--limit", "--status"}
+)
+
+
+def _has_unsafe_shim_chars(value: str) -> bool:
+    return any(
+        ord(ch) < 0x20
+        or ord(ch) == 0x7F
+        or ch in _INVISIBLE_OR_LINE_CHARS
+        or unicodedata.category(ch) == "Cf"
+        or (unicodedata.category(ch).startswith("Z") and ch != " ")
+        for ch in value
+    )
+
+
+def _starts_with_dash_like(value: str) -> bool:
+    stripped = value.lstrip()
+    if not stripped:
+        return False
+    first = stripped[0]
+    if first == "-" or first in _UNICODE_DASH_CHARS:
+        return True
+    folded = unicodedata.normalize("NFKC", stripped)
+    return bool(folded and (folded[0] == "-" or folded[0] in _UNICODE_DASH_CHARS))
+
+
+def _validate_shim_arg(value: str, *, label: str) -> str:
+    """Reject control/invisible chars, Unicode whitespace, and dash-like option injection."""
+    if _has_unsafe_shim_chars(value):
+        raise ValueError(
+            f"shim {label} must not contain control characters or invisible characters"
+        )
+    if _starts_with_dash_like(value):
+        raise ValueError(f"shim {label} must not start with '-'")
+    return value
+
+
+def _validate_report_args(report_args: Sequence[str]) -> tuple[str, ...]:
+    """Allow only safe read-only flags and non-flag positional values in shim report_args."""
+    validated: list[str] = []
+    items = [str(arg) for arg in report_args]
+    idx = 0
+    while idx < len(items):
+        tok = items[idx]
+        if _has_unsafe_shim_chars(tok):
+            raise ValueError("shim report_args must not contain control or invisible characters")
+        if tok in _ALLOWED_REPORT_BOOL_FLAGS:
+            validated.append(tok)
+            idx += 1
+            continue
+        if "=" in tok and tok.startswith("--"):
+            flag, val = tok.split("=", 1)
+            if flag in _ALLOWED_REPORT_VALUE_FLAGS and val and not _starts_with_dash_like(val):
+                validated.append(tok)
+                idx += 1
+                continue
+            raise ValueError(f"shim report_args flag is not allowed: {tok!r}")
+        if tok in _ALLOWED_REPORT_VALUE_FLAGS:
+            if idx + 1 >= len(items):
+                raise ValueError(f"shim report_args flag {tok!r} requires a value")
+            val = _validate_shim_arg(items[idx + 1], label=f"report_args value for {tok}")
+            validated.extend([tok, val])
+            idx += 2
+            continue
+        if _starts_with_dash_like(tok):
+            raise ValueError(f"shim report_args flag is not allowed: {tok!r}")
+        validated.append(tok)
+        idx += 1
+    return tuple(validated)
 
 
 def _as_path(value: str | Path) -> Path:
@@ -95,17 +187,3 @@ def _with_provider_args(
         full_args.extend(["--folder-uid", folder_uid])
     full_args.extend(args)
     return full_args
-
-
-def _without_option(args: Sequence[str], flag: str) -> list[str]:
-    cleaned: list[str] = []
-    skip_next = False
-    for item in args:
-        if skip_next:
-            skip_next = False
-            continue
-        if item == flag:
-            skip_next = True
-            continue
-        cleaned.append(item)
-    return cleaned

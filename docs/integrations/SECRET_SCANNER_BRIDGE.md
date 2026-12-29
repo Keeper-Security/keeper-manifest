@@ -49,7 +49,8 @@ webhook:
 ## What's supported today
 
 - JSON Schema validation + pydantic models (`src/keeper_manifest/core/models_secret_scanner.py`).
-- Helpers normalizing payloads + verifying `sha256=` prefixed HMAC bodies when `hmac_secret_env` resolves to a configured secret (**development mode allows missing secret only with explicit acknowledgement** [`src/keeper_manifest/integrations/secret_scanner_bridge.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/integrations/secret_scanner_bridge.py)).
+- Helpers normalizing payloads + verifying `sha256=` prefixed HMAC bodies when `hmac_secret_env` resolves to a configured secret ([`src/keeper_manifest/integrations/secret_scanner_bridge.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/integrations/secret_scanner_bridge.py)). Missing or unset webhook secrets fail closed.
+- **`auto_rotate` fails closed:** both live and dry-run `auto_rotate` return `action: "rotation_unsupported"` because the bridge does not trigger immediate rotations. Perform immediate credential rotation explicitly with `keeper pam action rotate -r <UID>`.
 
 ## What's still upstream
 
@@ -80,4 +81,4 @@ Wire production automation only after validating HMAC verification and reconcili
 
 ## Design notes
 
-`dry_run_mode` must short-circuit live rotation hooks while still emitting structured summaries for ticketing. Maintain mapping tables under version control with PR review akin to firewall policy updates. Preserve raw webhook envelopes only in SOC-approved stores with redaction tooling; default bridge logs omit secret literals.
+`dry_run_mode` must short-circuit live rotation hooks while still emitting structured summaries for ticketing; in current builds, both live and dry-run `auto_rotate` return `rotation_unsupported`, and immediate rotation requires `keeper pam action rotate -r <UID>`. Maintain mapping tables under version control with PR review akin to firewall policy updates. Preserve raw webhook envelopes only in SOC-approved stores with redaction tooling; default bridge logs omit secret literals.

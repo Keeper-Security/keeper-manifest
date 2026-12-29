@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ from keeper_manifest.providers.commander_version import (
 @pytest.mark.live
 def test_live_cnapp_notification_center_nhi_audit_uss_and_cyberark(
     keeper_manifest_params: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify Commander 18.1.9 runtime probes, live readback, dry-run apply, and NHI audit on lab tenant."""
     assert supports_pam_cnapp_commands() is True
@@ -102,6 +104,15 @@ def test_live_cnapp_notification_center_nhi_audit_uss_and_cyberark(
     assert uss_outcomes[0].details.get("dry_run") is True
 
     # 5. CyberArk Import (KC-1246 / MM-18) Commander command parser verification
+    # Stub DNS solely for the synthetic internal hostname so the SSRF guard stays intact.
+    real_getaddrinfo = socket.getaddrinfo
+
+    def _fake_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> Any:
+        if host == "pvwa.smoke.internal":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.42", 0))]
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
     from keepercommander.commands.pam_import.cyberark_import import CyberArkPAMImportCommand
 
     cmd = CyberArkPAMImportCommand()

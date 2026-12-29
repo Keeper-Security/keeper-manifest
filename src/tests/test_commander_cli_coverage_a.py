@@ -337,18 +337,27 @@ def test_saas_remove_kwargs_falls_back_to_title_and_keeps_optional_resource() ->
 
 def test_discover_managed_companies_import_error_raises_capability(monkeypatch) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
 
+    import importlib
+
     saved = builtins.__import__
+    saved_import_module = importlib.import_module
 
     def _block_keeper_only(name: str, *args: Any, **kwargs: Any) -> Any:
         if name == "keepercommander":
             raise ImportError("simulated missing keepercommander")
         return saved(name, *args, **kwargs)
 
+    def _block_keeper_import_module(name: str, package: str | None = None) -> Any:
+        if name == "keepercommander" or name.startswith("keepercommander."):
+            raise ImportError("simulated missing keepercommander")
+        return saved_import_module(name, package)
+
     monkeypatch.setattr(builtins, "__import__", _block_keeper_only)
+    monkeypatch.setattr(importlib, "import_module", _block_keeper_import_module)
 
     provider = CommanderCliProvider(folder_uid="fld")
     with pytest.raises(CapabilityError, match="MSP discover requires keepercommander"):
@@ -357,7 +366,7 @@ def test_discover_managed_companies_import_error_raises_capability(monkeypatch) 
 
 def test_discover_managed_companies_skips_bad_rows_and_sorts(monkeypatch) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     _stub_keeper_pkg_for_discover_managed(
@@ -382,7 +391,7 @@ def test_discover_managed_companies_skips_bad_rows_and_sorts(monkeypatch) -> Non
 
 def test_discover_managed_companies_wraps_unexpected_exceptions(monkeypatch) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     pkg = ModuleType("keepercommander")
@@ -400,7 +409,7 @@ def test_discover_managed_companies_wraps_unexpected_exceptions(monkeypatch) -> 
 
 def test_discover_managed_companies_capability_error_reraises(monkeypatch) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     pkg = ModuleType("keepercommander")
@@ -423,7 +432,7 @@ def test_run_enterprise_info_cmd_timeout_raises_capability(monkeypatch) -> None:
 
     strip_keeper_env(monkeypatch)
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
 
@@ -448,7 +457,7 @@ def test_run_enterprise_info_cmd_nonzero_rc_raises_capability(monkeypatch) -> No
 
     strip_keeper_env(monkeypatch)
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
 
@@ -466,7 +475,7 @@ def test_run_enterprise_info_cmd_nonzero_rc_raises_capability(monkeypatch) -> No
 
 def test_discover_enterprise_requires_node_rows(monkeypatch) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
 
@@ -483,7 +492,7 @@ def test_discover_enterprise_requires_node_rows(monkeypatch) -> None:
 
 def test_discover_enterprise_handles_non_json_list_payload(monkeypatch) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     payloads = iter([json.dumps({"kind": "object"})])
@@ -501,7 +510,7 @@ def test_discover_enterprise_handles_non_json_list_payload(monkeypatch) -> None:
 
 def test_discover_enterprise_wraps_generic_exception(monkeypatch) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
 
@@ -519,7 +528,7 @@ def test_discover_enterprise_wraps_generic_exception(monkeypatch) -> None:
 def test_apply_gateway_dry_run_create_update_delete_argv_shapes(monkeypatch) -> None:
     _patch_keepersemver(monkeypatch)
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     recorder: list[list[str]] = []
@@ -607,7 +616,7 @@ def test_apply_gateway_dry_run_create_update_delete_argv_shapes(monkeypatch) -> 
 def test_apply_gateway_update_no_fields_is_noop(monkeypatch) -> None:
     _patch_keepersemver(monkeypatch)
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     edits: list[tuple[Any, ...]] = []
@@ -646,7 +655,7 @@ def test_apply_gateway_update_no_fields_is_noop(monkeypatch) -> None:
 def test_apply_gateway_non_dry_create_records_outcome(monkeypatch) -> None:
     _patch_keepersemver(monkeypatch)
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     pam_calls: list[tuple[Any, ...]] = []
@@ -701,7 +710,7 @@ def test_apply_ksm_app_delete_and_rename_dry_run(monkeypatch) -> None:
     _patch_keepersemver(monkeypatch)
 
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     removals: list[Any] = []
@@ -754,7 +763,7 @@ def test_apply_ksm_app_rename_requires_new_name(monkeypatch) -> None:
     _patch_keepersemver(monkeypatch)
 
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     provider = CommanderCliProvider(folder_uid="fld")
@@ -781,17 +790,26 @@ def test_apply_ksm_app_rename_capability_when_ks_command_missing(monkeypatch) ->
     _patch_keepersemver(monkeypatch)
 
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
+    import importlib
+
     importer = builtins.__import__
+    importer_mod = importlib.import_module
 
     def _block_ksm(name: str, *args: Any, **kwargs: Any) -> Any:
         if name == "keepercommander.commands.ksm":
             raise ImportError("missing ksm command module")
         return importer(name, *args, **kwargs)
 
+    def _block_ksm_mod(name: str, package: str | None = None) -> Any:
+        if name == "keepercommander.commands.ksm":
+            raise ImportError("missing ksm command module")
+        return importer_mod(name, package)
+
     monkeypatch.setattr(builtins, "__import__", _block_ksm)
+    monkeypatch.setattr(importlib, "import_module", _block_ksm_mod)
 
     provider = CommanderCliProvider(folder_uid="fld")
     plan = Plan(
@@ -802,7 +820,7 @@ def test_apply_ksm_app_rename_capability_when_ks_command_missing(monkeypatch) ->
                 uid_ref="blocked",
                 resource_type="ksm_app",
                 title="t",
-                keeper_uid="uuid",
+                keeper_uid="KSMAppUid000000000000Q",
                 after={"name": "Next"},
                 before={},
             ),
@@ -811,4 +829,5 @@ def test_apply_ksm_app_rename_capability_when_ks_command_missing(monkeypatch) ->
     )
     with pytest.raises(CapabilityError) as excinfo:
         provider.apply_ksm_plan(plan)
+    assert excinfo.value.context.get("command") == "KSMCommand"
     assert "KSMCommand is unavailable" in excinfo.value.reason

@@ -24,6 +24,7 @@ from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import outcome as _outcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.workflow import _workflow_string_list
+from keeper_manifest.providers._commander_facade import import_commander_module
 from keeper_manifest.providers._commander_mixins._workflow_epm_bridges_cloud import (
     _CNAPP_MOD as _CNAPP_MOD,
 )
@@ -156,7 +157,7 @@ def _is_canonical_bridge_uid(value: Any) -> bool:
         return False
     try:
         raw = base64.urlsafe_b64decode((value + "==").encode("ascii"))
-    except Exception:  # noqa: BLE001
+    except (ValueError, TypeError):
         return False
     return len(raw) == 16
 
@@ -208,10 +209,11 @@ def _preflight_owned_bridge_uids(
             _coalesced_sync_down(params, force=True)
         else:
             _hydrate_cold_vault_params(params)
+        from keeper_manifest.providers._write_leases import require_verified_owner_flag
+
         owners = getattr(params, "record_owner_cache", None)
         for label, uid in checked:
-            owner_entry = owners.get(uid) if isinstance(owners, Mapping) else None
-            if getattr(owner_entry, "owner", None) is not True:
+            if not require_verified_owner_flag(owners, uid):
                 raise CapabilityError(
                     reason=(
                         f"{family} {label} {uid!r} native ownership is unverified "
@@ -347,7 +349,7 @@ def discover_ai_policy(provider: Any, manifest_source: Any) -> dict[str, Any]:
     if not isinstance(policies, list) or not policies:
         return {"policies": []}
     try:
-        ai_mod = importlib.import_module("keepercommander.commands.pam_import.keeper_ai_settings")
+        ai_mod = import_commander_module("keepercommander.commands.pam_import.keeper_ai_settings")
     except ImportError:
         return {"policies": []}
     params = provider._get_keeper_params()
@@ -368,7 +370,7 @@ def discover_ai_policy(provider: Any, manifest_source: Any) -> dict[str, Any]:
                 row = dict(pol)
                 row.update(settings)
                 out.append(row)
-        except Exception:  # noqa: BLE001
+        except (ImportError, AttributeError, TypeError, ValueError):
             continue
     return {"policies": out}
 
@@ -440,7 +442,7 @@ def apply_ai_policy_plan(
             cfg_uid, label="config_uid", family="keeper-ai-policy.v1", change=change
         )
         try:
-            ai_mod = importlib.import_module(
+            ai_mod = import_commander_module(
                 "keepercommander.commands.pam_import.keeper_ai_settings"
             )
         except ImportError as exc:

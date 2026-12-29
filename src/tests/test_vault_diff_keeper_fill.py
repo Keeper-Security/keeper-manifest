@@ -95,7 +95,7 @@ def _live_custom_marker(*settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_keeper_fill_both_none_no_changes() -> None:
-    changes = compute_vault_diff(_manifest(), [], live_keeper_fill={})
+    changes = compute_vault_diff(_manifest(), [], live_keeper_fill={}, manifest_name="demo")
 
     assert changes == []
 

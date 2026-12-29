@@ -24,7 +24,7 @@ You see, at a glance:
 | ---------- | ----------------------------------------- | ----------------------------------------------- |
 | `validate` | Schema, graph, and optional online checks | `keeper-manifest validate env.yaml`             |
 | `plan`     | Delta vs the provider                     | `keeper-manifest --provider mock plan env.yaml` |
-| `apply`    | Run the plan                              | `keeper-manifest apply env.yaml --auto-approve` |
+| `apply`    | Run the approved plan                     | `keeper-manifest apply env.yaml --plan plan.json --expected-plan-sha256 <sha256> --auto-approve` |
 | `diff`     | Field-level view                          | `keeper-manifest diff env.yaml`                 |
 | `import`   | Adopt unmanaged records                   | `keeper-manifest import env.yaml --dry-run`     |
 | `doctor`   | Dependency and env snapshot               | `keeper-manifest doctor`                        |

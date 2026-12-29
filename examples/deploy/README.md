@@ -1,12 +1,12 @@
 # Keeper Manifest Deployment Package
 
-Lockstep: Keeper Manifest < - > keepercommander 18.1.12 (this package).
+Lockstep: Keeper Manifest < - > keepercommander 18.2.2 (this package).
 
 ## Quick install (host)
 
 ```bash
 cd <keeper-manifest-repo>
-bash deploy/install.sh
+bash examples/deploy/install.sh
 source .venv-keeper-manifest/bin/activate
 keeper-manifest --help
 ```
@@ -14,8 +14,8 @@ keeper-manifest --help
 ## Hermetic container
 
 ```bash
-docker build -f deploy/Dockerfile -t keeper-manifest:0.1.0 .
-docker run --rm -v $(pwd)/manifests:/manifests keeper-manifest:0.1.0 validate /manifests/env.yaml
+docker build -f examples/deploy/Dockerfile -t keeper-manifest:1.1.3 .
+docker run --rm -v $(pwd)/manifests:/manifests keeper-manifest:1.1.3 validate /manifests/env.yaml
 ```
 
 ## Why pinned

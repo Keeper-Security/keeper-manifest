@@ -167,9 +167,46 @@ def test_apply_saas_set_missing_commander_raises_capability_error(
     monkeypatch.setitem(sys.modules, "keepercommander.commands.pam_saas.set", st)
 
     live = _live_fixture()
-    plan = Plan(manifest_name="p", changes=[], order=[])
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="user.alice",
+        resource_type="pamUser",
+        title="alice",
+        keeper_uid="USER_UID",
+    )
+    plan = Plan(manifest_name="p", changes=[change], order=["user.alice"])
     with pytest.raises(CapabilityError, match="PAMActionSaasSetCommand is unavailable"):
         provider._apply_pam_user_saas_plugins(plan, live)
+
+
+def test_saas_plugin_set_gated_on_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When plan is provided, empty/NOOP plans emit zero SaaS plugin set entries."""
+    m = _manifest_with_user(
+        saas_plugins=[{"plugin_name": "salesforce", "config_record_uid": "CFGREC"}]
+    )
+    live = _live_fixture()
+    empty_plan = Plan(manifest_name="p", changes=[], order=[])
+    assert build_pam_user_saas_plugin_set_entries(m, live, plan=empty_plan) == []
+
+    noop_plan = Plan(
+        manifest_name="p",
+        changes=[
+            Change(
+                kind=ChangeKind.NOOP,
+                uid_ref="user.alice",
+                resource_type="pamUser",
+                title="alice",
+                keeper_uid="USER_UID",
+            )
+        ],
+        order=["user.alice"],
+    )
+    assert build_pam_user_saas_plugin_set_entries(m, live, plan=noop_plan) == []
+
+    provider = CommanderCliProvider.__new__(CommanderCliProvider)
+    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    provider._manifest_source = m
+    assert provider._apply_pam_user_saas_plugins(empty_plan, live) == []
 
 
 def test_mock_dry_run_records_saas_preview_commands() -> None:

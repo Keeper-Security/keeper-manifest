@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from keeper_manifest.core import (
     build_plan,
     compute_vault_diff,
@@ -11,6 +13,7 @@ from keeper_manifest.core import (
     vault_record_apply_order,
 )
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.errors import SchemaError
 from keeper_manifest.providers import MockProvider
 
 
@@ -83,10 +86,8 @@ def test_custom_field_removed_is_update() -> None:
     assert update.after["custom"] == []
 
 
-def test_duplicate_custom_labels_are_currently_schema_valid() -> None:
-    # rules.py rejects duplicate labels in records[].fields, not records[].custom.
-    manifest = load_vault_manifest(
-        _vault_doc([_custom("API Key", "old-key"), _custom("API Key", "new-key")])
-    )
-
-    assert [field["label"] for field in manifest.records[0].custom] == ["API Key", "API Key"]
+def test_duplicate_custom_labels_are_rejected() -> None:
+    with pytest.raises(SchemaError, match="duplicate custom field labels: API Key"):
+        load_vault_manifest(
+            _vault_doc([_custom("API Key", "old-key"), _custom("API Key", "new-key")])
+        )

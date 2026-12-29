@@ -13,6 +13,12 @@
   },
   {
     "path": "integrations/terraform/modules/keeper_pam_environment/scripts/keeper_manifest_tf_bridge.py",
+    "scope": "_run_local_exec",
+    "sink": "subprocess.run",
+    "count": 3
+  },
+  {
+    "path": "integrations/terraform/modules/keeper_pam_environment/scripts/keeper_manifest_tf_bridge.py",
     "scope": "main",
     "sink": "subprocess.run",
     "count": 1
@@ -37,25 +43,13 @@
   },
   {
     "path": "scripts/security/mitigate_dependency_cves.py",
+    "scope": "_run_git_head_sha",
+    "sink": "subprocess.run",
+    "count": 1
+  },
+  {
+    "path": "scripts/security/mitigate_dependency_cves.py",
     "scope": "_run_uv_lock_upgrade",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "scripts/security/mitigate_dependency_cves.py",
-    "scope": "cmd_mitigate",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "scripts/security/mitigate_dependency_cves.py",
-    "scope": "cmd_validate_bundle",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "scripts/security/mitigate_dependency_cves.py",
-    "scope": "cmd_validate_commander_bump",
     "sink": "subprocess.run",
     "count": 1
   },
@@ -67,13 +61,7 @@
   },
   {
     "path": "scripts/smoke/_live_ops.py",
-    "scope": "_remove_project_tree",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "scripts/smoke/_live_ops.py",
-    "scope": "_sdk_allow",
+    "scope": "_sdk_capture",
     "sink": "subprocess.run",
     "count": 1
   },
@@ -120,81 +108,15 @@
     "count": 1
   },
   {
-    "path": "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/drift_watch.py",
-    "scope": "_open_github_pr",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/drift_watch.py",
-    "scope": "_run_keeper_manifest_plan",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/drift_watch.py",
-    "scope": "_run_safe_git",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/providers_gate.py",
-    "scope": "run_cli_bounded",
-    "sink": "subprocess.Popen",
-    "count": 1
-  },
-  {
-    "path": "src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/providers_gate.py",
-    "scope": "run_cli_bounded",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/auth/helper.py",
-    "scope": "_perform_commander_login",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
     "path": "src/keeper_manifest/auth/helper.py",
     "scope": "load_helper_from_path",
     "sink": "importlib.util.spec_from_file_location",
     "count": 1
   },
   {
-    "path": "src/keeper_manifest/cli/_live/runbook.py",
-    "scope": "_run",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/cli/_precommit/install.py",
-    "scope": "_resolve_hooks_dir",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/cli/_precommit/scan.py",
-    "scope": "_get_staged_diff",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/cli/_report/_nhi_collect.py",
-    "scope": "_collect_commander_nhi_report_in_process_with_status",
+    "path": "src/keeper_manifest/cli/_main_runtime.py",
+    "scope": "__getattr__",
     "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/cli/_report/ksm_usage.py",
-    "scope": "_collect_ksm_apps_in_process_with_status",
-    "sink": "importlib.import_module",
-    "count": 4
-  },
-  {
-    "path": "src/keeper_manifest/cli/_report/runner.py",
-    "scope": "_run_bounded",
-    "sink": "subprocess.run",
     "count": 1
   },
   {
@@ -210,45 +132,15 @@
     "count": 1
   },
   {
-    "path": "src/keeper_manifest/cli/cmd_bundle.py",
-    "scope": "_run_report",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
     "path": "src/keeper_manifest/cli/cmd_ci_check.py",
     "scope": "_cli_main",
     "sink": "importlib.import_module",
     "count": 1
   },
   {
-    "path": "src/keeper_manifest/cli/cmd_discover.py",
-    "scope": "_run_pam_list",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/cli/cmd_drift_watch.py",
-    "scope": "_git_working_tree_is_clean",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/cli/cmd_history.py",
-    "scope": "_run_audit_log_report",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
     "path": "src/keeper_manifest/cli/cmd_misc.py",
     "scope": "<module>",
     "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/cli/cmd_misc.py",
-    "scope": "_find_keeper_ss_binary",
-    "sink": "subprocess.run",
     "count": 1
   },
   {
@@ -276,14 +168,74 @@
     "count": 1
   },
   {
-    "path": "src/keeper_manifest/core/lock.py",
-    "scope": "_posix_process_start_stamp",
+    "path": "src/keeper_manifest/cli/command_registration.py",
+    "scope": "_LazyCommandMap._load",
+    "sink": "importlib.import_module",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/cli/command_registration.py",
+    "scope": "_LazyCommandMap.pop",
+    "sink": "importlib.import_module",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/cli/command_registration.py",
+    "scope": "load_lazy_symbol",
+    "sink": "importlib.import_module",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/cli/command_registration.py",
+    "scope": "register_commands",
+    "sink": "importlib.import_module",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/core/__init__.py",
+    "scope": "_CoreDomainShimLoader.create_module",
+    "sink": "importlib.import_module",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/core/__init__.py",
+    "scope": "__getattr__",
+    "sink": "importlib.import_module",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/core/boundaries/exec.py",
+    "scope": "RepoToolExec.run_bytes_bounded",
+    "sink": "subprocess.run",
+    "count": 2
+  },
+  {
+    "path": "src/keeper_manifest/core/boundaries/exec.py",
+    "scope": "TrustedToolExec.run",
     "sink": "subprocess.run",
     "count": 1
   },
   {
-    "path": "src/keeper_manifest/core/lock.py",
-    "scope": "_windows_process_start_stamp",
+    "path": "src/keeper_manifest/core/boundaries/exec.py",
+    "scope": "UserCommandExec.run",
+    "sink": "subprocess.run",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/core/boundaries/exec.py",
+    "scope": "execvpe_replace",
+    "sink": "os.execvpe",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/core/boundaries/exec.py",
+    "scope": "run_bounded_popen_with_drain",
+    "sink": "subprocess.Popen",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/core/boundaries/exec.py",
+    "scope": "run_bounded_subprocess",
     "sink": "subprocess.run",
     "count": 1
   },
@@ -294,44 +246,8 @@
     "count": 1
   },
   {
-    "path": "src/keeper_manifest/integrations/eso_bridge.py",
-    "scope": "_resolve_via_commander",
-    "sink": "subprocess.Popen",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/integrations/eso_bridge.py",
-    "scope": "_resolve_via_commander",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/integrations/eso_bridge.py",
-    "scope": "_resolve_via_ksm",
-    "sink": "subprocess.Popen",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/integrations/langchain.py",
-    "scope": "KeeperManifestApplyTool._run",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/integrations/langchain.py",
-    "scope": "KeeperManifestPlanTool._run",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/integrations/langchain.py",
-    "scope": "KeeperManifestValidateTool._run",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/integrations/secret_scanner_bridge.py",
-    "scope": "trigger_rotation",
+    "path": "src/keeper_manifest/core/safe_subprocess.py",
+    "scope": "run_isolated",
     "sink": "subprocess.run",
     "count": 1
   },
@@ -342,27 +258,9 @@
     "count": 1
   },
   {
-    "path": "src/keeper_manifest/policy/engine.py",
-    "scope": "_write_opa_capabilities",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/policy/engine.py",
-    "scope": "validate_with_cedar",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/policy/engine.py",
-    "scope": "validate_with_opa",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
     "path": "src/keeper_manifest/providers/_commander_facade.py",
-    "scope": "commander_module",
-    "sink": "builtins.__import__",
+    "scope": "import_commander_module",
+    "sink": "importlib.import_module",
     "count": 1
   },
   {
@@ -396,24 +294,6 @@
     "count": 2
   },
   {
-    "path": "src/keeper_manifest/providers/_commander_handlers/compliance.py",
-    "scope": "_prepare_evidence_stream_alert_create",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/compliance.py",
-    "scope": "_reconcile_evidence_stream_recipient",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/compliance.py",
-    "scope": "_resolve_created_evidence_stream_alert_id",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
     "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
     "scope": "EmailConfigHandler._create_email_record",
     "sink": "importlib.import_module",
@@ -421,85 +301,7 @@
   },
   {
     "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
-    "scope": "EmailConfigHandler._delete_email_record",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
-    "scope": "EmailConfigHandler._ensure_email_vault_ready",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
-    "scope": "EmailConfigHandler._native_email_rows",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
-    "scope": "EmailConfigHandler._record_email_created",
-    "sink": "importlib.import_module",
-    "count": 2
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
-    "scope": "EmailConfigHandler._refresh_email_vault",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
-    "scope": "EmailConfigHandler._save_email_marker",
-    "sink": "importlib.import_module",
-    "count": 2
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
-    "scope": "EmailConfigHandler._update_email_record",
-    "sink": "importlib.import_module",
-    "count": 2
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
-    "scope": "EmailConfigHandler._verified_email_record",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
-    "scope": "EmailConfigHandler._verify_email_secret_source",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
     "scope": "EmailConfigHandler.apply_email_config_plan",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/email_config.py",
-    "scope": "EmailConfigHandler.discover_email_configs",
-    "sink": "importlib.import_module",
-    "count": 2
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/enterprise_api_key.py",
-    "scope": "EnterpriseApiKeyHandler.apply_enterprise_api_key_create",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/enterprise_api_key.py",
-    "scope": "EnterpriseApiKeyHandler.apply_enterprise_api_key_delete",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/enterprise_api_key.py",
-    "scope": "EnterpriseApiKeyHandler.discover_enterprise_api_keys",
     "sink": "importlib.import_module",
     "count": 1
   },
@@ -607,18 +409,6 @@
   },
   {
     "path": "src/keeper_manifest/providers/_commander_handlers/rotation.py",
-    "scope": "RotationHandler.discover_rotation_policies",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/rotation.py",
-    "scope": "RotationHandler.discover_rotation_schedules",
-    "sink": "importlib.import_module",
-    "count": 3
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_handlers/rotation.py",
     "scope": "_read_gateway_discovery_rules",
     "sink": "importlib.import_module",
     "count": 1
@@ -636,12 +426,6 @@
     "count": 1
   },
   {
-    "path": "src/keeper_manifest/providers/_commander_handlers/siem.py",
-    "scope": "_ensure_enterprise_loaded",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
     "path": "src/keeper_manifest/providers/_commander_handlers/tunnel.py",
     "scope": "_command_class",
     "sink": "importlib.import_module",
@@ -649,57 +433,9 @@
   },
   {
     "path": "src/keeper_manifest/providers/_commander_mixins/_workflow_epm_bridges_cloud.py",
-    "scope": "_run_owned_ksm_bridge_mutation._run_once",
-    "sink": "importlib.import_module",
-    "count": 2
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/_workflow_epm_bridges_cloud.py",
     "scope": "discover_cspm",
     "sink": "importlib.import_module",
     "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/_workflow_epm_bridges_cloud.py",
-    "scope": "discover_nhi",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/device_approval.py",
-    "scope": "approve_or_deny_notification",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/device_approval.py",
-    "scope": "discover_notification_center_approvals",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/ksm.py",
-    "scope": "_KsmMixin._ksm_call_in_target_session",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/ksm.py",
-    "scope": "_KsmMixin._ksm_parent_params_snapshot",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/ksm.py",
-    "scope": "_KsmMixin._run_ksm_mc_command",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/policy_artifacts.py",
-    "scope": "apply",
-    "sink": "importlib.import_module",
-    "count": 4
   },
   {
     "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_bridges.py",
@@ -709,21 +445,9 @@
   },
   {
     "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_bridges.py",
-    "scope": "apply_ai_policy_plan",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_bridges.py",
     "scope": "apply_slack_gate_plan",
     "sink": "importlib.import_module",
     "count": 3
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_bridges.py",
-    "scope": "discover_ai_policy",
-    "sink": "importlib.import_module",
-    "count": 1
   },
   {
     "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_command.py",
@@ -756,24 +480,6 @@
     "count": 1
   },
   {
-    "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_jit.py",
-    "scope": "apply_jit_dag_settings",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_jit.py",
-    "scope": "discover_jit_dag_settings",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_jit.py",
-    "scope": "remove_jit_dag_settings",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
     "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_saas.py",
     "scope": "discover_saas_rotation",
     "sink": "importlib.import_module",
@@ -789,132 +495,6 @@
     "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_uss.py",
     "scope": "discover_secrets_sync",
     "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/ai_policy_provider.py",
-    "scope": "AiPolicyProvider._apply_pam_dag_ai_policy_plan",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/ai_policy_provider.py",
-    "scope": "AiPolicyProvider._discover_pam_dag_ai_policies",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/ai_token_provider.py",
-    "scope": "AiTokenProvider._apply_ksm_ai_token_plan",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "_command_class",
-    "sink": "importlib.import_module",
-    "count": 2
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "_sdk_package_importable",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "keeper_binary_version",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "supports_ai_agent_enforcements",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "supports_proto_api_request",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "supports_proto_enterprise",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "supports_proto_pam",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "supports_secrets_manager_token_add",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "supports_secrets_manager_usage_report",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "supports_service_mode_federated_login",
-    "sink": "importlib.import_module",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/commander_version.py",
-    "scope": "supports_tree_format_json_shares",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/k8s_eso_provider.py",
-    "scope": "K8sEsoProvider._read_live_cluster_secret_stores",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/k8s_eso_provider.py",
-    "scope": "K8sEsoProvider._read_live_external_secrets",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/k8s_eso_provider.py",
-    "scope": "K8sEsoProvider.apply",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/keeper_manifest_spec_provider.py",
-    "scope": "CommanderSpecBackend.create_record",
-    "sink": "builtins.__import__",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/keeper_manifest_spec_provider.py",
-    "scope": "CommanderSpecBackend.update_record",
-    "sink": "builtins.__import__",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/terraform_provider.py",
-    "scope": "TerraformProvider.apply",
-    "sink": "subprocess.run",
-    "count": 1
-  },
-  {
-    "path": "src/keeper_manifest/providers/terraform_provider.py",
-    "scope": "TerraformProvider.plan",
-    "sink": "subprocess.run",
     "count": 1
   },
   {

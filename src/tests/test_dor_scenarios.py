@@ -34,7 +34,8 @@ def _commander_provider(
     monkeypatch: pytest.MonkeyPatch, manifest_name: str
 ) -> CommanderCliProvider:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     return CommanderCliProvider(
         folder_uid="folder-uid",
@@ -135,8 +136,14 @@ def test_ksm_rotation_mid_apply_does_not_invalidate_session(
     from keeper_manifest.providers._commander_handlers import pam_core
 
     provider = _commander_provider(monkeypatch, "dor-rotation")
-    # An empty native tree permits import preflight without any reused folders.
-    params = SimpleNamespace(folder_cache={})
+    # Provide a valid owned discovery folder entry so pre-apply passes and hits import.
+    params = SimpleNamespace(
+        folder_cache={
+            "folder-uid": SimpleNamespace(
+                uid="folder-uid", name="Root", parent_uid="", type="user_folder"
+            )
+        }
+    )
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(
         pam_core, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)

@@ -7,10 +7,11 @@ analogue - see ``msp_target_admin_bootstrap.py`` module docstring).
 
 Flow (sequential, atomic on failure):
 
-1. **Pre-approve any pending devices** for ``email`` via
-   :func:`keeper_manifest.providers._commander_mixins.device_approval.approve_user_devices`.
-   This is always run, even on a fresh apply with nothing pending - keeps
-   the helper's contract simple.
+1. **Pre-approve the exact provisioned device** for ``email`` via
+   :func:`keeper_manifest.providers._commander_mixins.device_approval.approve_user_devices`
+   using the exact device token carried into the first-login params. Fails
+   closed when that token is absent, ambiguous, or unmatched; never approves
+   all pending devices.
 2. **Build a fresh** :class:`KeeperParams` instance carrying ``user=email``
    + ``password=one_time_password``. The MSP admin's device token / private
    key are bound onto the new params so the in-process LoginV3Flow can
@@ -57,15 +58,15 @@ Hookable seams (monkeypatch surface for tests):
 
 from __future__ import annotations
 
+import base64
+import inspect
 import logging
 import secrets
 import string
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from keeper_manifest.core.errors import CapabilityError
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 LOGGER = logging.getLogger("keeper_manifest.providers.commander.auth_as_user")
 
@@ -88,27 +89,6 @@ _PWD_RETRY_LENGTHS = (32, 48, 64)
 # import doesn't fire when this module is imported in test/offline contexts).
 # Tests override these with simpler exception classes.
 # ---------------------------------------------------------------------------
-
-
-def _resolve_login_exception_classes() -> dict[str, Sequence[type[BaseException]]]:
-    """Return live exception class tuples for each retryable error category.
-
-    Today (Commander 17.2.x) the upstream login machinery raises plain
-    ``Exception`` subclasses with content-bearing messages - there is no
-    typed exception hierarchy for "device not approved" vs "invalid auth
-    hash" vs "REQUIRES_2FA". The fall-back identification path is to match
-    on the exception message, which lives in ``_classify_login_failure``.
-
-    Tests bypass this entirely by injecting tuples like
-    ``_LOGIN_DEVICE_NOT_APPROVED_EXCEPTIONS = (_DeviceNotApproved,)`` so
-    the classification short-circuits on isinstance.
-    """
-    return {
-        "device_not_approved": tuple(_LOGIN_DEVICE_NOT_APPROVED_EXCEPTIONS),
-        "invalid_password": tuple(_LOGIN_INVALID_PASSWORD_EXCEPTIONS),
-        "twofa_required": tuple(_LOGIN_TWOFA_EXCEPTIONS),
-        "complexity_rejected": tuple(_LOGIN_COMPLEXITY_REJECTED_EXCEPTIONS),
-    }
 
 
 # Module-level tuples - empty by default; tests fill them in via
@@ -172,11 +152,28 @@ def authenticate_as_bootstrapped_user(
 
     pre_approval_params = target_mc_params if target_mc_params is not None else msp_params
 
-    # Step 1 - pre-approve any pending devices. We always run this even on
-    # the empty-pending case so the helper's contract is "caller never has
-    # to think about device approval".
+    # Step 1 - build first-login params so pre-approval is strictly bound to
+    # the exact provisioned device token carried into first-login params.
+    new_password = _generate_permanent_password(msp_params)
+    user_params = _create_user_keeper_params(
+        msp_params=msp_params,
+        email=email,
+        one_time_password=one_time_password,
+        target_mc=target_mc,
+    )
+    expected_device_token = _resolve_provisioned_device_token(
+        user_params=user_params,
+        msp_params=msp_params,
+        email=email,
+    )
+
     try:
-        _pre_approve_devices_for_user(pre_approval_params, email)
+        _call_pre_approve(
+            pre_approval_params,
+            email,
+            expected_device_token,
+            allow_empty_pending=True,
+        )
     except CapabilityError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -186,22 +183,13 @@ def authenticate_as_bootstrapped_user(
             ),
             resource_type=_RESOURCE_TYPE,
             next_action=(
-                f"operator must run `enterprise device-approve {email}` against "
+                f"operator must verify the exact provisioning device token and run "
+                f"`enterprise device-approve {email}` for that specific device against "
                 f"the Admin Console manually, then retry the apply"
             ),
         ) from exc
 
     # Step 2-5 - login with retry budgets.
-    new_password = _generate_permanent_password(msp_params)
-    user_params = _create_user_keeper_params(
-        msp_params=msp_params,
-        email=email,
-        one_time_password=one_time_password,
-        target_mc=target_mc,
-    )
-
-    import inspect
-
     device_attempts = 0
     pwd_attempts = 0
     _login_flow_accepts_admin = False
@@ -255,10 +243,12 @@ def authenticate_as_bootstrapped_user(
                             f"in an interactive Admin Console session and then re-run apply"
                         ),
                     ) from exc
-                # Re-run pre-approval and retry login. Use the same scope as
-                # the initial attempt (MC params when provided, else MSP).
+                # Re-run exact single-device approval and retry login. Use the
+                # same scope and provisioned device token as the initial attempt.
                 try:
-                    _pre_approve_devices_for_user(pre_approval_params, email)
+                    _call_pre_approve(pre_approval_params, email, expected_device_token)
+                except CapabilityError:
+                    raise
                 except Exception as inner_exc:  # noqa: BLE001
                     raise CapabilityError(
                         reason=(
@@ -268,7 +258,8 @@ def authenticate_as_bootstrapped_user(
                         resource_type=_RESOURCE_TYPE,
                         next_action=(
                             f"operator must run `enterprise device-approve {email}` "
-                            f"in an interactive Admin Console session"
+                            f"for the specific provisioning device in an interactive "
+                            f"Admin Console session"
                         ),
                     ) from inner_exc
                 continue
@@ -407,11 +398,219 @@ def authenticate_as_bootstrapped_user(
 # ---------------------------------------------------------------------------
 
 
-def _pre_approve_devices_for_user(msp_params: Any, target_email: str) -> Any:
-    """Delegate to the device-approval helper. Hookable for tests."""
+def _normalise_token_value(raw: Any) -> bytes | str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        if len(raw) == 0:
+            return None
+        try:
+            if not raw.decode("ascii").strip():
+                return None
+        except UnicodeDecodeError:
+            pass
+        return raw
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        return stripped if stripped else None
+    return None
+
+
+def _tokens_equal(left: bytes | str, right: bytes | str) -> bool:
+    if isinstance(left, str) and isinstance(right, str):
+        return left == right
+    if isinstance(left, bytes) and isinstance(right, bytes):
+        return left == right
+    if isinstance(left, str) and isinstance(right, bytes):
+        text, raw = left, right
+    elif isinstance(left, bytes) and isinstance(right, str):
+        text, raw = right, left
+    else:
+        return False
+    try:
+        if text == raw.decode("ascii").strip():
+            return True
+    except UnicodeDecodeError:
+        pass
+    raw_b64 = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    return text.rstrip("=") == raw_b64
+
+
+def _extract_device_token(params: Any) -> bytes | str | None:
+    if params is None:
+        return None
+    token = _normalise_token_value(getattr(params, "device_token", None))
+    if token is not None:
+        return token
+    config = getattr(params, "config", None)
+    if isinstance(config, dict):
+        return _normalise_token_value(config.get("device_token"))
+    return None
+
+
+def _resolve_provisioned_device_token(
+    *,
+    user_params: Any,
+    msp_params: Any,
+    email: str,
+) -> bytes | str | None:
+    """Resolve the exact provisioned device token carried into first-login params.
+
+    Fails closed if both ``user_params`` and ``msp_params`` specify device
+    tokens that do not match exactly.
+    """
+    user_token = _extract_device_token(user_params)
+    msp_token = _extract_device_token(msp_params)
+    if (
+        user_token is not None
+        and msp_token is not None
+        and not _tokens_equal(user_token, msp_token)
+    ):
+        raise CapabilityError(
+            reason=(
+                f"first-login device_token for {email} does not match the provisioning "
+                "MSP session device_token; refusing device approval"
+            ),
+            resource_type=_RESOURCE_TYPE,
+            next_action=(
+                f"verify the KeeperParams device identity matches the provisioning session "
+                f"or approve only the intended device manually via `enterprise device-approve {email}`"
+            ),
+        )
+    return user_token if user_token is not None else msp_token
+
+
+def _has_zero_pending_devices_for_known_user(params: Any, target_email: str) -> bool:
+    """Return True iff ``params.enterprise`` resolves ``target_email`` with 0 pending rows."""
+    enterprise = getattr(params, "enterprise", None)
+    if not isinstance(enterprise, Mapping):
+        return False
+    users = enterprise.get("users")
+    if not isinstance(users, Iterable):
+        return False
+    target = target_email.strip().casefold()
+    enterprise_user_id: int | None = None
+    for user in users:
+        if not isinstance(user, Mapping):
+            continue
+        live = str(user.get("username") or user.get("email") or "").strip().casefold()
+        if live == target:
+            uid = user.get("enterprise_user_id") or user.get("enterpriseUserId")
+            if uid is None:
+                continue
+            try:
+                enterprise_user_id = int(uid)
+                break
+            except (TypeError, ValueError):
+                continue
+    if enterprise_user_id is None:
+        return False
+    raw = enterprise.get("devices_request_for_admin_approval")
+    if raw is None:
+        return True
+    if not isinstance(raw, Iterable) or isinstance(raw, (str, bytes)):
+        return False
+    for row in raw:
+        if not isinstance(row, Mapping):
+            continue
+        try:
+            row_uid = int(row.get("enterprise_user_id") or 0)
+        except (TypeError, ValueError):
+            return False
+        if row_uid == enterprise_user_id:
+            return False
+    return True
+
+
+def _call_pre_approve(
+    pre_approval_params: Any,
+    target_email: str,
+    device_id: bytes | str | None,
+    *,
+    allow_empty_pending: bool = False,
+) -> Any:
+    """Invoke ``_pre_approve_devices_for_user`` bound to ``device_id``.
+
+    Always passes ``device_id`` and fails closed with ``CapabilityError`` when
+    the approval callable does not accept a single-device selector parameter.
+    """
+    sig = inspect.signature(_pre_approve_devices_for_user)
+    accepts_allow_empty = False
+    try:
+        sig.bind(
+            pre_approval_params,
+            target_email,
+            device_id=device_id,
+            allow_empty_pending=allow_empty_pending,
+        )
+        accepts_allow_empty = True
+    except TypeError:
+        try:
+            sig.bind(
+                pre_approval_params,
+                target_email,
+                device_id=device_id,
+            )
+        except TypeError as exc:
+            raise CapabilityError(
+                reason="unsupported capability: device approval requires single-device selector",
+                resource_type=_RESOURCE_TYPE,
+                next_action=(
+                    "upgrade the device-approval helper or Commander integration to accept "
+                    f"`device_id`, then retry approval for {target_email}"
+                ),
+            ) from exc
+    if accepts_allow_empty:
+        return _pre_approve_devices_for_user(
+            pre_approval_params,
+            target_email,
+            device_id=device_id,
+            allow_empty_pending=allow_empty_pending,
+        )
+    return _pre_approve_devices_for_user(
+        pre_approval_params,
+        target_email,
+        device_id=device_id,
+    )
+
+
+def _pre_approve_devices_for_user(
+    msp_params: Any,
+    target_email: str,
+    *,
+    device_id: bytes | str | None = None,
+    allow_empty_pending: bool = False,
+) -> Any:
+    """Delegate exact single-device approval to ``device_approval``. Hookable for tests."""
     from keeper_manifest.providers._commander_mixins import device_approval
 
-    return device_approval.approve_user_devices(msp_params, target_email)
+    resolved = _normalise_token_value(device_id)
+    if resolved is None:
+        raise CapabilityError(
+            reason=(
+                f"refusing to pre-approve devices for {target_email} without an exact "
+                "provisioned device_token"
+            ),
+            resource_type=_RESOURCE_TYPE,
+            next_action=(
+                f"provide the exact approved device_token from the provisioning session "
+                f"or inspect pending devices via `enterprise-info --device` and approve "
+                f"only the intended device with `enterprise device-approve {target_email}`, "
+                "then retry apply"
+            ),
+        )
+    if allow_empty_pending and _has_zero_pending_devices_for_known_user(msp_params, target_email):
+        LOGGER.info(
+            "auth_as_user: no pending device requests for %s before first login; "
+            "proceeding with carried provisioned device_token",
+            target_email,
+        )
+        return None
+    return device_approval.approve_user_devices(
+        msp_params,
+        target_email,
+        device_id=resolved,
+    )
 
 
 def _create_user_keeper_params(
@@ -433,7 +632,9 @@ def _create_user_keeper_params(
     params object.
     """
     try:
-        from keepercommander.params import KeeperParams  # type: ignore[import-not-found]
+        from keeper_manifest.providers._commander_facade import import_commander_attr
+
+        KeeperParams = import_commander_attr("keepercommander.params", "KeeperParams")
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keepercommander.params unavailable: {exc}",
@@ -486,8 +687,10 @@ def _run_login_flow(
     invalid-password exception, etc.).
     """
     try:
-        from keepercommander import loginv3  # type: ignore[import-not-found]
-        from keepercommander.auth import login_steps  # type: ignore[import-not-found]
+        from keeper_manifest.providers._commander_facade import import_commander_module
+
+        loginv3 = import_commander_module("keepercommander.loginv3")
+        login_steps = import_commander_module("keepercommander.auth.login_steps")
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keepercommander.loginv3 unavailable: {exc}",
@@ -497,7 +700,7 @@ def _run_login_flow(
 
     resolved_email = target_email or getattr(params, "user", None)
 
-    class _NonInteractiveLoginUi(login_steps.LoginUi):  # type: ignore[misc]
+    class _NonInteractiveLoginUi(login_steps.LoginUi):  # type: ignore[name-defined,misc]
         def __init__(self) -> None:
             self._approval_attempted = False
 
@@ -518,7 +721,9 @@ def _run_login_flow(
                 except Exception as push_exc:  # noqa: BLE001
                     LOGGER.debug("auth_as_user: step.send_push failed (continuing): %s", push_exc)
             try:
-                from keepercommander import api as _kc_api  # type: ignore[import-not-found]
+                from keeper_manifest.providers._commander_facade import keeper_api_module
+
+                _kc_api = keeper_api_module()
 
                 query_ent = getattr(_kc_api, "query_enterprise", None)
                 if callable(query_ent):
@@ -531,11 +736,22 @@ def _run_login_flow(
                     "auth_as_user: admin query_enterprise before approval failed: %s", q_exc
                 )
             try:
-                _pre_approve_devices_for_user(admin_params, str(resolved_email))
+                expected_device_token = _resolve_provisioned_device_token(
+                    user_params=params,
+                    msp_params=admin_params,
+                    email=str(resolved_email),
+                )
+                _call_pre_approve(
+                    admin_params,
+                    str(resolved_email),
+                    expected_device_token,
+                )
                 resume = getattr(step, "resume", None)
                 if callable(resume):
                     resume()
                     return
+            except CapabilityError:
+                raise
             except Exception as approve_exc:  # noqa: BLE001
                 raise RuntimeError(f"device_needs_approval: {approve_exc}") from approve_exc
             raise RuntimeError("device_needs_approval")
@@ -562,7 +778,9 @@ def _run_login_flow(
 def _run_sync_down(params: Any) -> None:
     """Wrap ``api.sync_down`` for testability."""
     try:
-        from keepercommander import api  # type: ignore[import-not-found]
+        from keeper_manifest.providers._commander_facade import import_commander_module
+
+        api = import_commander_module("keepercommander.api")
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keepercommander.api unavailable: {exc}",

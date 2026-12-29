@@ -8,9 +8,12 @@ record-management lane. It is not a replacement for the full `commander` provide
 Configure Commander with its supported service commands and enable the async queue:
 
 ```bash
-keeper service-create -q y
+keeper service-create -q y -c 'ls,get,whoami,record-add,record-update,rm'
 keeper service-start
 ```
+
+Include `whoami` in the Service Mode `-c` command allowlist so Keeper Manifest can
+fail-closed verify the daemon session identity and ownership before mutations.
 
 Complete the service configuration prompts and retain the generated API key securely.
 Queue mode is required for the `/api/v2/` endpoints. Keeper Manifest uses the
@@ -22,7 +25,8 @@ export KEEPER_SERVICE_API_KEY='<service-api-key>'
 export KEEPER_SERVICE_TIMEOUT=300
 
 keeper-manifest --provider service --folder-uid FOLDER_UID plan basic-records.yaml
-keeper-manifest --provider service --folder-uid FOLDER_UID apply basic-records.yaml --auto-approve
+keeper-manifest --provider service --folder-uid FOLDER_UID plan --json --out plan.json basic-records.yaml
+keeper-manifest --provider service --folder-uid FOLDER_UID apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve basic-records.yaml
 ```
 
 An explicit `--folder-uid` (or `KEEPER_DECLARATIVE_FOLDER`) is required. Discovery

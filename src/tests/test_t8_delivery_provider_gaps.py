@@ -146,7 +146,7 @@ def _k8s_manifest() -> K8sEsoManifestV1:
                     "target_k8s_secret": "app-secret",
                     "data": [
                         {
-                            "keeper_uid_ref": "keeper-vault:records:db.root",
+                            "keeper_uid_ref": "CCCCCCCCCCCCCCCCCCCCCQ",
                             "remote_key": "password",
                             "property": "password",
                         }
@@ -195,6 +195,17 @@ def test_k8s_eso_plan_detects_noop_update_and_apply_dry_run_writes_yaml(
         rendered_docs.extend(yaml.safe_load_all(Path(cmd[-1]).read_text(encoding="utf-8")))
         return subprocess.CompletedProcess(cmd, 0)
 
+    monkeypatch.setattr(k8s_eso_provider, "resolve_safe_keeper_executable", lambda _name: "kubectl")
+    monkeypatch.setattr(
+        k8s_eso_provider.km_exec.UserCommandExec,
+        "resolve_and_audit",
+        lambda argv, **_k: argv,
+    )
+    monkeypatch.setattr(
+        k8s_eso_provider.km_exec.UserCommandExec,
+        "run",
+        lambda argv, **kw: fake_run(argv, **kw),
+    )
     monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
     outcomes = provider.apply(plan, dry_run=True)
 
@@ -473,6 +484,8 @@ def test_commander_library_sdk_login_import_and_noninteractive_edges(
 ) -> None:
     adapter = _CommanderSdkAdapter(config_file=None, timeout=1)
     monkeypatch.setitem(sys.modules, "keepercommander", None)
+    monkeypatch.setitem(sys.modules, "keepercommander.api", None)
+    monkeypatch.setitem(sys.modules, "keepercommander.params", None)
 
     with pytest.raises(CapabilityError, match="keepercommander SDK unavailable"):
         adapter._params_or_login()

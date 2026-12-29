@@ -20,6 +20,7 @@ from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, is_accepted_manager
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.email_config import apply_email_config_changes
+from keeper_manifest.providers._commander_facade import import_commander_module
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
     _is_live_commander_params,
@@ -52,9 +53,9 @@ def _email_sdk_call(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
 
 
 def _native_email_owner(params: Any, uid: str) -> bool:
-    owners = getattr(params, "record_owner_cache", None)
-    owner = owners.get(uid) if isinstance(owners, Mapping) else None
-    return getattr(owner, "owner", None) is True
+    from keeper_manifest.providers._write_leases import require_verified_owner_flag
+
+    return require_verified_owner_flag(getattr(params, "record_owner_cache", None), uid)
 
 
 def _check_email_row_names(rows: list[dict[str, Any]]) -> None:
@@ -90,12 +91,12 @@ class EmailConfigHandler:
             or bool(getattr(params, "record_cache", None))
         ):
             return
-        api = importlib.import_module("keepercommander.api")
+        api = import_commander_module("keepercommander.api")
         _email_sdk_call(api.sync_down, params)
         setattr(params, "_km_vault_synced", True)
 
     def _refresh_email_vault(self, params: Any) -> None:
-        api = importlib.import_module("keepercommander.api")
+        api = import_commander_module("keepercommander.api")
         params.sync_data = True
         _email_sdk_call(api.sync_down, params)
 
@@ -106,7 +107,7 @@ class EmailConfigHandler:
             raise CapabilityError(
                 reason="email native record snapshot is unavailable", resource_type=_RESOURCE_TYPE
             )
-        vault = importlib.import_module("keepercommander.vault")
+        vault = import_commander_module("keepercommander.vault")
         rows = []
         for uid in cache:
             record = _email_sdk_call(vault.KeeperRecord.load, params, uid)
@@ -175,7 +176,7 @@ class EmailConfigHandler:
                 next_action="use a secret record owned by the signed-in account",
                 context={"record_uid": record_uid},
             )
-        vault = importlib.import_module("keepercommander.vault")
+        vault = import_commander_module("keepercommander.vault")
         native_record = _email_sdk_call(vault.KeeperRecord.load, params, record_uid)
         if native_record is None or getattr(native_record, "record_uid", None) != record_uid:
             raise CapabilityError(
@@ -220,8 +221,8 @@ class EmailConfigHandler:
             uid = str(row.get("record_uid") or "")
             if uid:
                 try:
-                    mod = importlib.import_module(_EMAIL_COMMANDS_MODULE)
-                    vault = importlib.import_module("keepercommander.vault")
+                    mod = import_commander_module(_EMAIL_COMMANDS_MODULE)
+                    vault = import_commander_module("keepercommander.vault")
                     record = _email_sdk_call(vault.KeeperRecord.load, params, uid)
                     owned = _native_email_owner(params, uid)
                     if owned:
@@ -352,7 +353,7 @@ class EmailConfigHandler:
                 reason="email operation requires a verified record UID and ownership",
                 uid_ref=change.uid_ref,
             )
-        vault = importlib.import_module("keepercommander.vault")
+        vault = import_commander_module("keepercommander.vault")
         record = _email_sdk_call(vault.KeeperRecord.load, params, uid)
         marker = _email_marker(record)
         if (
@@ -376,7 +377,7 @@ class EmailConfigHandler:
             raise CapabilityError(
                 reason="email native UID is missing", resource_type=_RESOURCE_TYPE
             )
-        mod = importlib.import_module("keepercommander.commands.record")
+        mod = import_commander_module("keepercommander.commands.record")
         command = _email_sdk_call(mod.RecordRemoveCommand)
         _email_sdk_call(command.execute, params, record=uid, force=True)
         self._refresh_email_vault(params)
@@ -415,7 +416,7 @@ class EmailConfigHandler:
 
     def _record_email_created(self, params: Any, change: Change, kwargs: dict[str, Any]) -> str:
         self._refresh_email_vault(params)
-        mod = importlib.import_module(_EMAIL_COMMANDS_MODULE)
+        mod = import_commander_module(_EMAIL_COMMANDS_MODULE)
         uid = getattr(self, "_created_email_uids", {}).get(change.title)
         if not uid or uid in getattr(self, "_email_create_before", {}).get(change.title, {uid}):
             raise CapabilityError(
@@ -436,7 +437,7 @@ class EmailConfigHandler:
                     reason=f"created email configuration readback mismatch for {key}; ownership was not claimed",
                     uid_ref=change.uid_ref,
                 )
-        vault = importlib.import_module("keepercommander.vault")
+        vault = import_commander_module("keepercommander.vault")
         record = _email_sdk_call(vault.KeeperRecord.load, params, uid)
         if _email_marker(record):
             raise CapabilityError(
@@ -447,8 +448,8 @@ class EmailConfigHandler:
         return str(uid)
 
     def _save_email_marker(self, params: Any, record: Any, change: Change) -> None:
-        vault = importlib.import_module("keepercommander.vault")
-        management = importlib.import_module("keepercommander.record_management")
+        vault = import_commander_module("keepercommander.vault")
+        management = import_commander_module("keepercommander.record_management")
         uid = getattr(record, "record_uid", None)
         self._refresh_email_vault(params)
         record = _email_sdk_call(vault.KeeperRecord.load, params, uid)
@@ -490,15 +491,23 @@ class EmailConfigHandler:
             )
 
     def _update_email_record(self, params: Any, change: Change, kwargs: dict[str, Any]) -> str:
-        vault = importlib.import_module("keepercommander.vault")
-        management = importlib.import_module("keepercommander.record_management")
+        vault = import_commander_module("keepercommander.vault")
+        management = import_commander_module("keepercommander.record_management")
         self._refresh_email_vault(params)
         record = self._verified_email_record(params, change)
         uid = change.keeper_uid
         self._check_email_name(params, kwargs.get("name", change.title), uid)
+        from keeper_manifest.core.boundaries.identity import select_unique_by_key  # noqa: PLC0415
+
         provider = kwargs.get("provider")
-        old_provider = next(
-            (f.value[0] for f in record.custom if f.label == "provider" and f.value), None
+        provider_field = select_unique_by_key(
+            record.custom,
+            key=lambda f: f.label,
+            target="provider",
+            entity_label="email provider field",
+        )
+        old_provider = (
+            provider_field.value[0] if provider_field is not None and provider_field.value else None
         )
         if provider != old_provider or "folder" in kwargs:
             raise CapabilityError(

@@ -21,11 +21,18 @@ def mcp_serve() -> None:
     try:
         from keeper_manifest_mcp_server.server import main as mcp_main  # noqa: PLC0415
     except ImportError as exc:
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
         click.echo(
-            "The MCP server ships in a separate distribution.\n"
-            "Install it with: pip install keeper-manifest-mcp-server\n"
-            f"  detail: {exc}",
+            km_output.safe_text(
+                "The MCP server ships in a separate distribution.\n"
+                "Install it with: pip install keeper-manifest-mcp-server\n"
+                f"  detail: {exc}",
+                mode="terminal",
+                allow_newlines=True,
+            ),
             err=True,
         )
         sys.exit(EXIT_GENERIC)
-    mcp_main()
+    # Pass no arguments: ``mcp serve`` belongs to this CLI, not to the server.
+    sys.exit(mcp_main([]))

@@ -238,8 +238,9 @@ def test_ksm_app_create_rolls_back_orphan_app_when_write_marker_raises(
             return p.record_cache.get(uid)
 
         @staticmethod
-        def remove_v5_app(_params: Any, app_uid: str, purge: bool, force: bool) -> None:
+        def remove_v5_app(p: Any, app_uid: str, purge: bool, force: bool) -> None:
             removed_apps.append((app_uid, purge, force))
+            p.record_cache.pop(app_uid, None)
 
     monkeypatch.setattr(ksm, "_ksm_command", lambda: FakeKsmCommand)
     api = SimpleNamespace(sync_down=lambda _params: None)
@@ -544,7 +545,6 @@ def test_p3a_registry_bounded_symlink_atomic_io(tmp_path, monkeypatch, damage):
 def test_p3a_registry_atomic_failure_restores_prior_state(tmp_path, monkeypatch):
     import json
 
-    from keeper_manifest.core import apply_state
     from keeper_manifest.core.interfaces import VerifiedOutcome
 
     path = tmp_path / "state.json"
@@ -557,10 +557,12 @@ def test_p3a_registry_atomic_failure_restores_prior_state(tmp_path, monkeypatch)
     assert "UID-PENDING" not in before.decode()
     attempts = []
 
-    def fail(src, dst):
-        candidate = json.loads(Path(src).read_bytes())
+    def fail(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        src_path = tmp_path / src if src_dir_fd is not None else Path(src)
+        dst_path = tmp_path / dst if dst_dir_fd is not None else Path(dst)
+        candidate = json.loads(src_path.read_bytes())
         attempts.append(candidate)
-        assert Path(dst) == path
+        assert dst_path == path
         assert any(
             e["uid_ref"] == "pending"
             and e["keeper_uid"] == "UID-PENDING"
@@ -570,7 +572,41 @@ def test_p3a_registry_atomic_failure_restores_prior_state(tmp_path, monkeypatch)
         assert candidate != json.loads(before)
         raise OSError("synthetic replace failure")
 
-    monkeypatch.setattr(apply_state.os, "replace", fail)
+    monkeypatch.setattr("keeper_manifest.core.boundaries.fs.os.replace", fail)
+    if os.name == "nt":
+        from keeper_manifest.core.boundaries import _win_ntfs
+
+        orig_win_write = _win_ntfs.write_child_bytes_atomic
+        captured_data: list[bytes] = []
+
+        def spy_win_write(
+            parent_handle: int,
+            leaf: str,
+            tmp_name: str,
+            data: bytes,
+            *,
+            label: str = "output",
+        ) -> None:
+            captured_data.append(data)
+            orig_win_write(parent_handle, leaf, tmp_name, data, label=label)
+
+        def fail_win_rename(
+            file_handle: int, dst_dir_handle: int, new_name: str, *, label: str = "output"
+        ) -> None:
+            candidate = json.loads(captured_data[-1])
+            attempts.append(candidate)
+            assert new_name == path.name
+            assert any(
+                e["uid_ref"] == "pending"
+                and e["keeper_uid"] == "UID-PENDING"
+                and e["context_key"] == context.key()
+                for e in candidate["entries"]
+            )
+            assert candidate != json.loads(before)
+            raise OSError("synthetic replace failure")
+
+        monkeypatch.setattr(_win_ntfs, "write_child_bytes_atomic", spy_win_write)
+        monkeypatch.setattr(_win_ntfs, "_rename_handle_in_dir", fail_win_rename)
     with pytest.raises(OSError, match="synthetic"):
         registry.save(path)
     assert len(attempts) == 1
@@ -1002,7 +1038,9 @@ def test_km22_discover_500_records_coalesces_sync_and_batches_shares_preserving_
     from keeper_manifest.providers._commander.provider_helpers import _durable_context_for_provider
     from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _b: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
 
     data_key = b"\x51" * 32
@@ -1202,7 +1240,9 @@ def test_km22_offline_stub_params_without_session_token_coalesces_within_discove
     import keeper_manifest.providers.commander_cli as commander_cli
     from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _b: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
 
     stub_params: Any = KeeperParams()

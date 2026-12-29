@@ -1,330 +1,727 @@
-# ruff: noqa: F401
-"""Runtime import surface for ``keeper_manifest.cli.main``.
+# ruff: noqa: F401,F822
+"""Lazy runtime import surface for ``keeper_manifest.cli.main``.
 
-Kept separate so the entry-point module can stay focused on Click wiring
-and compatibility wrappers while extracted flow modules still receive the
-legacy runtime attributes they depend on.
+Symbols listed in ``__all__`` are resolved on first access via PEP 562
+``__getattr__`` so importing ``keeper_manifest.cli.main`` does not eagerly
+load all domain model, diff, and provider packages.
 """
 
 from __future__ import annotations
 
-import contextlib
-import io
-import json
-import os
-import shlex
-import shutil
-import sys
-from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
-from importlib import metadata
-from pathlib import Path
-from typing import Any, Literal, cast
+import importlib
+from typing import Any
 
-import click
-from click.core import ParameterSource
+# Map exported name -> (module_path, attr_name_or_None_for_module, optional)
+_LAZY_IMPORTS: dict[str, tuple[str, str | None, bool]] = {
+    "APPLY_ENVELOPE_FAMILY": (
+        "keeper_manifest.core.models_apply_envelope",
+        "APPLY_ENVELOPE_FAMILY",
+        False,
+    ),
+    "AUTOMATOR_FAMILY": ("keeper_manifest.core.models_automator", "AUTOMATOR_FAMILY", False),
+    "AgentKitManifestV1": ("keeper_manifest.core.models_agent_kit", "AgentKitManifestV1", False),
+    "AgentMemoryPolicyManifest": (
+        "keeper_manifest.core.models_agent_memory_policy",
+        "AgentMemoryPolicyManifest",
+        False,
+    ),
+    "AgenticSkillPolicyManifest": (
+        "keeper_manifest.core.models_agentic_skill_policy",
+        "AgenticSkillPolicyManifest",
+        False,
+    ),
+    "AiActProfileManifestV1": (
+        "keeper_manifest.core.models_ai_act",
+        "AiActProfileManifestV1",
+        False,
+    ),
+    "AiAgentManifest": ("keeper_manifest.core.models_ai_agent", "AiAgentManifest", False),
+    "AiPolicyManifestV1": ("keeper_manifest.core.models_ai_policy", "AiPolicyManifestV1", False),
+    "AiTokenManifestV1": ("keeper_manifest.core.models_ai_token", "AiTokenManifestV1", False),
+    "Any": ("typing", "Any", False),
+    "ApplyEnvelopeContext": (
+        "keeper_manifest.core.models_apply_envelope",
+        "ApplyEnvelopeContext",
+        False,
+    ),
+    "ApplyEnvelopeManifestV1": (
+        "keeper_manifest.core.models_apply_envelope",
+        "ApplyEnvelopeManifestV1",
+        False,
+    ),
+    "ApplyOutcome": ("keeper_manifest.core.interfaces", "ApplyOutcome", False),
+    "AutomatorManifestV1": ("keeper_manifest.core.models_automator", "AutomatorManifestV1", False),
+    "Callable": ("collections.abc", "Callable", False),
+    "CapabilityError": ("keeper_manifest.core", "CapabilityError", False),
+    "Change": ("keeper_manifest.core", "Change", False),
+    "ChangeKind": ("keeper_manifest.core", "ChangeKind", False),
+    "CloudJitManifestV1": ("keeper_manifest.core.models_cloud_jit", "CloudJitManifestV1", False),
+    "CmmcProfileManifestV1": ("keeper_manifest.core.models_cmmc", "CmmcProfileManifestV1", False),
+    "CommanderCliProvider": ("keeper_manifest.providers", "CommanderCliProvider", False),
+    "CommanderServiceProvider": ("keeper_manifest.providers", "CommanderServiceProvider", False),
+    "ComplianceBundleManifestV1": (
+        "keeper_manifest.core.models_compliance",
+        "ComplianceBundleManifestV1",
+        False,
+    ),
+    "ContextOverride": ("keeper_manifest.cli.apply_envelope", "ContextOverride", False),
+    "ContinuousEvidenceStreamManifestV1": (
+        "keeper_manifest.core.models_evidence_stream",
+        "ContinuousEvidenceStreamManifestV1",
+        False,
+    ),
+    "CspmRemediationManifestV1": (
+        "keeper_manifest.core.models_cspm",
+        "CspmRemediationManifestV1",
+        False,
+    ),
+    "DbAccessPolicyManifestV1": (
+        "keeper_manifest.core.models_db_access",
+        "DbAccessPolicyManifestV1",
+        False,
+    ),
+    "DeviceApprovalManifestV1": (
+        "keeper_manifest.core.models_device_approval",
+        "DeviceApprovalManifestV1",
+        False,
+    ),
+    "DoraProfileManifestV1": ("keeper_manifest.core.models_dora", "DoraProfileManifestV1", False),
+    "ENTERPRISE_API_KEY_FAMILY": (
+        "keeper_manifest.core.models_enterprise_api_key",
+        "ENTERPRISE_API_KEY_FAMILY",
+        False,
+    ),
+    "ENTERPRISE_FAMILY": ("keeper_manifest.core.models_enterprise", "ENTERPRISE_FAMILY", False),
+    "EPM_FAMILY": ("keeper_manifest.core.models_epm", "EPM_FAMILY", False),
+    "EPM_POLICY_FAMILY": ("keeper_manifest.core.models_epm", "EPM_POLICY_FAMILY", False),
+    "EnterpriseApiKeyManifestV1": (
+        "keeper_manifest.core.models_enterprise_api_key",
+        "EnterpriseApiKeyManifestV1",
+        False,
+    ),
+    "EnterpriseManifestV1": (
+        "keeper_manifest.core.models_enterprise",
+        "EnterpriseManifestV1",
+        False,
+    ),
+    "EpmManifestV1": ("keeper_manifest.core.models_epm", "EpmManifestV1", False),
+    "EpmPolicyManifestV1": ("keeper_manifest.core.models_epm", "EpmPolicyManifestV1", False),
+    "EventsManifestV1": (
+        "keeper_manifest.core.models_integrations_events",
+        "EventsManifestV1",
+        False,
+    ),
+    "GatewayHaManifestV1": ("keeper_manifest.core.models_gateway_ha", "GatewayHaManifestV1", False),
+    "IDENTITY_FAMILY": ("keeper_manifest.core", "IDENTITY_FAMILY", False),
+    "IdentityManifestV1": ("keeper_manifest.core", "IdentityManifestV1", False),
+    "ItsmApprovalGateManifestV1": (
+        "keeper_manifest.core.models_itsm_gate",
+        "ItsmApprovalGateManifestV1",
+        False,
+    ),
+    "JIT_ACCESS_FAMILY": ("keeper_manifest.core.schema", "JIT_ACCESS_FAMILY", False),
+    "JitManifestV1": ("keeper_manifest.core.models_jit", "JitManifestV1", False),
+    "K8S_ESO_FAMILY": ("keeper_manifest.core", "K8S_ESO_FAMILY", False),
+    "K8sEsoManifestV1": ("keeper_manifest.core", "K8sEsoManifestV1", False),
+    "K8sEsoProvider": ("keeper_manifest.providers.k8s_eso_provider", "K8sEsoProvider", False),
+    "KEEPER_MANIFEST_SPEC_FAMILY": (
+        "keeper_manifest.core.models_keeper_manifest_spec",
+        "KEEPER_MANIFEST_SPEC_FAMILY",
+        False,
+    ),
+    "KSM_FAMILY": ("keeper_manifest.core.models_ksm", "KSM_FAMILY", False),
+    "KeeperDriveManifestV1": (
+        "keeper_manifest.core.models_keeper_drive",
+        "KeeperDriveManifestV1",
+        False,
+    ),
+    "KeeperManifestSpecManifestV1": (
+        "keeper_manifest.core.models_keeper_manifest_spec",
+        "KeeperManifestSpecManifestV1",
+        False,
+    ),
+    "KsmLoginHelper": ("keeper_manifest.auth", "KsmLoginHelper", False),
+    "KsmManifestV1": ("keeper_manifest.core.models_ksm", "KsmManifestV1", False),
+    "KsmMockProvider": ("keeper_manifest.providers", "KsmMockProvider", False),
+    "Literal": ("typing", "Literal", False),
+    "LiveRecord": ("keeper_manifest.core.interfaces", "LiveRecord", False),
+    "LoginHelper": ("keeper_manifest.auth", "LoginHelper", False),
+    "MSP_FAMILY": ("keeper_manifest.core", "MSP_FAMILY", False),
+    "MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY": (
+        "keeper_manifest.core.models_msp_target_admin_bootstrap",
+        "MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY",
+        False,
+    ),
+    "Manifest": ("keeper_manifest.core", "Manifest", False),
+    "ManifestError": ("keeper_manifest.core", "ManifestError", False),
+    "Mapping": ("collections.abc", "Mapping", False),
+    "McpAllowlistManifest": (
+        "keeper_manifest.core.models_mcp_allowlist",
+        "McpAllowlistManifest",
+        False,
+    ),
+    "McpSecretsBindingManifestV1": (
+        "keeper_manifest.core.models_mcp",
+        "McpSecretsBindingManifestV1",
+        False,
+    ),
+    "MockProvider": ("keeper_manifest.providers", "MockProvider", False),
+    "MspManifestV1": ("keeper_manifest.core", "MspManifestV1", False),
+    "MspTargetAdminBootstrapManifestV1": (
+        "keeper_manifest.core.models_msp_target_admin_bootstrap",
+        "MspTargetAdminBootstrapManifestV1",
+        False,
+    ),
+    "NhiAgentManifest": ("keeper_manifest.core.models_nhi", "NhiAgentManifest", False),
+    "OwnershipError": ("keeper_manifest.core", "OwnershipError", False),
+    "PAM_EXTENDED_FAMILY": (
+        "keeper_manifest.core.models_pam_extended",
+        "PAM_EXTENDED_FAMILY",
+        True,
+    ),
+    "PAM_FAMILY": ("keeper_manifest.core.schema", "PAM_FAMILY", False),
+    "PamConnectionProfileManifestV1": (
+        "keeper_manifest.core.models_connection_profile",
+        "PamConnectionProfileManifestV1",
+        False,
+    ),
+    "PamExtendedManifestV1": (
+        "keeper_manifest.core.models_pam_extended",
+        "PamExtendedManifestV1",
+        True,
+    ),
+    "ParameterSource": ("click.core", "ParameterSource", False),
+    "Path": ("pathlib", "Path", False),
+    "PipelineEphemeralManifestV1": (
+        "keeper_manifest.core.models_pipeline_env",
+        "PipelineEphemeralManifestV1",
+        False,
+    ),
+    "Plan": ("keeper_manifest.core.planner", "Plan", False),
+    "PolicyManifestV1": ("keeper_manifest.core.models_policy", "PolicyManifestV1", False),
+    "PqcPolicyManifestV1": ("keeper_manifest.core.models_pqc", "PqcPolicyManifestV1", False),
+    "PrivilegedAccessManifestV1": (
+        "keeper_manifest.core.models_privileged_access",
+        "PrivilegedAccessManifestV1",
+        False,
+    ),
+    "ROTATION_POLICY_FAMILY": ("keeper_manifest.core.schema", "ROTATION_POLICY_FAMILY", False),
+    "RefError": ("keeper_manifest.core", "RefError", False),
+    "RichRenderer": ("keeper_manifest.cli.renderer", "RichRenderer", False),
+    "RotationPolicyManifestV1": (
+        "keeper_manifest.core.models_rotation",
+        "RotationPolicyManifestV1",
+        False,
+    ),
+    "SHARING_FAMILY": ("keeper_manifest.core.schema", "SHARING_FAMILY", False),
+    "SIEM_FAMILY": ("keeper_manifest.core", "SIEM_FAMILY", False),
+    "SaaSRotationManifestV1": (
+        "keeper_manifest.core.models_saas_rotation",
+        "SaaSRotationManifestV1",
+        False,
+    ),
+    "SchemaError": ("keeper_manifest.core", "SchemaError", False),
+    "ScimManifestV1": ("keeper_manifest.core.models_scim", "ScimManifestV1", False),
+    "SecretScannerBridgeManifestV1": (
+        "keeper_manifest.core.models_secret_scanner",
+        "SecretScannerBridgeManifestV1",
+        False,
+    ),
+    "SecretsSyncManifestV1": (
+        "keeper_manifest.core.models_secrets_sync",
+        "SecretsSyncManifestV1",
+        False,
+    ),
+    "SharingManifestV1": ("keeper_manifest.core.sharing_models", "SharingManifestV1", False),
+    "SiemManifestV1": ("keeper_manifest.core.models_siem", "SiemManifestV1", False),
+    "SlackApprovalGateManifestV1": (
+        "keeper_manifest.core.models_slack_gate",
+        "SlackApprovalGateManifestV1",
+        False,
+    ),
+    "SpiffeBindingManifestV1": (
+        "keeper_manifest.core.models_spiffe",
+        "SpiffeBindingManifestV1",
+        False,
+    ),
+    "SpiffeRuntime": ("keeper_manifest.core", "SpiffeRuntime", False),
+    "SpiffeRuntimeError": ("keeper_manifest.core", "SpiffeRuntimeError", False),
+    "TERRAFORM_FAMILY": ("keeper_manifest.core.models_terraform", "TERRAFORM_FAMILY", False),
+    "TerraformIntegrationManifestV1": (
+        "keeper_manifest.core.models_terraform",
+        "TerraformIntegrationManifestV1",
+        False,
+    ),
+    "TerraformProvider": (
+        "keeper_manifest.providers.terraform_provider",
+        "TerraformProvider",
+        False,
+    ),
+    "TrustChainManifestV1": (
+        "keeper_manifest.core.models_trust_chain",
+        "TrustChainManifestV1",
+        False,
+    ),
+    "TunnelManifestV1": ("keeper_manifest.core.models_tunnel", "TunnelManifestV1", False),
+    "UnsupportedFamilyError": ("keeper_manifest.core", "UnsupportedFamilyError", False),
+    "VAULT_MANIFEST_FAMILY": ("keeper_manifest.core", "VAULT_MANIFEST_FAMILY", False),
+    "VaultManifestV1": ("keeper_manifest.core.vault_models", "VaultManifestV1", False),
+    "WorkflowGateManifestV1": (
+        "keeper_manifest.core.models_workflow_gate",
+        "WorkflowGateManifestV1",
+        False,
+    ),
+    "WorkflowManifestV1": ("keeper_manifest.core.models_workflow", "WorkflowManifestV1", False),
+    "_APPLY_DISPATCH": ("keeper_manifest.cli._dispatch.registry", "_APPLY_DISPATCH", False),
+    "_APPLY_DISPATCH_ORDER": (
+        "keeper_manifest.cli._dispatch.registry",
+        "_APPLY_DISPATCH_ORDER",
+        False,
+    ),
+    "_APPLY_MANIFEST_KWARG_ATTRS": (
+        "keeper_manifest.cli._dispatch.apply_runner",
+        "_APPLY_MANIFEST_KWARG_ATTRS",
+        False,
+    ),
+    "_APPLY_MANIFEST_POSITIONAL_ATTRS": (
+        "keeper_manifest.cli._dispatch.apply_runner",
+        "_APPLY_MANIFEST_POSITIONAL_ATTRS",
+        False,
+    ),
+    "_APPLY_NO_FALLBACK_ATTRS": (
+        "keeper_manifest.cli._dispatch.apply_runner",
+        "_APPLY_NO_FALLBACK_ATTRS",
+        False,
+    ),
+    "_APPLY_REQUIRED_CAPABILITIES": (
+        "keeper_manifest.cli._dispatch.apply_runner",
+        "_APPLY_REQUIRED_CAPABILITIES",
+        False,
+    ),
+    "_ENTERPRISE_COLLECTIONS": (
+        "keeper_manifest.cli.msp_adoption",
+        "_ENTERPRISE_COLLECTIONS",
+        False,
+    ),
+    "_EnvelopePlanEntry": ("keeper_manifest.cli._envelope", "EnvelopePlanEntry", False),
+    "_MSP_MANAGED_COMPANY_RESOURCE": (
+        "keeper_manifest.cli.msp_adoption",
+        "_MSP_MANAGED_COMPANY_RESOURCE",
+        False,
+    ),
+    "_PLAN_DISPATCH": ("keeper_manifest.cli._dispatch.registry", "_PLAN_DISPATCH", False),
+    "_PLAN_DISPATCH_ORDER": (
+        "keeper_manifest.cli._dispatch.registry",
+        "_PLAN_DISPATCH_ORDER",
+        False,
+    ),
+    "_PLAN_EMPTY_STATE_ATTRS": (
+        "keeper_manifest.cli._dispatch.plan_runner",
+        "_PLAN_EMPTY_STATE_ATTRS",
+        False,
+    ),
+    "_PLAN_STATE_ATTRS": ("keeper_manifest.cli._dispatch.plan_runner", "_PLAN_STATE_ATTRS", False),
+    "_build_jit_policy_changes": (
+        "keeper_manifest.cli.family_plan_builders",
+        "_build_jit_policy_changes",
+        False,
+    ),
+    "_build_rotation_policy_changes": (
+        "keeper_manifest.cli.family_plan_builders",
+        "_build_rotation_policy_changes",
+        False,
+    ),
+    "_capability_context_lines": ("keeper_manifest.cli.output", "_capability_context_lines", False),
+    "_dispatch_apply_plan": ("keeper_manifest.cli._dispatch", "_dispatch_apply_plan", False),
+    "_dispatch_plan_changes": ("keeper_manifest.cli._dispatch", "_dispatch_plan_changes", False),
+    "_dispatch_registered_plan_changes": (
+        "keeper_manifest.cli._dispatch",
+        "_dispatch_registered_plan_changes",
+        False,
+    ),
+    "_echo_capability_error": ("keeper_manifest.cli.output", "_echo_capability_error", False),
+    "_emit_credential_leakage_warning": (
+        "keeper_manifest.cli.output",
+        "_emit_credential_leakage_warning",
+        False,
+    ),
+    "_emit_sealed_manifest_ack_required": (
+        "keeper_manifest.cli.output",
+        "_emit_sealed_manifest_ack_required",
+        False,
+    ),
+    "_enterprise_live_object_count": (
+        "keeper_manifest.cli.msp_adoption",
+        "_enterprise_live_object_count",
+        False,
+    ),
+    "_exit_from_plan": ("keeper_manifest.cli.plan_output", "_exit_from_plan", False),
+    "_format_capability_error": ("keeper_manifest.cli.output", "_format_capability_error", False),
+    "_jit_apply_order": ("keeper_manifest.cli.family_plan_builders", "_jit_apply_order", False),
+    "_jit_binding_payload": (
+        "keeper_manifest.cli.family_plan_builders",
+        "_jit_binding_payload",
+        False,
+    ),
+    "_markdown_change_details": (
+        "keeper_manifest.cli.plan_output",
+        "_markdown_change_details",
+        False,
+    ),
+    "_markdown_escape": ("keeper_manifest.cli.plan_output", "_markdown_escape", False),
+    "_maybe_notify_webhook": ("keeper_manifest.cli.plan_output", "_maybe_notify_webhook", False),
+    "_missing_apply_method_error": (
+        "keeper_manifest.cli._dispatch.apply_runner",
+        "_missing_apply_method_error",
+        False,
+    ),
+    "_mock_adopt_managed_companies": (
+        "keeper_manifest.cli.msp_adoption",
+        "_mock_adopt_managed_companies",
+        False,
+    ),
+    "_msp_change_name": ("keeper_manifest.cli.msp_adoption", "_msp_change_name", False),
+    "_msp_plan_changes": ("keeper_manifest.cli.msp_adoption", "_msp_plan_changes", False),
+    "_plan_context": ("keeper_manifest.cli", "plan_context", False),
+    "_plan_state_arg": ("keeper_manifest.cli._dispatch.plan_runner", "_plan_state_arg", False),
+    "_plan_to_dict": ("keeper_manifest.cli.plan_output", "_plan_to_dict", False),
+    "_render_atlantis_plan": ("keeper_manifest.cli.plan_output", "_render_atlantis_plan", False),
+    "_render_github_comment_plan": (
+        "keeper_manifest.cli.plan_output",
+        "_render_github_comment_plan",
+        False,
+    ),
+    "_resolve_plan_output_format": (
+        "keeper_manifest.cli.plan_output",
+        "_resolve_plan_output_format",
+        False,
+    ),
+    "_rotation_live_by_ref": (
+        "keeper_manifest.cli.family_plan_builders",
+        "_rotation_live_by_ref",
+        False,
+    ),
+    "_rotation_policy_apply_order": (
+        "keeper_manifest.cli.family_plan_builders",
+        "_rotation_policy_apply_order",
+        False,
+    ),
+    "_rotation_policy_compare_payloads": (
+        "keeper_manifest.cli.family_plan_builders",
+        "_rotation_policy_compare_payloads",
+        False,
+    ),
+    "_rotation_policy_live_enabled": (
+        "keeper_manifest.cli.family_plan_builders",
+        "_rotation_policy_live_enabled",
+        False,
+    ),
+    "_rotation_policy_missing_targets": (
+        "keeper_manifest.cli.family_plan_builders",
+        "_rotation_policy_missing_targets",
+        False,
+    ),
+    "_rotation_policy_payload": (
+        "keeper_manifest.cli.family_plan_builders",
+        "_rotation_policy_payload",
+        False,
+    ),
+    "_rotation_policy_schedule_type": (
+        "keeper_manifest.cli.family_plan_builders",
+        "_rotation_policy_schedule_type",
+        False,
+    ),
+    "_scrub_admin_bootstrap_password_fields": (
+        "keeper_manifest.core.msp_target_admin_bootstrap_diff",
+        "scrub_password_fields",
+        False,
+    ),
+    "_validate_notify_webhook_url": (
+        "keeper_manifest.cli.plan_output",
+        "_validate_notify_webhook_url",
+        False,
+    ),
+    "apply_context_env": ("keeper_manifest.cli.apply_envelope", "apply_context_env", False),
+    "asdict": ("dataclasses", "asdict", False),
+    "assert_preview_keys_allowed": (
+        "keeper_manifest.core.preview",
+        "assert_preview_keys_allowed",
+        False,
+    ),
+    "bootstrap_ksm_application": ("keeper_manifest.secrets", "bootstrap_ksm_application", False),
+    "build_enterprise_graph": (
+        "keeper_manifest.core.enterprise_graph",
+        "build_enterprise_graph",
+        False,
+    ),
+    "build_graph": ("keeper_manifest.core", "build_graph", False),
+    "build_vault_graph": ("keeper_manifest.core", "build_vault_graph", False),
+    "cast": ("typing", "cast", False),
+    "click": ("click", None, False),
+    "compute_agent_kit_diff": (
+        "keeper_manifest.core.agent_kit_diff",
+        "compute_agent_kit_diff",
+        False,
+    ),
+    "compute_agent_memory_policy_diff": (
+        "keeper_manifest.core.agent_memory_policy_diff",
+        "compute_agent_memory_policy_diff",
+        False,
+    ),
+    "compute_agentic_skill_policy_diff": (
+        "keeper_manifest.core.agentic_skill_policy_diff",
+        "compute_agentic_skill_policy_diff",
+        False,
+    ),
+    "compute_ai_act_diff": ("keeper_manifest.core.ai_act_diff", "compute_ai_act_diff", False),
+    "compute_ai_agent_diff": ("keeper_manifest.core.ai_agent_diff", "compute_ai_agent_diff", False),
+    "compute_ai_policy_diff": (
+        "keeper_manifest.core.ai_policy_diff",
+        "compute_ai_policy_diff",
+        False,
+    ),
+    "compute_ai_token_diff": ("keeper_manifest.core.ai_token_diff", "compute_ai_token_diff", False),
+    "compute_cloud_jit_diff": (
+        "keeper_manifest.core.cloud_jit_diff",
+        "compute_cloud_jit_diff",
+        False,
+    ),
+    "compute_cmmc_diff": ("keeper_manifest.core.cmmc_diff", "compute_cmmc_diff", False),
+    "compute_compliance_diff": (
+        "keeper_manifest.core.compliance_diff",
+        "compute_compliance_diff",
+        False,
+    ),
+    "compute_connection_profile_diff": (
+        "keeper_manifest.core.connection_profile_diff",
+        "compute_connection_profile_diff",
+        False,
+    ),
+    "compute_cspm_diff": ("keeper_manifest.core.cspm_diff", "compute_cspm_diff", False),
+    "compute_db_access_diff": (
+        "keeper_manifest.core.db_access_diff",
+        "compute_db_access_diff",
+        False,
+    ),
+    "compute_diff": ("keeper_manifest.core", "compute_diff", False),
+    "compute_dora_diff": ("keeper_manifest.core.dora_diff", "compute_dora_diff", False),
+    "compute_enterprise_api_key_diff": (
+        "keeper_manifest.core.enterprise_api_key_diff",
+        "compute_enterprise_api_key_diff",
+        False,
+    ),
+    "compute_enterprise_diff": (
+        "keeper_manifest.core.enterprise_diff",
+        "compute_enterprise_diff",
+        False,
+    ),
+    "compute_epm_diff": ("keeper_manifest.core.epm_diff", "compute_epm_diff", False),
+    "compute_epm_policy_diff": ("keeper_manifest.core.epm_diff", "compute_epm_policy_diff", False),
+    "compute_events_diff": (
+        "keeper_manifest.core.integrations_events_diff",
+        "compute_events_diff",
+        False,
+    ),
+    "compute_evidence_stream_diff": (
+        "keeper_manifest.core.evidence_stream_diff",
+        "compute_evidence_stream_diff",
+        False,
+    ),
+    "compute_gateway_ha_diff": (
+        "keeper_manifest.core.gateway_ha_diff",
+        "compute_gateway_ha_diff",
+        False,
+    ),
+    "compute_identity_diff": ("keeper_manifest.core", "compute_identity_diff", False),
+    "compute_itsm_gate_diff": (
+        "keeper_manifest.core.itsm_gate_diff",
+        "compute_itsm_gate_diff",
+        False,
+    ),
+    "compute_keeper_drive_diff": (
+        "keeper_manifest.core.keeper_drive_diff",
+        "compute_keeper_drive_diff",
+        False,
+    ),
+    "compute_ksm_diff": ("keeper_manifest.core.ksm_diff", "compute_ksm_diff", False),
+    "compute_mcp_allowlist_diff": (
+        "keeper_manifest.core.mcp_allowlist_diff",
+        "compute_mcp_allowlist_diff",
+        False,
+    ),
+    "compute_mcp_diff": ("keeper_manifest.core.mcp_diff", "compute_mcp_diff", False),
+    "compute_msp_diff": ("keeper_manifest.core", "compute_msp_diff", False),
+    "compute_msp_target_admin_bootstrap_diff": (
+        "keeper_manifest.core.msp_target_admin_bootstrap_diff",
+        "compute_msp_target_admin_bootstrap_diff",
+        False,
+    ),
+    "compute_nhi_diff": ("keeper_manifest.core.nhi_diff", "compute_nhi_diff", False),
+    "compute_pam_extended_diff": (
+        "keeper_manifest.core.pam_extended_diff",
+        "compute_pam_extended_diff",
+        True,
+    ),
+    "compute_pipeline_env_diff": (
+        "keeper_manifest.core.pipeline_env_diff",
+        "compute_pipeline_env_diff",
+        False,
+    ),
+    "compute_policy_diff": ("keeper_manifest.core.models_policy", "compute_policy_diff", False),
+    "compute_pqc_diff": ("keeper_manifest.core.pqc_diff", "compute_pqc_diff", False),
+    "compute_privileged_access_diff": (
+        "keeper_manifest.core.privileged_access_diff",
+        "compute_privileged_access_diff",
+        False,
+    ),
+    "compute_saas_rotation_diff": (
+        "keeper_manifest.core.saas_rotation_diff",
+        "compute_saas_rotation_diff",
+        False,
+    ),
+    "compute_scim_diff": ("keeper_manifest.core.scim_diff", "compute_scim_diff", False),
+    "compute_secret_scanner_diff": (
+        "keeper_manifest.core.secret_scanner_diff",
+        "compute_secret_scanner_diff",
+        False,
+    ),
+    "compute_sharing_diff": ("keeper_manifest.core", "compute_sharing_diff", False),
+    "compute_siem_diff": ("keeper_manifest.core", "compute_siem_diff", False),
+    "compute_slack_gate_diff": (
+        "keeper_manifest.core.slack_gate_diff",
+        "compute_slack_gate_diff",
+        False,
+    ),
+    "compute_spiffe_diff": ("keeper_manifest.core.spiffe_diff", "compute_spiffe_diff", False),
+    "compute_trust_chain_diff": (
+        "keeper_manifest.core.trust_chain_diff",
+        "compute_trust_chain_diff",
+        False,
+    ),
+    "compute_tunnel_diff": ("keeper_manifest.core.tunnel_diff", "compute_tunnel_diff", False),
+    "compute_vault_diff": ("keeper_manifest.core", "compute_vault_diff", False),
+    "compute_workflow_diff": ("keeper_manifest.core.workflow_diff", "compute_workflow_diff", False),
+    "compute_workflow_gate_diff": (
+        "keeper_manifest.core.workflow_gate_diff",
+        "compute_workflow_gate_diff",
+        False,
+    ),
+    "configure_json_logging": ("keeper_manifest._obs", "configure_json_logging", False),
+    "contextlib": ("contextlib", None, False),
+    "core_build_plan": ("keeper_manifest.core", "build_plan", False),
+    "dataclass": ("dataclasses", "dataclass", False),
+    "dump_manifest": ("keeper_manifest.core", "dump_manifest", False),
+    "enterprise_apply_order": (
+        "keeper_manifest.core.enterprise_graph",
+        "enterprise_apply_order",
+        False,
+    ),
+    "execution_order": ("keeper_manifest.core", "execution_order", False),
+    "explain_plan_change": ("keeper_manifest.core.plan_explainer", "explain", False),
+    "field": ("dataclasses", "field", False),
+    "from_pam_import_json": ("keeper_manifest.core", "from_pam_import_json", False),
+    "get_logger": ("keeper_manifest._obs", "get_logger", False),
+    "io": ("io", None, False),
+    "json": ("json", None, False),
+    "k8s_eso_apply_order": (
+        "keeper_manifest.providers.k8s_eso_provider",
+        "k8s_eso_apply_order",
+        False,
+    ),
+    "ksm_apply_order": ("keeper_manifest.core.ksm_graph", "ksm_apply_order", False),
+    "load_declarative_manifest": ("keeper_manifest.core", "load_declarative_manifest", False),
+    "load_declarative_manifest_document": (
+        "keeper_manifest.core.manifest",
+        "load_declarative_manifest_document",
+        False,
+    ),
+    "load_enterprise_manifest": (
+        "keeper_manifest.core.models_enterprise",
+        "load_enterprise_manifest",
+        False,
+    ),
+    "load_helper_from_path": ("keeper_manifest.auth", "load_helper_from_path", False),
+    "load_jit_manifest": ("keeper_manifest.core.models_jit", "load_jit_manifest", False),
+    "load_msp_manifest": ("keeper_manifest.core", "load_msp_manifest", False),
+    "load_sharing_manifest": (
+        "keeper_manifest.core.sharing_models",
+        "load_sharing_manifest",
+        False,
+    ),
+    "log_event": ("keeper_manifest._obs", "log_event", False),
+    "materialize_context_manifest": (
+        "keeper_manifest.cli.apply_envelope",
+        "materialize_context_manifest",
+        False,
+    ),
+    "merge_manifest_documents": (
+        "keeper_manifest.core.manifest",
+        "merge_manifest_documents",
+        False,
+    ),
+    "metadata": ("importlib", "metadata", False),
+    "msp_apply_order": ("keeper_manifest.core", "msp_apply_order", False),
+    "ordered_contexts": ("keeper_manifest.cli.apply_envelope", "ordered_contexts", False),
+    "os": ("os", None, False),
+    "policy_apply_order": ("keeper_manifest.core.models_policy", "policy_apply_order", False),
+    "read_and_merge_manifest_documents_with_locks": (
+        "keeper_manifest.core.manifest",
+        "read_and_merge_manifest_documents_with_locks",
+        False,
+    ),
+    "read_manifest_document": ("keeper_manifest.core.manifest", "read_manifest_document", False),
+    "redact": ("keeper_manifest.core", "redact", False),
+    "redact_lines": ("keeper_manifest.core.redact", "redact_lines", False),
+    "register_commands": ("keeper_manifest.cli.command_registration", "register_commands", False),
+    "render_explained_plan": (
+        "keeper_manifest.core.plan_explainer",
+        "render_explained_plan",
+        False,
+    ),
+    "scim_apply_order": ("keeper_manifest.core.scim_diff", "scim_apply_order", False),
+    "set_correlation_id": ("keeper_manifest._obs", "set_correlation_id", False),
+    "sharing_apply_order": ("keeper_manifest.core.sharing_graph", "sharing_apply_order", False),
+    "shlex": ("shlex", None, False),
+    "shutil": ("shutil", None, False),
+    "sys": ("sys", None, False),
+    "validate_manifest": ("keeper_manifest.core.schema", "validate_manifest", False),
+    "vault_record_apply_order": ("keeper_manifest.core", "vault_record_apply_order", False),
+    "warn_if_mock_provider_skips_discovery": (
+        "keeper_manifest.cli._provider_warnings",
+        "warn_if_mock_provider_skips_discovery",
+        False,
+    ),
+}
 
-from keeper_manifest._obs import configure_json_logging, get_logger, log_event, set_correlation_id
-from keeper_manifest.auth import KsmLoginHelper, LoginHelper, load_helper_from_path
-from keeper_manifest.cli import plan_context as _plan_context
-from keeper_manifest.cli._dispatch import (
-    _dispatch_apply_plan,
-    _dispatch_plan_changes,
-    _dispatch_registered_plan_changes,
-)
-from keeper_manifest.cli._dispatch.apply_runner import (
-    _APPLY_MANIFEST_KWARG_ATTRS,
-    _APPLY_MANIFEST_POSITIONAL_ATTRS,
-    _APPLY_NO_FALLBACK_ATTRS,
-    _APPLY_REQUIRED_CAPABILITIES,
-    _missing_apply_method_error,
-)
-from keeper_manifest.cli._dispatch.plan_runner import (
-    _PLAN_EMPTY_STATE_ATTRS,
-    _PLAN_STATE_ATTRS,
-    _plan_state_arg,
-)
-from keeper_manifest.cli._dispatch.registry import (
-    _APPLY_DISPATCH,
-    _APPLY_DISPATCH_ORDER,
-    _PLAN_DISPATCH,
-    _PLAN_DISPATCH_ORDER,
-)
-from keeper_manifest.cli._provider_warnings import warn_if_mock_provider_skips_discovery
-from keeper_manifest.cli.command_registration import register_commands
-from keeper_manifest.cli.family_plan_builders import (
-    _build_jit_policy_changes,
-    _build_rotation_policy_changes,
-    _jit_apply_order,
-    _jit_binding_payload,
-    _rotation_live_by_ref,
-    _rotation_policy_apply_order,
-    _rotation_policy_compare_payloads,
-    _rotation_policy_live_enabled,
-    _rotation_policy_missing_targets,
-    _rotation_policy_payload,
-    _rotation_policy_schedule_type,
-)
-from keeper_manifest.cli.msp_adoption import (
-    _ENTERPRISE_COLLECTIONS,
-    _ENTERPRISE_IMPORT_UNSUPPORTED_REASON,
-    _MSP_COMMANDER_UNSUPPORTED_REASON,
-    _MSP_MANAGED_COMPANY_RESOURCE,
-    _commander_adopt_managed_companies,
-    _enterprise_live_object_count,
-    _mock_adopt_managed_companies,
-    _msp_change_name,
-    _msp_plan_changes,
-)
-from keeper_manifest.cli.output import (
-    _capability_context_lines,
-    _echo_capability_error,
-    _emit_credential_leakage_warning,
-    _emit_sealed_manifest_ack_required,
-    _format_capability_error,
-)
-from keeper_manifest.cli.plan_output import (
-    _exit_from_plan,
-    _markdown_change_details,
-    _markdown_escape,
-    _maybe_notify_webhook,
-    _plan_to_dict,
-    _render_atlantis_plan,
-    _render_github_comment_plan,
-    _resolve_plan_output_format,
-    _validate_notify_webhook_url,
-)
-from keeper_manifest.cli.renderer import RichRenderer
-from keeper_manifest.core import (
-    IDENTITY_FAMILY,
-    K8S_ESO_FAMILY,
-    MSP_FAMILY,
-    SIEM_FAMILY,
-    VAULT_MANIFEST_FAMILY,
-    CapabilityError,
-    Change,
-    ChangeKind,
-    IdentityManifestV1,
-    K8sEsoManifestV1,
-    Manifest,
-    ManifestError,
-    MspManifestV1,
-    OwnershipError,
-    RefError,
-    SchemaError,
-    SpiffeRuntime,
-    SpiffeRuntimeError,
-    UnsupportedFamilyError,
-    build_graph,
-    build_vault_graph,
-    compute_diff,
-    compute_identity_diff,
-    compute_msp_diff,
-    compute_sharing_diff,
-    compute_siem_diff,
-    compute_vault_diff,
-    dump_manifest,
-    execution_order,
-    from_pam_import_json,
-    load_declarative_manifest,
-    load_msp_manifest,
-    msp_apply_order,
-    redact,
-    vault_record_apply_order,
-)
-from keeper_manifest.core import (
-    build_plan as core_build_plan,
-)
-from keeper_manifest.core.enterprise_api_key_diff import compute_enterprise_api_key_diff
-from keeper_manifest.core.enterprise_diff import compute_enterprise_diff
-from keeper_manifest.core.enterprise_graph import build_enterprise_graph, enterprise_apply_order
-from keeper_manifest.core.epm_diff import compute_epm_diff, compute_epm_policy_diff
-from keeper_manifest.core.integrations_events_diff import compute_events_diff
-from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
-from keeper_manifest.core.ksm_diff import compute_ksm_diff
-from keeper_manifest.core.ksm_graph import ksm_apply_order
-from keeper_manifest.core.manifest import (
-    load_declarative_manifest_document,
-    merge_manifest_documents,
-    read_and_merge_manifest_documents_with_locks,
-    read_manifest_document,
-)
-from keeper_manifest.core.models_apply_envelope import (
-    APPLY_ENVELOPE_FAMILY,
-    ApplyEnvelopeContext,
-    ApplyEnvelopeManifestV1,
-)
-from keeper_manifest.core.models_enterprise import (
-    ENTERPRISE_FAMILY,
-    EnterpriseManifestV1,
-    load_enterprise_manifest,
-)
-from keeper_manifest.core.models_enterprise_api_key import (
-    ENTERPRISE_API_KEY_FAMILY,
-    EnterpriseApiKeyManifestV1,
-)
-from keeper_manifest.core.models_epm import (
-    EPM_FAMILY,
-    EPM_POLICY_FAMILY,
-    EpmManifestV1,
-    EpmPolicyManifestV1,
-)
-from keeper_manifest.core.models_integrations_events import EventsManifestV1
-from keeper_manifest.core.models_jit import JitManifestV1, load_jit_manifest
-from keeper_manifest.core.models_keeper_manifest_spec import (
-    KEEPER_MANIFEST_SPEC_FAMILY,
-    KeeperManifestSpecManifestV1,
-)
-from keeper_manifest.core.models_ksm import KSM_FAMILY, KsmManifestV1
-from keeper_manifest.core.models_rotation import RotationPolicyManifestV1
-from keeper_manifest.core.models_scim import ScimManifestV1
-from keeper_manifest.core.redact import redact_lines
 
-try:
-    from keeper_manifest.core.models_pam_extended import (  # stripped in public build
-        PAM_EXTENDED_FAMILY,
-        PamExtendedManifestV1,
-    )
-except ImportError:
-    PAM_EXTENDED_FAMILY = "keeper-pam-extended.v1"  # type: ignore[assignment]
-
-    class PamExtendedManifestV1:  # type: ignore[no-redef]  # stripped in public build
-        """Stub for stripped private module."""
+def _optional_fallback(name: str) -> Any:
+    if name == "PAM_EXTENDED_FAMILY":
+        return "keeper-pam-extended.v1"
+    if name == "PamExtendedManifestV1":
+        return type("PamExtendedManifestV1", (), {"__doc__": "Stub for stripped private module."})
+    return None
 
 
-from keeper_manifest.cli._envelope import EnvelopePlanEntry as _EnvelopePlanEntry
-from keeper_manifest.cli.apply_envelope import (
-    ContextOverride,
-    apply_context_env,
-    materialize_context_manifest,
-    ordered_contexts,
-)
-from keeper_manifest.core.models_siem import SiemManifestV1
-from keeper_manifest.core.models_terraform import TERRAFORM_FAMILY, TerraformIntegrationManifestV1
-from keeper_manifest.providers.k8s_eso_provider import K8sEsoProvider, k8s_eso_apply_order
-from keeper_manifest.providers.terraform_provider import TerraformProvider
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_path, attr_name, optional = spec
+    try:
+        mod = importlib.import_module(module_path)
+        value = mod if attr_name is None else getattr(mod, attr_name)
+    except ImportError:
+        if optional:
+            value = _optional_fallback(name)
+        else:
+            raise
+    globals()[name] = value
+    return value
 
-try:
-    from keeper_manifest.core.pam_extended_diff import (
-        compute_pam_extended_diff,  # stripped in public build
-    )
-except ImportError:
-    compute_pam_extended_diff = None  # type: ignore[assignment]
-from keeper_manifest.core.agent_kit_diff import compute_agent_kit_diff
-from keeper_manifest.core.agent_memory_policy_diff import compute_agent_memory_policy_diff
-from keeper_manifest.core.agentic_skill_policy_diff import compute_agentic_skill_policy_diff
-from keeper_manifest.core.ai_act_diff import compute_ai_act_diff
-from keeper_manifest.core.ai_agent_diff import compute_ai_agent_diff
-from keeper_manifest.core.ai_policy_diff import compute_ai_policy_diff
-from keeper_manifest.core.ai_token_diff import compute_ai_token_diff
-from keeper_manifest.core.cloud_jit_diff import compute_cloud_jit_diff
-from keeper_manifest.core.cmmc_diff import compute_cmmc_diff
-from keeper_manifest.core.compliance_diff import compute_compliance_diff
-from keeper_manifest.core.connection_profile_diff import compute_connection_profile_diff
-from keeper_manifest.core.cspm_diff import compute_cspm_diff
-from keeper_manifest.core.db_access_diff import compute_db_access_diff
-from keeper_manifest.core.dora_diff import compute_dora_diff
-from keeper_manifest.core.evidence_stream_diff import compute_evidence_stream_diff
-from keeper_manifest.core.gateway_ha_diff import compute_gateway_ha_diff
-from keeper_manifest.core.itsm_gate_diff import compute_itsm_gate_diff
-from keeper_manifest.core.keeper_drive_diff import compute_keeper_drive_diff
-from keeper_manifest.core.mcp_allowlist_diff import compute_mcp_allowlist_diff
-from keeper_manifest.core.mcp_diff import compute_mcp_diff
-from keeper_manifest.core.models_agent_kit import AgentKitManifestV1
-from keeper_manifest.core.models_agent_memory_policy import AgentMemoryPolicyManifest
-from keeper_manifest.core.models_agentic_skill_policy import AgenticSkillPolicyManifest
-from keeper_manifest.core.models_ai_act import AiActProfileManifestV1
-from keeper_manifest.core.models_ai_agent import AiAgentManifest
-from keeper_manifest.core.models_ai_policy import AiPolicyManifestV1
-from keeper_manifest.core.models_ai_token import AiTokenManifestV1
-from keeper_manifest.core.models_automator import (
-    AUTOMATOR_FAMILY,
-    AutomatorManifestV1,
-)
-from keeper_manifest.core.models_cloud_jit import CloudJitManifestV1
-from keeper_manifest.core.models_cmmc import CmmcProfileManifestV1
-from keeper_manifest.core.models_compliance import ComplianceBundleManifestV1
-from keeper_manifest.core.models_connection_profile import (
-    PamConnectionProfileManifestV1,
-)
-from keeper_manifest.core.models_cspm import CspmRemediationManifestV1
-from keeper_manifest.core.models_db_access import DbAccessPolicyManifestV1
-from keeper_manifest.core.models_device_approval import DeviceApprovalManifestV1
-from keeper_manifest.core.models_dora import DoraProfileManifestV1
-from keeper_manifest.core.models_evidence_stream import (
-    ContinuousEvidenceStreamManifestV1,
-)
-from keeper_manifest.core.models_gateway_ha import GatewayHaManifestV1
-from keeper_manifest.core.models_itsm_gate import ItsmApprovalGateManifestV1
-from keeper_manifest.core.models_keeper_drive import KeeperDriveManifestV1
-from keeper_manifest.core.models_mcp import McpSecretsBindingManifestV1
-from keeper_manifest.core.models_mcp_allowlist import McpAllowlistManifest
-from keeper_manifest.core.models_msp_target_admin_bootstrap import (
-    MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
-    MspTargetAdminBootstrapManifestV1,
-)
-from keeper_manifest.core.models_nhi import NhiAgentManifest
-from keeper_manifest.core.models_pipeline_env import (
-    PipelineEphemeralManifestV1,
-)
-from keeper_manifest.core.models_policy import (
-    PolicyManifestV1,
-    compute_policy_diff,
-    policy_apply_order,
-)
-from keeper_manifest.core.models_pqc import PqcPolicyManifestV1
-from keeper_manifest.core.models_privileged_access import PrivilegedAccessManifestV1
-from keeper_manifest.core.models_saas_rotation import SaaSRotationManifestV1
-from keeper_manifest.core.models_secret_scanner import (
-    SecretScannerBridgeManifestV1,
-)
-from keeper_manifest.core.models_secrets_sync import SecretsSyncManifestV1
-from keeper_manifest.core.models_slack_gate import SlackApprovalGateManifestV1
-from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1
-from keeper_manifest.core.models_trust_chain import TrustChainManifestV1
-from keeper_manifest.core.models_tunnel import TunnelManifestV1
-from keeper_manifest.core.models_workflow import WorkflowManifestV1
-from keeper_manifest.core.models_workflow_gate import WorkflowGateManifestV1
-from keeper_manifest.core.msp_target_admin_bootstrap_diff import (
-    compute_msp_target_admin_bootstrap_diff,
-)
-from keeper_manifest.core.msp_target_admin_bootstrap_diff import (
-    scrub_password_fields as _scrub_admin_bootstrap_password_fields,
-)
-from keeper_manifest.core.nhi_diff import compute_nhi_diff
-from keeper_manifest.core.pipeline_env_diff import compute_pipeline_env_diff
-from keeper_manifest.core.plan_explainer import explain as explain_plan_change
-from keeper_manifest.core.plan_explainer import render_explained_plan
-from keeper_manifest.core.planner import Plan
-from keeper_manifest.core.pqc_diff import compute_pqc_diff
-from keeper_manifest.core.preview import assert_preview_keys_allowed
-from keeper_manifest.core.privileged_access_diff import compute_privileged_access_diff
-from keeper_manifest.core.saas_rotation_diff import compute_saas_rotation_diff
-from keeper_manifest.core.schema import (
-    JIT_ACCESS_FAMILY,
-    PAM_FAMILY,
-    ROTATION_POLICY_FAMILY,
-    SHARING_FAMILY,
-    validate_manifest,
-)
-from keeper_manifest.core.scim_diff import compute_scim_diff, scim_apply_order
-from keeper_manifest.core.secret_scanner_diff import compute_secret_scanner_diff
-from keeper_manifest.core.sharing_graph import sharing_apply_order
-from keeper_manifest.core.sharing_models import SharingManifestV1, load_sharing_manifest
-from keeper_manifest.core.slack_gate_diff import compute_slack_gate_diff
-from keeper_manifest.core.spiffe_diff import compute_spiffe_diff
-from keeper_manifest.core.trust_chain_diff import compute_trust_chain_diff
-from keeper_manifest.core.tunnel_diff import compute_tunnel_diff
-from keeper_manifest.core.vault_models import VaultManifestV1
-from keeper_manifest.core.workflow_diff import compute_workflow_diff
-from keeper_manifest.core.workflow_gate_diff import compute_workflow_gate_diff
-from keeper_manifest.providers import (
-    CommanderCliProvider,
-    CommanderServiceProvider,
-    KsmMockProvider,
-    MockProvider,
-)
-from keeper_manifest.secrets import bootstrap_ksm_application
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_IMPORTS))
+
 
 __all__ = [
     "APPLY_ENVELOPE_FAMILY",
@@ -354,8 +751,6 @@ __all__ = [
     "_APPLY_NO_FALLBACK_ATTRS",
     "_APPLY_REQUIRED_CAPABILITIES",
     "_ENTERPRISE_COLLECTIONS",
-    "_ENTERPRISE_IMPORT_UNSUPPORTED_REASON",
-    "_MSP_COMMANDER_UNSUPPORTED_REASON",
     "_MSP_MANAGED_COMPANY_RESOURCE",
     "_PLAN_DISPATCH",
     "_PLAN_DISPATCH_ORDER",
@@ -452,7 +847,6 @@ __all__ = [
     "_build_jit_policy_changes",
     "_build_rotation_policy_changes",
     "_capability_context_lines",
-    "_commander_adopt_managed_companies",
     "_dispatch_apply_plan",
     "_dispatch_plan_changes",
     "_dispatch_registered_plan_changes",

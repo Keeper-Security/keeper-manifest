@@ -177,9 +177,18 @@ def test_native_member_id_shadowed_by_foreign_display_name_refuses_before_write(
     if collection == "users":
         change.after = {"user_uid_refs": ["keeper-enterprise:users:user.logical"]}
         manifest["users"] = [{"uid_ref": "user.logical", "email": "new@example.test"}]
+        ctx = _EnterpriseApplyCtx(manifest, lambda: params, False, set(), set())
     else:
         manifest["roles"] = [{"uid_ref": "role.logical", "name": "Developers"}]
-    ctx = _EnterpriseApplyCtx(manifest, lambda: params, False, set(), set())
-    with pytest.raises(CapabilityError, match="ambiguous"):
+        params.enterprise["managed_nodes"] = []
+        ctx = _EnterpriseApplyCtx(
+            manifest,
+            lambda: params,
+            False,
+            set(),
+            set(),
+            role_uid_to_keeper_uid={"role.logical": "201"},
+        )
+    with pytest.raises(CapabilityError, match="ambiguous|collides"):
         _handler(params)._reconcile_enterprise_team_memberships(change, ctx)
     assert calls == []

@@ -45,6 +45,14 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.domains.spec.models_keeper_manifest_spec import (
+    DEFAULT_RECORD_TYPE,
+    KEEPER_MANIFEST_SPEC_FAMILY,
+    KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+    KeeperManifestSpecManifestV1,
+    canonical_sha256,
+    compute_keeper_manifest_spec_diff,
+)
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.field_names import field_name_matches
 from keeper_manifest.core.interfaces import ApplyOutcome
@@ -54,16 +62,9 @@ from keeper_manifest.core.metadata import (
     decode_marker,
     encode_marker,
     is_accepted_manager,
+    is_primary_marker_label,
     serialize_marker,
     utc_timestamp,
-)
-from keeper_manifest.core.models_keeper_manifest_spec import (
-    DEFAULT_RECORD_TYPE,
-    KEEPER_MANIFEST_SPEC_FAMILY,
-    KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
-    KeeperManifestSpecManifestV1,
-    canonical_sha256,
-    compute_keeper_manifest_spec_diff,
 )
 from keeper_manifest.core.planner import Plan, build_plan
 from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
@@ -914,15 +915,159 @@ class CommanderSpecBackend:
 
         params = self._params()
         known_secrets = extract_structured_secrets(payload)
+        expected_marker_raw = _field_value(record_data, MARKER_FIELD_LABEL)
+        expected_marker = decode_marker(expected_marker_raw)
+        expected_uid_ref = str(
+            (expected_marker.get("uid_ref") if isinstance(expected_marker, Mapping) else None)
+            or payload.get("uid_ref")
+            or ""
+        )
+        expected_manifest = str(
+            (expected_marker.get("manifest") if isinstance(expected_marker, Mapping) else None)
+            or payload.get("__manifest_name__")
+            or ""
+        )
+        expected_manifest_yaml = payload.get("manifest_yaml")
+        expected_sha256 = str(payload.get("sha256") or "")
+        expected_title = str(record_data.get("title") or "")
+        expected_record_type = str(record_data.get("type") or "")
+        uncertain_next_action = (
+            "inspect live vault state in the spec folder by exact UID before retrying; "
+            "do not retry blindly or adopt a record by title"
+        )
         try:
             self._refresh_vault_for_mutation(params)
             folder_uid = self._ensure_folder()
-            uid = RecordAddCommand().execute(
-                params,
-                data=__import__("json").dumps(record_data),
-                force=False,
-                folder=folder_uid,
-                attach=[],
+            from keeper_manifest.providers._gateway.authority import (  # noqa: PLC0415
+                IntentAuthorityIssuer,
+            )
+            from keeper_manifest.providers._gateway.executor import (  # noqa: PLC0415
+                execute_sealed_operation,
+            )
+            from keeper_manifest.providers._gateway.operations import (  # noqa: PLC0415
+                VaultRecordCreateIntent,
+            )
+            from keeper_manifest.providers._gateway.scope import (  # noqa: PLC0415
+                startup_scope_from_params,
+            )
+            from keeper_manifest.providers._write_leases import (  # noqa: PLC0415
+                acquire_create_lease,
+            )
+
+            before_cache = getattr(params, "record_cache", None)
+            before_uids = (
+                frozenset(str(k) for k in before_cache)
+                if isinstance(before_cache, Mapping)
+                else frozenset()
+            )
+            scope = startup_scope_from_params(params, startup_folder_uid=folder_uid)
+            uid_ref_label = expected_uid_ref or expected_title or folder_uid
+            create_lease = acquire_create_lease(
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type=expected_record_type or "encryptedNotes",
+                uid_ref=uid_ref_label,
+                native_uid=folder_uid,
+                owner_proof=True,
+            )
+            create_intent = VaultRecordCreateIntent(
+                folder_uid=folder_uid,
+                record_type=expected_record_type,
+                title=expected_title,
+                fields_json=json.dumps(
+                    record_data.get("fields", []), sort_keys=True, separators=(",", ":")
+                ),
+                custom_json=json.dumps(
+                    record_data.get("custom", []), sort_keys=True, separators=(",", ":")
+                ),
+                notes=record_data.get("notes"),
+                uid_ref=uid_ref_label,
+                allow_reserved_custom_markers=True,
+                preexisting_uids=before_uids,
+            )
+            create_authority = IntentAuthorityIssuer.issue_direct_cli(
+                create_intent,
+                canonical_bytes=json.dumps(
+                    record_data, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8"),
+                params=params,
+                scope=scope,
+                lease=create_lease,
+                observed_revision="create",
+            )
+
+            def _readback_created_record(
+                target_uid: str,
+                _out: Any,
+                *,
+                bypass_cache: bool = True,  # noqa: ARG001
+            ) -> Any:
+                self._refresh_vault_for_mutation(params)
+                self._require_owned_folder(params, folder_uid)
+                if target_uid not in self._candidate_record_uids(params, folder_uid):
+                    raise CapabilityError(
+                        reason=(
+                            f"keeper-manifest-spec create readback uncertain: record {target_uid} "
+                            "is not present in the configured folder after sync"
+                        ),
+                        next_action=uncertain_next_action,
+                    )
+                self._require_record_owner(params, target_uid)
+                raw_after = self._load_cached_record(params, target_uid)
+                if raw_after is None:
+                    raise CapabilityError(
+                        reason=(
+                            f"keeper-manifest-spec create readback uncertain: record {target_uid} "
+                            "is missing from vault cache after sync"
+                        ),
+                        next_action=uncertain_next_action,
+                    )
+                embedded_uid = (
+                    raw_after.get("record_uid") or raw_after.get("uid")
+                    if isinstance(raw_after, Mapping)
+                    else getattr(raw_after, "record_uid", None) or getattr(raw_after, "uid", None)
+                )
+                if embedded_uid is not None and str(embedded_uid) != target_uid:
+                    raise CapabilityError(
+                        reason=(
+                            f"keeper-manifest-spec create readback uncertain: record_uid mismatch "
+                            f"for {target_uid}"
+                        ),
+                        next_action=uncertain_next_action,
+                    )
+                after = _live_spec_record_from_commander_record(target_uid, raw_after)
+                if (
+                    after is None
+                    or not _valid_spec_marker(after.marker, uid_ref=after.uid_ref)
+                    or (expected_uid_ref and after.uid_ref != expected_uid_ref)
+                    or (expected_manifest and after.marker.get("manifest") != expected_manifest)
+                    or (
+                        expected_manifest_yaml is not None
+                        and after.manifest_yaml != str(expected_manifest_yaml)
+                    )
+                    or (expected_sha256 and after.sha256 != expected_sha256)
+                    or (expected_title and after.title != expected_title)
+                    or (expected_record_type and after.record_type != expected_record_type)
+                ):
+                    raise CapabilityError(
+                        reason=(
+                            f"keeper-manifest-spec create readback verification failed for "
+                            f"{target_uid}"
+                        ),
+                        next_action=uncertain_next_action,
+                    )
+                return params
+
+            verified = execute_sealed_operation(
+                create_authority,
+                scope=scope,
+                params=params,
+                lease=create_lease,
+                readback=_readback_created_record,
+                command_cls=RecordAddCommand,
+                observed_revision="create",
+                uid_ref=uid_ref_label,
+                resource_type=expected_record_type or "encryptedNotes",
             )
         except CapabilityError:
             raise
@@ -935,13 +1080,7 @@ class CommanderSpecBackend:
                     "configured record_type exists in the tenant"
                 ),
             ) from exc
-        uid_str = str(uid or "").strip()
-        if not uid_str:
-            raise CapabilityError(
-                reason="Commander record-add did not return a record UID",
-                next_action="inspect Commander stderr and retry",
-            )
-        return uid_str
+        return str(verified.target_id)
 
     def update_record(  # pragma: no cover - operator-gated
         self, keeper_uid: str, payload: Mapping[str, Any]
@@ -969,23 +1108,123 @@ class CommanderSpecBackend:
                     reason="keeper-manifest-spec update ownership marker does not match manifest",
                     next_action="re-run plan and resolve the marker conflict before updating",
                 )
-            return_result: dict[str, Any] = {}
-            RecordEditCommand().execute(
-                params,
-                record=keeper_uid,
-                data=__import__("json").dumps(record_data),
-                return_result=return_result,
+            import hashlib  # noqa: PLC0415
+            import json  # noqa: PLC0415
+
+            from keeper_manifest.providers._gateway.authority import (  # noqa: PLC0415
+                IntentAuthorityIssuer,
             )
-            if not return_result.get("update_record_v3"):
-                raise CapabilityError(
-                    reason=(
-                        "keeper-manifest-spec update: RecordEditCommand returned without "
-                        "applying a v3 update"
-                    ),
-                    next_action=(
-                        "confirm the record is v3 typed; inspect Commander stderr and retry"
-                    ),
-                )
+            from keeper_manifest.providers._gateway.executor import (  # noqa: PLC0415
+                execute_sealed_operation,
+            )
+            from keeper_manifest.providers._gateway.operations import (  # noqa: PLC0415
+                VaultRecordUpdateIntent,
+            )
+            from keeper_manifest.providers._gateway.scope import (  # noqa: PLC0415
+                startup_scope_from_params,
+            )
+            from keeper_manifest.providers._write_leases import (  # noqa: PLC0415
+                acquire_write_lease,
+                require_verified_owner_flag,
+            )
+
+            expected_uid_ref = str(payload.get("uid_ref") or "")
+            expected_sha256 = str(payload.get("sha256") or "")
+            canonical_bytes = json.dumps(record_data, sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
+            scope = startup_scope_from_params(params, startup_folder_uid=folder_uid)
+            rec_cache = getattr(params, "record_cache", None)
+            cached_entry = rec_cache.get(keeper_uid) if isinstance(rec_cache, Mapping) else None
+            raw_rev = cached_entry.get("revision") if isinstance(cached_entry, Mapping) else None
+            observed_rev = (
+                str(raw_rev).strip()
+                if raw_rev is not None and not isinstance(raw_rev, bool) and str(raw_rev).strip()
+                else "verified-owner-preflight"
+            )
+            owner_ok = require_verified_owner_flag(
+                getattr(params, "record_owner_cache", None), keeper_uid
+            )
+            _verified, update_lease = acquire_write_lease(
+                [{"uid": keeper_uid, "title": keeper_uid}],
+                id_key=lambda item: str(item["uid"]),
+                name_key=lambda item: str(item["title"]),
+                action="update",
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type="record",
+                observed_revision=observed_rev,
+                owner_proof=owner_ok,
+                target_id=keeper_uid,
+                entity_label="keeper-manifest-spec record",
+            )
+            update_intent = VaultRecordUpdateIntent(
+                target_uid=keeper_uid,
+                folder_uid=folder_uid,
+                update_mode="edit_command",
+                expected_record_type=str(record_data.get("type") or DEFAULT_RECORD_TYPE),
+                expected_title=str(record_data.get("title") or ""),
+                expected_notes=record_data.get("notes"),
+                expected_fields_json=json.dumps(
+                    record_data.get("fields", []), sort_keys=True, separators=(",", ":")
+                ),
+                expected_custom_json=json.dumps(
+                    record_data.get("custom", []), sort_keys=True, separators=(",", ":")
+                ),
+                expected_data_sha256=hashlib.sha256(canonical_bytes).hexdigest(),
+                require_v3=True,
+                allow_reserved_custom_markers=True,
+            )
+            update_authority = IntentAuthorityIssuer.issue_direct_cli(
+                update_intent,
+                canonical_bytes=canonical_bytes,
+                params=params,
+                scope=scope,
+                lease=update_lease,
+                observed_revision=observed_rev,
+            )
+
+            def _readback_spec_record(
+                target_uid: str,
+                _out: Any,
+                *,
+                bypass_cache: bool = True,  # noqa: ARG001
+            ) -> Any:
+                self._refresh_vault_for_mutation(params)
+                raw_after = self._load_cached_record(params, target_uid)
+                if raw_after is None:
+                    raise CapabilityError(
+                        reason=(
+                            f"keeper-manifest-spec update readback missing record {target_uid!r}"
+                        ),
+                        next_action="inspect the live spec record by exact UID before retrying",
+                    )
+                after = _live_spec_record_from_commander_record(target_uid, raw_after)
+                if (
+                    after is None
+                    or (expected_uid_ref and after.uid_ref != expected_uid_ref)
+                    or (expected_sha256 and after.sha256 != expected_sha256)
+                ):
+                    raise CapabilityError(
+                        reason=(
+                            f"keeper-manifest-spec update readback verification failed for "
+                            f"{target_uid!r}"
+                        ),
+                        next_action="inspect the live spec record by exact UID before retrying",
+                    )
+                return params
+
+            execute_sealed_operation(
+                update_authority,
+                scope=scope,
+                params=params,
+                lease=update_lease,
+                readback=_readback_spec_record,
+                command_cls=RecordEditCommand,
+                observed_revision=observed_rev,
+                uid_ref=expected_uid_ref or keeper_uid,
+                resource_type=str(record_data.get("type") or DEFAULT_RECORD_TYPE),
+            )
         except CapabilityError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1144,16 +1383,25 @@ def _field_value(data: Mapping[str, Any], label: str) -> str | None:
 
 
 def _field_value_from_block(block: Any, label: str) -> str | None:
+    match_primary = is_primary_marker_label(label)
     if isinstance(block, Mapping):
         for field_label, value in block.items():
-            if field_name_matches(str(field_label), label):
+            if (
+                is_primary_marker_label(str(field_label))
+                if match_primary
+                else field_name_matches(str(field_label), label)
+            ):
                 return _first_field_value(value)
         return None
     if not isinstance(block, list):
         return None
     for entry in block:
         entry_label = _field_label(entry)
-        if entry_label and field_name_matches(entry_label, label):
+        if entry_label and (
+            is_primary_marker_label(entry_label)
+            if match_primary
+            else field_name_matches(entry_label, label)
+        ):
             return _first_field_value(_field_raw_value(entry))
     return None
 

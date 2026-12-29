@@ -92,16 +92,22 @@ def run_cmd(
     try:
         run_agent_identity(opts, _on_secrets_acquired=acquired_secrets.extend)
     except AuditSinkError as exc:
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
         safe_msg = redact_command_output(opts.child_argv, str(exc), extra_secrets=acquired_secrets)
-        click.echo(f"error: {safe_msg}", err=True)
+        km_output.emit_err(f"error: {safe_msg}")
         sys.exit(5)
     except (CapabilityError, ManifestError) as exc:
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
         safe_msg = redact_command_output(opts.child_argv, str(exc), extra_secrets=acquired_secrets)
-        click.echo(f"error: {safe_msg}", err=True)
+        km_output.emit_err(f"error: {safe_msg}")
         sys.exit(2)
     except SystemExit:
         raise
     except Exception as exc:  # noqa: BLE001
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
         safe_msg = redact_command_output(opts.child_argv, str(exc), extra_secrets=acquired_secrets)
-        click.echo(f"error: unexpected failure: {safe_msg}", err=True)
+        km_output.emit_err(f"error: unexpected failure: {safe_msg}")
         sys.exit(2)

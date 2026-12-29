@@ -26,7 +26,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 uv sync --extra dev
 keeper-manifest doctor
-keeper-manifest validate examples/minimal.yaml
+keeper-manifest validate examples/pam-environment/minimal.yaml
 ```
 
 Live Keeper access is optional and must follow [`testing.md`](../operations/testing.md).
@@ -168,7 +168,8 @@ keeper-manifest validate manifest.yaml
 keeper-manifest plan manifest.yaml --json
 keeper-manifest diff manifest.yaml
 keeper-manifest apply manifest.yaml --dry-run
-keeper-manifest apply manifest.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json manifest.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve manifest.yaml
 ```
 
 Adoption and migration:
@@ -316,7 +317,7 @@ Core safety properties:
 
 - Ownership markers identify Keeper Manifest-managed resources.
 - Unmanaged or externally managed resources become conflicts, not mutations.
-- Mutating commands require explicit apply flow and often `--auto-approve`.
+- Mutating commands require explicit apply flow (for live `--auto-approve`, pass `--plan <file> --expected-plan-sha256 <plan_sha256>`).
 - Delete behavior requires explicit gates such as `--allow-delete`.
 - Secrets are redacted in renderers and report surfaces.
 - Legacy migration run-dir consumption verifies integrity before adoption.
@@ -352,7 +353,7 @@ Environment gates to know:
 ```text
 KEEPER_MANIFEST_PREVIEW
 KEEPER_MANIFEST_LIBRARY_PROVIDER_LIVE
-KEEPER_MANIFEST_KEEPER_CONFIG
+KEEPER_CONFIG
 KEEPER_MANIFEST_MAX_ARTIFACT_BYTES
 KEEPER_MANIFEST_MAX_MANIFEST_BYTES
 KEEPER_MANIFEST_REQUIRE_OUTPUT_SIGNATURE
@@ -384,8 +385,8 @@ github.com/Keeper-Security/keeper-manifest-mcp-server/README.md   Untrusted MCP 
 When in doubt, run the offline loop first:
 
 ```bash
-keeper-manifest validate examples/minimal.yaml
-keeper-manifest plan examples/minimal.yaml
+keeper-manifest validate examples/pam-environment/minimal.yaml
+keeper-manifest plan examples/pam-environment/minimal.yaml
 ```
 
 ## See also

@@ -13,12 +13,140 @@
   "required": [
     "schema"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "ai-agent.v1",
       "description": "Must be 'ai-agent.v1'"
+    },
+    "resources": {
+      "items": {
+        "$ref": "#/$defs/AiAgentResource"
+      },
+      "title": "Resources",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "AiAgentResource": {
+      "additionalProperties": false,
+      "description": "One AI agent identity resource.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "purpose": {
+          "minLength": 1,
+          "title": "Purpose",
+          "type": "string"
+        },
+        "scope": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Scope",
+          "type": "array"
+        },
+        "allowed_tools": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Allowed Tools",
+          "type": "array"
+        },
+        "expiration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expiration"
+        },
+        "guardian_policy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Guardian Policy"
+        },
+        "credential_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Ref"
+        },
+        "tags": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "object"
+        },
+        "max_scope_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Scope Count"
+        },
+        "allowed_mcp_server_refs": {
+          "items": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "type": "string"
+          },
+          "title": "Allowed Mcp Server Refs",
+          "type": "array"
+        },
+        "prompt_injection_guard": {
+          "default": false,
+          "title": "Prompt Injection Guard",
+          "type": "boolean"
+        },
+        "memory_isolation": {
+          "default": false,
+          "title": "Memory Isolation",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "name",
+        "purpose"
+      ],
+      "title": "AiAgentResource",
+      "type": "object"
     }
   }
 }

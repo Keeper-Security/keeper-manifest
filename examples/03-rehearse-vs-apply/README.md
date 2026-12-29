@@ -41,7 +41,7 @@ There are two separate apply-like actions:
 | `keeper-manifest adopt RUN_DIR --dry-run --output out.yaml` | No | Verify legacy migration artifacts and render a Keeper Manifest manifest. |
 | `keeper-manifest adopt RUN_DIR --auto-approve` | Yes | Write Keeper Manifest ownership markers to the live target records from the run-dir. |
 | `keeper-manifest --provider mock apply out.yaml --dry-run` | No | Exercise the Keeper Manifest apply path without touching a tenant. |
-| `keeper-manifest --provider commander apply out.yaml --auto-approve` | Yes | Converge live Keeper state to the reviewed manifest. |
+| `keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <sha256> out.yaml --auto-approve` | Yes | Converge live Keeper state to the reviewed prepared plan artifact (`keeper-manifest plan --out plan.json`). |
 
 For a real tenant, do not run either mutating command until the manifest diff is
 reviewed and the Commander session is pointed at the intended tenant.

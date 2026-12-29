@@ -43,9 +43,66 @@ def sanitize_pythonpath(value: str) -> str:
     return os.pathsep.join(cleaned)
 
 
+def sanitize_path(value: str) -> str:
+    """Drop empty, ``.``, relative, cwd, and enclosing git-root entries from ``PATH``."""
+    try:
+        cwd = os.path.realpath(os.getcwd())
+    except OSError:
+        cwd = ""
+    untrusted: set[str] = {cwd} if cwd else set()
+    if cwd:
+        cur = cwd
+        while True:
+            if os.path.exists(os.path.join(cur, ".git")):
+                untrusted.add(cur)
+                break
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+    cleaned: list[str] = []
+    for entry in value.split(os.pathsep):
+        if not entry or entry == "." or not os.path.isabs(entry):
+            continue
+        real_entry = os.path.realpath(entry)
+        if any(
+            real_entry == root or real_entry.startswith(root + os.sep)
+            for root in untrusted
+            if root and root != os.sep
+        ):
+            continue
+        cleaned.append(entry)
+    return os.pathsep.join(cleaned)
+
+
+_DANGEROUS_LOADER_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "BASH_ENV",
+        "ENV",
+        "GIT_ASKPASS",
+        "GIT_SSH_COMMAND",
+        "IFS",
+        "NODE_OPTIONS",
+        "OPENSSL_CONF",
+        "PYTHONHOME",
+        "PYTHONINSPECT",
+        "PYTHONOPT",
+        "PYTHONSTARTUP",
+        "PYTHONUSERBASE",
+    }
+)
+_DANGEROUS_LOADER_ENV_PREFIXES: tuple[str, ...] = ("DYLD_", "LD_", "TF_CLI_ARGS")
+
+
+def _is_dangerous_loader_env_key(key: str) -> bool:
+    upper = key.upper()
+    return upper in _DANGEROUS_LOADER_ENV_KEYS or upper.startswith(_DANGEROUS_LOADER_ENV_PREFIXES)
+
+
 def child_env_for_private_cwd(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Copy *env*, anchoring config path variables and sanitizing ``PYTHONPATH``."""
-    result = dict(os.environ if env is None else env)
+    """Copy *env*, drop loader/injection vars, and sanitize ``PYTHONPATH`` and ``PATH``."""
+    source = os.environ if env is None else env
+    result = {k: v for k, v in source.items() if not _is_dangerous_loader_env_key(k)}
     for name in _PATH_ENV_VARS:
         value = result.get(name)
         if value and value.strip():
@@ -56,4 +113,10 @@ def child_env_for_private_cwd(env: Mapping[str, str] | None = None) -> dict[str,
             result["PYTHONPATH"] = cleaned_pp
         else:
             result.pop("PYTHONPATH", None)
+    if "PATH" in result:
+        cleaned_path = sanitize_path(result["PATH"])
+        if cleaned_path:
+            result["PATH"] = cleaned_path
+        else:
+            result.pop("PATH", None)
     return result

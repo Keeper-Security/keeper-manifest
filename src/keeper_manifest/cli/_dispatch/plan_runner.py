@@ -14,13 +14,13 @@ from keeper_manifest.core import (
     compute_diff,
     compute_msp_diff,
 )
-from keeper_manifest.core.epm_diff import compute_epm_diff, compute_epm_policy_diff
-from keeper_manifest.core.msp_target_admin_bootstrap_diff import (
+from keeper_manifest.core.domains.msp.msp_target_admin_bootstrap_diff import (
     compute_msp_target_admin_bootstrap_diff,
 )
-from keeper_manifest.core.msp_target_admin_bootstrap_diff import (
+from keeper_manifest.core.domains.msp.msp_target_admin_bootstrap_diff import (
     scrub_password_fields as _scrub_admin_bootstrap_password_fields,
 )
+from keeper_manifest.core.domains.pam.epm_diff import compute_epm_diff, compute_epm_policy_diff
 from keeper_manifest.providers.k8s_eso_provider import K8sEsoProvider
 from keeper_manifest.providers.terraform_provider import TerraformProvider
 
@@ -53,6 +53,44 @@ _PLAN_STATE_ATTRS: dict[str, str] = {
     "keeper_drive_m": "live_keeper_drive",
     "epm_policy": "live_epm_policy_rules",
 }
+
+
+def observe_vault_trash(provider: Any, *, is_mock: bool) -> Any:
+    """Read Keeper Trash as an explicit verified or unavailable ``TrashObservation``."""
+    from keeper_manifest.core.interfaces import TrashObservation  # noqa: PLC0415
+    from keeper_manifest.core.redact import redact  # noqa: PLC0415
+
+    explicit_fixture = getattr(provider, "_trashed_records", None)
+    if explicit_fixture is not None:
+        if isinstance(explicit_fixture, TrashObservation):
+            return explicit_fixture
+        if isinstance(explicit_fixture, Exception):
+            reason = str(redact(str(explicit_fixture))) or type(explicit_fixture).__name__
+            return TrashObservation.unavailable(reason)
+        if isinstance(explicit_fixture, (list, tuple)):
+            return TrashObservation.verified_records(explicit_fixture)
+        return TrashObservation.unavailable(
+            "invalid _trashed_records fixture; expected list of records"
+        )
+
+    trash_reader = getattr(provider, "discover_trashed_records", None)
+    if callable(trash_reader):
+        try:
+            rows = trash_reader()
+        except Exception as exc:  # noqa: BLE001
+            reason = str(redact(str(exc))) or type(exc).__name__
+            return TrashObservation.unavailable(reason)
+        if isinstance(rows, TrashObservation):
+            return rows
+        if isinstance(rows, (list, tuple)):
+            return TrashObservation.verified_records(rows)
+        return TrashObservation.unavailable("Trash discovery returned an unexpected payload type")
+
+    if is_mock:
+        return TrashObservation.verified_records(())
+    return TrashObservation.unavailable(
+        f"live provider {type(provider).__name__} does not implement discover_trashed_records()"
+    )
 
 
 def _plan_state_arg(bundle: PlanLoadBundle, attr: str) -> Any:
@@ -158,6 +196,8 @@ def _dispatch_plan_changes(
             from keeper_manifest.cli.main import compute_vault_diff as _compute_vault_diff
 
             assert bundle.vault is not None
+            is_mock = str(ctx.obj.get("provider", "mock")) == "mock"
+            trash_observation = observe_vault_trash(bundle.provider, is_mock=is_mock)
             return (
                 _compute_vault_diff(
                     bundle.vault,
@@ -165,6 +205,7 @@ def _dispatch_plan_changes(
                     manifest_name=bundle.manifest_name,
                     allow_delete=allow_delete,
                     live_record_type_defs=bundle.live_record_type_defs,
+                    trash_observation=trash_observation,
                 ),
                 bundle.vault,
             )
@@ -187,6 +228,7 @@ def _dispatch_plan_changes(
                     bundle.provider,
                     bundle.sharing,
                     allow_delete=allow_delete,
+                    manifest_name=bundle.manifest_name,
                 ),
                 bundle.sharing,
             )
@@ -233,6 +275,9 @@ def _dispatch_plan_changes(
                     bundle.terraform,
                     offline=False,
                 )
+            tf_digest = getattr(tf_plan, "_terraform_workspace_digest", None)
+            if isinstance(tf_digest, str) and tf_digest.strip():
+                ctx.obj["_terraform_workspace_digest"] = tf_digest.strip().lower()
             return list(tf_plan.changes), bundle.terraform
         if attr == "k8s_eso":
             assert bundle.k8s_eso is not None

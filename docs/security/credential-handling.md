@@ -203,7 +203,7 @@ This is the same record shape `msp-target-admin-bootstrap.v1` writes when provis
 ```bash
 keeper-manifest --provider commander \
   --ksm-creds-record-uid <UID-of-admin-stash-record> \
-  apply manifest.yaml --auto-approve
+  apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve manifest.yaml
 ```
 
 The flag is equivalent to exporting

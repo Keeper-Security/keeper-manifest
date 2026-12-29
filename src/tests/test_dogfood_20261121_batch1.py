@@ -280,7 +280,7 @@ def test_py07_non_interactive_login_ui_approves_device_and_resumes(
     monkeypatch.setattr(
         auth_as_user,
         "_pre_approve_devices_for_user",
-        lambda admin_p, email: events.append(f"approve:{email}"),
+        lambda admin_p, email, *, device_id=None: events.append(f"approve:{email}"),
     )
 
     user_params = SimpleNamespace(user="mc-admin@augenblik.eu")
@@ -358,8 +358,8 @@ def test_py17_redact_preserves_booleans_policy_keys_and_counters() -> None:
     assert redacted["allow_something_else"] == "false"
     assert redacted["minimum_master_password_length"] == 16
     assert redacted["tokens_created"] == 0
-    assert redacted["secret_flag"] == "true"  # pragma: allowlist secret
-    assert redacted["token_enabled"] == "false"
+    assert redacted["secret_flag"] == REDACTED  # pragma: allowlist secret
+    assert redacted["token_enabled"] == REDACTED
     assert redacted["real_secret"] == REDACTED
     assert redacted["password"] == REDACTED
 

@@ -18,12 +18,303 @@
   "required": [
     "schema"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "keeper-epm.v1",
       "description": "Must be 'keeper-epm.v1'"
+    },
+    "name": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Name"
+    },
+    "version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Version"
+    },
+    "manager": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Manager"
+    },
+    "target_mc": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Target Mc"
+    },
+    "watchlists": {
+      "items": {
+        "$ref": "#/$defs/EpmWatchlist"
+      },
+      "title": "Watchlists",
+      "type": "array"
+    },
+    "policies": {
+      "items": {
+        "$ref": "#/$defs/EpmElevationPolicy"
+      },
+      "title": "Policies",
+      "type": "array"
+    },
+    "approvers": {
+      "items": {
+        "$ref": "#/$defs/EpmApprover"
+      },
+      "title": "Approvers",
+      "type": "array"
+    },
+    "audit_config": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EpmAuditConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "deployments": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Deployments",
+      "type": "array"
+    },
+    "agents": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Agents",
+      "type": "array"
+    },
+    "approvals": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Approvals",
+      "type": "array"
+    },
+    "collection_links": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Collection Links",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "EpmApprover": {
+      "additionalProperties": false,
+      "description": "One EPM approver row.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "email": {
+          "minLength": 3,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+          "title": "Email",
+          "type": "string"
+        },
+        "scope_uid_refs": {
+          "items": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "type": "string"
+          },
+          "title": "Scope Uid Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "name",
+        "email"
+      ],
+      "title": "EpmApprover",
+      "type": "object"
+    },
+    "EpmAuditConfig": {
+      "additionalProperties": false,
+      "description": "Tenant-wide EPM audit configuration.",
+      "properties": {
+        "retention_days": {
+          "minimum": 1,
+          "title": "Retention Days",
+          "type": "integer"
+        },
+        "alert_on_denied": {
+          "title": "Alert On Denied",
+          "type": "boolean"
+        },
+        "export_format": {
+          "enum": [
+            "json",
+            "siem",
+            "csv"
+          ],
+          "title": "Export Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "retention_days",
+        "alert_on_denied",
+        "export_format"
+      ],
+      "title": "EpmAuditConfig",
+      "type": "object"
+    },
+    "EpmElevationPolicy": {
+      "additionalProperties": false,
+      "description": "One EPM elevation policy row within ``keeper-epm.v1``.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "elevation_type": {
+          "enum": [
+            "auto",
+            "approval",
+            "denied"
+          ],
+          "title": "Elevation Type",
+          "type": "string"
+        },
+        "target_users": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Target Users",
+          "type": "array"
+        },
+        "target_groups": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Target Groups",
+          "type": "array"
+        },
+        "application_patterns": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Application Patterns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "name",
+        "elevation_type"
+      ],
+      "title": "EpmElevationPolicy",
+      "type": "object"
+    },
+    "EpmWatchlist": {
+      "additionalProperties": false,
+      "description": "One EPM allowlist/blocklist row.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "policy_type": {
+          "enum": [
+            "allowlist",
+            "blocklist"
+          ],
+          "title": "Policy Type",
+          "type": "string"
+        },
+        "entries": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Entries",
+          "type": "array"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "name",
+        "policy_type"
+      ],
+      "title": "EpmWatchlist",
+      "type": "object"
     }
   }
 }

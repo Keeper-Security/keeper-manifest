@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -12,7 +13,6 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.field_names import field_name_matches
 from keeper_manifest.core.interfaces import (
     ApplyOutcome,
     ContextIdentity,
@@ -26,6 +26,8 @@ from keeper_manifest.core.metadata import (
     decode_marker,
     encode_marker,
     is_accepted_manager,
+    is_ownership_marker_label,
+    is_primary_marker_label,
     serialize_marker,
 )
 from keeper_manifest.core.planner import Plan, PreparedPlan
@@ -96,6 +98,8 @@ class CommanderServiceProvider(Provider):
         self.timeout = timeout
         self._manifest_source = manifest_source or {}
         self._folder_uid = folder_uid
+        self._service_user: str | None = None
+        self._service_user_loaded = False
         self._client = client or CommanderServiceClient(
             self.base_url,
             self.api_key,
@@ -327,6 +331,26 @@ class CommanderServiceProvider(Provider):
         _validate_positional_uid(self._folder_uid)
         return self._folder_uid
 
+    def _get_service_user(self) -> str | None:
+        if self._service_user_loaded:
+            return self._service_user
+        self._service_user_loaded = True
+        try:
+            result = self._execute(shlex.join(["whoami", "--format=json"]))
+            payload = _strict_payload(result, "whoami")
+        except Exception:
+            self._service_user = None
+            return None
+        if isinstance(payload, dict):
+            raw_user = payload.get("user")
+            if isinstance(raw_user, str):
+                cleaned = raw_user.strip()
+                if cleaned and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in cleaned):
+                    self._service_user = cleaned.casefold()
+                    return self._service_user
+        self._service_user = None
+        return None
+
     def _get_record(self, uid: str, *, listing: dict[str, Any] | None = None) -> LiveRecord:
         _validate_positional_uid(uid)
         result = self._execute(shlex.join(["get", "--format=json", uid]))
@@ -338,7 +362,12 @@ class CommanderServiceProvider(Provider):
         )
         if record is None:
             raise _service_error("record readback has no supported record identity")
-        return record
+        owned = _extract_native_owned(item, self._get_service_user())
+        return dataclasses.replace(
+            record,
+            owned=owned,
+            payload={**record.payload, "_vault_owner_verified": owned is True},
+        )
 
     def discover(self) -> list[LiveRecord]:
         """Read records only within the explicitly selected folder using ls/get."""
@@ -406,6 +435,13 @@ class CommanderServiceProvider(Provider):
                 used_uids.add(change.keeper_uid or "")
                 if previous.resource_type != change.resource_type:
                     raise _service_error("record type differs from the planned type")
+                if (
+                    previous.owned is not True
+                    or previous.payload.get("_vault_owner_verified") is not True
+                ):
+                    raise _service_error(
+                        "native record ownership is unverified or not owned by the service account; refusing update/delete/adopt"
+                    )
                 marker = previous.marker or {}
                 if marker.get("manager") and not is_accepted_manager(marker["manager"]):
                     raise _service_error("ownership manager is foreign; re-plan before applying")
@@ -416,7 +452,7 @@ class CommanderServiceProvider(Provider):
                 if marker.get("manifest") and marker["manifest"] != plan.manifest_name:
                     raise _service_error("record belongs to another manifest")
                 if any(
-                    isinstance(f, dict) and field_name_matches(f.get("label"), MARKER_FIELD_LABEL)
+                    isinstance(f, dict) and is_ownership_marker_label(f.get("label"))
                     for f in previous.payload.get("fields", [])
                 ):
                     raise _service_error("ownership marker collides with a standard field")
@@ -508,6 +544,8 @@ class CommanderServiceProvider(Provider):
                     if change.kind is ChangeKind.DELETE:
                         owned = bool(
                             pre_owned
+                            and pre_owned.owned is True
+                            and pre_owned.payload.get("_vault_owner_verified") is True
                             and pre_owned.folder_uid == folder
                             and pre_owned.marker
                             and all(
@@ -519,7 +557,9 @@ class CommanderServiceProvider(Provider):
                         items = rows
                     else:
                         owned = bool(
-                            observed.folder_uid == folder
+                            observed.owned is True
+                            and observed.payload.get("_vault_owner_verified") is True
+                            and observed.folder_uid == folder
                             and observed.marker
                             and all(
                                 observed.marker.get(k) == marker.get(k)
@@ -567,8 +607,13 @@ class CommanderServiceProvider(Provider):
             source, allow_nested_rotation=_rotation_apply_is_enabled()
         )
         if isinstance(source, dict):
+            family = source.get("schema") or source.get("vault_schema")
+            if family not in (None, "pam-environment.v1"):
+                gaps.append(f"service does not implement {family}; use --provider commander")
             for key, value in source.items():
                 if key in {
+                    "schema",
+                    "vault_schema",
                     "version",
                     "name",
                     "resources",
@@ -598,6 +643,38 @@ class CommanderServiceProvider(Provider):
     def check_tenant_bindings(self, manifest: Any = None) -> list[str]:  # noqa: ARG002
         """Record-only service operations have no configuration binding lane."""
         return []
+
+
+def _extract_native_owned(item: dict[str, Any], service_user: str | None) -> bool | None:
+    """Derive authoritative record ownership strictly from Commander ``user_permissions``."""
+    if not service_user:
+        return None
+    perms = item.get("user_permissions")
+    if not isinstance(perms, list) or not perms:
+        return None
+    target = service_user.strip().casefold()
+    if not target:
+        return None
+    matches: list[dict[str, Any]] = []
+    other_owner = False
+    for entry in perms:
+        if not isinstance(entry, dict):
+            return None
+        uname = entry.get("username")
+        if isinstance(uname, str) and uname.strip().casefold() == target:
+            matches.append(entry)
+        elif entry.get("owner") is True:
+            other_owner = True
+    if len(matches) > 1:
+        return None
+    if len(matches) == 1:
+        owner_flag = matches[0].get("owner")
+        if owner_flag is True:
+            return True
+        if owner_flag is False:
+            return False
+        return None
+    return False if other_owner else None
 
 
 def _service_error(reason: str) -> CapabilityError:
@@ -672,6 +749,10 @@ def _validate_change(change: Change) -> None:
             raise _service_error("notes cannot be represented literally by Commander --notes")
         if change.kind is ChangeKind.UPDATE and notes.startswith("+"):
             raise _service_error("notes beginning with '+' would append rather than replace")
+    # Other fields are sent as JSON, which escapes these characters.
+    title = str(change.after.get("title", change.title))
+    if any(ch in title for ch in "\r\n") or "\r" in (notes or ""):
+        raise _service_error("Commander does not accept line breaks in a title, or \\r in notes")
     for key, value in change.after.items():
         if key not in _RECORD_KEYS and value not in (None, [], {}):
             raise _service_error(f"unsupported field or relationship {key!r}")
@@ -714,7 +795,8 @@ def _record_command(
         if "title" in change.after:
             argv.append("--title=" + str(change.after["title"]))
     if "notes" in change.after:
-        argv.append("--notes=" + str(change.after["notes"] or ""))
+        # Commander refuses control characters in a command and reads a typed \n as a new line.
+        argv.append("--notes=" + str(change.after["notes"] or "").replace("\n", "\\n"))
     if {"host", "port"} & change.after.keys():
         merged = {**before, **change.after}
         host = {
@@ -810,34 +892,6 @@ def _json_or_value(value: str) -> Any:
         return value
 
 
-def _iter_record_rows(payload: Any) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    if isinstance(payload, list):
-        for item in payload:
-            rows.extend(_iter_record_rows(item))
-        return rows
-    if not isinstance(payload, dict):
-        return rows
-
-    if _looks_like_record(payload):
-        rows.append(payload)
-
-    for key in ("records", "resources", "users"):
-        value = payload.get(key)
-        if isinstance(value, list):
-            for item in value:
-                rows.extend(_iter_record_rows(item))
-
-    pam_data = payload.get("pam_data")
-    if isinstance(pam_data, dict):
-        rows.extend(_iter_record_rows(pam_data))
-    projects = payload.get("projects")
-    if isinstance(projects, list):
-        for project in projects:
-            rows.extend(_iter_record_rows(project))
-    return rows
-
-
 def _looks_like_record(row: Mapping[str, Any]) -> bool:
     return bool(
         row.get("keeper_uid")
@@ -882,20 +936,20 @@ def _marker_from_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
     if isinstance(direct, str):
         return decode_marker(direct)
     for key, value in row.items():
-        if field_name_matches(key, MARKER_FIELD_LABEL) and isinstance(value, str):
+        if is_primary_marker_label(key) and isinstance(value, str):
             return decode_marker(value)
     custom = row.get("custom_fields") or row.get("custom") or row.get("fields")
     if isinstance(custom, Mapping):
         for key, value in custom.items():
-            if field_name_matches(key, MARKER_FIELD_LABEL) and isinstance(value, str):
+            if is_primary_marker_label(key) and isinstance(value, str):
                 return decode_marker(value)
     if isinstance(custom, list):
         for item in custom:
             if not isinstance(item, Mapping):
                 continue
-            if not field_name_matches(
-                item.get("label"), MARKER_FIELD_LABEL
-            ) and not field_name_matches(item.get("name"), MARKER_FIELD_LABEL):
+            if not is_primary_marker_label(item.get("label")) and not is_primary_marker_label(
+                item.get("name")
+            ):
                 continue
             value = item.get("value")
             if isinstance(value, list) and value:
@@ -903,11 +957,6 @@ def _marker_from_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
             if isinstance(value, str):
                 return decode_marker(value)
     return None
-
-
-def _edit_command(change: Change) -> str:
-    _validate_change(change)
-    return _record_command(change, folder="", marker={}, before=change.before)
 
 
 def _delete_command(change: Change) -> str:

@@ -54,7 +54,7 @@ Exit **2** is **intentionally overloaded** - see [`VALIDATION_STAGES.md`](../ref
 1. Read the repo-root contributor scaffold locally when authoring changes; it is not part of the public documentation site.
 2. **Run product smoke** (from repo root):
    ```bash
-   keeper-manifest doctor && keeper-manifest validate examples/minimal.yaml
+   keeper-manifest doctor && keeper-manifest validate examples/pam-environment/minimal.yaml
    ```
    Confirm green before large edits; contributor quality gates live in [`../operations/testing.md`](../operations/testing.md).
 3. **`git status` and `git log --oneline -5`** - know your branch and recent commits.

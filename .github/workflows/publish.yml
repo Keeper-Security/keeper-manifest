@@ -186,7 +186,9 @@ jobs:
           PYTHONPATH: ${{ runner.temp }}/Commander
 
       - name: Build all three distributions
-        run: uv build --all-packages --out-dir "${{ github.workspace }}/dist"
+        env:
+          DIST_DIR: ${{ github.workspace }}/dist
+        run: uv build --all-packages --out-dir "$DIST_DIR"
 
       - name: Audit release bundle completeness and version lockstep
         env:
@@ -214,13 +216,15 @@ jobs:
             --smoke-python "$SMOKE_VENV/bin/python" \
             --venv-root "$SMOKE_VENV" \
             --expected-version "$EXPECTED_TAG"
-          (cd "${{ runner.temp }}" && "$SMOKE_VENV/bin/keeper-manifest" doctor)
+          (cd "$RUNNER_TEMP" && "$SMOKE_VENV/bin/keeper-manifest" doctor)
 
       - name: Generate SHA256SUMS.txt
+        env:
+          DIST_DIR: ${{ github.workspace }}/dist
         run: |
           set -euo pipefail
           (
-            cd "${{ github.workspace }}/dist"
+            cd "$DIST_DIR"
             sha256sum -- *.whl *.tar.gz > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
@@ -255,7 +259,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag_name }}
         run: |
-          set -eux
+          set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS.txt)
           gh release upload "$TAG" dist/* --clobber
 

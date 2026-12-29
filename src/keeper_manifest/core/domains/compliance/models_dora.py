@@ -46,6 +46,8 @@ class DoraEvidenceType(StrEnum):
 class DoraControlMapping(BaseModel):
     """Maps a DORA article/paragraph to Keeper PAM evidence."""
 
+    model_config = ConfigDict(extra="forbid")
+
     article: DoraArticle
     paragraph: str | None = Field(
         None,
@@ -65,6 +67,7 @@ class DoraControlMapping(BaseModel):
 
 
 class DoraReportingConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     output_dir: str = Field(
         "dora-evidence/",
         description="Directory to write evidence JSON files",
@@ -77,7 +80,7 @@ class DoraReportingConfig(BaseModel):
 class DoraProfileManifestV1(BaseModel):
     """Root model for a dora-profile.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("dora-profile.v1", alias="schema")
     name: str

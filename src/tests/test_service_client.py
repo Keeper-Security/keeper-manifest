@@ -21,7 +21,10 @@ def test_client_default_construction() -> None:
     assert c.timeout == 300
 
 
-def test_client_custom_base_url_strips_trailing_slash() -> None:
+def test_client_custom_base_url_strips_trailing_slash(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+    )
     c = CommanderServiceClient(base_url="https://srv:9090/")
     assert c.base_url == "https://srv:9090"
 
@@ -986,3 +989,20 @@ def test_km23_is_readonly_service_command_inspects_only_leading_positional_verbs
     from keeper_manifest.providers.service_client import _is_readonly_service_command
 
     assert _is_readonly_service_command(command) is expected
+
+
+def test_service_client_rejects_remote_http_without_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatched: list[object] = []
+    monkeypatch.setattr(
+        "keeper_manifest.providers.service_client.safe_urlopen",
+        lambda *a, **kw: dispatched.append((a, kw)),
+    )
+    for bad_url in (
+        "http://example.com:4020",
+        "http://169.254.169.254/latest/meta-data/",
+    ):
+        with pytest.raises(CapabilityError):
+            CommanderServiceClient(base_url=bad_url, api_key="k")
+    assert dispatched == []

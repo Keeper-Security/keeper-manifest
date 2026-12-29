@@ -65,7 +65,7 @@ def _live_record_type(
 def test_record_types_empty_manifest_and_live_no_changes() -> None:
     manifest = _manifest()
 
-    changes = compute_vault_diff(manifest, [], live_record_type_defs=[])
+    changes = compute_vault_diff(manifest, [], live_record_type_defs=[], manifest_name="demo")
 
     assert changes == []
 
@@ -142,7 +142,7 @@ def test_record_types_missing_id_falls_back_to_name() -> None:
         }
     )
 
-    changes = compute_vault_diff(manifest, [], live_record_type_defs=[])
+    changes = compute_vault_diff(manifest, [], live_record_type_defs=[], manifest_name="demo")
 
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.ADD
@@ -158,14 +158,14 @@ def test_record_types_missing_id_and_name_raises() -> None:
     )
 
     with pytest.raises(ValueError, match="record type definition missing"):
-        compute_vault_diff(manifest, [], live_record_type_defs=[])
+        compute_vault_diff(manifest, [], live_record_type_defs=[], manifest_name="demo")
 
 
 def test_record_types_live_unmanaged_skips() -> None:
     manifest = _manifest()
     live = _live_record_type(marker={})
 
-    changes = compute_vault_diff(manifest, [], live_record_type_defs=[live])
+    changes = compute_vault_diff(manifest, [], live_record_type_defs=[live], manifest_name="demo")
 
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.SKIP
@@ -178,7 +178,7 @@ def test_record_types_manifest_key_collision_raises() -> None:
     manifest = _manifest([first, second])
 
     with pytest.raises(ValueError, match="duplicate manifest record type key"):
-        compute_vault_diff(manifest, [], live_record_type_defs=[])
+        compute_vault_diff(manifest, [], live_record_type_defs=[], manifest_name="demo")
 
 
 def test_record_types_preserve_record_level_changes() -> None:

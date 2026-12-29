@@ -27,6 +27,12 @@ from keeper_manifest.core.vault_models import (
     VAULT_SUPPORTED_RECORD_TYPES,
     normalize_vault_record_type,
 )
+from keeper_manifest.providers._write_leases import (
+    acquire_create_lease,
+    acquire_write_lease,
+    consume_create_lease,
+    consume_write_lease,
+)
 
 _VAULT_SHARING_RESOURCE_TYPES = {
     "sharing_folder",
@@ -105,6 +111,23 @@ def _apply_record_create(
     custom_fields[MARKER_FIELD_LABEL] = serialize_marker(marker)
     payload["custom_fields"] = custom_fields
     if not dry_run:
+        uid_ref = (change.uid_ref or change.title or keeper_uid).strip()
+        create_lease = acquire_create_lease(
+            tenant_id="mock-tenant",
+            mc_context_id="mock-root",
+            resource_type=change.resource_type,
+            uid_ref=uid_ref,
+            native_uid=keeper_uid,
+            observed_revision="mock-create",
+            owner_proof=True,
+        )
+        consume_create_lease(
+            create_lease,
+            resource_type=change.resource_type,
+            uid_ref=uid_ref,
+            tenant_id="mock-tenant",
+            mc_context_id="mock-root",
+        )
         records[keeper_uid] = LiveRecord(
             keeper_uid=keeper_uid,
             title=change.title,
@@ -155,6 +178,28 @@ def _apply_record_update(
     existing_cf[MARKER_FIELD_LABEL] = serialize_marker(marker)
     new_payload["custom_fields"] = existing_cf
     if not dry_run:
+        revision = str((existing.marker or {}).get("last_applied_at") or "mock-rev")
+        _verified, write_lease = acquire_write_lease(
+            list(records.values()),
+            id_key=lambda item: item.keeper_uid,
+            name_key=lambda item: item.title,
+            action="update",
+            tenant_id="mock-tenant",
+            mc_context_id="mock-root",
+            resource_type=change.resource_type,
+            observed_revision=revision,
+            owner_proof=True,
+            target_id=keeper_uid,
+            entity_label="mock record",
+        )
+        consume_write_lease(
+            write_lease,
+            target_id=keeper_uid,
+            action="update",
+            tenant_id="mock-tenant",
+            mc_context_id="mock-root",
+            observed_revision=revision,
+        )
         records[keeper_uid] = replace(
             existing,
             payload=new_payload,
@@ -208,6 +253,30 @@ def _apply_record_delete(
 ) -> ApplyOutcome:
     keeper_uid = change.keeper_uid or ""
     if not dry_run:
+        existing = records.get(keeper_uid)
+        if existing is not None:
+            revision = str((existing.marker or {}).get("last_applied_at") or "mock-rev")
+            _verified, write_lease = acquire_write_lease(
+                list(records.values()),
+                id_key=lambda item: item.keeper_uid,
+                name_key=lambda item: item.title,
+                action="delete",
+                tenant_id="mock-tenant",
+                mc_context_id="mock-root",
+                resource_type=existing.resource_type,
+                observed_revision=revision,
+                owner_proof=True,
+                target_id=keeper_uid,
+                entity_label="mock record",
+            )
+            consume_write_lease(
+                write_lease,
+                target_id=keeper_uid,
+                action="delete",
+                tenant_id="mock-tenant",
+                mc_context_id="mock-root",
+                observed_revision=revision,
+            )
         records.pop(keeper_uid, None)
     return ApplyOutcome(
         uid_ref=change.uid_ref or "",

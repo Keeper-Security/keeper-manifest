@@ -86,9 +86,14 @@ class _FakeKeeperParams:
 @pytest.fixture
 def offline_spec_sync(monkeypatch: pytest.MonkeyPatch) -> None:
     """No Commander mutation test may reach a live vault."""
+    fake_api = SimpleNamespace(sync_down=lambda _params: None)
     monkeypatch.setattr(
         "keeper_manifest.providers.keeper_manifest_spec_provider.keeper_api_module",
-        lambda: SimpleNamespace(sync_down=lambda _params: None),
+        lambda: fake_api,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
+        lambda: fake_api,
     )
 
 
@@ -407,15 +412,23 @@ def test_error_when_commander_unavailable(monkeypatch: pytest.MonkeyPatch) -> No
     # Force the import inside _ensure_commander to fail. We patch
     # builtins.__import__ to raise for the keepercommander module only.
     import builtins
+    import importlib
 
     real_import = builtins.__import__
+    real_import_module = importlib.import_module
 
     def _no_kc(name: str, *args: Any, **kwargs: Any) -> Any:
         if name == "keepercommander":
             raise ImportError("simulated missing keepercommander")
         return real_import(name, *args, **kwargs)
 
+    def _no_kc_mod(name: str, package: str | None = None) -> Any:
+        if name == "keepercommander" or name.startswith("keepercommander."):
+            raise ImportError("simulated missing keepercommander")
+        return real_import_module(name, package)
+
     monkeypatch.setattr(builtins, "__import__", _no_kc)
+    monkeypatch.setattr(importlib, "import_module", _no_kc_mod)
     with pytest.raises(CapabilityError) as excinfo:
         backend.create_record({"uid_ref": "spec.x", "title": "x", "manifest_yaml": "x"})
     assert "keepercommander" in str(excinfo.value)
@@ -484,12 +497,24 @@ def test_commander_create_update_delete_use_record_commands(
         def execute(self, call_params: Any, **kwargs: Any) -> str:
             assert call_params is params
             add_calls.append(kwargs)
+            call_params.record_cache["created-record-uid"] = {
+                "record_uid": "created-record-uid",
+                "data_unencrypted": kwargs["data"],
+            }
+            call_params.subfolder_record_cache.setdefault("folder-uid", []).append(
+                "created-record-uid"
+            )
+            call_params.record_owner_cache["created-record-uid"] = SimpleNamespace(owner=True)
             return "created-record-uid"
 
     class FakeRecordEditCommand:
         def execute(self, call_params: Any, **kwargs: Any) -> None:
             assert call_params is params
             edit_calls.append(kwargs)
+            call_params.record_cache[kwargs["record"]] = {
+                "record_uid": kwargs["record"],
+                "data_unencrypted": kwargs["data"],
+            }
             kwargs["return_result"]["update_record_v3"] = True
 
     class FakeRecordRemoveCommand:
@@ -1026,11 +1051,12 @@ def test_a2_06_commander_spec_backend_explicit_folder_uid_hydrates_cold_vault_on
 
     def fake_sync_down(p: KeeperParams) -> None:
         sync_calls.append(p)
-        p.record_cache[rec_uid] = _cached_spec_record(
-            keeper_uid=rec_uid,
-            uid_ref="spec.cold.1",
-            title="Cold Spec",
-        )
+        if rec_uid not in p.record_cache:
+            p.record_cache[rec_uid] = _cached_spec_record(
+                keeper_uid=rec_uid,
+                uid_ref="spec.cold.1",
+                title="Cold Spec",
+            )
         p.subfolder_record_cache[folder_uid] = [rec_uid]
         p.folder_cache[folder_uid] = types.SimpleNamespace(type="user_folder", parent_uid=None)
         p.record_owner_cache[rec_uid] = types.SimpleNamespace(owner=True)
@@ -1038,6 +1064,10 @@ def test_a2_06_commander_spec_backend_explicit_folder_uid_hydrates_cold_vault_on
     fake_api = types.SimpleNamespace(sync_down=fake_sync_down)
     monkeypatch.setattr(
         "keeper_manifest.providers.keeper_manifest_spec_provider.keeper_api_module",
+        lambda: fake_api,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
         lambda: fake_api,
     )
 
@@ -1075,6 +1105,7 @@ def test_a2_06_commander_spec_backend_explicit_folder_uid_hydrates_cold_vault_on
         ) -> None:
             assert record in p.record_cache
             updated_payloads.append((record, data))
+            p.record_cache[record] = {"record_uid": record, "data_unencrypted": data}
             return_result["update_record_v3"] = True
 
     monkeypatch.setattr(
@@ -1090,7 +1121,7 @@ def test_a2_06_commander_spec_backend_explicit_folder_uid_hydrates_cold_vault_on
             "__manifest_name__": "test-manifest",
         },
     )
-    assert len(sync_calls) == 1
+    assert len(sync_calls) == 3
     assert len(updated_payloads) == 1
 
     # Fresh cold params for delete_record also hydrates once before checking record_cache.
@@ -1653,7 +1684,11 @@ def _install_spec_server_sync(
             setattr(params, key, deepcopy(value))
 
     module = "keeper_manifest.providers.keeper_manifest_spec_provider"
-    monkeypatch.setattr(f"{module}.keeper_api_module", lambda: SimpleNamespace(sync_down=sync_down))
+    fake_api = SimpleNamespace(sync_down=sync_down)
+    monkeypatch.setattr(f"{module}.keeper_api_module", lambda: fake_api)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module", lambda: fake_api
+    )
     monkeypatch.setattr(
         f"{module}.keeper_vault_module",
         lambda: SimpleNamespace(
@@ -1711,6 +1746,10 @@ def test_spec_mutation_rejects_stale_warm_cache_before_command(
         def execute(self, _params: Any, **kwargs: Any) -> None:
             command_calls.append(kwargs)
             if "return_result" in kwargs:
+                server["record_cache"][kwargs["record"]] = {
+                    "record_uid": kwargs["record"],
+                    "data_unencrypted": kwargs["data"],
+                }
                 kwargs["return_result"]["update_record_v3"] = True
 
     module = "keeper_manifest.providers.keeper_manifest_spec_provider"
@@ -1750,6 +1789,10 @@ def test_spec_mutation_refreshes_again_on_retry(
         def execute(self, _params: Any, **kwargs: Any) -> None:
             command_calls.append(kwargs)
             if "return_result" in kwargs:
+                server["record_cache"][kwargs["record"]] = {
+                    "record_uid": kwargs["record"],
+                    "data_unencrypted": kwargs["data"],
+                }
                 kwargs["return_result"]["update_record_v3"] = True
 
     module = "keeper_manifest.providers.keeper_manifest_spec_provider"
@@ -1773,11 +1816,13 @@ def test_spec_mutation_refreshes_again_on_retry(
             )
 
     mutate()
-    assert len(sync_calls) == len(command_calls) == 1
+    expected_first_syncs = 3 if operation == "update" else 1
+    assert len(sync_calls) == expected_first_syncs
+    assert len(command_calls) == 1
     server["record_owner_cache"]["record-uid"].owner = False
     with pytest.raises(CapabilityError, match="ownership"):
         mutate()
-    assert len(sync_calls) == 2
+    assert len(sync_calls) == expected_first_syncs + 1
     assert len(command_calls) == 1
 
 
@@ -1852,3 +1897,273 @@ def test_spec_mutation_refuses_when_fresh_sync_fails(
             )
     assert sync_calls == ["sync"]
     assert command_calls == []
+
+
+def test_c408_sdk_add_record_v3_empty_response_holdout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C408 SDK holdout: pinned add_record_v3 returns True on empty RecordsModifyResponse."""
+    import os
+
+    from keepercommander import api as kc_api
+    from keepercommander import utils as kc_utils
+    from keepercommander.proto import record_pb2
+
+    record_uid = kc_utils.generate_uid()
+    params = SimpleNamespace(
+        data_key=os.urandom(32),
+        enterprise_ec_key=None,
+        record_type_cache={},
+        forbid_rsa=True,
+        session_token="synthetic",
+        user="synthetic@example.invalid",
+    )
+    record_rq = {
+        "record_uid": record_uid,
+        "record_key_unencrypted": os.urandom(32),
+        "data_unencrypted": json.dumps(
+            {"type": "login", "title": "c408-holdout", "fields": [], "custom": []}
+        ),
+        "client_modified_time": 1_700_000_000_000,
+    }
+    monkeypatch.setattr(
+        kc_api,
+        "communicate_rest",
+        lambda _p, _rq, _ep: record_pb2.RecordsModifyResponse().SerializeToString(),
+    )
+    monkeypatch.setattr(kc_api, "attach_security_data", lambda _p, _rec, ra: ra)
+    # Real pinned Commander returns True even though zero per-record rows came back.
+    assert kc_api.add_record_v3(params, record_rq) is True
+
+
+def test_c408_spec_create_rejects_empty_response_without_readback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C408 holdout: CommanderSpecBackend.create_record must fail closed on missing readback."""
+    import os
+
+    from keepercommander import api as kc_api
+    from keepercommander import utils as kc_utils
+    from keepercommander.commands import recordv3 as kc_recordv3
+    from keepercommander.proto import record_pb2
+
+    folder_uid = "folder-uid"
+    params = _FakeKeeperParams(folder_uid=folder_uid, records={}, folder_records=[])
+    params.data_key = os.urandom(32)
+    params.enterprise_ec_key = None
+    params.record_type_cache = {}
+    params.forbid_rsa = True
+    params.session_token = "synthetic"
+    params.user = "synthetic@example.invalid"
+    params.environment_variables = {}
+    params.breach_watch = None
+
+    monkeypatch.setattr(
+        kc_api,
+        "communicate_rest",
+        lambda _p, _rq, _ep: record_pb2.RecordsModifyResponse().SerializeToString(),
+    )
+    monkeypatch.setattr(kc_api, "attach_security_data", lambda _p, _rec, ra: ra)
+    monkeypatch.setattr(
+        kc_recordv3.BreachWatch, "scan_and_update_security_data", staticmethod(lambda *_a: None)
+    )
+    sync_calls: list[str] = []
+    fake_sync_api = SimpleNamespace(sync_down=lambda _p: sync_calls.append("sync"))
+    monkeypatch.setattr(
+        "keeper_manifest.providers.keeper_manifest_spec_provider.keeper_api_module",
+        lambda: fake_sync_api,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
+        lambda: fake_sync_api,
+    )
+
+    add_invocations: list[str] = []
+
+    class EmptyResponseRecordAdd:
+        def execute(self, call_params: Any, **_kwargs: Any) -> str:
+            uid = kc_utils.generate_uid()
+            add_invocations.append(uid)
+            ok = kc_api.add_record_v3(
+                call_params,
+                {
+                    "record_uid": uid,
+                    "record_key_unencrypted": os.urandom(32),
+                    "data_unencrypted": json.dumps(
+                        {"type": DEFAULT_RECORD_TYPE, "title": "Spec", "fields": [], "custom": []}
+                    ),
+                    "client_modified_time": 1_700_000_000_000,
+                },
+            )
+            assert ok is True
+            return uid
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.keeper_manifest_spec_provider.record_add_command_class",
+        lambda: EmptyResponseRecordAdd,
+    )
+
+    backend = CommanderSpecBackend(keeper_params=params, folder_uid=folder_uid)
+    provider = KeeperManifestSpecProvider(backend=backend)
+    manifest = _build_manifest(
+        {"uid_ref": "spec.c408", "title": "Spec", "manifest_yaml": _SAMPLE_YAML}
+    )
+    plan = provider.plan(manifest)
+    with pytest.raises(CapabilityError, match="post-write readback|not present|uncertain"):
+        provider.apply_plan(plan)
+
+    assert len(add_invocations) == 1
+    assert len(sync_calls) >= 2
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "missing_record_cache",
+        "missing_folder_membership",
+        "wrong_folder_membership",
+        "unowned_record",
+        "mismatched_embedded_uid",
+        "wrong_uid_ref",
+        "wrong_manifest",
+        "wrong_yaml",
+        "wrong_sha256",
+        "wrong_title",
+        "wrong_record_type",
+    ],
+)
+def test_c408_spec_create_readback_rejects_bad_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+) -> None:
+    """C408 holdout: create_record refuses any incomplete or mismatched post-create readback."""
+    folder_uid = "folder-uid"
+    other_folder_uid = "other-folder-uid"
+    created_uid = "created-c408-uid"
+    params = _FakeKeeperParams(folder_uid=folder_uid, records={}, folder_records=[])
+    params.folder_cache[other_folder_uid] = SimpleNamespace(
+        uid=other_folder_uid, name="other", type="user_folder", parent_uid=None
+    )
+    sync_calls: list[str] = []
+    fake_sync_api = SimpleNamespace(sync_down=lambda _p: sync_calls.append("sync"))
+    monkeypatch.setattr(
+        "keeper_manifest.providers.keeper_manifest_spec_provider.keeper_api_module",
+        lambda: fake_sync_api,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
+        lambda: fake_sync_api,
+    )
+
+    payload = {
+        "uid_ref": "spec.c408",
+        "title": "Spec C408",
+        "manifest_yaml": _SAMPLE_YAML,
+        "sha256": canonical_sha256(_SAMPLE_YAML),
+        "record_type": DEFAULT_RECORD_TYPE,
+        "__manifest_name__": "test-manifest",
+    }
+
+    class FakeAdd:
+        def execute(self, call_params: Any, **kwargs: Any) -> str:
+            data = json.loads(kwargs["data"])
+            if tamper == "wrong_uid_ref":
+                for f in data["custom"]:
+                    if f["label"] == MARKER_FIELD_LABEL:
+                        m = json.loads(f["value"][0])
+                        m["uid_ref"] = "spec.other"
+                        f["value"] = [json.dumps(m)]
+            elif tamper == "wrong_manifest":
+                for f in data["custom"]:
+                    if f["label"] == MARKER_FIELD_LABEL:
+                        m = json.loads(f["value"][0])
+                        m["manifest"] = "other-manifest"
+                        f["value"] = [json.dumps(m)]
+            elif tamper == "wrong_yaml":
+                for f in data["custom"]:
+                    if f["label"] == "manifest_yaml":
+                        f["value"] = ["schema: other.v1\n"]
+            elif tamper == "wrong_sha256":
+                for f in data["custom"]:
+                    if f["label"] == "sha256":
+                        f["value"] = ["0" * 64]
+            elif tamper == "wrong_title":
+                data["title"] = "Wrong Title"
+            elif tamper == "wrong_record_type":
+                data["type"] = "login"
+            if tamper != "missing_record_cache":
+                embedded_uid = (
+                    "different-uid" if tamper == "mismatched_embedded_uid" else created_uid
+                )
+                call_params.record_cache[created_uid] = {
+                    "record_uid": embedded_uid,
+                    "data_unencrypted": json.dumps(data),
+                }
+            if tamper == "missing_folder_membership":
+                call_params.subfolder_record_cache[folder_uid] = []
+            elif tamper == "wrong_folder_membership":
+                call_params.subfolder_record_cache[folder_uid] = []
+                call_params.subfolder_record_cache[other_folder_uid] = [created_uid]
+            else:
+                call_params.subfolder_record_cache[folder_uid] = [created_uid]
+            if tamper == "unowned_record":
+                call_params.record_owner_cache[created_uid] = SimpleNamespace(owner=False)
+            else:
+                call_params.record_owner_cache[created_uid] = SimpleNamespace(owner=True)
+            return created_uid
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.keeper_manifest_spec_provider.record_add_command_class",
+        lambda: FakeAdd,
+    )
+    backend = CommanderSpecBackend(keeper_params=params, folder_uid=folder_uid)
+    with pytest.raises(CapabilityError):
+        backend.create_record(payload)
+    assert len(sync_calls) >= 2
+
+
+def test_c408_spec_create_accepts_verified_readback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C408 positive control: create_record succeeds when exact owned record reads back."""
+    folder_uid = "folder-uid"
+    created_uid = "created-c408-ok-uid"
+    params = _FakeKeeperParams(folder_uid=folder_uid, records={}, folder_records=[])
+    sync_calls: list[str] = []
+    fake_sync_api = SimpleNamespace(sync_down=lambda _p: sync_calls.append("sync"))
+    monkeypatch.setattr(
+        "keeper_manifest.providers.keeper_manifest_spec_provider.keeper_api_module",
+        lambda: fake_sync_api,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
+        lambda: fake_sync_api,
+    )
+
+    class PersistingAdd:
+        def execute(self, call_params: Any, **kwargs: Any) -> str:
+            call_params.record_cache[created_uid] = {
+                "record_uid": created_uid,
+                "data_unencrypted": kwargs["data"],
+            }
+            call_params.subfolder_record_cache[folder_uid] = [created_uid]
+            call_params.record_owner_cache[created_uid] = SimpleNamespace(owner=True)
+            return created_uid
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.keeper_manifest_spec_provider.record_add_command_class",
+        lambda: PersistingAdd,
+    )
+    backend = CommanderSpecBackend(keeper_params=params, folder_uid=folder_uid)
+    uid = backend.create_record(
+        {
+            "uid_ref": "spec.c408.ok",
+            "title": "Spec OK",
+            "manifest_yaml": _SAMPLE_YAML,
+            "sha256": canonical_sha256(_SAMPLE_YAML),
+            "record_type": DEFAULT_RECORD_TYPE,
+            "__manifest_name__": "test-manifest",
+        }
+    )
+    assert uid == created_uid
+    assert len(sync_calls) == 3

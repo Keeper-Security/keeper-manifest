@@ -12,9 +12,9 @@ from collections.abc import Iterable
 
 import networkx as nx
 
+from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
 from keeper_manifest.core.errors import RefError
 from keeper_manifest.core.graph import execution_order
-from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
 
 _REF_RE = re.compile(
     r"^keeper-enterprise:(?P<block>nodes|users|roles|teams):(?P<uid_ref>[A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$"
@@ -65,6 +65,28 @@ def build_enterprise_graph(manifest: EnterpriseManifestV1) -> nx.DiGraph:
             expected_block="nodes",
         )
 
+    role_declared_users: dict[str, set[str]] = {}
+    for role in manifest.roles:
+        if getattr(role, "external", False):
+            continue
+        declared_u: set[str] = set()
+        for uref in role.user_uid_refs:
+            try:
+                declared_u.add(_local_uid_ref(uref, owner=role.uid_ref, expected_block="users"))
+            except RefError:
+                pass
+        role_declared_users[role.uid_ref] = declared_u
+
+    team_declared_users: dict[str, set[str]] = {}
+    for team in manifest.teams:
+        declared_u = set()
+        for uref in team.user_uid_refs:
+            try:
+                declared_u.add(_local_uid_ref(uref, owner=team.uid_ref, expected_block="users"))
+            except RefError:
+                pass
+        team_declared_users[team.uid_ref] = declared_u
+
     for user in manifest.users:
         _add_ref_edge(
             graph,
@@ -79,12 +101,20 @@ def build_enterprise_graph(manifest: EnterpriseManifestV1) -> nx.DiGraph:
             refs=user.role_uid_refs,
             expected_block="roles",
         )
+        for rref in user.role_uid_refs:
+            r_slug = _local_uid_ref(rref, owner=user.uid_ref, expected_block="roles")
+            if user.uid_ref not in role_declared_users.get(r_slug, set()):
+                graph.add_edge(user.uid_ref, r_slug)
         _assert_many_refs_exist(
             owners,
             owner=user.uid_ref,
             refs=user.team_uid_refs,
             expected_block="teams",
         )
+        for tref in user.team_uid_refs:
+            t_slug = _local_uid_ref(tref, owner=user.uid_ref, expected_block="teams")
+            if user.uid_ref not in team_declared_users.get(t_slug, set()):
+                graph.add_edge(user.uid_ref, t_slug)
 
     for role in manifest.roles:
         # External roles are tenant-pre-existing; their node, user, team, and

@@ -11,6 +11,7 @@ EXPECTED_MIXIN_PUBLIC_METHODS = {
     "_TransportMixin": ["batch_commands_scope"],
     "_PamCoreMixin": [
         "discover",
+        "discover_trashed_records",
         "discover_managed_companies",
         "discover_ksm_state",
         "discover_enterprise",
@@ -25,7 +26,6 @@ EXPECTED_MIXIN_PUBLIC_METHODS = {
     "_KsmMixin": [
         "discover_ksm_state",
         "apply_ksm_plan",
-        "adopt_managed_companies",
         "ksm_app_remove",
         "ksm_app_share_update",
         "ksm_app_share_remove",
@@ -213,8 +213,9 @@ EXPECTED_PROVIDER_METHOD_OWNERS = {
 
 
 def test_commander_provider_current_mixin_inheritance_order() -> None:
-    assert [cls.__name__ for cls in CommanderCliProvider.__mro__[1:21]] == [
+    assert [cls.__name__ for cls in CommanderCliProvider.__mro__[1:22]] == [
         "_TransportMixin",
+        "_TransportExecMixin",
         "_ServiceModeTransportMixin",
         "_KsmMixin",
         "_PamCoreMixin",

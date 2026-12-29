@@ -280,7 +280,7 @@ def test_km12_mc_switch_back_does_not_revive_invalidated_or_expired_enterprise_r
         monkeypatch, switch_to_mc=FakeSwitchToMc, switch_to_msp=FakeSwitchToMsp
     )
     monkeypatch.setitem(sys.modules, "keepercommander.api", fake_api)
-    sys.modules["keepercommander"].api = fake_api  # type: ignore[attr-defined]
+    monkeypatch.setattr(sys.modules["keepercommander"], "api", fake_api, raising=False)
 
     provider = _provider(monkeypatch, msp_params)
     provider._folder_uid = "FOLDER_MSP"
@@ -776,13 +776,13 @@ def test_km22_mc_context_switch_never_coalesces_sync_down_across_tenants(
     )
     mc_101_params = SimpleNamespace(
         user="msp-admin@acme.example",
-        enterprise_id="ENT_MC_101",
+        enterprise_id="101",
         mc_enterprise_id="101",
         session_token="tok-mc-101",
     )
     mc_202_params = SimpleNamespace(
         user="msp-admin@acme.example",
-        enterprise_id="ENT_MC_202",
+        enterprise_id="202",
         mc_enterprise_id="202",
         session_token="tok-mc-202",
     )
@@ -820,7 +820,7 @@ def test_km22_mc_context_switch_never_coalesces_sync_down_across_tenants(
         )
 
     api_mod.sync_down = fake_sync_down  # type: ignore[attr-defined]
-    sys.modules["keepercommander"].api = api_mod  # type: ignore[attr-defined]
+    monkeypatch.setattr(sys.modules["keepercommander"], "api", api_mod, raising=False)
     monkeypatch.setitem(sys.modules, "keepercommander.api", api_mod)
 
     provider = _provider(monkeypatch, msp_params)
@@ -887,7 +887,9 @@ def test_km22_in_process_ls_and_get_rehydrate_across_mc_and_folder_switchback(
     from keeper_manifest.providers import _commander_pace as pace_mod
 
     pace_mod.reset_pace_clocks_for_tests()
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _b: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
 
     data_key = b"\x33" * 32
@@ -1071,7 +1073,11 @@ def test_km22_real_enterprise_loader_resets_tree_key_across_mc_and_cross_lane_sw
         return rs
 
     monkeypatch.setattr(api, "communicate_rest", _rest)
-    monkeypatch.setattr(runner_mod.shutil, "which", lambda _b: None)
+    monkeypatch.setattr(
+        runner_mod,
+        "resolve_safe_keeper_executable",
+        lambda _b: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
 
     params: Any = KeeperParams()
     params.user = "msp@acme.example"

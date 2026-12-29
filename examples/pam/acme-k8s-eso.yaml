@@ -14,9 +14,9 @@ external_secrets:
     store_ref: keeper-prod
     target_k8s_secret: payments-api-db
     data:
-      - keeper_uid_ref: keeper-vault:records:rec.prod-pg-credentials
+      - keeper_uid_ref: AAAAAAAAAAAAAAAAAAAAAQ
         remote_key: username
         property: login
-      - keeper_uid_ref: keeper-vault:records:rec.prod-pg-credentials
+      - keeper_uid_ref: AAAAAAAAAAAAAAAAAAAAAQ
         remote_key: password
         property: password

@@ -6,14 +6,16 @@ Private implementation module. Not a public API.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import logging
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.redact import _redact_argv, redact_command_output
@@ -52,15 +54,13 @@ from keeper_manifest.providers._commander.transport_helpers import (
 from keeper_manifest.providers._commander_mixins._transport_exec import (
     _TransportExecMixin,
 )
-from keeper_manifest.providers._commander_mixins.transport_service_mode import (
-    _ServiceModeTransportMixin,
-)
 from keeper_manifest.providers._commander_pace import (
     pace_before_commander_api,
     pace_scope_active,
     record_local_pace_skip,
     sharing_sync_coalesce_sec,
 )
+from keeper_manifest.providers._gateway.read_cache import ReadSnapshotCache
 from keeper_manifest.providers.commander_cli import (
     _is_retryable_keeper_session_error,
     _is_retryable_keeper_session_text,
@@ -137,71 +137,21 @@ def _bounded_subprocess_run(
     run_fn: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
     run_callable: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run Commander with file-backed output, forwarding module-level subprocess.run."""
+    """Run Commander with file-backed output through core.boundaries.exec."""
     return _helper_bounded_subprocess_run(
         args,
         input_text=input_text,
         timeout=timeout,
         timeout_seconds=timeout_seconds,
         env=env,
-        run_fn=run_fn or run_callable or subprocess.run,
+        run_fn=run_fn,
+        run_callable=run_callable,
         max_output_bytes=_COMMAND_OUTPUT_MAX_BYTES,
     )
 
 
-class _TransportMixin(_ServiceModeTransportMixin):
+class _TransportMixin(_TransportExecMixin):
     """Method carrier - transport resource family."""
-
-    def _run_pam_config_new_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_pam_config_new_in_process(self, args)
-
-    def _run_vault_command_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_vault_command_in_process(self, args)
-
-    @staticmethod
-    def _in_process_share_command_failed(args: list[str], *, stderr: str) -> bool:
-        return _TransportExecMixin._in_process_share_command_failed(args, stderr=stderr)
-
-    @staticmethod
-    def _share_command_action(args: list[str]) -> str | None:
-        return _TransportExecMixin._share_command_action(args)
-
-    def _run_secrets_manager_share_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_secrets_manager_share_in_process(self, args)
-
-    def _run_secrets_manager_app_list_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_secrets_manager_app_list_in_process(self, args)
-
-    def _run_pam_list_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_pam_list_in_process(self, args)
-
-    def _run_pam_gateway_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_pam_gateway_in_process(self, args)
-
-    def _run_pam_connection_edit_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_pam_connection_edit_in_process(self, args)
-
-    def _run_pam_rbi_edit_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_pam_rbi_edit_in_process(self, args)
-
-    def _run_pam_project_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_pam_project_in_process(self, args)
-
-    def _run_pam_rotation_edit_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_pam_rotation_edit_in_process(self, args)
-
-    @staticmethod
-    def _stderr_shows_rotation_set_record_rotation_http_500(stderr: str) -> bool:
-        return _TransportExecMixin._stderr_shows_rotation_set_record_rotation_http_500(stderr)
-
-    def _ensure_in_process_vault_read_synced(self, params: Any) -> bool:
-        return _TransportExecMixin._ensure_in_process_vault_read_synced(self, params)
-
-    def _run_ls_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_ls_in_process(self, args)
-
-    def _run_record_get_in_process(self, args: list[str]) -> str:
-        return _TransportExecMixin._run_record_get_in_process(self, args)
 
     def _transport_extra_secrets(self) -> tuple[str, ...]:
         extras: list[str] = []
@@ -254,6 +204,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
         _config: str | None
         _folder_uid: str | None
         _keeper_login_attempted: bool
+        _tokenless_refresh_attempted: bool
         _keeper_params: Any | None
         _ksm_app_rows_cache: list[dict[str, str]] | None
         _manifest_name: str | None
@@ -370,9 +321,14 @@ class _TransportMixin(_ServiceModeTransportMixin):
             root_logger = logging.getLogger()
             root_logger.addHandler(err_log_handler)
             try:
-                from keepercommander import api
-                from keepercommander.commands.enterprise import (
-                    EnterpriseInfoCommand,
+                from keeper_manifest.providers._commander_facade import (
+                    commander_attr,
+                    keeper_api_module,
+                )
+
+                api = keeper_api_module()
+                EnterpriseInfoCommand = commander_attr(
+                    "keepercommander.commands.enterprise", "EnterpriseInfoCommand"
                 )
 
                 from keeper_manifest.providers._commander.provider_helpers import (
@@ -581,16 +537,75 @@ class _TransportMixin(_ServiceModeTransportMixin):
         if hasattr(active_params, "available_team_cache"):
             return getattr(active_params, "available_team_cache", None) is not None
         try:
-            from keepercommander.commands.record import RecordGetUidCommand  # noqa: PLC0415
+            from keeper_manifest.providers._commander_facade import commander_attr  # noqa: PLC0415
+
+            RecordGetUidCommand = commander_attr(
+                "keepercommander.commands.record", "RecordGetUidCommand"
+            )
 
             return RecordGetUidCommand.__module__ != "keepercommander.commands.record"
-        except Exception:  # noqa: BLE001
+        except (CapabilityError, ImportError, AttributeError):
             return False
+
+    def _get_read_cache(self) -> ReadSnapshotCache:
+        cache = getattr(self, "_read_cache", None)
+        if not isinstance(cache, ReadSnapshotCache):
+            cache = ReadSnapshotCache()
+            self._read_cache = cache
+        return cache
+
+    def _read_cache_scope(self) -> str:
+        params = getattr(self, "_keeper_params", None)
+        if params is None:
+            params = getattr(self, "_last_in_process_params", None)
+        tenant_id = str(
+            getattr(params, "enterprise_id", None) or getattr(params, "user", None) or ""
+        ).strip()
+        mc_id = str(getattr(params, "mc_enterprise_id", None) or "").strip()
+        if not mc_id and params is not None:
+            msp_mod = sys.modules.get("keepercommander.commands.msp")
+            cur_mc = getattr(msp_mod, "current_mc_id", None) if msp_mod is not None else None
+            mc_dict = getattr(msp_mod, "mc_params_dict", None) if msp_mod is not None else None
+            if cur_mc is not None and isinstance(mc_dict, dict) and mc_dict.get(cur_mc) is params:
+                mc_id = str(cur_mc).strip()
+        token_raw = getattr(params, "session_token", None)
+        token_digest = ""  # nosec B105 -- empty default before optional SHA-256 digest
+        if isinstance(token_raw, str) and token_raw.strip():
+            token_digest = hashlib.sha256(token_raw.strip().encode("utf-8")).hexdigest()[:16]
+        elif isinstance(token_raw, (bytes, bytearray, memoryview)) and bytes(token_raw).strip():
+            token_digest = hashlib.sha256(bytes(token_raw).strip()).hexdigest()[:16]
+        config = str(getattr(self, "_config", None) or "").strip()
+        folder = str(getattr(self, "_folder_uid", None) or "").strip()
+        gen = int(getattr(self, "_session_generation", 0))
+        return f"cfg={config}|f={folder}|t={tenant_id}|mc={mc_id}|tok={token_digest}|g={gen}"
+
+    def _run_cached_readonly_cmd(
+        self,
+        args: list[str],
+        *,
+        namespace: str = "cli",
+        bypass_cache: bool = False,
+    ) -> str:
+        """Run a read-only Commander command via the per-run ``ReadSnapshotCache``."""
+        if not _is_readonly_commander_cmd(args):
+            return self._run_cmd(args)
+        cache = self._get_read_cache()
+        scope = self._read_cache_scope()
+        key = "\x1f".join(args)
+        return cache.get_or_load(
+            scope,
+            key,
+            lambda: self._run_cmd(args),
+            namespace=namespace,
+            bypass_cache=bypass_cache,
+        )
 
     def _invalidate_local_vault_read_cache(self) -> None:
         from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
             _invalidate_sync_down_cache,
         )
+
+        self._get_read_cache().invalidate_all()
 
         seen_ids: set[int] = set()
         for candidate in (
@@ -616,12 +631,13 @@ class _TransportMixin(_ServiceModeTransportMixin):
             return queued
 
         is_readonly = _is_readonly_commander_cmd(args)
+        is_snapshot_info = bool(args) and args[0] in ("enterprise-info", "msp-info")
         if is_readonly and self._is_warm_local_vault_read(args):
             record_local_pace_skip()
-        else:
+        elif not is_snapshot_info:
             pace_before_commander_api()
 
-        try:
+        def _execute_uncached() -> str:
             if self._service_mode:
                 return self._run_service_mode_cmd(args)
             if args[:3] == ["pam", "config", "new"]:
@@ -684,6 +700,19 @@ class _TransportMixin(_ServiceModeTransportMixin):
                 return self._record_in_process_call(
                     lambda: self._run_secrets_manager_app_list_in_process(args)
                 )
+            # A child process logs in again for every application. That trips the login
+            # rate limit on tenants with more than a few of them.
+            if (
+                args[:3]
+                in (["secrets-manager", "app", "get"], ["secrets-manager", "client", "list"])
+                and args[-2:] == ["--format", "json"]
+                and self._can_attempt_in_process_login()
+            ):
+                return self._record_in_process_call(
+                    lambda: self._with_keeper_session_refresh(
+                        lambda: cast(Any, self)._run_ksm_mc_command(args, self._get_keeper_params())
+                    )
+                )
             # ``secrets-manager share add/remove/update`` - subprocess invocation
             # hits the same ``User(Email):`` prompt as ``app list`` on KSM-helper
             # sessions.  Route in-process so folder → KSM app shares land during
@@ -736,7 +765,12 @@ class _TransportMixin(_ServiceModeTransportMixin):
             # --batch-mode suppresses interactive prompts (password, 2FA,
             # confirmations). stdin=DEVNULL is belt-and-braces - if Commander ever
             # tries to read stdin despite --batch-mode we want EOF, not a hang.
-            base = [self._bin, "--batch-mode"]
+            if not self._bin_path:
+                raise CapabilityError(
+                    reason=f"keeper CLI not found or refused on PATH (looked up '{self._bin}')",
+                    next_action="install Keeper Commander in a trusted directory or set KEEPER_BIN",
+                )
+            base = [self._bin_path, "--batch-mode"]
             if self._config:
                 base += ["--config", self._config]
             env = self._subprocess_env()
@@ -786,6 +820,21 @@ class _TransportMixin(_ServiceModeTransportMixin):
                     next_action="inspect the Commander output above and retry",
                 )
             return result.stdout
+
+        if is_snapshot_info:
+
+            def _load_snapshot() -> str:
+                pace_before_commander_api()
+                return _execute_uncached()
+
+            return self._get_read_cache().get_or_load(
+                self._read_cache_scope(),
+                "\x1f".join(args),
+                _load_snapshot,
+                namespace="tenant_snapshot",
+            )
+        try:
+            return _execute_uncached()
         finally:
             if not is_readonly:
                 self._invalidate_local_vault_read_cache()
@@ -878,22 +927,16 @@ class _TransportMixin(_ServiceModeTransportMixin):
             return True
 
         # Check if we have a valid pre-authorized config json available
-        from keeper_manifest.auth._config_probe import discover_commander_config
+        from keeper_manifest.auth._config_probe import (  # noqa: PLC0415
+            discover_commander_config,
+            has_saved_login,
+        )
 
         _config_path, config_dict = discover_commander_config(
             self._config or os.environ.get("KEEPER_CONFIG")
         )
 
-        if (
-            isinstance(config_dict, dict)
-            and config_dict.get("user")
-            and (
-                config_dict.get("session_token")
-                or (config_dict.get("device_token") and config_dict.get("private_key"))
-            )
-        ):
-            return True
-        return False
+        return has_saved_login(config_dict)
 
     def _with_keeper_session_refresh(self, operation: Callable[[], Any]) -> Any:
         """Run an in-process Commander operation, re-login once on session expiry."""
@@ -985,22 +1028,28 @@ class _TransportMixin(_ServiceModeTransportMixin):
                 _invalidate_enterprise_session_cache(candidate)
         self._session_generation = int(getattr(self, "_session_generation", 0)) + 1
         try:
-            import keepercommander.commands.msp as _msp_mod  # noqa: PLC0415
+            from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+                import_commander_module,
+            )
+
+            _msp_mod = import_commander_module("keepercommander.commands.msp")
 
             mc_params_dict = getattr(_msp_mod, "mc_params_dict", None)
             if isinstance(mc_params_dict, dict):
                 mc_params_dict.clear()
-            _msp_mod.current_mc_id = None
+            setattr(_msp_mod, "current_mc_id", None)
         except ImportError:
             pass
         pam_config_cache = getattr(self, "_pam_config_rows_cache", None)
         if isinstance(pam_config_cache, dict):
             pam_config_cache.clear()
         self._pam_config_rows_cache: dict[str, list[dict[str, str]]] = {}
+        self._get_read_cache().invalidate_all()
         self._keeper_params = None
         self._last_in_process_params = None
         self._stub_vault_sync_entry = None
         self._keeper_login_attempted = False
+        self._tokenless_refresh_attempted = False
         self._vault_synced = False
         self._enterprise_queried = False
 
@@ -1045,6 +1094,98 @@ class _TransportMixin(_ServiceModeTransportMixin):
         if queried:
             self._enterprise_queried = True
         return queried
+
+    def _refresh_tokenless_keeper_params(self) -> Any:
+        """Re-authenticate once when cached ``_keeper_params`` lacks a session token."""
+        from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+            _resolve_active_target_mc,
+        )
+
+        cached = self._keeper_params
+        session_token = getattr(cached, "session_token", None) if cached is not None else None
+        if isinstance(session_token, str) and session_token.strip():
+            return cached
+        if cached is None:
+            return self._get_keeper_params()
+        if getattr(self, "_tokenless_refresh_attempted", False):
+            raise CapabilityError(
+                reason=(
+                    "remote browser DAG enrichment requires a non-empty Keeper session token "
+                    "(re-authentication was already attempted)"
+                ),
+                next_action=("re-run with valid Commander credentials and login helper configured"),
+            )
+        previous_user = getattr(cached, "user", None)
+        previous_tenant_id = getattr(cached, "enterprise_id", None)
+        if previous_tenant_id is None:
+            previous_tenant_id = getattr(cached, "tenant_id", None)
+        previous_target_mc = _resolve_active_target_mc(cached)
+        msp_mod = sys.modules.get("keepercommander.commands.msp")
+        previous_global_mc_id = (
+            getattr(msp_mod, "current_mc_id", None) if msp_mod is not None else None
+        )
+        self._invalidate_keeper_params()
+        self._tokenless_refresh_attempted = True
+        refreshed = self._get_keeper_params()
+
+        def _reject_mismatched_refresh(reason: str, next_action: str) -> None:
+            self._invalidate_keeper_params()
+            self._keeper_login_attempted = True
+            self._tokenless_refresh_attempted = True
+            raise CapabilityError(reason=reason, next_action=next_action)
+
+        post_msp_mod = sys.modules.get("keepercommander.commands.msp")
+        actual_global_mc_id = (
+            getattr(post_msp_mod, "current_mc_id", None) if post_msp_mod is not None else None
+        )
+        actual_target_mc = _resolve_active_target_mc(refreshed)
+        if actual_target_mc != previous_target_mc or actual_global_mc_id != previous_global_mc_id:
+            _reject_mismatched_refresh(
+                (
+                    "Commander re-authentication could not preserve active managed-company "
+                    "context while refreshing a tokenless session"
+                ),
+                (
+                    "authenticate inside the target managed-company context before "
+                    "discovering pamRemoteBrowser records"
+                ),
+            )
+        actual_tenant_id = getattr(refreshed, "enterprise_id", None)
+        if actual_tenant_id is None:
+            actual_tenant_id = getattr(refreshed, "tenant_id", None)
+        if previous_tenant_id is not None and actual_tenant_id != previous_tenant_id:
+            _reject_mismatched_refresh(
+                (
+                    f"Commander re-authentication switched tenant from "
+                    f"{previous_tenant_id!r} to {actual_tenant_id!r} while refreshing "
+                    "a tokenless session"
+                ),
+                "align login helper credentials and target tenant with the active Commander session",
+            )
+        actual_user = getattr(refreshed, "user", None)
+        if isinstance(previous_user, str) and previous_user.strip():
+            if (
+                not isinstance(actual_user, str)
+                or not actual_user.strip()
+                or actual_user.strip().lower() != previous_user.strip().lower()
+            ):
+                _reject_mismatched_refresh(
+                    (
+                        f"Commander re-authentication switched identity from {previous_user!r} "
+                        f"to {actual_user!r} while refreshing a tokenless session"
+                    ),
+                    "align login helper credentials with the active Commander identity",
+                )
+        refreshed_token = getattr(refreshed, "session_token", None)
+        if not isinstance(refreshed_token, str) or not refreshed_token.strip():
+            _reject_mismatched_refresh(
+                (
+                    "remote browser DAG enrichment requires a non-empty Keeper session token "
+                    "after re-authentication"
+                ),
+                "authenticate the Commander session before discovering pamRemoteBrowser records",
+            )
+        return refreshed
 
     def _get_keeper_params(self) -> Any:
         if self._keeper_params is not None:

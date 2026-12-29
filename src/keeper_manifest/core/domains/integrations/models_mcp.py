@@ -30,6 +30,7 @@ class McpSecretSource(StrEnum):
 
 
 class McpServerCredential(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     slot: McpCredentialSlot = McpCredentialSlot.api_key
     label: str = Field(
         ...,
@@ -59,6 +60,7 @@ class McpServerCredential(BaseModel):
 
 
 class McpServerBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
     description: str | None = None
     mcp_server_id: str = Field(
@@ -82,7 +84,7 @@ class McpServerBinding(BaseModel):
 class McpSecretsBindingManifestV1(BaseModel):
     """Root model for a mcp-secrets-binding.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("mcp-secrets-binding.v1", alias="schema")
     name: str

@@ -26,12 +26,17 @@ from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker, ser
 from keeper_manifest.core.normalize import normalize_rbi_repeatable_connection_list
 from keeper_manifest.providers._commander_cli_helpers import _normalize_subfolder_path
 from keeper_manifest.providers._commander_facade import (
+    commander_attr,
     commander_module,
     keeper_api_module,
     keeper_record_management_module,
     keeper_vault_module,
     tunnel_dag_class,
     tunnel_get_keeper_tokens,
+)
+from keeper_manifest.providers._gateway.executor import (
+    assert_exact_batch_rs_success,
+    execute_verified_write,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -477,21 +482,59 @@ def _flush_records_add(
                 attempt += 1
 
         rpc_count += 1
-        status_by_uid = {
-            utils.base64_url_encode(entry.record_uid): entry for entry in getattr(rs, "records", [])
-        }
+        expected_uids = tuple(rec_uid for _uid_ref, rec_uid in chunk_meta)
+        uid_ref_by_uid = {rec_uid: uid_ref for uid_ref, rec_uid in chunk_meta}
+
+        def _validate_add_status(resp: Any) -> bool:
+            assert_exact_batch_rs_success(
+                resp,
+                expected_uids,
+                encode_uid=utils.base64_url_encode,
+                rs_success_value=record_pb2.RS_SUCCESS,
+                label="fast-batch records_add",
+                family="pam-environment.v1",
+                uid_ref_by_uid=uid_ref_by_uid,
+                next_action="inspect Keeper API response or retry without KEEPER_MANIFEST_PAM_FAST_BATCH",
+            )
+            return True
+
+        def _readback_added(
+            target_uids: tuple[str, ...],
+            _out: Any,
+            *,
+            bypass_cache: bool = True,  # noqa: ARG001
+        ) -> set[str]:
+            sync_down = getattr(api, "sync_down", None)
+            if callable(sync_down):
+                sync_down(params)
+            record_cache = getattr(params, "record_cache", None)
+            if not isinstance(record_cache, Mapping):
+                return set()
+            return {uid for uid in target_uids if uid in record_cache}
+
+        def _return_rs() -> Any:
+            return rs
+
+        execute_verified_write(
+            _return_rs,
+            readback=_readback_added,
+            verify_state=lambda present, target_uids: (
+                tuple(uid for uid in target_uids if uid in present)
+                if set(target_uids).issubset(present)
+                else False
+            ),
+            expected_id=expected_uids,
+            require_native_id=True,
+            status_validator=_validate_add_status,
+            require_non_empty_status=True,
+            label="fast-batch records_add",
+            family="pam-environment.v1",
+            next_action=(
+                "inspect live vault records by exact UID before retrying; "
+                "do not blindly replay fast-batch records_add"
+            ),
+        )
         for uid_ref, rec_uid in chunk_meta:
-            rs_status = status_by_uid.get(rec_uid)
-            if rs_status is not None and rs_status.status != record_pb2.RS_SUCCESS:
-                raise CapabilityError.from_command(
-                    family="pam-environment.v1",
-                    reason=(
-                        f"fast-batch records_add failed for {uid_ref} ({rec_uid}): "
-                        f"{getattr(rs_status, 'message', '') or rs_status.status}"
-                    ),
-                    uid_ref=uid_ref,
-                    next_action="inspect Keeper API permissions or retry without KEEPER_MANIFEST_PAM_FAST_BATCH",
-                )
             created[uid_ref] = rec_uid
     return created, rpc_count
 
@@ -686,7 +729,7 @@ def apply_pam_fast_batch(
         )
         linking_dag = getattr(tdag, "linking_dag", None)
         if linking_dag is not None:
-            from keepercommander.keeper_dag.types import EdgeType
+            EdgeType = commander_attr("keepercommander.keeper_dag.types", "EdgeType")
 
             cfg_vertex = linking_dag.get_vertex(config_uid)
             if cfg_vertex is None:

@@ -354,8 +354,11 @@ def test_cli_doctor_reports_18_1_9_capabilities() -> None:
     assert "nhi-report (KPAM-1776)" in res.output
 
 
-def test_cli_import_from_cyberark(tmp_path: Path) -> None:
+def test_cli_import_from_cyberark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify top-level `keeper-manifest import --from-cyberark` delegates to CyberArk converter/Commander."""
+    monkeypatch.setattr(
+        "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+    )
     export_json = tmp_path / "cyberark.json"
     export_json.write_text(
         json.dumps(

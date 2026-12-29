@@ -63,7 +63,14 @@ def test_run_keeper_manifest_returns_exit_code_and_dict_on_bad_json(tmp_path: Pa
         return
 
     fake = MagicMock(returncode=1, stdout="not-json", stderr="")
-    with patch("subprocess.run", return_value=fake) as run:
+    with (
+        patch.object(
+            mod,
+            "_resolve_keeper_manifest_executable",
+            return_value=("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+        ),
+        patch("subprocess.run", return_value=fake) as run,
+    ):
         code, data = mod._run_keeper_manifest("plan", "manifest.yaml", {})
     assert code == 1
     assert isinstance(data, dict)
@@ -77,8 +84,16 @@ def test_run_keeper_manifest_returns_124_on_timeout() -> None:
     if mod is None or not hasattr(mod, "_run_keeper_manifest"):
         return
 
-    with patch(
-        "subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="keeper-manifest", timeout=1)
+    with (
+        patch.object(
+            mod,
+            "_resolve_keeper_manifest_executable",
+            return_value=("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+        ),
+        patch(
+            "subprocess.run",
+            side_effect=subprocess.TimeoutExpired(cmd="keeper-manifest", timeout=1),
+        ),
     ):
         code, data = mod._run_keeper_manifest("plan", "manifest.yaml", {})
     assert code == 124
@@ -94,7 +109,14 @@ def test_run_keeper_manifest_oversized_stdout_returns_empty_dict(monkeypatch) ->
 
     monkeypatch.setenv("KEEPER_MANIFEST_PULUMI_MAX_STDOUT_BYTES", "2")
     fake = MagicMock(returncode=0, stdout='{"summary": {}}', stderr="")
-    with patch("subprocess.run", return_value=fake):
+    with (
+        patch.object(
+            mod,
+            "_resolve_keeper_manifest_executable",
+            return_value=("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+        ),
+        patch("subprocess.run", return_value=fake),
+    ):
         code, data = mod._run_keeper_manifest("plan", "manifest.yaml", {})
     assert code == 0
     assert data == {}
@@ -151,6 +173,37 @@ def _load_pulumi_mod_with_fake_sdk(monkeypatch):  # type: ignore[no-untyped-def]
     return _load_pulumi_mod("keeper_pam_with_sdk")
 
 
+_FAKE_PLAN_SHA = "b" * 64
+
+
+def _materialize_plan_out(
+    args: list[str],
+    stdout_json: str,
+    *,
+    mode: int = 0o600,
+    include_sha: bool = True,
+    use_real_ntfs: bool = True,
+) -> str:
+    import json
+    import os
+    import sys
+
+    if "--out" not in args:
+        return stdout_json
+    out_path = args[args.index("--out") + 1]
+    if use_real_ntfs and os.name == "nt" and sys.platform == "win32" and mode == 0o600:
+        _write_win_private_plan_file(out_path)
+    else:
+        with open(out_path, "w", encoding="utf-8") as fh:
+            fh.write("{}\n")
+        os.chmod(out_path, mode)
+    if not include_sha:
+        return stdout_json
+    payload = json.loads(stdout_json)
+    payload["plan_sha256"] = _FAKE_PLAN_SHA
+    return json.dumps(payload)
+
+
 def _plan_json(
     *,
     create: int = 0,
@@ -191,6 +244,11 @@ def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redac
 
     mod = _load_pulumi_mod_with_fake_sdk(monkeypatch)
     assert mod is not None and mod._PULUMI_AVAILABLE is True
+    monkeypatch.setattr(
+        mod,
+        "_resolve_keeper_manifest_executable",
+        lambda _path: ("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+    )
     provider = mod._PamEnvironmentProvider()
 
     canary_pw = "PulumiSuperSecretPass987"  # pragma: allowlist secret
@@ -242,11 +300,24 @@ def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redac
         )
         assert json.loads(up_dry.outs["plan_summary"])["create"] == 1
 
-    # 3. Positive converged dry_run=False create & update (human apply rc=0 + post-apply plan --json rc=0 converged).
+    # 3. Positive converged dry_run=False create & update (pre-plan --out rc=2 -> apply --plan --expected-plan-sha256 --auto-approve rc=0 -> post-plan rc=0).
+    seen_plan_paths: list[str] = []
+
     def live_converged_side_effect(args, **_kw):  # type: ignore[no-untyped-def]
         if args[1] == "apply":
             assert "--dry-run" not in args
+            assert "--plan" in args
+            assert "--expected-plan-sha256" in args
+            assert args[args.index("--expected-plan-sha256") + 1] == _FAKE_PLAN_SHA
+            assert "--auto-approve" in args
+            seen_plan_paths.append(args[args.index("--plan") + 1])
             return MagicMock(returncode=0, stdout="Applied 2 changes successfully.\n", stderr="")
+        if "--out" in args:
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_plan_out(args, _plan_json(create=2)),
+                stderr="",
+            )
         return MagicMock(
             returncode=0,
             stdout=_plan_json(
@@ -285,6 +356,7 @@ def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redac
             "id-1", {}, {"manifest_path": "manifest.yaml", "dry_run": False, "env_vars": env_vars}
         )
         assert up_live.outs["exit_code"] == 0
+    assert seen_plan_paths and all(not Path(p).exists() for p in seen_plan_paths)
 
     # 4. Negative diff & plan validation: Click usage rc=2 non-JSON, rc=1, rc=3, rc=5, timeout, empty stdout,
     # missing summary keys, bool/negative counts, summary.conflict > 0, and exit-code/summary inconsistency -> MUST raise!
@@ -356,6 +428,12 @@ def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redac
                 if isinstance(_af, BaseException):
                     raise _af
                 return _af
+            if "--out" in args:
+                return MagicMock(
+                    returncode=2,
+                    stdout=_materialize_plan_out(args, _plan_json(create=1)),
+                    stderr="",
+                )
             return MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr="")
 
         with patch("subprocess.run", side_effect=_fail_apply):
@@ -386,6 +464,12 @@ def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redac
         def _post_plan_bad(args, _bp=bad_post_plan, **_kw):  # type: ignore[no-untyped-def]
             if args[1] == "apply":
                 return MagicMock(returncode=0, stdout="Partial apply finished\n", stderr="")
+            if "--out" in args:
+                return MagicMock(
+                    returncode=2,
+                    stdout=_materialize_plan_out(args, _plan_json(update=1, noop=1)),
+                    stderr="",
+                )
             return _bp
 
         with patch("subprocess.run", side_effect=_post_plan_bad):
@@ -417,6 +501,11 @@ def test_km26_r2_pulumi_dry_run_accepts_apply_exit2_and_skip_only_plan_envelopes
 
     mod = _load_pulumi_mod_with_fake_sdk(monkeypatch)
     assert mod is not None and mod._PULUMI_AVAILABLE is True
+    monkeypatch.setattr(
+        mod,
+        "_resolve_keeper_manifest_executable",
+        lambda _path: ("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+    )
     provider = mod._PamEnvironmentProvider()
 
     create_plan_json = json.dumps(
@@ -446,18 +535,23 @@ def test_km26_r2_pulumi_dry_run_accepts_apply_exit2_and_skip_only_plan_envelopes
         assert json.loads(up_dry.outs["plan_summary"])["create"] == 1
         assert seen_subcmds == ["apply", "plan"]
 
-    # Meanwhile dry_run=False still immediately rejects apply rc=2 without calling plan!
+    # Meanwhile dry_run=False runs pre-plan --out first, then rejects apply rc=2 without post-plan!
     seen_subcmds.clear()
-    with patch(
-        "subprocess.run",
-        side_effect=lambda args, **_kw: (
-            seen_subcmds.append(args[1])
-            or MagicMock(returncode=2, stdout="Unconverged apply\n", stderr="")
-        ),
-    ):
+
+    def _live_apply_rc2(args, **_kw):  # type: ignore[no-untyped-def]
+        seen_subcmds.append(args[1])
+        if args[1] == "plan":
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_plan_out(args, create_plan_json),
+                stderr="",
+            )
+        return MagicMock(returncode=2, stdout="Unconverged apply\n", stderr="")
+
+    with patch("subprocess.run", side_effect=_live_apply_rc2):
         with pytest.raises(RuntimeError):
             provider.create({"manifest_path": "manifest.yaml", "dry_run": False})
-        assert seen_subcmds == ["apply"]
+        assert seen_subcmds == ["plan", "apply"]
 
     # 2. C2A-R1-ADAPTER-02: Real skip-only exit-0 _plan_to_dict envelope succeeds on diff and post-apply create/update!
     with patch(
@@ -479,3 +573,284 @@ def test_km26_r2_pulumi_dry_run_accepts_apply_exit2_and_skip_only_plan_envelopes
         assert skip_cr.outs["exit_code"] == 0
         skip_up = provider.update("id-1", {}, {"manifest_path": "manifest.yaml", "dry_run": False})
         assert skip_up.outs["exit_code"] == 0
+
+
+def _clear_keeper_env(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import os
+
+    for key in list(os.environ):
+        if key.startswith(("KM_", "KSM_", "KEEPER_")):
+            monkeypatch.delenv(key, raising=False)
+
+
+def _write_win_private_plan_file(out_path: str, payload: str = "{}\n") -> None:
+    from keeper_manifest.core.boundaries import fs as km_fs
+
+    target = Path(out_path)
+    with km_fs.OperatorOutputRoot(target.parent, label="test plan") as out_root:
+        km_fs.write_text_atomic(out_root, target.name, payload, mode=0o600, label="test plan")
+
+
+def _icacls_grant_users(path: str, *, is_dir: bool) -> None:
+    perm = "*S-1-5-32-545:(OI)(CI)(R)" if is_dir else "*S-1-5-32-545:(R)"
+    subprocess.run(["icacls", path, "/grant", perm], check=True, capture_output=True, text=True)
+
+
+def _replace_with_junction(target_path: str, backing_dir: Path) -> None:
+    import shutil
+
+    backing_dir.mkdir(parents=True, exist_ok=True)
+    p = Path(target_path)
+    if p.is_dir():
+        shutil.rmtree(p)
+    elif p.exists():
+        p.unlink()
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(p), str(backing_dir)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_pulumi_windows_plan_privacy_contract(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Windows branch must create via private_temp_root and verify dir+file with require_protected=True."""
+    import json
+    import os
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from keeper_manifest.cli.plan_output import _plan_to_dict
+    from keeper_manifest.core.planner import Change, ChangeKind, Plan
+
+    mod = _load_pulumi_mod_with_fake_sdk(monkeypatch)
+    assert mod is not None
+    _clear_keeper_env(monkeypatch)
+    monkeypatch.setattr(
+        mod,
+        "_resolve_keeper_manifest_executable",
+        lambda _path: ("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+    )
+
+    fake_dir = tmp_path / "km-pulumi-win"
+    fake_dir.mkdir()
+    fake_root = SimpleNamespace(path=fake_dir, _pinned_win_handle=lambda: 301)
+    dacl_checks: list[tuple[int, bool]] = []
+    calls: list[list[str]] = []
+
+    @contextmanager
+    def _fake_private_temp_root(*, prefix: str = ""):
+        yield fake_root
+
+    monkeypatch.setattr(mod.os, "name", "nt")
+    monkeypatch.setattr(mod, "private_temp_root", _fake_private_temp_root)
+    monkeypatch.setattr(mod, "_win_fd_to_handle", lambda _fd: 402)
+    monkeypatch.setattr(mod._win_ntfs, "handle_dev_ino", lambda _h, label="": (2, 2))
+    monkeypatch.setattr(
+        mod._win_ntfs,
+        "open_dir_handle_no_follow",
+        lambda *_a, **_kw: (fake_dir, 301, fake_dir.stat()),
+    )
+    monkeypatch.setattr(mod._win_ntfs, "close_handle", lambda _h: None)
+    monkeypatch.setattr(
+        mod._win_ntfs,
+        "verify_private_handle_dacl",
+        lambda handle, *, require_protected, label="": dacl_checks.append(
+            (handle, require_protected)
+        ),
+    )
+    monkeypatch.setattr(
+        mod._win_ntfs,
+        "open_child_rw_fd",
+        lambda *_a, **_kw: os.open(fake_dir / "plan.json", os.O_RDONLY),
+    )
+
+    create_plan_json = json.dumps(
+        _plan_to_dict(Plan("acme", [Change(ChangeKind.CREATE, "pam.a", "pamMachine", "A")]))
+    )
+    noop_plan_json = json.dumps(_plan_to_dict(Plan("acme", [])))
+
+    def _run(args, **_kw):  # type: ignore[no-untyped-def]
+        calls.append(args)
+        if args[1] == "plan" and "--out" in args:
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_plan_out(args, create_plan_json, use_real_ntfs=False),
+                stderr="",
+            )
+        if args[1] == "apply":
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return MagicMock(returncode=0, stdout=noop_plan_json, stderr="")
+
+    provider = mod._PamEnvironmentProvider()
+    with patch("subprocess.run", side_effect=_run):
+        cr = provider.create({"manifest_path": "manifest.yaml", "dry_run": False})
+
+    assert cr.outs["exit_code"] == 0
+    assert [c[1] for c in calls] == ["plan", "apply", "plan"]
+    assert dacl_checks == [(301, True), (301, True), (402, True)]
+
+
+def test_pulumi_windows_rejects_untrusted_or_reparse_plan_paths(
+    tmp_path: Path, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    import json
+    import os
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    import pytest
+
+    from keeper_manifest.cli.plan_output import _plan_to_dict
+    from keeper_manifest.core.planner import Change, ChangeKind, Plan
+
+    create_plan_json = json.dumps(
+        _plan_to_dict(Plan("acme", [Change(ChangeKind.CREATE, "pam.a", "pamMachine", "A")]))
+    )
+    cases = [
+        ("dir", PermissionError, "grants access to untrusted Windows principal 'S-1-5-32-545'"),
+        ("dir", ValueError, "refused symlink or junction"),
+        ("file", PermissionError, "grants access to untrusted Windows principal 'S-1-5-32-545'"),
+        ("file", ValueError, "refused symlink or junction"),
+    ]
+    for fail_stage, exc_cls, exc_msg in cases:
+        mod = _load_pulumi_mod_with_fake_sdk(monkeypatch)
+        assert mod is not None
+        _clear_keeper_env(monkeypatch)
+        monkeypatch.setattr(
+            mod,
+            "_resolve_keeper_manifest_executable",
+            lambda _path: ("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+        )
+        fake_dir = tmp_path / f"km-pulumi-bad-{fail_stage}-{exc_cls.__name__}"
+        fake_dir.mkdir(exist_ok=True)
+        fake_root = SimpleNamespace(path=fake_dir, _pinned_win_handle=lambda: 301)
+        calls: list[list[str]] = []
+
+        @contextmanager
+        def _fake_private_temp_root(*, prefix: str = ""):
+            yield fake_root
+
+        monkeypatch.setattr(mod.os, "name", "nt")
+        monkeypatch.setattr(mod, "private_temp_root", _fake_private_temp_root)
+        monkeypatch.setattr(mod, "_win_fd_to_handle", lambda _fd: 402)
+        monkeypatch.setattr(mod._win_ntfs, "handle_dev_ino", lambda _h, label="": (2, 2))
+        monkeypatch.setattr(
+            mod._win_ntfs,
+            "open_dir_handle_no_follow",
+            lambda *_a, **_kw: (fake_dir, 301, fake_dir.stat()),
+        )
+        monkeypatch.setattr(mod._win_ntfs, "close_handle", lambda _h: None)
+
+        def _fake_verify(
+            handle: int,
+            *,
+            require_protected: bool,
+            label: str = "",
+            _stage: str = fail_stage,
+            _cls: type[Exception] = exc_cls,
+            _msg: str = exc_msg,
+        ) -> None:
+            if _stage == "dir" and handle == 301:
+                raise _cls(_msg)
+            if _stage == "file" and handle == 402:
+                raise _cls(_msg)
+
+        monkeypatch.setattr(mod._win_ntfs, "verify_private_handle_dacl", _fake_verify)
+        monkeypatch.setattr(
+            mod._win_ntfs,
+            "open_child_rw_fd",
+            lambda *_a, **_kw: os.open(fake_dir / "plan.json", os.O_RDONLY),
+        )
+
+        def _run(args, **_kw):  # type: ignore[no-untyped-def]
+            calls.append(args)
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_plan_out(args, create_plan_json, use_real_ntfs=False),
+                stderr="",
+            )
+
+        provider = mod._PamEnvironmentProvider()
+        with patch("subprocess.run", side_effect=_run):
+            with pytest.raises((PermissionError, ValueError, RuntimeError)):
+                provider.create({"manifest_path": "manifest.yaml", "dry_run": False})
+
+        assert all(c[1] != "apply" for c in calls)
+        if fail_stage == "dir":
+            assert calls == []
+
+
+def test_pulumi_windows_native_ntfs_positive_and_hostile(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import json
+    import os
+    from unittest.mock import MagicMock, patch
+
+    import pytest
+
+    if os.name != "nt":
+        pytest.skip("native Windows NTFS test")
+
+    from keeper_manifest.cli.plan_output import _plan_to_dict
+    from keeper_manifest.core.planner import Change, ChangeKind, Plan
+
+    mod = _load_pulumi_mod_with_fake_sdk(monkeypatch)
+    assert mod is not None
+    _clear_keeper_env(monkeypatch)
+    monkeypatch.setattr(
+        mod,
+        "_resolve_keeper_manifest_executable",
+        lambda _path: ("keeper-manifest.exe", str(Path(os.environ["SYSTEMROOT"]) / "System32")),
+    )
+    create_payload = _plan_to_dict(
+        Plan("acme", [Change(ChangeKind.CREATE, "pam.a", "pamMachine", "A")])
+    )
+    create_payload["plan_sha256"] = _FAKE_PLAN_SHA
+    create_plan_json = json.dumps(create_payload)
+    noop_plan_json = json.dumps(_plan_to_dict(Plan("acme", [])))
+
+    provider = mod._PamEnvironmentProvider()
+    real_run = subprocess.run
+    pos_calls: list[list[str]] = []
+
+    def _pos_run(args, **_kw):  # type: ignore[no-untyped-def]
+        pos_calls.append(args)
+        if args[1] == "plan" and "--out" in args:
+            _write_win_private_plan_file(args[args.index("--out") + 1])
+            return MagicMock(returncode=2, stdout=create_plan_json, stderr="")
+        if args[1] == "apply":
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return MagicMock(returncode=0, stdout=noop_plan_json, stderr="")
+
+    with patch("subprocess.run", side_effect=_pos_run):
+        cr = provider.create({"manifest_path": "manifest.yaml", "dry_run": False})
+    assert cr.outs["exit_code"] == 0
+    assert [c[1] for c in pos_calls] == ["plan", "apply", "plan"]
+
+    for mode in ("dir_users_ace", "file_users_ace", "dir_junction", "file_junction"):
+        calls: list[list[str]] = []
+
+        def _hostile_run(args, _mode: str = mode, **_kw):  # type: ignore[no-untyped-def]
+            exe = Path(str(args[0])).name.lower() if args else ""
+            if exe not in {"keeper-manifest", "keeper-manifest.exe"}:
+                return real_run(args, **_kw)
+            calls.append(args)
+            out_path = args[args.index("--out") + 1]
+            plan_dir = str(Path(out_path).parent)
+            _write_win_private_plan_file(out_path)
+            if _mode == "dir_users_ace":
+                _icacls_grant_users(plan_dir, is_dir=True)
+            elif _mode == "file_users_ace":
+                _icacls_grant_users(out_path, is_dir=False)
+            elif _mode == "dir_junction":
+                _replace_with_junction(plan_dir, tmp_path / "pul-dir-target")
+            elif _mode == "file_junction":
+                _replace_with_junction(out_path, tmp_path / "pul-file-target")
+            return MagicMock(returncode=2, stdout=create_plan_json, stderr="")
+
+        with patch("subprocess.run", side_effect=_hostile_run):
+            with pytest.raises(RuntimeError):
+                provider.create({"manifest_path": "manifest.yaml", "dry_run": False})
+        assert all(c[1] != "apply" for c in calls), mode

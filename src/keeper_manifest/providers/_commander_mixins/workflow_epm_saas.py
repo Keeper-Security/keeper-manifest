@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -60,10 +59,11 @@ def _preflight_owned_saas_uids(
         params = provider._get_keeper_params()
         if _is_live_commander_params(params):
             _coalesced_sync_down(params, force=True)
+        from keeper_manifest.providers._write_leases import require_verified_owner_flag
+
         owners = getattr(params, "record_owner_cache", None)
         for uid in uids:
-            owner_entry = owners.get(uid) if isinstance(owners, Mapping) else None
-            if getattr(owner_entry, "owner", None) is not True:
+            if not require_verified_owner_flag(owners, uid):
                 raise CapabilityError(
                     reason=(
                         f"keeper-saas-rotation.v1 record {uid!r} native ownership is "

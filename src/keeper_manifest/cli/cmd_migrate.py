@@ -28,7 +28,7 @@ Complete workflow::
     keeper-manifest migrate plan ./myproject/ --output ./ksm-migration/ --app-name my-app
 
     # 3. Create KSM records (review vault-import.yaml first!)
-    keeper-manifest apply ./ksm-migration/vault-import.yaml
+    keeper-manifest --provider commander apply ./ksm-migration/vault-import.yaml
 
     # 4. Fill in UIDs (or auto-lookup):
     keeper-manifest migrate apply ./ksm-migration/ --uid-map ./ksm-migration/uid-map.yaml
@@ -45,10 +45,22 @@ from pathlib import Path
 
 import click
 from rich.console import Console
-from rich.table import Table
+
+from keeper_manifest.core.boundaries import output as km_output
 
 _console = Console()
 _err_console = Console(stderr=True)
+
+
+def _status_glyph(glyph: str, fallback: str) -> str:
+    """Return *glyph* when stdout can encode it, otherwise ASCII *fallback*."""
+    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+    try:
+        glyph.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        return fallback
+    return glyph
+
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -147,7 +159,7 @@ def migrate_scan(
     if output_format == "sarif":
         from keeper_manifest.migrate.sarif import format_sarif  # noqa: PLC0415
 
-        click.echo(format_sarif(candidates))
+        km_output.emit_terminal_raw(format_sarif(candidates))
         sys.exit(2 if any(c.severity == "CRITICAL" for c in candidates) else EXIT_OK)
 
     if emit_json or output_format == "json":
@@ -183,39 +195,92 @@ def migrate_scan(
             scrub_migration_text,
         )
 
-        click.echo(scrub_migration_text(json.dumps(scrub_migration_payload(data), indent=2)))
+        km_output.emit_terminal_raw(
+            scrub_migration_text(json.dumps(scrub_migration_payload(data), indent=2))
+        )  # codeql[py/clear-text-logging-sensitive-data]
         sys.exit(2 if any(c.severity == "CRITICAL" for c in candidates) else EXIT_OK)
 
     if not candidates:
-        _console.print("[green]✓ No credentials found.[/green]")
+        km_output.emit_rich_segments(
+            [(f"{_status_glyph('✓', '[OK]')} No credentials found.", "green")],
+            console=_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_OK)
 
     by_file = group_by_file(candidates)
     critical = sum(1 for c in candidates if c.severity == "CRITICAL")
     high = sum(1 for c in candidates if c.severity == "HIGH")
 
-    _console.print(f"\n[bold]Credential scan:[/bold] {path}\n")
+    from keeper_manifest.core.safe_text import (  # noqa: PLC0415
+        safe_rich_text,
+        safe_shell_command_hint,
+    )
+
+    _console.print()
+    km_output.emit_rich_segments(
+        [("Credential scan: ", "bold"), (str(path), None)],
+        console=_console,
+        redact_secrets=False,
+    )
+    _console.print()
 
     for file_path, file_candidates in sorted(by_file.items()):
-        _console.rule(f"[cyan]{file_path.name}[/cyan] ({len(file_candidates)} credential(s))")
+        _console.rule(
+            f"[cyan]{safe_rich_text(file_path.name)}[/cyan] ({len(file_candidates)} credential(s))"
+        )
         for c in file_candidates:
             sev_color = "red" if c.severity == "CRITICAL" else "yellow"
-            _console.print(
-                f"  Line {c.line_number:>4}: [{sev_color}]{c.severity}[/{sev_color}]  "
-                f"[cyan]{c.key_name}[/cyan] = [dim]{c.value_preview}[/dim]  "
-                f"[dim]({c.pattern_type})[/dim]"
+            km_output.emit_rich_segments(
+                [
+                    (f"  Line {c.line_number:>4}: ", None),
+                    (str(c.severity), sev_color),
+                    ("  ", None),
+                    (str(c.key_name), "cyan"),
+                    (" = ", None),
+                    (str(c.value_preview), "dim"),
+                    (f"  ({c.pattern_type})", "dim"),
+                ],
+                console=_console,
+                redact_secrets=False,
             )
-            _console.print(f"           → uid_ref: [green]{c.suggested_uid_ref}[/green]")
+            km_output.emit_rich_segments(
+                [("           → uid_ref: ", None), (str(c.suggested_uid_ref), "green")],
+                console=_console,
+                redact_secrets=False,
+            )
         _console.print()
 
-    _console.print(
-        f"[bold]Summary:[/bold] {len(candidates)} credential(s) in {len(by_file)} file(s) - "
-        f"[red]{critical} CRITICAL[/red]  [yellow]{high} HIGH[/yellow]"
+    km_output.emit_rich_segments(
+        [
+            ("Summary: ", "bold"),
+            (f"{len(candidates)} credential(s) in {len(by_file)} file(s) - ", None),
+            (f"{critical} CRITICAL", "red"),
+            ("  ", None),
+            (f"{high} HIGH", "yellow"),
+        ],
+        console=_console,
+        redact_secrets=False,
     )
-    _console.print(
-        "\nNext step: [cyan]keeper-manifest migrate plan[/cyan] "
-        f"[dim]{path}[/dim] --output ./ksm-migration/"
+    next_cmd = safe_shell_command_hint(
+        ["keeper-manifest", "migrate", "plan", path, "--output", "./ksm-migration/"],
+        surface="plain",
+        path_indices=frozenset({3}),
     )
+    if next_cmd is not None:
+        _console.print()
+        km_output.emit_rich_segments(
+            [("Next step: ", None), (next_cmd, "cyan")],
+            console=_console,
+            soft_wrap=True,
+            redact_secrets=False,
+        )
+    else:
+        _console.print(
+            "\nNext step: run [cyan]keeper-manifest migrate plan[/cyan] manually "
+            "with the scanned path (omitted because it contains characters that "
+            "cannot be quoted safely for a single-line shell command)."
+        )
 
     sys.exit(2 if critical else EXIT_OK)
 
@@ -346,17 +411,29 @@ def migrate_plan(
                 allow_wide_scan=allow_wide_scan,
             )
     except (ValueError, ManifestError, OSError) as exc:
-        _err_console.print(f"[red]Migration plan failed:[/red] {scrub_migration_text(str(exc))}")
+        km_output.emit_rich_segments(
+            [("Migration plan failed: ", "red"), (scrub_migration_text(str(exc)), None)],
+            console=_err_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_GENERIC)
 
     if not candidates:
-        _console.print("[green]✓ No credentials found - nothing to migrate.[/green]")
+        km_output.emit_rich_segments(
+            [(f"{_status_glyph('✓', '[OK]')} No credentials found - nothing to migrate.", "green")],
+            console=_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_OK)
 
     try:
         plan = build_plan(candidates, source_root, app_name=app_name, vault_folder=vault_folder)
     except (ValueError, ManifestError) as exc:
-        _err_console.print(f"[red]Migration plan failed:[/red] {scrub_migration_text(str(exc))}")
+        km_output.emit_rich_segments(
+            [("Migration plan failed: ", "red"), (scrub_migration_text(str(exc)), None)],
+            console=_err_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_GENERIC)
 
     raw_out = Path(output_dir)
@@ -372,13 +449,26 @@ def migrate_plan(
         }
         if bridge_manifest is not None:
             data["bridge_manifest"] = bridge_manifest
-        click.echo(
+        km_output.emit_terminal_raw(
             scrub_migration_text(json.dumps(scrub_migration_payload(data), indent=2))
         )  # codeql[py/clear-text-logging-sensitive-data]
         sys.exit(EXIT_OK)
 
     try:
+        from keeper_manifest.core.path_guard import (  # noqa: PLC0415
+            FORBIDDEN_REPO_WRITE_SEGMENTS,
+            normalize_path_name,
+        )
+
         reject_symlink_path(raw_out, check_children=True)
+        norm_forbidden_segs = frozenset(
+            normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_SEGMENTS
+        )
+        for part in raw_out.parts:
+            if normalize_path_name(part) in norm_forbidden_segs:
+                raise ValueError(
+                    f"migration plan output directory targets forbidden segment {part!r}: {raw_out}"
+                )
         save_plan(
             plan,
             raw_out,
@@ -390,47 +480,158 @@ def migrate_plan(
             converter="from-keeper-ss" if bridge_manifest is not None else "migrate-plan",
         )
     except (ValueError, ManifestError, OSError) as exc:
-        _err_console.print(
-            f"[red]Migration plan publication failed:[/red] {scrub_migration_text(str(exc))}"
+        km_output.emit_rich_segments(
+            [
+                ("Migration plan publication failed: ", "red"),
+                (scrub_migration_text(str(exc)), None),
+            ],
+            console=_err_console,
+            redact_secrets=False,
         )
         sys.exit(EXIT_GENERIC)
 
     out = raw_out.resolve()
+    from keeper_manifest.migrate.rewriter import load_rewrite_plan_sha256  # noqa: PLC0415
 
-    _console.print(f"\n[bold green]✓ Migration plan written to:[/bold green] [cyan]{out}[/cyan]\n")
-    _console.print(
-        f"  [bold]{plan.total_credentials}[/bold] credential(s) across "
-        f"[bold]{len(plan.file_plans)}[/bold] file(s)"
+    plan_sha256 = load_rewrite_plan_sha256(out)
+
+    from keeper_manifest.core.safe_text import (  # noqa: PLC0415
+        safe_shell_command_hint,
     )
-    _console.print(f"  [bold]{plan.unique_keys}[/bold] unique KSM records to create")
+
+    _console.print()
+    km_output.emit_rich_segments(
+        [
+            (f"{_status_glyph('✓', '[OK]')} Migration plan written to: ", "bold green"),
+            (str(out), "cyan"),
+        ],
+        console=_console,
+        redact_secrets=False,
+    )
+    _console.print()
+    km_output.emit_rich_segments(
+        [("  plan_sha256: ", None), (plan_sha256, "bold")],
+        console=_console,
+        redact_secrets=False,
+    )
+    km_output.emit_rich_segments(
+        [
+            ("  ", None),
+            (str(plan.total_credentials), "bold"),
+            (" credential(s) across ", None),
+            (str(len(plan.file_plans)), "bold"),
+            (" file(s)", None),
+        ],
+        console=_console,
+        redact_secrets=False,
+    )
+    km_output.emit_rich_segments(
+        [
+            ("  ", None),
+            (str(plan.unique_keys), "bold"),
+            (" unique KSM records to create", None),
+        ],
+        console=_console,
+        redact_secrets=False,
+    )
     _console.print()
 
-    table = Table(show_header=True, header_style="bold cyan")
-    table.add_column("File")
-    table.add_column("Type")
-    table.add_column("Credentials")
-    table.add_column("Manual steps")
-    for fp in plan.file_plans:
-        table.add_row(
-            fp.source_file.name,
-            fp.file_type,
-            str(len(fp.line_rewrites)),
-            str(len(fp.manual_steps)),
-        )
-    _console.print(table)
+    km_output.emit_rich_table(
+        None,
+        ("File", "Type", "Credentials", "Manual steps"),
+        [
+            (
+                fp.source_file.name,
+                fp.file_type,
+                str(len(fp.line_rewrites)),
+                str(len(fp.manual_steps)),
+            )
+            for fp in plan.file_plans
+        ],
+        console=_console,
+        show_header=True,
+        header_style="bold cyan",
+    )
 
     _console.print("\n[bold]Next steps:[/bold]")
-    _console.print(f"  1. Review [cyan]{out / 'vault-import.yaml'}[/cyan]")
-    _console.print(f"  2. [cyan]keeper-manifest apply {out / 'vault-import.yaml'}[/cyan]")
-    if (out / "vault-folders.yaml").exists():
-        _console.print(
-            f"  2b. [cyan]keeper-manifest apply {out / 'vault-folders.yaml'}[/cyan]"
-            f"  [dim](optional: create folder, see MIGRATION-GUIDE.md)[/dim]"
-        )
-    _console.print(
-        f"  3. [cyan]keeper-manifest migrate apply {out}/ --uid-map {out / 'uid-map.yaml'}[/cyan]"
+    km_output.emit_rich_segments(
+        [("  1. Review ", None), (str(out / "vault-import.yaml"), "cyan")],
+        console=_console,
+        redact_secrets=False,
     )
-    _console.print(f"  4. See [cyan]{out / 'MIGRATION-GUIDE.md'}[/cyan] for the full walkthrough")
+    step2 = safe_shell_command_hint(
+        ["keeper-manifest", "apply", out / "vault-import.yaml"],
+        surface="plain",
+        path_indices=frozenset({2}),
+    )
+    if step2 is not None:
+        km_output.emit_rich_segments(
+            [("  2. ", None), (step2, "cyan")],
+            console=_console,
+            soft_wrap=True,
+            redact_secrets=False,
+        )
+    else:
+        _console.print(
+            "  2. Run [cyan]keeper-manifest --provider commander apply[/cyan] on the generated vault-import.yaml"
+        )
+    if (out / "vault-folders.yaml").exists():
+        step2b = safe_shell_command_hint(
+            ["keeper-manifest", "apply", out / "vault-folders.yaml"],
+            surface="plain",
+            path_indices=frozenset({2}),
+        )
+        if step2b is not None:
+            km_output.emit_rich_segments(
+                [
+                    ("  2b. ", None),
+                    (step2b, "cyan"),
+                    ("  (optional: create folder, see MIGRATION-GUIDE.md)", "dim"),
+                ],
+                console=_console,
+                soft_wrap=True,
+                redact_secrets=False,
+            )
+        else:
+            _console.print(
+                "  2b. Run [cyan]keeper-manifest --provider commander apply[/cyan] on the generated vault-folders.yaml"
+                "  [dim](optional: create folder, see MIGRATION-GUIDE.md)[/dim]"
+            )
+    step3 = safe_shell_command_hint(
+        [
+            "keeper-manifest",
+            "migrate",
+            "apply",
+            f"{str(out).rstrip('/')}/",
+            "--uid-map",
+            out / "uid-map.yaml",
+            "--expected-plan-sha256",
+            plan_sha256,
+        ],
+        surface="plain",
+        path_indices=frozenset({3, 5}),
+    )
+    if step3 is not None:
+        km_output.emit_rich_segments(
+            [("  3. ", None), (step3, "cyan")],
+            console=_console,
+            soft_wrap=True,
+            redact_secrets=False,
+        )
+    else:
+        _console.print(
+            "  3. Run [cyan]keeper-manifest migrate apply[/cyan] on the output directory "
+            "with its generated uid-map.yaml"
+        )
+    km_output.emit_rich_segments(
+        [
+            ("  4. See ", None),
+            (str(out / "MIGRATION-GUIDE.md"), "cyan"),
+            (" for the full walkthrough", None),
+        ],
+        console=_console,
+        redact_secrets=False,
+    )
 
     sys.exit(EXIT_OK)
 
@@ -512,6 +713,14 @@ def migrate_plan(
     default=False,
     help="Allow applying legacy rewrite-plan.json files that lack SHA-256 source/line digests.",
 )
+@click.option(
+    "--expected-plan-sha256",
+    default=None,
+    help=(
+        "Canonical 64-hex SHA-256 digest of rewrite-plan.json (printed by `migrate plan` "
+        "and `migrate apply` dry-run). Required for non-interactive --no-dry-run."
+    ),
+)
 def migrate_apply(
     plan_dir: str,
     uid_map_path: str | None,
@@ -523,6 +732,7 @@ def migrate_apply(
     backup: bool,
     project_root: Path,
     allow_unverified_plan: bool = False,
+    expected_plan_sha256: str | None = None,
 ) -> None:
     """Apply a migration plan - rewrite source files to use KSM.
 
@@ -555,13 +765,21 @@ def migrate_apply(
         reject_symlink_path,
         scrub_migration_text,
     )
-    from keeper_manifest.migrate.rewriter import apply_plan, load_uid_map  # noqa: PLC0415
+    from keeper_manifest.migrate.rewriter import (  # noqa: PLC0415
+        apply_plan,
+        load_rewrite_plan_sha256,
+        load_uid_map,
+    )
 
     raw_plan_dir = Path(plan_dir)
     try:
         reject_symlink_path(raw_plan_dir)
     except ValueError as exc:
-        _err_console.print(f"[red]Rewrite plan rejected:[/red] {scrub_migration_text(str(exc))}")
+        km_output.emit_rich_segments(
+            [("Rewrite plan rejected: ", "red"), (scrub_migration_text(str(exc)), None)],
+            console=_err_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_GENERIC)
 
     if from_keeper_ss_path is not None:
@@ -572,6 +790,7 @@ def migrate_apply(
         from keeper_manifest.migrate.plan import build_plan, save_plan  # noqa: PLC0415
 
         try:
+            reject_symlink_path(from_keeper_ss_path)
             source_root = project_root.expanduser().resolve()
             candidates, bridge_meta = load_keeper_ss_findings(
                 from_keeper_ss_path,
@@ -579,7 +798,16 @@ def migrate_apply(
                 require_liveness_verified=require_liveness_verified,
             )
             if not candidates:
-                _console.print("[green]✓ No credentials found in Keeper SS report.[/green]")
+                km_output.emit_rich_segments(
+                    [
+                        (
+                            f"{_status_glyph('✓', '[OK]')} No credentials found in Keeper SS report.",
+                            "green",
+                        )
+                    ],
+                    console=_console,
+                    redact_secrets=False,
+                )
                 sys.exit(EXIT_OK)
             plan = build_plan(candidates, source_root, app_name=app_name)
             bridge_manifest = build_scanner_bridge_manifest(
@@ -595,36 +823,140 @@ def migrate_apply(
                 converter="from-keeper-ss",
             )
         except (ValueError, ManifestError, OSError) as exc:
-            _err_console.print(
-                f"[red]Migration plan publication failed:[/red] {scrub_migration_text(str(exc))}"
+            km_output.emit_rich_segments(
+                [
+                    ("Migration plan publication failed: ", "red"),
+                    (scrub_migration_text(str(exc)), None),
+                ],
+                console=_err_console,
+                redact_secrets=False,
             )
             sys.exit(EXIT_GENERIC)
         if mode == "env":
             mode = "keeper-uri"
     elif not raw_plan_dir.exists():
-        _err_console.print(f"[red]Plan directory not found:[/red] {scrub_migration_text(plan_dir)}")
+        km_output.emit_rich_segments(
+            [("Plan directory not found: ", "red"), (scrub_migration_text(plan_dir), None)],
+            console=_err_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_GENERIC)
 
     resolved_plan_dir = raw_plan_dir.resolve()
 
-    uid_map: dict[str, str] = {}
+    try:
+        plan_sha256 = load_rewrite_plan_sha256(resolved_plan_dir)
+    except FileNotFoundError as exc:
+        km_output.emit_rich_segments(
+            [("Plan not found: ", "red"), (scrub_migration_text(str(exc)), None)],
+            console=_err_console,
+            redact_secrets=False,
+        )
+        sys.exit(EXIT_GENERIC)
+    except ValueError as exc:
+        km_output.emit_rich_segments(
+            [("Rewrite plan rejected: ", "red"), (scrub_migration_text(str(exc)), None)],
+            console=_err_console,
+            redact_secrets=False,
+        )
+        sys.exit(EXIT_GENERIC)
+
+    uid_map: dict[str, str] | None = None
     if uid_map_path:
         try:
-            uid_map = load_uid_map(Path(uid_map_path))
+            uid_map_file = Path(uid_map_path)
+            reject_symlink_path(uid_map_file)
+            if mode in {"notation", "keeper-uri"} and not uid_map_file.is_file():
+                raise ValueError(f"uid-map file not found for {mode} mode: {uid_map_path}")
+            uid_map = load_uid_map(uid_map_file)
         except ValueError as exc:
-            _err_console.print(f"[red]Invalid uid-map:[/red] {scrub_migration_text(str(exc))}")
+            km_output.emit_rich_segments(
+                [("Invalid uid-map: ", "red"), (scrub_migration_text(str(exc)), None)],
+                console=_err_console,
+                redact_secrets=False,
+            )
             sys.exit(EXIT_GENERIC)
         if not uid_map:
-            _console.print(
-                f"[yellow]⚠  uid-map at {scrub_migration_text(uid_map_path)} is empty or has only template values.[/yellow]\n"
-                "Fill in actual KSM UIDs obtained from: keeper-manifest ksm-ref list"
+            if mode in {"notation", "keeper-uri"}:
+                km_output.emit_rich_segments(
+                    [
+                        (f"Incomplete uid-map for {mode} mode: ", "red"),
+                        (
+                            f"{scrub_migration_text(uid_map_path)} is empty or contains only template values. "
+                            "Fill in actual KSM UIDs obtained from: keeper-manifest ksm-ref list",
+                            None,
+                        ),
+                    ],
+                    console=_err_console,
+                    redact_secrets=False,
+                )
+                sys.exit(EXIT_GENERIC)
+            km_output.emit_rich_segments(
+                [
+                    (
+                        f"⚠  uid-map at {scrub_migration_text(uid_map_path)} is empty or has only template values.",
+                        "yellow",
+                    ),
+                ],
+                console=_console,
+                redact_secrets=False,
             )
-
-    if dry_run:
-        _console.print(
-            "[bold yellow]DRY-RUN mode[/bold yellow] - no files will be modified.\n"
-            "Add [cyan]--no-dry-run[/cyan] to apply changes.\n"
+            _console.print("Fill in actual KSM UIDs obtained from: keeper-manifest ksm-ref list")
+    elif mode == "notation":
+        _err_console.print(
+            "[red]Incomplete uid-map for notation mode:[/red] "
+            "--uid-map is required and must map every referenced uid_ref to a concrete KSM UID."
         )
+        sys.exit(EXIT_GENERIC)
+
+    effective_expected_sha = expected_plan_sha256
+    if dry_run:
+        km_output.emit_rich_segments(
+            [
+                ("DRY-RUN mode", "bold yellow"),
+                (" - no files will be modified.", None),
+            ],
+            console=_console,
+            redact_secrets=False,
+        )
+        km_output.emit_rich_segments(
+            [("plan_sha256: ", None), (plan_sha256, "bold")],
+            console=_console,
+            redact_secrets=False,
+        )
+        km_output.emit_rich_segments(
+            [
+                ("Add ", None),
+                (f"--no-dry-run --expected-plan-sha256 {plan_sha256}", "cyan"),
+                (" to apply changes.", None),
+            ],
+            console=_console,
+            redact_secrets=False,
+        )
+        _console.print()
+    elif effective_expected_sha is None:
+        if from_keeper_ss_path is not None:
+            effective_expected_sha = plan_sha256
+        elif sys.stdin.isatty():
+            km_output.emit_rich_segments(
+                [("plan_sha256: ", None), (plan_sha256, "bold")],
+                console=_console,
+                redact_secrets=False,
+            )
+            if not click.confirm(
+                f"Apply rewrite plan {plan_sha256} under {project_root}?",
+                default=False,
+            ):
+                _err_console.print("[red]Aborted:[/red] rewrite plan was not approved.")
+                sys.exit(EXIT_GENERIC)
+            effective_expected_sha = plan_sha256
+        else:
+            _err_console.print(
+                "[red]Approval digest required:[/red] non-interactive --no-dry-run requires "
+                "--expected-plan-sha256 <64-hex> (printed by `migrate plan` or `migrate apply` "
+                "dry-run)."
+            )
+            sys.exit(EXIT_GENERIC)
 
     try:
         changes = apply_plan(
@@ -635,28 +967,48 @@ def migrate_apply(
             dry_run=dry_run,
             backup=not backup,
             allow_unverified_plan=allow_unverified_plan,
+            expected_plan_sha256=effective_expected_sha,
         )
     except FileNotFoundError as exc:
-        _err_console.print(f"[red]Plan not found:[/red] {scrub_migration_text(str(exc))}")
+        km_output.emit_rich_segments(
+            [("Plan not found: ", "red"), (scrub_migration_text(str(exc)), None)],
+            console=_err_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_GENERIC)
     except ValueError as exc:
-        _err_console.print(f"[red]Rewrite plan rejected:[/red] {scrub_migration_text(str(exc))}")
+        km_output.emit_rich_segments(
+            [("Rewrite plan rejected: ", "red"), (scrub_migration_text(str(exc)), None)],
+            console=_err_console,
+            redact_secrets=False,
+        )
         sys.exit(EXIT_GENERIC)
     except OSError as exc:
-        _err_console.print(
-            f"[red]Rewrite apply failed (recovery status):[/red] {scrub_migration_text(str(exc))}"
+        km_output.emit_rich_segments(
+            [
+                ("Rewrite apply failed (recovery status): ", "red"),
+                (scrub_migration_text(str(exc)), None),
+            ],
+            console=_err_console,
+            redact_secrets=False,
         )
         sys.exit(EXIT_GENERIC)
 
     for line in changes:
         safe_line = scrub_migration_text(line)
         color = "green" if "[DONE]" in safe_line else "yellow" if "[DRY" in safe_line else "dim"
-        _console.print(f"[{color}]{safe_line}[/{color}]")
+        km_output.emit_rich_line(safe_line, style=color, console=_console, redact_secrets=False)
 
     if not dry_run:
-        _console.print(
-            "\n[bold green]✓ Rewrites applied.[/bold green] "
-            "Original files backed up as [dim]<file>.ksm-backup[/dim]"
+        _console.print()
+        km_output.emit_rich_segments(
+            [
+                (f"{_status_glyph('✓', '[OK]')} Rewrites applied.", "bold green"),
+                (" Original files backed up as ", None),
+                ("<file>.ksm-backup", "dim"),
+            ],
+            console=_console,
+            redact_secrets=False,
         )
         _console.print(
             "Run your app via: [cyan]keeper-manifest run -- <your-command>[/cyan] "
@@ -744,18 +1096,70 @@ def migrate_inject_sdk(
         keeper-manifest migrate inject-sdk ./myproject/ \\
           --language python --plan ./ksm-migration/
     """
+    from keeper_manifest.core.resource_limits import (  # noqa: PLC0415
+        json_loads_limited,
+        read_text_limited,
+    )
+    from keeper_manifest.migrate.output import (  # noqa: PLC0415
+        reject_symlink_path,
+        scrub_migration_text,
+    )
     from keeper_manifest.migrate.scanner import scan_path  # noqa: PLC0415
     from keeper_manifest.migrate.sdk_snippets import inject_sdk  # noqa: PLC0415
+
+    source_path = Path(path)
+    target = Path(output_dir) if output_dir else source_path
+    try:
+        reject_symlink_path(source_path)
+        reject_symlink_path(target)
+        if plan_dir:
+            reject_symlink_path(Path(plan_dir))
+    except ValueError as exc:
+        km_output.emit_rich_segments(
+            [("inject-sdk rejected: ", "red"), (scrub_migration_text(str(exc)), None)],
+            console=_err_console,
+            redact_secrets=False,
+        )
+        sys.exit(EXIT_GENERIC)
 
     # Collect env vars from migration plan or rescan
     env_vars: list[str] = []
     if plan_dir:
+        from keeper_manifest.core.path_guard import is_symlink_or_junction  # noqa: PLC0415
+
         plan_file = Path(plan_dir) / "rewrite-plan.json"
-        if plan_file.is_file():
-            plan_data = json.loads(plan_file.read_text(encoding="utf-8"))
-            env_vars = list(plan_data.get("env_var_map", {}).values())
+        if plan_file.exists() or is_symlink_or_junction(plan_file):
+            try:
+                reject_symlink_path(plan_file)
+                raw_plan = read_text_limited(
+                    plan_file,
+                    max_bytes=5 * 1024 * 1024,
+                    label="rewrite plan",
+                    limit_name="KEEPER_MANIFEST_MAX_REWRITE_PLAN_BYTES",
+                )
+                plan_data = json_loads_limited(
+                    raw_plan,
+                    max_bytes=5 * 1024 * 1024,
+                    max_depth=64,
+                    label="rewrite plan",
+                    byte_limit_name="KEEPER_MANIFEST_MAX_REWRITE_PLAN_BYTES",
+                    depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+                )
+                if not isinstance(plan_data, dict):
+                    raise ValueError("rewrite plan root must be a JSON object")
+                env_var_map = plan_data.get("env_var_map", {})
+                if not isinstance(env_var_map, dict):
+                    raise ValueError("rewrite plan env_var_map must be a JSON object")
+                env_vars = list(env_var_map.values())
+            except (ValueError, OSError) as exc:
+                km_output.emit_rich_segments(
+                    [("inject-sdk failed: ", "red"), (scrub_migration_text(str(exc)), None)],
+                    console=_err_console,
+                    redact_secrets=False,
+                )
+                sys.exit(EXIT_GENERIC)
     if not env_vars:
-        candidates = scan_path(Path(path), allow_wide_scan=allow_wide_scan)
+        candidates = scan_path(source_path, allow_wide_scan=allow_wide_scan)
         env_vars = list({c.suggested_env_var for c in candidates})
 
     if not env_vars:
@@ -765,12 +1169,28 @@ def migrate_inject_sdk(
         )
         sys.exit(EXIT_OK)
 
-    target = Path(output_dir) if output_dir else Path(path)
-    written = inject_sdk(target, language, env_vars, ksm_config_path=ksm_config)
+    try:
+        written = inject_sdk(target, language, env_vars, ksm_config_path=ksm_config)
+    except (ValueError, OSError) as exc:
+        km_output.emit_rich_segments(
+            [("inject-sdk failed: ", "red"), (scrub_migration_text(str(exc)), None)],
+            console=_err_console,
+            redact_secrets=False,
+        )
+        sys.exit(EXIT_GENERIC)
 
-    _console.print("\n[bold green]✓ SDK bootstrap written:[/bold green]")
+    _console.print()
+    km_output.emit_rich_segments(
+        [(f"{_status_glyph('✓', '[OK]')} SDK bootstrap written:", "bold green")],
+        console=_console,
+        redact_secrets=False,
+    )
     for p in written:
-        _console.print(f"  [cyan]{p}[/cyan]")
+        km_output.emit_rich_segments(
+            [("  ", None), (str(p), "cyan")],
+            console=_console,
+            redact_secrets=False,
+        )
 
     _console.print(
         "\nAdd the generated file to your project and import it at the top of your entry point."

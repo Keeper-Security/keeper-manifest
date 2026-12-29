@@ -6,16 +6,20 @@ Keeper Manifest is a declarative, zero-knowledge `validate` / `plan` / `diff` / 
 
 ### Installation
 
-Install from PyPI with `pip`, or use `uv tool` for an isolated CLI:
+Install from PyPI with `pip`, `uv tool`, or `pipx` (or into a standalone/project `.venv`):
 
 ```bash
 pip install keeper-manifest
 # Or install an isolated CLI:
-uv tool install keeper-manifest
+uv tool install --with-executables-from keepercommander keeper-manifest
+# Or with pipx (--include-deps puts `keeper` on PATH):
+pipx install --include-deps keeper-manifest
 
 # Optional companion packages:
 pip install keeper-manifest-mcp-server keeper-manifest-drift-watch
 ```
+
+On macOS, Homebrew (`/opt/homebrew`, `/usr/local`) and python.org (`/Library/Frameworks/Python.framework`, `0775 root:admin`) installs are supported, and `KEEPER_BIN=/abs/path/to/keeper` lets operators pin the Keeper CLI executable explicitly. See [Installation & Setup](https://docs.keeper.io/keeperpam/keeper-manifest/installation-and-setup) for details, including `drift-watch` sibling resolution and Windows DACL check status.
 
 Verify the install:
 
@@ -47,7 +51,9 @@ keeper-manifest --provider mock validate examples/use-cases/pam-administrator/ac
 keeper-manifest doctor
 ```
 
-Switch `--provider mock` to `--provider commander` to reconcile against a live Keeper tenant.
+Switch `--provider mock` to `--provider commander` to reconcile against a live Keeper tenant. Pin an owned 22-character folder UID (from `keeper shell` → `ls -l -f`) with `--folder-uid <uid>` or `KEEPER_DECLARATIVE_FOLDER=<uid>`, and set `KEEPER_CONFIG` (leading `/` on POSIX, `C:\` / `D:\` on Windows) if `config.json` is outside `~/.keeper/config.json`. Run `keeper-manifest plan` then `keeper-manifest apply --provider commander` interactively, or pass `--plan <file> --expected-plan-sha256 <64-hex>` for non-mock `--auto-approve`.
+
+**Python vs Rust runtime split:** Whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP) are **Python-only in this release** (`keeper-manifest` `1.2.1`, `keepercommander==18.2.2`). The Rust runtime (`keeper-manifest-rs` `v0.2.0`) provides `mcp serve`, case-insensitive `ots_re` `(?i)` share-link redaction, and `holds_secret()`.
 
 ### Documentation
 

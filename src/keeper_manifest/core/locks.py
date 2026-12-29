@@ -23,7 +23,6 @@ See ``docs/reference/VALIDATION_STAGES.md`` and
 from __future__ import annotations
 
 import copy
-import json
 import logging
 import os
 from collections.abc import Mapping
@@ -126,7 +125,29 @@ def _lock_fragment_schema() -> dict[str, Any]:
         node = resources.files("keeper_manifest.core.schemas._common").joinpath(
             "lock.v1.schema.json"
         )
-        return json.loads(node.read_text(encoding="utf-8"))
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+        from keeper_manifest.core.resource_limits import json_loads_limited  # noqa: PLC0415
+
+        with resources.as_file(node) as schema_path:
+            # Resolve only the parent so symlinked package ancestors (e.g. venv/lib64 -> lib)
+            # load cleanly while symlinked leaf schema files remain refused by km_fs.read_text.
+            schema_dir = schema_path.parent.resolve(strict=True)
+            with km_fs.WorkspaceRoot(schema_dir, label="packaged lock schema") as root:
+                raw_schema = km_fs.read_text(
+                    root,
+                    schema_path.name,
+                    max_bytes=1 * 1024 * 1024,
+                    label="lock.v1.schema.json",
+                    limit_name="KEEPER_MANIFEST_MAX_SCHEMA_BYTES",
+                )
+        return json_loads_limited(
+            raw_schema,
+            max_bytes=1 * 1024 * 1024,
+            max_depth=64,
+            label="lock.v1.schema.json",
+            byte_limit_name="KEEPER_MANIFEST_MAX_SCHEMA_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+        )
     except (FileNotFoundError, OSError, ModuleNotFoundError) as exc:  # pragma: no cover
         raise SchemaError(
             reason="packaged lock.v1.schema.json not available",

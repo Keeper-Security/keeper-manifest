@@ -94,8 +94,8 @@ Exit codes come from `smoke.py::main()`:
 - Pre-cleans the sandbox with `sandbox.teardown_records(..., manager=MANAGER_NAME)` to remove orphaned SDK-managed records from prior runs
 - Writes a scenario-specific smoke manifest and an empty destroy manifest
 - Runs SDK `validate` against the generated manifest
-- Runs SDK `plan` and expects exit `2` because the initial plan should contain creates
-- Runs SDK `apply --auto-approve` to create the scenario records
+- Runs SDK `plan --json --out <plan-file>` and expects exit `2` because the initial plan should contain creates
+- Runs SDK `apply --plan <plan-file> --expected-plan-sha256 <plan_sha256> --auto-approve` to create the scenario records (deleting the `0600` temp plan artifact afterward)
 - Discovers live state through `CommanderCliProvider.discover()` and verifies every expected SDK-managed scenario record, including nested `pamUser` records for `pamUserNested`
 - Runs SDK `plan` again and expects exit `0` for a clean re-plan
 - After destroy apply, sweeps the project Resources and Users shared-folder
@@ -104,8 +104,8 @@ Exit codes come from `smoke.py::main()`:
   then re-discovers with an **empty** provider ``manifest_source`` so the
   synthetic reference-configuration live row is not injected into the final
   "no SDK-owned rows" check
-- Runs SDK `plan --allow-delete` against the empty manifest and expects exit `2` because deletes should be present
-- Runs SDK `apply --allow-delete --auto-approve` against the empty manifest
+- Runs SDK `plan --json --out <plan-file> --allow-delete` against the empty manifest and expects exit `2` because deletes should be present
+- Runs SDK `apply --allow-delete --plan <plan-file> --expected-plan-sha256 <plan_sha256> --auto-approve` against the empty manifest (deleting the `0600` temp plan artifact afterward)
 - Re-discovers live state and verifies no records carrying this SDK ownership marker remain
 
 ## Teardown

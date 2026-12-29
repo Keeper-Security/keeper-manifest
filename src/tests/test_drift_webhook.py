@@ -41,7 +41,7 @@ def _make_plan_dict(creates: int = 0, updates: int = 0) -> dict[str, Any]:
 def test_webhook_fired_on_changes() -> None:
     """_maybe_notify_webhook must POST when the plan has non-NOOP changes."""
     plan = _make_plan_dict(creates=1)
-    with patch("keeper_manifest.core.url_guard._SAFE_URL_OPENER.open") as mock_urlopen:
+    with patch("keeper_manifest.cli.plan_output.safe_urlopen") as mock_urlopen:
         mock_urlopen.return_value.__enter__ = MagicMock(return_value=MagicMock())
         mock_urlopen.return_value.__exit__ = MagicMock(return_value=False)
         _maybe_notify_webhook(plan, "https://hooks.example.com/drift")
@@ -107,7 +107,7 @@ def test_url_validated_accepts_http() -> None:
 def test_maybe_notify_webhook_rejects_unsafe_url_before_open(capsys) -> None:
     """Direct helper calls must not bypass the SSRF scheme guard."""
     plan = _make_plan_dict(creates=1)
-    with patch("keeper_manifest.core.url_guard._SAFE_URL_OPENER.open") as mock_urlopen:
+    with patch("keeper_manifest.cli.plan_output.safe_urlopen") as mock_urlopen:
         _maybe_notify_webhook(plan, "file:///etc/passwd")
 
     mock_urlopen.assert_not_called()
@@ -121,7 +121,7 @@ def test_maybe_notify_webhook_rejects_unsafe_url_before_open(capsys) -> None:
 def test_timeout_respected() -> None:
     """urlopen must be called with timeout=10."""
     plan = _make_plan_dict(updates=2)
-    with patch("keeper_manifest.core.url_guard._SAFE_URL_OPENER.open") as mock_urlopen:
+    with patch("keeper_manifest.cli.plan_output.safe_urlopen") as mock_urlopen:
         mock_urlopen.return_value.__enter__ = MagicMock(return_value=MagicMock())
         mock_urlopen.return_value.__exit__ = MagicMock(return_value=False)
         _maybe_notify_webhook(plan, "https://hooks.example.com/drift")
@@ -138,7 +138,7 @@ def test_stderr_warning_on_connection_error(capsys) -> None:
     """Connection errors must log a WARNING to stderr and NOT raise."""
     plan = _make_plan_dict(creates=1)
     with patch(
-        "keeper_manifest.core.url_guard._SAFE_URL_OPENER.open",
+        "keeper_manifest.cli.plan_output.safe_urlopen",
         side_effect=urllib.error.URLError("connection refused"),
     ):
         _maybe_notify_webhook(plan, "https://hooks.example.com/drift")
@@ -176,3 +176,58 @@ def mock_dns(monkeypatch):
     monkeypatch.setattr(
         socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))]
     )
+
+
+def test_c323_webhook_path_credentials_never_logged_on_success_or_failure(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """C323: origin-only display URL on success/failure; full webhook URL scrubbed from errors."""
+    from keeper_manifest.core.boundaries.net import format_url_origin
+
+    marker = "kmWebhookPathSecret998877"
+    webhook_url = f"http://localhost:8443/services/T000/{marker}?token=querytok"
+    plan = _make_plan_dict(creates=1)
+
+    assert format_url_origin(webhook_url) == "http://localhost:8443"
+    assert (
+        format_url_origin("https://user:pw@[::1]:9443/secret?a=1#f")  # pragma: allowlist secret
+        == "https://[::1]:9443"
+    )
+    assert format_url_origin("not-a-url") == "<redacted-url>"
+    assert format_url_origin("http://example.com:badport/secret") == "<invalid-url>"
+
+    with (
+        patch("keeper_manifest.cli.plan_output.safe_urlopen") as mock_open,
+        patch("keeper_manifest.cli.plan_output.log_event") as mock_log,
+    ):
+        mock_open.return_value.__enter__ = MagicMock(return_value=MagicMock())
+        mock_open.return_value.__exit__ = MagicMock(return_value=False)
+        _maybe_notify_webhook(plan, webhook_url)
+
+    mock_log.assert_called_once()
+    logged_url = mock_log.call_args.kwargs["url"]
+    assert logged_url == "http://localhost:8443"
+    assert marker not in logged_url
+    assert "querytok" not in logged_url
+
+    with patch(
+        "keeper_manifest.cli.plan_output.safe_urlopen",
+        side_effect=urllib.error.URLError(f"boom calling {webhook_url}"),
+    ):
+        _maybe_notify_webhook(plan, webhook_url)
+
+    err_url = capsys.readouterr().err
+    assert "http://localhost:8443" in err_url
+    assert marker not in err_url
+    assert "querytok" not in err_url
+
+    with patch(
+        "keeper_manifest.cli.plan_output.safe_urlopen",
+        side_effect=RuntimeError(f"unexpected echo {webhook_url}"),
+    ):
+        _maybe_notify_webhook(plan, webhook_url)
+
+    err_generic = capsys.readouterr().err
+    assert "http://localhost:8443" in err_generic
+    assert marker not in err_generic
+    assert "querytok" not in err_generic

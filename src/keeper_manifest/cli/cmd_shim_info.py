@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import click
 
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.shim import shim_info_json
 
 EXIT_OK = 0
@@ -20,9 +21,9 @@ def shim_info_cmd(output_contract_version: str | None) -> None:
     """Emit the Keeper Manifest shim descriptor as JSON."""
 
     try:
-        click.echo(shim_info_json(output_contract_version), nl=False)
+        km_output.emit_json_text(shim_info_json(output_contract_version), nl=False)
     except ValueError as exc:
-        click.echo(f"error: {exc}", err=True)
+        km_output.emit_err(f"error: {exc}")
         raise SystemExit(EXIT_FORMAT) from exc
 
 

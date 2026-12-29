@@ -308,6 +308,61 @@ def test_cmd_bundle_rejects_unsafe_evidence_paths(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "error_match"),
+    [
+        ("AC-2.json", "ac-2.json", "collides"),
+        ("Sub/report.json", "sub/REPORT.json", "collides"),
+        ("report.json", "\uff52\uff45\uff50\uff4f\uff52\uff54.json", "collides"),
+        ("sub/./a.json", "sub/a.json", "collides"),
+        ("AC-2.json", "BUNDLE-INDEX.JSON", "bundle-index.json"),
+    ],
+)
+def test_cmd_bundle_rejects_normalized_cross_entry_collisions_before_running(
+    tmp_path: Path, first: str, second: str, error_match: str
+) -> None:
+    out_dir = tmp_path / "evidence"
+    runs: list[str] = []
+    data: dict[str, object] = {
+        "schema": "compliance-bundle.v1",
+        "name": "colliding-bundle",
+        "controls": [
+            {"control_id": "C1", "report": "security-audit", "evidence_file": first},
+            {"control_id": "C2", "report": "risk-report", "evidence_file": second},
+        ],
+    }
+
+    with pytest.raises(ValueError, match=error_match):
+        cmd_bundle._generate_bundle(
+            data,
+            str(out_dir),
+            report_runner=lambda report, _args: runs.append(report) or {"ok": True},
+        )
+    assert runs == []
+    assert not out_dir.exists()
+
+
+def test_cmd_bundle_allows_distinct_evidence_names(tmp_path: Path) -> None:
+    out_dir = tmp_path / "evidence-ok"
+    data: dict[str, object] = {
+        "schema": "compliance-bundle.v1",
+        "name": "distinct-bundle",
+        "controls": [
+            {"control_id": "C1", "report": "security-audit", "evidence_file": "ac-2.json"},
+            {"control_id": "C2", "report": "risk-report", "evidence_file": "ac-3.json"},
+        ],
+    }
+    errors, index_path = cmd_bundle._generate_bundle(
+        data,
+        str(out_dir),
+        report_runner=lambda report, _args: {"report": report},
+    )
+    assert errors == 0
+    assert (out_dir / "ac-2.json").is_file()
+    assert (out_dir / "ac-3.json").is_file()
+    assert index_path.is_file()
+
+
 def test_cmd_bundle_run_report_alias_and_error_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
 
@@ -318,8 +373,8 @@ def test_cmd_bundle_run_report_alias_and_error_paths(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(cmd_bundle.subprocess, "run", ok_run)
 
     assert cmd_bundle._run_report("security-audit", ["--sanitize-uids"]) == {"ok": True}
-    assert calls[0][1:3] == ["-P", "-m"]
-    assert calls[0][4:] == [
+    assert calls[0][1:4] == ["-I", "-P", "-m"]
+    assert calls[0][5:] == [
         "report",
         "security-audit-report",
         "--sanitize-uids",

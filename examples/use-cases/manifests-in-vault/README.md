@@ -38,6 +38,8 @@ keeper-manifest pull examples/use-cases/manifests-in-vault/specs.yaml \
     --provider commander --json
 ```
 
+For live `--provider commander` runs, pin an owned 22-character folder UID via `KEEPER_DECLARATIVE_FOLDER` or `--folder-uid`, and set `KEEPER_CONFIG` (leading `/` on POSIX, drive letter on Windows) if `config.json` is outside `~/.keeper/config.json`. See [`../README.md`](../README.md).
+
 The command writes each entry's live YAML body to its declared
 `source_path`. Drift versus the manifest's pinned SHA-256 is logged
 WARN (not error - the operator may have intentionally edited).

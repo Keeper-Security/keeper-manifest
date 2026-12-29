@@ -8,6 +8,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from keeper_manifest.core.path_guard import is_symlink_or_junction
 from keeper_manifest.core.resource_limits import read_text_limited
 from keeper_manifest.migrate.transformers._base import BaseTransformer
 
@@ -122,7 +123,7 @@ class GenericTransformer(BaseTransformer):
 
         rewrites: list[LineRewrite] = []
         if candidates:
-            if not file_path.is_file() or file_path.is_symlink():
+            if not file_path.is_file() or is_symlink_or_junction(file_path):
                 raise ValueError(
                     f"Cannot read {self.file_type} source file for rewrite planning: {file_path}"
                 )

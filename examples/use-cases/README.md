@@ -34,6 +34,24 @@ python3 -P -m keeper_manifest.cli plan "$EX" --provider mock --json
 python3 -P -m keeper_manifest.cli apply "$EX" --provider mock --dry-run
 ```
 
+> **Running against a live Keeper tenant (`--provider commander`):**
+>
+> - Pin your 22-char owned folder UID via `KEEPER_DECLARATIVE_FOLDER` (or `--folder-uid`, accepted before or after `validate`, `plan`, `diff`, and `apply`).
+> - By default, Commander autodiscovers `~/.keeper/config.json`. Override with `KEEPER_CONFIG` if stored elsewhere:
+>   - POSIX: `export KEEPER_CONFIG="/abs/path/to/config.json"`
+>   - Windows `cmd.exe`: `set "KEEPER_CONFIG=D:\path\to\config.json"`
+>   - Windows PowerShell: `$env:KEEPER_CONFIG = "D:\path\to\config.json"`
+> - Live non-mock `apply` requires a saved plan and its canonical SHA-256 digest:
+>
+> ```bash
+> export KEEPER_DECLARATIVE_FOLDER="<22-char-folder-uid>"
+> python3 -P -m keeper_manifest.cli plan "$EX" --provider commander --json --out plan.json
+> python3 -P -m keeper_manifest.cli apply "$EX" --provider commander \
+>   --plan plan.json --expected-plan-sha256 "<plan_sha256-from-plan>"
+> ```
+>
+> Note: for `keeper-run`, `--provider commander` must precede `keeper-run`. For live NHI audits, run `keeper-manifest audit nhi --provider commander` (default `mock` returns 0 NHIs).
+
 Exit codes follow [`docs/reference/VALIDATION_STAGES.md`](../../docs/reference/VALIDATION_STAGES.md): `validate` → `0` on success;
 `plan` / `apply --dry-run` → `2` when the mock provider still has pending mutations (normal for greenfield examples);
 `5` surfaces capability skips with `next_action`. Evidence transcripts under each `evidence/` folder record the actual codes.

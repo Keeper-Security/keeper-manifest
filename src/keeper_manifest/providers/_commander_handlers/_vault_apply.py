@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -11,7 +12,7 @@ from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import (
     CapabilityError,
-    translates_commander_errors,
+    OwnershipError,
 )
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.metadata import encode_marker
@@ -29,6 +30,22 @@ from keeper_manifest.providers._commander.provider_helpers import (
 from keeper_manifest.providers._commander_facade import (
     commander_module,
     keeper_api_module,
+)
+from keeper_manifest.providers._gateway.authority import IntentAuthorityIssuer
+from keeper_manifest.providers._gateway.executor import execute_sealed_operation
+from keeper_manifest.providers._gateway.operations import (
+    VaultFolderCreateIntent,
+    VaultFolderCreateReadbackSnapshot,
+)
+from keeper_manifest.providers._gateway.scope import (
+    startup_scope_from_params,
+)
+from keeper_manifest.providers._gateway.vault_effects import (
+    run_typed_vault_mutation_cmd as _gw_run_typed_vault_mutation_cmd,
+)
+from keeper_manifest.providers._write_leases import (
+    acquire_create_lease,
+    acquire_write_lease,
 )
 from keeper_manifest.providers.commander_cli import (
     _VAULT_SHARED_FOLDER_RESOURCE_TYPE,
@@ -254,7 +271,53 @@ class _VaultApplyMixin:
                             )
                         )
                         if patch.get("title") not in (None, ""):
-                            self._run_cmd(["rndir", "-n", str(patch["title"]), keeper_uid])
+                            title = str(patch["title"])
+                            if title.lstrip().startswith("-") or any(
+                                ord(ch) < 0x20 or ord(ch) == 0x7F for ch in title
+                            ):
+                                raise CapabilityError.from_command(
+                                    family="keeper-vault.v1",
+                                    command="rndir",
+                                    reason=(
+                                        "invalid shared-folder title: option-like "
+                                        "or control characters refused"
+                                    ),
+                                    uid_ref=change.uid_ref,
+                                    resource_type=change.resource_type,
+                                    next_action=(
+                                        "supply a folder title without leading '-' "
+                                        "or control characters"
+                                    ),
+                                )
+                            params = self._get_keeper_params()
+                            scope = startup_scope_from_params(
+                                params, startup_folder_uid=self._get_folder_uid()
+                            )
+                            observed_rev = "verified-shared-folder-owner"
+                            _verified, lease = acquire_write_lease(
+                                [{"uid": keeper_uid, "title": keeper_uid}],
+                                id_key=lambda item: str(item["uid"]),
+                                name_key=lambda item: str(item["title"]),
+                                action="update",
+                                tenant_id=scope.tenant_id,
+                                mc_context_id=scope.mc_context_id,
+                                resource_type="shared_folder",
+                                observed_revision=observed_rev,
+                                owner_proof=True,
+                                target_id=keeper_uid,
+                                entity_label="shared folder",
+                            )
+                            _gw_run_typed_vault_mutation_cmd(
+                                verb="rndir",
+                                argv=["rndir", "-n", title, keeper_uid],
+                                run_cmd=self._run_cmd,
+                                lease=lease,
+                                scope=scope,
+                                target_id=keeper_uid,
+                                action="update",
+                                observed_revision=observed_rev,
+                                params=params,
+                            )
                         outcomes.append(
                             outcome(
                                 change,
@@ -453,7 +516,9 @@ class _VaultApplyMixin:
                 native_owner = self._vault_record_owner_verified(
                     params, result.keeper_uid or change.keeper_uid or ""
                 )
-        except Exception:  # noqa: BLE001
+        except (PermissionError, OwnershipError):
+            raise
+        except (CapabilityError, AttributeError, TypeError, OSError):
             pass
         rows = self.discover_marker_records()
         session = _pilot_session(self)
@@ -759,7 +824,7 @@ class _VaultApplyMixin:
 
         try:
             return self._with_keeper_session_refresh(read)
-        except CapabilityError:
+        except (CapabilityError, PermissionError, OwnershipError):
             raise
         except Exception as exc:
             raise CapabilityError(
@@ -773,6 +838,8 @@ class _VaultApplyMixin:
         node = params.folder_cache.get(uid)
         try:
             native = api.get_shared_folder(params, uid)
+        except (PermissionError, OwnershipError):
+            raise
         except Exception as exc:
             raise CapabilityError(
                 reason="shared-folder native defaults/member authority unavailable"
@@ -972,38 +1039,102 @@ class _VaultApplyMixin:
             had_current = hasattr(params, "current_folder")
             target_current = self._vault_shared_folder_create_parent(params)
             params.current_folder = target_current
+            scope = startup_scope_from_params(params, startup_folder_uid=self._get_folder_uid())
+            uid_ref_label = str(after.get("uid_ref") or title)
+            before_folder_cache = getattr(params, "folder_cache", None)
+            before_shared_cache = getattr(params, "shared_folder_cache", None)
+            before_uids: set[str] = set()
+            if isinstance(before_folder_cache, Mapping):
+                before_uids.update(str(k) for k in before_folder_cache)
+            if isinstance(before_shared_cache, Mapping):
+                before_uids.update(str(k) for k in before_shared_cache)
+            create_lease = acquire_create_lease(
+                tenant_id=scope.tenant_id,
+                mc_context_id=scope.mc_context_id,
+                resource_type="shared_folder",
+                uid_ref=uid_ref_label,
+                owner_proof=True,
+            )
             buf_out = io.StringIO()
             buf_err = io.StringIO()
+
+            def _resolve_folder_uid_str(raw_uid: Any) -> str:
+                if isinstance(raw_uid, str):
+                    return raw_uid.strip()
+                if isinstance(raw_uid, bytes):
+                    return raw_uid.decode("utf-8", errors="replace").strip()
+                return str(raw_uid).strip() if raw_uid is not None else ""
+
+            def _readback_added_folder(
+                _target_id: Any, write_out: Any, *, bypass_cache: bool = True
+            ) -> Any:
+                _ = bypass_cache
+                api.sync_down(params)
+                return VaultFolderCreateReadbackSnapshot(
+                    resolved_uid=_resolve_folder_uid_str(write_out),
+                    params=params,
+                )
+
+            folder_intent = VaultFolderCreateIntent(
+                path=title,
+                expected_parent_uid=str(target_current or ""),
+                manage_records=bool(manage_records),
+                manage_users=bool(manage_users),
+                can_edit=False,
+                can_share=False,
+                preexisting_uids=frozenset(before_uids),
+            )
+            authority = IntentAuthorityIssuer.issue_direct_cli(
+                folder_intent,
+                canonical_bytes=json.dumps(
+                    {
+                        "action": "folder-add-sf",
+                        "title": title,
+                        "parent": str(target_current or ""),
+                        "manage_records": bool(manage_records),
+                        "manage_users": bool(manage_users),
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                params=params,
+                scope=scope,
+                lease=create_lease,
+                observed_revision="create",
+            )
+
             try:
                 with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
-                    uid = command_cls().execute(
-                        params,
-                        folder=title,
-                        shared_folder=True,
-                        user_folder=False,
-                        grant=False,
-                        manage_records=manage_records,
-                        manage_users=manage_users,
-                        can_edit=False,
-                        can_share=False,
+                    verified = execute_sealed_operation(
+                        authority,
+                        scope=scope,
+                        params=params,
+                        lease=create_lease,
+                        command_cls=command_cls,
+                        observed_revision="create",
+                        readback=_readback_added_folder,
+                        resolve_id_from_readback=lambda rb, _wo: rb.resolved_uid,
+                        uid_ref=uid_ref_label,
+                        resource_type=_VAULT_SHARED_FOLDER_RESOURCE_TYPE,
                     )
             finally:
                 if had_current:
                     params.current_folder = old_current
                 elif hasattr(params, "current_folder"):
                     delattr(params, "current_folder")
-            api.sync_down(params)
-            return uid
+            return verified.target_id
 
-        @translates_commander_errors(
-            action_name="vault_add_shared_folder",
-            command="folder-add",
-            next_action="verify shared-folder create permission and Commander folder cache, then retry",
-        )
-        def _execute_add() -> Any:
-            return self._with_keeper_session_refresh(_run_add)
-
-        uid = _execute_add()
+        try:
+            uid = self._with_keeper_session_refresh(_run_add)
+        except (CapabilityError, PermissionError, OwnershipError):
+            raise
+        except Exception as exc:
+            raise CapabilityError.from_command(
+                action="vault_add_shared_folder",
+                command="folder-add",
+                exc=exc,
+                next_action="verify shared-folder create permission and Commander folder cache, then retry",
+            ) from exc
 
         uid_str = ""
         if isinstance(uid, str):

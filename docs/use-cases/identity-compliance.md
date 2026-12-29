@@ -28,7 +28,8 @@ Iterate manifests until `validate`/`plan` show no structural drift offline, then
 keeper-manifest validate iam/policy-acme.yaml
 keeper-manifest --provider commander plan iam/policy-acme.yaml --json
 keeper-manifest --provider commander apply iam/policy-acme.yaml --dry-run
-keeper-manifest --provider commander apply iam/policy-acme.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json iam/policy-acme.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve iam/policy-acme.yaml
 ```
 
 SCIM pushes follow the same pattern once `creds_record_uid` binds vault records.

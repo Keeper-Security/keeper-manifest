@@ -117,7 +117,9 @@ def _live_share_folder(
 
 @pytest.mark.parametrize("share", [_grantee_share(), _record_share(), _default_share()])
 def test_share_folders_each_subtype_manifest_only_adds(share: dict[str, object]) -> None:
-    changes = compute_sharing_diff(_manifest(share), live_share_folders=[])
+    changes = compute_sharing_diff(
+        _manifest(share), live_share_folders=[], manifest_name="vault-sharing"
+    )
 
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.ADD
@@ -132,6 +134,7 @@ def test_share_folders_each_subtype_live_owned_orphan_deletes_when_allowed(
         _manifest(),
         live_share_folders=[_live_share_folder(share)],
         allow_delete=True,
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -142,7 +145,9 @@ def test_share_folders_each_subtype_live_owned_orphan_deletes_when_allowed(
 def test_share_folders_each_subtype_live_owned_orphan_skips_without_allow_delete(
     share: dict[str, object],
 ) -> None:
-    changes = compute_sharing_diff(_manifest(), live_share_folders=[_live_share_folder(share)])
+    changes = compute_sharing_diff(
+        _manifest(), live_share_folders=[_live_share_folder(share)], manifest_name="vault-sharing"
+    )
 
     assert len(changes) == 1
     if share["kind"] == "record":
@@ -180,6 +185,7 @@ def test_share_folders_each_subtype_drift_updates(
     changes = compute_sharing_diff(
         _manifest(desired),
         live_share_folders=[_live_share_folder(live)],
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -192,6 +198,7 @@ def test_share_folders_same_fields_no_changes() -> None:
     changes = compute_sharing_diff(
         _manifest(_grantee_share()),
         live_share_folders=[_live_share_folder(_grantee_share())],
+        manifest_name="vault-sharing",
     )
 
     assert changes == []
@@ -203,6 +210,7 @@ def test_share_folders_expires_at_epoch_ms_matches_iso_desired() -> None:
     changes = compute_sharing_diff(
         _manifest(_grantee_share(expires_at=iso)),
         live_share_folders=[_live_share_folder(_grantee_share(expires_at=str(epoch_ms)))],
+        manifest_name="vault-sharing",
     )
 
     assert changes == []
@@ -212,6 +220,7 @@ def test_share_folders_expires_at_drift_updates() -> None:
     changes = compute_sharing_diff(
         _manifest(_grantee_share(expires_at="2026-12-31T23:59:59Z")),
         live_share_folders=[_live_share_folder(_grantee_share(expires_at="2027-01-01T00:00:00Z"))],
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -226,7 +235,9 @@ def test_share_folders_live_unmanaged_skips() -> None:
         marker=_marker("sf.prod.user.platform", manager="other-manager"),
     )
 
-    changes = compute_sharing_diff(_manifest(_grantee_share()), live_share_folders=[live])
+    changes = compute_sharing_diff(
+        _manifest(_grantee_share()), live_share_folders=[live], manifest_name="vault-sharing"
+    )
 
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.SKIP
@@ -240,7 +251,7 @@ def test_share_folders_default_unique_per_shared_folder() -> None:
     )
 
     with pytest.raises(ValueError, match="duplicate manifest share_folder key"):
-        compute_sharing_diff(manifest, live_share_folders=[])
+        compute_sharing_diff(manifest, live_share_folders=[], manifest_name="vault-sharing")
 
 
 def test_share_folders_subtype_switch_is_add_and_delete_when_allowed() -> None:
@@ -248,6 +259,7 @@ def test_share_folders_subtype_switch_is_add_and_delete_when_allowed() -> None:
         _manifest(_record_share(uid_ref="sf.prod.member")),
         live_share_folders=[_live_share_folder(_grantee_share(uid_ref="sf.prod.member"))],
         allow_delete=True,
+        manifest_name="vault-sharing",
     )
 
     assert [change.kind for change in changes] == [ChangeKind.ADD, ChangeKind.DELETE]
@@ -260,7 +272,7 @@ def test_share_folders_marker_version_mismatch_raises() -> None:
     )
 
     with pytest.raises(OwnershipError, match="marker version 9999"):
-        compute_sharing_diff(_manifest(), live_share_folders=[live])
+        compute_sharing_diff(_manifest(), live_share_folders=[live], manifest_name="vault-sharing")
 
 
 def test_share_folders_manifest_name_propagates_to_change_rows() -> None:

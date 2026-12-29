@@ -32,10 +32,10 @@ flowchart TD
 **What it is:** A declarative, Zero-Knowledge IaC engine (`validate` -> `plan` -> `diff` -> `apply`) for the Keeper platform itself, backed by Keeper Commander.
 
 - **Surfaces:** `keeper-manifest` CLI, Python library API, `keeper-manifest-drift-watch`, and `keeper-manifest-mcp-server`.
-- **Scope:** 58 schema families (44 Supported, 14 Preview; see [Capability status](../capabilities/CAPABILITY_STATUS.md)) spanning Enterprise Password Manager (nodes, roles, enforcements, teams, users, SSO/SCIM, Vault records, Shared Folders, Audit/SIEM), KSM, KeeperPAM, KEPM, and MSP Managed Companies.
+- **Scope:** 58 schema families (36 supported, 16 preview, 6 upstream-gap; lanes: 44 commander, 4 partial, 2 rest_env, 2 shim, 6 upstream_gap; see [Capability status](../capabilities/CAPABILITY_STATUS.md)) spanning Enterprise Password Manager (nodes, roles, enforcements, teams, users, SSO/SCIM, Vault records, Shared Folders, Audit/SIEM), KSM, KeeperPAM, KEPM, and MSP Managed Companies.
 - **State and safety:** No external plaintext `.tfstate`. Reconciles YAML directly against the live Keeper tenant using encrypted Vault state and per-object ownership markers (`no marker, no edit`) so hand-built records are left untouched.
-- **Terraform / OpenTofu interoperability:** Works directly with Terraform (>= 1.0) and OpenTofu (>= 1.6) without hosting a Commander Service Mode daemon or writing Keeper secrets into `.tfstate` — via `terraform output -json` handoffs, `keeper-terraform.v1` intent-out HCL generation, or the preview `integrations/terraform/` bridge module (`hashicorp/external` + `hashicorp/null` invoking `keeper-manifest plan/apply`).
-- **Best for:** Version-controlled Keeper tenant governance, repeatable PAM/MSP rollouts, pairing Keeper governance with Terraform/OpenTofu stacks without a Service Mode daemon, safe brownfield adoption (`export` / `discover` / `import`), continuous drift detection, and GitOps PR review.
+- **Terraform / OpenTofu interoperability:** Works directly with Terraform (>= 1.0) and OpenTofu (>= 1.6) without hosting a Commander Service Mode daemon or writing Keeper secrets into `.tfstate` — via `terraform output -json` handoffs, `keeper-terraform.v1` intent-out HCL generation, or the preview `integrations/terraform/` bridge module (`hashicorp/external` + `hashicorp/null` invoking `keeper-manifest plan` and `apply`).
+- **Best for:** Version-controlled Keeper tenant governance, repeatable PAM/MSP rollouts, pairing Keeper governance with Terraform/OpenTofu stacks without a Service Mode daemon, safe brownfield adoption (`export --tenant` / `discover` / `import` — Python-only for this RC), continuous drift detection, and GitOps PR review.
 
 ### 2. Official Keeper Terraform Providers (three providers)
 
@@ -117,7 +117,7 @@ Keeper maintains two separate SDK ecosystems with different trust boundaries:
 | **MSP Managed Companies & per-MC governance** | Keeper Manifest | Use `Keeper-Security/commander` (`commander_managed_company`) in HCL-only MSP stacks, or Commander CLI for interactive single-MC fixes. | Using `Keeper-Security/keeper` for MSP targeting (no multi-tenant MC targeting). |
 | **One-off admin tasks, break-glass response, ad-hoc exports** | Keeper Commander CLI | Use `PowerCommander` on Windows/AD admin workstations. | Writing a full YAML manifest or Terraform module for an urgent one-time revocation. |
 | **Custom internal portals, HR/ITSM connectors, bespoke automation** | Commander SDK (`keepersdk` / `KeeperSdk`) or `PowerCommander` | Use KSM Developer SDKs if the custom app only needs scoped runtime secret access, or Commander Service Mode for simple HTTP webhook bridges. | Shelling out to unmanaged scripts with shared admin credentials when a scoped SDK fits. |
-| **AI-assisted tenant inspection & change proposals** | Keeper Manifest MCP Server | Use `keeper-manifest --json` in deterministic CI pipelines. | Giving an AI assistant direct Commander CLI write access or live `apply` credentials. |
+| **AI-assisted tenant inspection & change proposals** | Keeper Manifest MCP Server | Use `keeper-manifest --provider mock plan --json <file>` in deterministic CI pipelines. | Giving an AI assistant direct Commander CLI write access or live `apply` credentials. |
 
 ---
 

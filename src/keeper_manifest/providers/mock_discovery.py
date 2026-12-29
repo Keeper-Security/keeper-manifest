@@ -63,6 +63,17 @@ class MockDiscoveryMixin:
         _ = manifest_source
         return {}
 
+    def _discover_scim_structural_state(self) -> dict[str, list[dict[str, Any]]]:
+        """Return optional seeded enterprise structural rows for offline SCIM diff (C328)."""
+        ent_state = getattr(self, "_enterprise_state", None)
+        if not isinstance(ent_state, dict):
+            return {}
+        return {
+            key: [deepcopy(row) for row in ent_state[key].values()]
+            for key in ("nodes", "roles", "teams", "users")
+            if isinstance(ent_state.get(key), dict) and ent_state[key]
+        }
+
     def discover_rotation_policies(self, manifest_source: Any) -> dict[str, Any]:
         """Return empty rotation policy map (no live rotation in mock)."""
         _ = manifest_source
@@ -86,7 +97,7 @@ class MockDiscoveryMixin:
         each config without invoking ``email-config create/delete``.
         """
         from keeper_manifest.core.diff import ChangeKind
-        from keeper_manifest.core.email_diff import compute_email_diff
+        from keeper_manifest.core.domains.integrations.email_diff import compute_email_diff
 
         changes = compute_email_diff(manifest, live)
         outcomes: list[ApplyOutcome] = []

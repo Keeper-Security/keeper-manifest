@@ -199,19 +199,30 @@ def _p3a_r3_vault_delete_case(tmp_path, journalled, monkeypatch):
         rows.clear()
         return ""
 
+    from keeper_manifest.providers import _commander_facade
+
     params = SimpleNamespace(
         record_cache={"REC1": {"revision": 1}},
         record_owner_cache={"REC1": SimpleNamespace(owner=True)},
+        subfolder_record_cache={"FOLDER": {"REC1"}},
     )
     monkeypatch.setattr(
         _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda p: None),
     )
     monkeypatch.setattr(
         _vault_records,
         "record_remove_command_class",
         lambda: (
             lambda: SimpleNamespace(
-                execute=lambda params, **kw: run(["rm", "--force", kw["record"]])
+                execute=lambda p, **kw: (
+                    run(["rm", "--force", kw["record"]]),
+                    p.record_cache.pop(kw["record"], None),
+                )
             )
         ),
     )
@@ -509,7 +520,13 @@ def _p3a_post_native_shared_folder(tmp_path, monkeypatch, action, *, journalled=
     monkeypatch.setattr(api, "communicate", communicate)
     monkeypatch.setattr(api, "generate_record_uid", lambda: "SF1")
     monkeypatch.setattr(native, "try_resolve_path", lambda p, name: (parent, name))
-    from keeper_manifest.providers import _commander_cli_helpers
+    from keeper_manifest.providers import _commander_cli_helpers, _commander_facade
+
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=synced),
+    )
 
     monkeypatch.setattr(
         _commander_cli_helpers,
@@ -603,9 +620,7 @@ def test_p3a_post_native_shared_folder_partial_loss_not_verified(tmp_path, monke
     result, effects, session, _ = _p3a_post_native_shared_folder(
         tmp_path, monkeypatch, ChangeKind.CREATE, damage=damage
     )
-    expected = (
-        ["native-create"] if damage == "post-unavailable" else ["native-create", "native-grant"]
-    )
+    expected = ["native-create", "native-grant"] if damage == "post-member" else ["native-create"]
     assert effects == expected, result
     assert not result["returned"], result
     assert _p3a_r3_phases(session)[-1] == "uncertain"
@@ -699,22 +714,32 @@ def test_vault_marker_discovery_uses_native_ownership_not_custom_fields(monkeypa
 def test_vault_record_native_owner_allows_mutation(monkeypatch, kind):
     from types import SimpleNamespace
 
+    from keeper_manifest.providers import _commander_facade
     from keeper_manifest.providers._commander_handlers import _vault_records
 
     effects = []
     params = SimpleNamespace(
         record_cache={"REC1": {"revision": 1}},
         record_owner_cache={"REC1": SimpleNamespace(owner=True)},
+        subfolder_record_cache={"FOLDER": {"REC1"}},
     )
     monkeypatch.setattr(
         _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda p: None),
     )
     monkeypatch.setattr(
         _vault_records,
         "record_remove_command_class",
         lambda: (
             lambda: SimpleNamespace(
-                execute=lambda params, **kw: effects.append(["rm", "--force", kw["record"]])
+                execute=lambda p, **kw: (
+                    effects.append(["rm", "--force", kw["record"]]),
+                    p.record_cache.pop(kw["record"], None),
+                )
             )
         ),
     )
@@ -820,6 +845,7 @@ def test_vault_mutation_preflight_logs_only_verified_identity(
     import logging
     from types import SimpleNamespace
 
+    from keeper_manifest.providers import _commander_facade
     from keeper_manifest.providers._commander_handlers import _vault_records
 
     secret = "must-not-log-vault-secret"  # pragma: allowlist secret
@@ -827,14 +853,22 @@ def test_vault_mutation_preflight_logs_only_verified_identity(
         record_owner_cache={"REC1": SimpleNamespace(owner=native_owner)},
         user=secret,
         record_cache={"REC1": {"revision": 1}},
+        subfolder_record_cache={"FOLDER": {"REC1"}},
     )
     monkeypatch.setattr(
         _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda p: None),
     )
     seen_at_mutation = []
 
     def mutate(*args, **kwargs):
         seen_at_mutation.append(list(caplog.messages))
+        if "record" in kwargs:
+            params.record_cache.pop(kwargs["record"], None)
         return ""
 
     monkeypatch.setattr(

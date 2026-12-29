@@ -38,15 +38,29 @@ variable "provider_name" {
 }
 
 variable "python_executable" {
-  description = "Python 3 interpreter used to invoke the stdlib-only external data bridge script"
+  description = "Absolute path to a trusted Python 3 interpreter used to invoke the stdlib-only external data bridge script"
   type        = string
-  default     = "python3"
+  default     = "/usr/bin/python3"
+
+  validation {
+    condition = (
+      can(regex("^/[^\\r\\n\\t;&|`$()<>'\"]+/python3(\\.[0-9]+)?$", var.python_executable))
+      && !can(regex("(^|/)\\.\\.(/|$)", var.python_executable))
+      && !can(regex("^/(tmp|var/tmp|private/tmp)(/|$)", var.python_executable))
+    )
+    error_message = "python_executable must be an absolute path to python3 or python3.<minor> outside /tmp, /var/tmp, and /private/tmp, without '..', flags, or shell metacharacters."
+  }
 }
 
 variable "keeper_manifest_bin" {
-  description = "Path or command name for the keeper-manifest CLI binary (Python or Rust)"
+  description = "Bare executable name for the keeper-manifest CLI binary on a safe PATH directory (Python or Rust)"
   type        = string
   default     = "keeper-manifest"
+
+  validation {
+    condition     = contains(["keeper-manifest", "keeper-manifest-rs", "keeper-manifest.exe", "keeper-manifest-rs.exe"], var.keeper_manifest_bin)
+    error_message = "keeper_manifest_bin must be a bare allowlisted command name (keeper-manifest or keeper-manifest-rs); paths and untrusted binaries are refused."
+  }
 }
 
 variable "config_path" {
@@ -121,7 +135,7 @@ variable "destroy_manifest_path" {
 
 # Read plan or validate output (JSON) - runs on every plan
 data "external" "keeper_manifest_plan" {
-  program = [var.python_executable, "${path.module}/scripts/keeper_manifest_tf_bridge.py"]
+  program = [var.python_executable, "-I", "${path.module}/scripts/keeper_manifest_tf_bridge.py"]
 
   query = {
     manifest_path         = var.manifest_path
@@ -171,32 +185,87 @@ resource "null_resource" "keeper_manifest_apply" {
     # interpolated into the command string (avoids Terraform state + log leakage).
     environment = merge(
       {
+        KM_PYTHON         = var.python_executable
+        KM_BRIDGE_PATH    = "${path.module}/scripts/keeper_manifest_tf_bridge.py"
         KM_BIN            = var.keeper_manifest_bin
         KM_MANIFEST       = var.manifest_path
         KM_PROVIDER       = var.provider_name
         KM_FOLDER_UID     = var.folder_uid
         KM_EXTRA_ARGS     = var.extra_args
+        KM_AUTO_APPROVE   = var.auto_approve ? "true" : "false"
+        KM_ALLOW_DELETE   = var.allow_delete ? "true" : "false"
         KM_PLAN_EXIT_CODE = data.external.keeper_manifest_plan.result["exit_code"]
         KM_REAPPLY_DRIFT  = var.reapply_on_drift ? "true" : "false"
       },
       var.config_path != "" ? { KEEPER_CONFIG = var.config_path } : {}
     )
 
+    # Delegate validation and execution to the stdlib bridge under `python -I -P`
+    # after verifying KM_PYTHON is an absolute, safe python3 path outside cwd/tmp
+    # (RT-23/RT-34) and KM_EXTRA_ARGS is strictly allowlisted without word-splitting (RT-36).
     command = <<-EOT
       set -eu
-      if [ "$KM_REAPPLY_DRIFT" = "true" ] && [ "$KM_PLAN_EXIT_CODE" = "0" ]; then
-        exit 0
+      case "$KM_PYTHON" in
+        /*) ;;
+        *) echo "KM_PYTHON must be an absolute path" >&2; exit 1 ;;
+      esac
+      case "$KM_PYTHON" in
+        */../*|*/..|../*) echo "KM_PYTHON must not contain '..'" >&2; exit 1 ;;
+      esac
+      _check_py_path() {
+        _p="$1"
+        _cwd=$(pwd -P)
+        case "$_p" in
+          /tmp|/tmp/*|/var/tmp|/var/tmp/*|/private/tmp|/private/tmp/*|"$_cwd"|"$_cwd"/*)
+            echo "KM_PYTHON rejected in untrusted location: $_p" >&2; exit 1 ;;
+        esac
+        if [ -n "$${TMPDIR:-}" ]; then
+          _td="$${TMPDIR%/}"
+          case "$_p" in
+            "$_td"|"$_td"/*)
+              echo "KM_PYTHON rejected in TMPDIR: $_p" >&2; exit 1 ;;
+          esac
+          _td_real=$(cd "$_td" 2>/dev/null && pwd -P) || _td_real=""
+          if [ -n "$_td_real" ]; then
+            case "$_p" in
+              "$_td_real"|"$_td_real"/*)
+                echo "KM_PYTHON rejected in TMPDIR: $_p" >&2; exit 1 ;;
+            esac
+          fi
+        fi
+      }
+      _cur="$KM_PYTHON"
+      _base="$${_cur##*/}"
+      case "$_base" in
+        python3) ;;
+        python3.*)
+          case "$${_base#python3.}" in
+            *[!0-9]*|"") echo "KM_PYTHON basename must be python3 or python3.<digits>: $_base" >&2; exit 1 ;;
+          esac ;;
+        *) echo "KM_PYTHON basename must be python3 or python3.<digits>: $_base" >&2; exit 1 ;;
+      esac
+      _hops=0
+      while [ "$_hops" -lt 32 ]; do
+        _check_py_path "$_cur"
+        if [ ! -L "$_cur" ]; then
+          break
+        fi
+        _target=$(readlink "$_cur") || { echo "KM_PYTHON readlink failed" >&2; exit 1; }
+        case "$_target" in
+          /*) _cur="$_target" ;;
+          *) _dir="$${_cur%/*}"; [ -z "$_dir" ] && _dir="/"; _cur="$_dir/$_target" ;;
+        esac
+        _hops=$((_hops + 1))
+      done
+      if [ "$_hops" -ge 32 ]; then
+        echo "KM_PYTHON symlink loop detected" >&2; exit 1
       fi
-      set -- "$KM_BIN"
-      if [ -n "$KM_FOLDER_UID" ]; then
-        set -- "$@" --folder-uid "$KM_FOLDER_UID"
+      _check_py_path "$_cur"
+      if [ -f "$_cur" ]; then
+        _rdir=$(cd "$${_cur%/*}" 2>/dev/null && pwd -P) || { echo "KM_PYTHON dir unreadable" >&2; exit 1; }
+        _check_py_path "$_rdir/$${_cur##*/}"
       fi
-      set -- "$@" apply "$KM_MANIFEST" --provider "$KM_PROVIDER" ${var.auto_approve ? "--auto-approve" : ""} ${var.allow_delete ? "--allow-delete" : ""}
-      if [ -n "$KM_EXTRA_ARGS" ]; then
-        # shellcheck disable=SC2086
-        set -- "$@" $KM_EXTRA_ARGS
-      fi
-      "$@"
+      exec "$KM_PYTHON" -I "$KM_BRIDGE_PATH" --exec-apply
     EOT
   }
 }
@@ -212,6 +281,7 @@ resource "null_resource" "keeper_manifest_destroy_hook" {
   ) ? 1 : 0
 
   triggers = {
+    python_executable     = var.python_executable
     keeper_manifest_bin   = var.keeper_manifest_bin
     provider_name         = var.provider_name
     folder_uid            = var.folder_uid
@@ -229,6 +299,8 @@ resource "null_resource" "keeper_manifest_destroy_hook" {
 
     environment = merge(
       {
+        KM_PYTHON           = lookup(self.triggers, "python_executable", "/usr/bin/python3")
+        KM_BRIDGE_PATH      = "${path.module}/scripts/keeper_manifest_tf_bridge.py"
         KM_BIN              = self.triggers.keeper_manifest_bin
         KM_PROVIDER         = self.triggers.provider_name
         KM_FOLDER_UID       = self.triggers.folder_uid
@@ -238,15 +310,71 @@ resource "null_resource" "keeper_manifest_destroy_hook" {
       self.triggers.config_path != "" ? { KEEPER_CONFIG = self.triggers.config_path } : {}
     )
 
+    # Delegate destroy execution to the stdlib bridge under `python -I -P` after
+    # verifying KM_PYTHON is an absolute, safe python3 path outside cwd/tmp (RT-23/RT-34).
     command = <<-EOT
       set -eu
-      if [ "$KM_DESTROY_BEHAVIOR" = "apply_destroy_manifest" ] && [ -n "$KM_DESTROY_MANIFEST" ]; then
-        set -- "$KM_BIN"
-        if [ -n "$KM_FOLDER_UID" ]; then
-          set -- "$@" --folder-uid "$KM_FOLDER_UID"
+      case "$KM_PYTHON" in
+        /*) ;;
+        *) echo "KM_PYTHON must be an absolute path" >&2; exit 1 ;;
+      esac
+      case "$KM_PYTHON" in
+        */../*|*/..|../*) echo "KM_PYTHON must not contain '..'" >&2; exit 1 ;;
+      esac
+      _check_py_path() {
+        _p="$1"
+        _cwd=$(pwd -P)
+        case "$_p" in
+          /tmp|/tmp/*|/var/tmp|/var/tmp/*|/private/tmp|/private/tmp/*|"$_cwd"|"$_cwd"/*)
+            echo "KM_PYTHON rejected in untrusted location: $_p" >&2; exit 1 ;;
+        esac
+        if [ -n "$${TMPDIR:-}" ]; then
+          _td="$${TMPDIR%/}"
+          case "$_p" in
+            "$_td"|"$_td"/*)
+              echo "KM_PYTHON rejected in TMPDIR: $_p" >&2; exit 1 ;;
+          esac
+          _td_real=$(cd "$_td" 2>/dev/null && pwd -P) || _td_real=""
+          if [ -n "$_td_real" ]; then
+            case "$_p" in
+              "$_td_real"|"$_td_real"/*)
+                echo "KM_PYTHON rejected in TMPDIR: $_p" >&2; exit 1 ;;
+            esac
+          fi
         fi
-        "$@" apply "$KM_DESTROY_MANIFEST" --provider "$KM_PROVIDER" --allow-delete --auto-approve
+      }
+      _cur="$KM_PYTHON"
+      _base="$${_cur##*/}"
+      case "$_base" in
+        python3) ;;
+        python3.*)
+          case "$${_base#python3.}" in
+            *[!0-9]*|"") echo "KM_PYTHON basename must be python3 or python3.<digits>: $_base" >&2; exit 1 ;;
+          esac ;;
+        *) echo "KM_PYTHON basename must be python3 or python3.<digits>: $_base" >&2; exit 1 ;;
+      esac
+      _hops=0
+      while [ "$_hops" -lt 32 ]; do
+        _check_py_path "$_cur"
+        if [ ! -L "$_cur" ]; then
+          break
+        fi
+        _target=$(readlink "$_cur") || { echo "KM_PYTHON readlink failed" >&2; exit 1; }
+        case "$_target" in
+          /*) _cur="$_target" ;;
+          *) _dir="$${_cur%/*}"; [ -z "$_dir" ] && _dir="/"; _cur="$_dir/$_target" ;;
+        esac
+        _hops=$((_hops + 1))
+      done
+      if [ "$_hops" -ge 32 ]; then
+        echo "KM_PYTHON symlink loop detected" >&2; exit 1
       fi
+      _check_py_path "$_cur"
+      if [ -f "$_cur" ]; then
+        _rdir=$(cd "$${_cur%/*}" 2>/dev/null && pwd -P) || { echo "KM_PYTHON dir unreadable" >&2; exit 1; }
+        _check_py_path "$_rdir/$${_cur##*/}"
+      fi
+      exec "$KM_PYTHON" -I "$KM_BRIDGE_PATH" --exec-destroy
     EOT
   }
 }

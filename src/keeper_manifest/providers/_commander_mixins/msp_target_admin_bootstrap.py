@@ -13,10 +13,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from keeper_manifest.core.interfaces import ApplyOutcome
-from keeper_manifest.core.models_msp_target_admin_bootstrap import (
+from keeper_manifest.core.domains.msp.models_msp_target_admin_bootstrap import (
     MspTargetAdminBootstrapManifestV1,
 )
+from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.provider_routes import bind_provider_overrides
 from keeper_manifest.providers._commander_handlers.msp_target_admin_bootstrap import (

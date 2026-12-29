@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-import shutil
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -12,7 +10,95 @@ from typing import Any
 
 import click
 
-from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.apply_state import DurableContextIdentity
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.boundaries import untrusted_input as km_untrusted
+from keeper_manifest.core.interfaces import ContextIdentity
+from keeper_manifest.core.planner import Plan, PreparedPlan
+
+
+def _resolve_plan_out_identity(
+    ctx: click.Context,
+    manifest_path: Path,
+    provider_name: str,
+) -> Any:
+    bundle = ctx.obj.get("_plan_bundle")
+    provider = (
+        getattr(bundle, "provider", None) if bundle is not None else ctx.obj.get("_plan_provider")
+    )
+    if bundle is not None and provider is not None:
+        from keeper_manifest.providers._commander.provider_helpers import (  # noqa: PLC0415
+            _durable_context_for_bundle,
+        )
+
+        return _durable_context_for_bundle(
+            provider,
+            bundle,
+            provider_name,
+            workdir=ctx.obj.get("_manifest_workdir") or manifest_path.parent,
+        )
+    if provider is not None:
+        durable_fn = getattr(provider, "_durable_context_identity", None)
+        if callable(durable_fn):
+            return durable_fn()
+        runtime_fn = getattr(provider, "_runtime_context_identity", None)
+        if callable(runtime_fn):
+            return runtime_fn()
+    if provider_name == "mock":
+        return DurableContextIdentity(provider="mock")
+    return None
+
+
+def _write_prepared_plan_artifact(
+    runtime: ModuleType,
+    ctx: click.Context,
+    plan_obj: Plan,
+    manifest_path: Path,
+) -> tuple[Path, str] | None:
+    out_path = ctx.obj.pop("_plan_out_path", None)
+    source_digest = ctx.obj.pop("_plan_source_digest", None)
+    if out_path is None:
+        return None
+    provider_name = str(ctx.obj.get("provider", "mock"))
+    ctx_identity = _resolve_plan_out_identity(ctx, manifest_path, provider_name)
+    if provider_name != "mock":
+        ident_tenant = str(getattr(ctx_identity, "tenant_id", "") or "").strip()
+        ident_principal = str(getattr(ctx_identity, "principal", "") or "").strip()
+        if (
+            not isinstance(ctx_identity, (ContextIdentity, DurableContextIdentity))
+            or getattr(ctx_identity, "account_binding_verified", False) is not True
+            or not ident_tenant
+            or not ident_principal
+        ):
+            raise runtime.CapabilityError(
+                reason="live plan --out requires a provider-verified tenant and principal context"
+            )
+        tenant_id = ident_tenant
+        mc_context_id = str(getattr(ctx_identity, "target_mc", "") or "").strip() or None
+    else:
+        tenant_id = str(
+            getattr(ctx_identity, "tenant_id", "") or ctx.obj.get("tenant_id") or "mock"
+        )
+        mc_context_id = (
+            str(getattr(ctx_identity, "target_mc", "") or ctx.obj.get("mc_context_id") or "")
+            or None
+        )
+    out_target = Path(out_path).expanduser()
+    out_str = os.fspath(out_target)
+    if out_str.endswith(("/", "\\")) or not out_target.name or out_target.name in {".", ".."}:
+        raise ValueError("prepared plan --out path must name a file, not a directory")
+    prepared = PreparedPlan.from_plan(plan_obj, context=ctx_identity)
+    with km_fs.OperatorOutputRoot(out_target.parent, label="prepared plan") as out_root:
+        return km_untrusted.write_prepared_plan(
+            out_root,
+            out_target.name,
+            prepared,
+            tenant_id=tenant_id,
+            mc_context_id=mc_context_id,
+            max_deletes=len(plan_obj.deletes),
+            manifest_sha256=source_digest if isinstance(source_digest, str) else None,
+        )
 
 
 def build_input_plan(
@@ -37,6 +123,7 @@ def build_input_plan(
             folder_uid=ctx.obj.get("folder_uid"),
             state_manifest=state,
         )
+        ctx.obj["_plan_provider"] = provider
         result = provider.plan(typed, allow_delete=allow_delete)
         _read_plan_lock_intents(ctx, manifest_path, use_merged_document=False)
         runtime._enforce_lock_gate(ctx, result, manifest_path)
@@ -54,7 +141,7 @@ def build_input_plan(
             )
         finally:
             for path in cleanup_paths:
-                shutil.rmtree(path.parent, ignore_errors=True)
+                km_fs.rmtree_no_follow(path.parent, ignore_errors=True)
     return runtime._build_plan(ctx, manifest_path, allow_delete=allow_delete)
 
 
@@ -112,6 +199,16 @@ def dispatch_plan(
         )
 
     if isinstance(typed_early_plan, runtime.ApplyEnvelopeManifestV1):
+        if ctx.obj.get("_plan_out_path") is not None:
+            ctx.obj.pop("_plan_out_path", None)
+            ctx.obj.pop("_plan_source_digest", None)
+            runtime._echo_capability_error(
+                "capability error",
+                runtime.CapabilityError(
+                    reason="plan --out is not supported for multi-context apply-envelope manifests"
+                ),
+            )
+            sys.exit(runtime.EXIT_CAPABILITY)
         _dispatch_envelope_plan(
             runtime,
             ctx,
@@ -128,7 +225,15 @@ def dispatch_plan(
     runtime._maybe_seed_mock_from_state_manifest(ctx, state_from, manifest_path)
     plan_obj = runtime._build_plan(ctx, manifest_path, allow_delete=allow_delete)
     runtime.log_event(runtime._LOG, "plan.computed", manifest=str(manifest_path))
-    _render_plan(
+    try:
+        written_plan = _write_prepared_plan_artifact(runtime, ctx, plan_obj, manifest_path)
+    except runtime.CapabilityError as exc:
+        runtime._echo_capability_error("provider error", exc)
+        sys.exit(runtime.EXIT_CAPABILITY)
+    except (OSError, ValueError) as exc:
+        km_output.emit_err(f"plan --out failed: {exc}")
+        sys.exit(runtime.EXIT_CAPABILITY)
+    plan_dict = _render_plan(
         runtime,
         ctx,
         plan_obj,
@@ -136,11 +241,7 @@ def dispatch_plan(
         resolved_format=resolved_format,
         explain_plan=explain_plan,
         allow_delete=allow_delete,
-    )
-    plan_dict = (
-        runtime._plan_to_dict(plan_obj, explain=True, allow_delete=allow_delete)
-        if explain_plan
-        else runtime._plan_to_dict(plan_obj)
+        written_plan=written_plan,
     )
     if notify_webhook and not dry_run and not plan_obj.is_clean:
         runtime._maybe_notify_webhook(plan_dict, notify_webhook)
@@ -185,7 +286,7 @@ def dispatch_diff(
             runtime._echo_capability_error("provider error", exc)
             sys.exit(runtime.EXIT_CAPABILITY)
         runtime.log_event(runtime._LOG, "diff.computed", manifest=str(manifest_path))
-        click.echo(ctx.obj["renderer"].render_diff(spec_plan_diff))
+        km_output.emit_terminal_raw(ctx.obj["renderer"].render_diff(spec_plan_diff))
         sys.exit(runtime._exit_from_plan(spec_plan_diff))
 
     if isinstance(typed_early_diff, runtime.ApplyEnvelopeManifestV1):
@@ -199,18 +300,18 @@ def dispatch_diff(
         try:
             overall_exit = runtime.EXIT_OK
             for entry in entries:
-                click.echo(f"\nContext: {entry.context.name}")
-                click.echo(ctx.obj["renderer"].render_diff(entry.plan))
+                km_output.emit_terminal_raw(f"\nContext: {entry.context.name}")
+                km_output.emit_terminal_raw(ctx.obj["renderer"].render_diff(entry.plan))
                 overall_exit = max(overall_exit, runtime._exit_from_plan(entry.plan))
             sys.exit(overall_exit)
         finally:
             for path in cleanup_paths:
-                shutil.rmtree(path.parent, ignore_errors=True)
+                km_fs.rmtree_no_follow(path.parent, ignore_errors=True)
 
     runtime._maybe_seed_mock_from_state_manifest(ctx, state_from, manifest_path)
     plan_obj = runtime._build_plan(ctx, manifest_path, allow_delete=allow_delete)
     runtime.log_event(runtime._LOG, "diff.computed", manifest=str(manifest_path))
-    click.echo(ctx.obj["renderer"].render_diff(plan_obj))
+    km_output.emit_terminal_raw(ctx.obj["renderer"].render_diff(plan_obj))
     sys.exit(runtime._exit_from_plan(plan_obj))
 
 
@@ -234,6 +335,14 @@ def _dispatch_spec_plan(
         runtime._echo_capability_error("provider error", exc)
         sys.exit(runtime.EXIT_CAPABILITY)
     runtime.log_event(runtime._LOG, "plan.computed", manifest=str(manifest_path))
+    try:
+        written_plan = _write_prepared_plan_artifact(runtime, ctx, plan_obj, manifest_path)
+    except runtime.CapabilityError as exc:
+        runtime._echo_capability_error("provider error", exc)
+        sys.exit(runtime.EXIT_CAPABILITY)
+    except (OSError, ValueError) as exc:
+        km_output.emit_err(f"plan --out failed: {exc}")
+        sys.exit(runtime.EXIT_CAPABILITY)
     plan_dict = _render_plan(
         runtime,
         ctx,
@@ -242,6 +351,7 @@ def _dispatch_spec_plan(
         resolved_format=resolved_format,
         explain_plan=explain_plan,
         allow_delete=allow_delete,
+        written_plan=written_plan,
     )
     if notify_webhook and not dry_run and not plan_obj.is_clean:
         runtime._maybe_notify_webhook(plan_dict, notify_webhook)
@@ -289,29 +399,35 @@ def _dispatch_envelope_plan(
             "plans": plan_dicts,
         }
         if resolved_format == "json":
-            click.echo(json.dumps(payload, indent=2))
+            km_output.emit_json(payload, indent=2)
         elif resolved_format == "atlantis":
             for entry in entries:
-                click.echo(f"\nContext: {entry.context.name}")
-                click.echo(runtime._render_atlantis_plan(entry.plan, entry.manifest_path))
+                km_output.emit_terminal_raw(f"\nContext: {entry.context.name}")
+                km_output.emit_terminal_raw(
+                    runtime._render_atlantis_plan(entry.plan, entry.manifest_path)
+                )
         elif resolved_format == "github-comment":
             for entry in entries:
-                click.echo(f"\nContext: {entry.context.name}")
-                click.echo(runtime._render_github_comment_plan(entry.plan, entry.manifest_path))
+                km_output.emit_terminal_raw(f"\nContext: {entry.context.name}")
+                km_output.emit_terminal_raw(
+                    runtime._render_github_comment_plan(entry.plan, entry.manifest_path)
+                )
         elif explain_plan:
             for entry in entries:
-                click.echo(f"\nContext: {entry.context.name}")
-                click.echo(runtime.render_explained_plan(entry.plan, allow_delete=allow_delete))
+                km_output.emit_terminal_raw(f"\nContext: {entry.context.name}")
+                km_output.emit_terminal_raw(
+                    runtime.render_explained_plan(entry.plan, allow_delete=allow_delete)
+                )
         else:
             for entry in entries:
-                click.echo(f"\nContext: {entry.context.name}")
-                click.echo(ctx.obj["renderer"].render_plan(entry.plan))
+                km_output.emit_terminal_raw(f"\nContext: {entry.context.name}")
+                km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(entry.plan))
         if notify_webhook and not dry_run and overall_exit == runtime.EXIT_CHANGES:
             runtime._maybe_notify_webhook(payload, notify_webhook)
         sys.exit(overall_exit)
     finally:
         for path in cleanup_paths:
-            shutil.rmtree(path.parent, ignore_errors=True)
+            km_fs.rmtree_no_follow(path.parent, ignore_errors=True)
 
 
 def _render_plan(
@@ -323,19 +439,29 @@ def _render_plan(
     resolved_format: str,
     explain_plan: bool,
     allow_delete: bool,
+    written_plan: tuple[Path, str] | None = None,
 ) -> dict[str, object]:
     if explain_plan:
         plan_dict = runtime._plan_to_dict(plan_obj, explain=True, allow_delete=allow_delete)
     else:
         plan_dict = runtime._plan_to_dict(plan_obj)
+    if written_plan is not None:
+        written_path, plan_sha256 = written_plan
+        plan_dict["plan_out"] = str(written_path)
+        plan_dict["plan_sha256"] = plan_sha256
     if resolved_format == "json":
-        click.echo(json.dumps(plan_dict, indent=2))
+        km_output.emit_json(plan_dict, indent=2)
     elif resolved_format == "atlantis":
-        click.echo(runtime._render_atlantis_plan(plan_obj, manifest_path))
+        km_output.emit_terminal_raw(runtime._render_atlantis_plan(plan_obj, manifest_path))
     elif resolved_format == "github-comment":
-        click.echo(runtime._render_github_comment_plan(plan_obj, manifest_path))
+        km_output.emit_terminal_raw(runtime._render_github_comment_plan(plan_obj, manifest_path))
     elif explain_plan:
-        click.echo(runtime.render_explained_plan(plan_obj, allow_delete=allow_delete))
+        km_output.emit_terminal_raw(
+            runtime.render_explained_plan(plan_obj, allow_delete=allow_delete)
+        )
     else:
-        click.echo(ctx.obj["renderer"].render_plan(plan_obj))
+        km_output.emit_terminal_raw(ctx.obj["renderer"].render_plan(plan_obj))
+    if written_plan is not None and resolved_format != "json":
+        written_path, plan_sha256 = written_plan
+        km_output.emit_terminal(f"Prepared plan written to {written_path} (sha256: {plan_sha256})")
     return plan_dict

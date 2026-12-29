@@ -242,6 +242,7 @@ def test_admin_true_attaches_keeper_administrator(
         enterprise_after_sync=[{"username": "luna@acme.com", "enterprise_user_id": 1}],
     )
     mc = _FakeMcParams(roles=[_KEEPER_ADMIN_ROLE])
+    mc.enterprise["role_users"] = [{"enterprise_user_id": 1, "role_id": 12345}]
     provider = _Provider(mc_params=mc)
     manifest = _manifest({"uid_ref": "luna", "email": "luna@acme.com"})  # admin defaults True
     plan = build_plan(
@@ -253,13 +254,13 @@ def test_admin_true_attaches_keeper_administrator(
 
     assert len(outcomes) == 1
     details = outcomes[0].details
-    assert details["role_attached"] == ["Keeper Administrator"]
+    assert details["role_attached"] == ["12345"]
     assert details.get("role_attach_skipped_no_admin_role") is not True
     fakes["enterprise_user_command_instance"].execute.assert_called_once()
     call_kwargs = fakes["enterprise_user_command_instance"].execute.call_args.kwargs
-    # The exact arg shape: email=[email], add_role=["Keeper Administrator"], force=True
+    # Exact verified native role_id passed to Commander add_role.
     assert call_kwargs.get("email") == ["luna@acme.com"]
-    assert call_kwargs.get("add_role") == ["Keeper Administrator"]
+    assert call_kwargs.get("add_role") == ["12345"]
     assert call_kwargs.get("force") is True
 
 
@@ -345,6 +346,7 @@ def test_role_attach_uses_same_mc_params_as_user_create(
         enterprise_after_sync=[{"username": "ctx@acme.com", "enterprise_user_id": 4}],
     )
     mc = _FakeMcParams(roles=[_KEEPER_ADMIN_ROLE])
+    mc.enterprise["role_users"] = [{"enterprise_user_id": 4, "role_id": 12345}]
     provider = _Provider(mc_params=mc)
     manifest = _manifest({"uid_ref": "ctx", "email": "ctx@acme.com"})
     plan = build_plan(

@@ -168,9 +168,8 @@ def test_ci_checks_quality_and_installs_sibling_dependencies() -> None:
 def test_source_version_fallbacks_match_distribution_metadata(monkeypatch) -> None:
     from importlib import metadata
 
-    import keeper_manifest_mcp_server
-
     import keeper_manifest
+    import keeper_manifest_mcp_server
 
     def absent(_name):
         raise metadata.PackageNotFoundError
@@ -393,7 +392,7 @@ def test_release_pr_sync_sets_minor_window_from_bumped_version(tmp_path, version
         source = (ROOT / filename).read_text()
         current = tomllib.loads(source)["project"]["version"]
         path.write_text(source.replace(f'version = "{current}"', f'version = "{version}"', 1))
-    script = sync["run"].split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    script = sync["run"].split("python3 -I -P - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
     subprocess.run([sys.executable, "-c", script], cwd=tmp_path, check=True)
     v = Version(version)
     expected = SpecifierSet(f">={v.major}.{v.minor}.0,<{v.major}.{v.minor + 1}.0")

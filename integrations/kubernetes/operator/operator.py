@@ -25,17 +25,29 @@ import base64
 import json
 import logging
 import os
+import re
+import stat
 import subprocess
+import sys
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
+from urllib.parse import urlparse
 
+from keeper_manifest.core.boundaries import _win_ntfs
+from keeper_manifest.core.boundaries.fs import PrivateTempRoot, private_temp_root
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.redact import redact_command_output
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     ensure_payload_within_limit,
     json_loads_limited,
     positive_int_env,
+)
+from keeper_manifest.core.safe_subprocess import (
+    resolve_safe_keeper_executable,
+    trusted_system_path,
 )
 
 try:
@@ -267,6 +279,56 @@ def _is_conflicting_ambient_auth_var(name: str, value: str) -> bool:
     return _is_keeper_or_ksm_env_var(name)
 
 
+_ALLOWED_KEEPER_HOSTS = frozenset(
+    {
+        "keepersecurity.com",
+        "keepersecurity.eu",
+        "keepersecurity.com.au",
+        "govcloud.keepersecurity.us",
+        "keepersecurity.jp",
+        "keepersecurity.ca",
+        "keepersecurity.us",
+    }
+)
+_SAFE_OPERATOR_ENV_EXACT = frozenset(
+    {
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "TERM",
+        "TZ",
+        "VIRTUAL_ENV",
+        "SYSTEMROOT",
+        "WINDIR",
+    }
+)
+
+
+def _validate_keeper_server(server: str) -> str:
+    cleaned = server.strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned if "://" in cleaned else f"https://{cleaned}")
+    if parsed.scheme != "https":
+        raise RuntimeError(f"disallowed KEEPER_SERVER scheme (https required): {cleaned!r}")
+    if parsed.username or parsed.password or parsed.port is not None:
+        raise RuntimeError(f"disallowed KEEPER_SERVER authority component: {cleaned!r}")
+    if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
+        raise RuntimeError(f"disallowed KEEPER_SERVER path/query: {cleaned!r}")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host not in _ALLOWED_KEEPER_HOSTS:
+        raise RuntimeError(f"disallowed KEEPER_SERVER host: {host!r}")
+    return host
+
+
+def _safe_operator_path(_raw_path: str | None = None) -> str:
+    return trusted_system_path()
+
+
 def _build_operator_env(
     credentials: Mapping[str, str],
     *,
@@ -276,8 +338,8 @@ def _build_operator_env(
 
     Rejects any non-empty ambient Keeper/KSM authentication, helper, config, or
     scope environment variable (except parent-only ``KEEPER_MANIFEST_OPERATOR_*``
-    tuning settings and hardened/non-auth toggles) so ambient deployment env
-    cannot override or broaden the bound Secret identity.
+    tuning settings and hardened/non-auth toggles) and drops unsafe loader/TLS
+    variables so ambient deployment env cannot override the bound Secret identity.
     """
     source = os.environ if base_env is None else base_env
     conflicts = sorted(
@@ -290,7 +352,18 @@ def _build_operator_env(
             "conflicting ambient Keeper/KSM environment variable(s) present: "
             + ", ".join(conflicts)
         )
-    env = {key: value for key, value in source.items() if not _is_keeper_or_ksm_env_var(key)}
+    env: dict[str, str] = {}
+    for key, value in source.items():
+        if _is_keeper_or_ksm_env_var(key):
+            continue
+        upper = key.upper()
+        if upper in _SAFE_OPERATOR_ENV_EXACT or upper.startswith("LC_"):
+            env[key] = value
+    cleaned_path = _safe_operator_path(env.get("PATH"))
+    if cleaned_path:
+        env["PATH"] = cleaned_path
+    else:
+        env.pop("PATH", None)
     env.update(
         {
             "KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY": "0",
@@ -299,10 +372,101 @@ def _build_operator_env(
             "KEEPER_TOTP_SECRET": credentials.get("totpSecret", ""),
         }
     )
-    server = credentials.get("server", "")
+    server = _validate_keeper_server(credentials.get("server", ""))
     if server:
         env["KEEPER_SERVER"] = server
-    return env
+    return child_env_for_private_cwd(env)
+
+
+def _win_fd_to_handle(fd: int) -> int:
+    if sys.platform == "win32":
+        import msvcrt
+
+        return int(msvcrt.get_osfhandle(fd))
+    raise RuntimeError("Windows OS handle conversion is unavailable on this platform")
+
+
+def _verify_windows_private_plan_dir(plan_root: PrivateTempRoot, *, label: str) -> None:
+    expected_id = _win_ntfs.handle_dev_ino(plan_root._pinned_win_handle(), label=label)
+    _canonical, dir_handle, _st = _win_ntfs.open_dir_handle_no_follow(
+        plan_root.path,
+        label=label,
+        private=True,
+        verify_existing_target=True,
+    )
+    try:
+        actual_id = _win_ntfs.handle_dev_ino(dir_handle, label=label)
+        if actual_id != expected_id:
+            raise ValueError(f"{label} identity changed")
+        _win_ntfs.verify_private_handle_dacl(
+            dir_handle,
+            require_protected=True,
+            label=label,
+        )
+    finally:
+        _win_ntfs.close_handle(dir_handle)
+
+
+def _verify_windows_private_plan_file(
+    plan_root: PrivateTempRoot,
+    leaf: str,
+    *,
+    dir_label: str,
+    file_label: str,
+) -> None:
+    expected_id = _win_ntfs.handle_dev_ino(plan_root._pinned_win_handle(), label=dir_label)
+    _canonical, dir_handle, _st = _win_ntfs.open_dir_handle_no_follow(
+        plan_root.path,
+        label=dir_label,
+        private=True,
+        verify_existing_target=True,
+    )
+    try:
+        actual_id = _win_ntfs.handle_dev_ino(dir_handle, label=dir_label)
+        if actual_id != expected_id:
+            raise ValueError(f"{dir_label} identity changed")
+        _win_ntfs.verify_private_handle_dacl(
+            dir_handle,
+            require_protected=True,
+            label=dir_label,
+        )
+        fd = _win_ntfs.open_child_rw_fd(
+            dir_handle,
+            leaf,
+            access="rb",
+            create=False,
+            reject_hardlinks=True,
+            private=True,
+            label=file_label,
+        )
+        try:
+            _win_ntfs.verify_private_handle_dacl(
+                _win_fd_to_handle(fd),
+                require_protected=True,
+                label=file_label,
+            )
+        finally:
+            os.close(fd)
+    finally:
+        _win_ntfs.close_handle(dir_handle)
+
+
+@contextmanager
+def _operator_plan_dir() -> Iterator[tuple[str, PrivateTempRoot | None]]:
+    if os.name == "nt":
+        with private_temp_root(prefix="km-operator-plan-") as plan_root:
+            _verify_windows_private_plan_dir(plan_root, label="temporary plan directory")
+            yield str(plan_root.path), plan_root
+        return
+    with tempfile.TemporaryDirectory(prefix="km-operator-plan-") as plan_dir:
+        dir_stat = os.lstat(plan_dir)
+        if (
+            not stat.S_ISDIR(dir_stat.st_mode)
+            or (stat.S_IMODE(dir_stat.st_mode) & 0o077) != 0
+            or (hasattr(os, "geteuid") and dir_stat.st_uid != os.geteuid())
+        ):
+            raise PermissionError("temporary plan directory is not private (0700)")
+        yield plan_dir, None
 
 
 def _run_keeper_manifest_apply(
@@ -335,112 +499,244 @@ def _run_keeper_manifest_apply(
             "ok": False,
             "error": scrubbed_exc,
         }
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+    try:
+        keeper_exe = resolve_safe_keeper_executable("keeper-manifest")
+    except (FileNotFoundError, ValueError) as exc:
+        scrubbed_exc = _scrub_operator_diagnostic("plan", str(exc), credentials)
+        return {
+            "exit_code": 1,
+            "summary": {"error": scrubbed_exc},
+            "ok": False,
+            "error": scrubbed_exc,
+        }
+
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".yaml", delete=False) as f:
         f.write(manifest_yaml)
         manifest_path = f.name
 
     try:
-        cmd = ["keeper-manifest", "plan", manifest_path, "--provider", "commander", "--json"]
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=_operator_command_timeout_seconds(),
-            )
-        except subprocess.TimeoutExpired:
+            plan_dir_cm = _operator_plan_dir()
+            plan_dir, plan_root = plan_dir_cm.__enter__()
+        except (OSError, ValueError, RuntimeError) as exc:
+            diag = _scrub_operator_diagnostic("plan", str(exc), credentials)
+            if not diag:
+                diag = "temporary plan directory is not private (0700)"
             return {
-                "exit_code": 124,
-                "summary": {"error": "keeper-manifest plan timed out"},
-                "ok": False,
-                "error": "keeper-manifest plan timed out",
-            }
-
-        valid, summary, reason = _validate_operator_plan_envelope(
-            result.stdout or "",
-            returncode=result.returncode,
-            allow_changes=True,
-        )
-        if not valid:
-            stderr_note = _scrub_operator_diagnostic("plan", result.stderr or "", credentials)
-            reason_clean = _scrub_operator_diagnostic("plan", reason, credentials)
-            diag = f"{reason_clean} ({stderr_note})" if stderr_note else reason_clean
-            if dry_run:
-                return {
-                    "exit_code": result.returncode,
-                    "summary": {},
-                    "ok": False,
-                    "error": diag,
-                }
-            return {
-                "exit_code": result.returncode if result.returncode != 0 else 1,
+                "exit_code": 1,
                 "summary": {"error": diag},
                 "ok": False,
                 "error": diag,
             }
-
-        if dry_run:
-            return {"exit_code": result.returncode, "summary": summary, "ok": True}
-
-        if result.returncode == 0:
-            return {"exit_code": 0, "summary": summary, "ok": True}
-
         try:
-            apply_result = subprocess.run(
-                [
-                    "keeper-manifest",
+            plan_path = os.path.join(plan_dir, "plan.json")
+            plan_cmd = [
+                keeper_exe,
+                "plan",
+                manifest_path,
+                "--provider",
+                "commander",
+                "--json",
+            ]
+            cmd = [*plan_cmd, "--out", plan_path]
+            try:
+                with private_child_cwd() as cwd:
+                    result = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                        cwd=cwd,
+                        timeout=_operator_command_timeout_seconds(),
+                    )
+            except subprocess.TimeoutExpired:
+                return {
+                    "exit_code": 124,
+                    "summary": {"error": "keeper-manifest plan timed out"},
+                    "ok": False,
+                    "error": "keeper-manifest plan timed out",
+                }
+
+            valid, summary, reason = _validate_operator_plan_envelope(
+                result.stdout or "",
+                returncode=result.returncode,
+                allow_changes=True,
+            )
+            if not valid:
+                stderr_note = _scrub_operator_diagnostic("plan", result.stderr or "", credentials)
+                reason_clean = _scrub_operator_diagnostic("plan", reason, credentials)
+                diag = f"{reason_clean} ({stderr_note})" if stderr_note else reason_clean
+                if dry_run:
+                    return {
+                        "exit_code": result.returncode,
+                        "summary": {},
+                        "ok": False,
+                        "error": diag,
+                    }
+                return {
+                    "exit_code": result.returncode if result.returncode != 0 else 1,
+                    "summary": {"error": diag},
+                    "ok": False,
+                    "error": diag,
+                }
+
+            if dry_run:
+                return {"exit_code": result.returncode, "summary": summary, "ok": True}
+
+            if result.returncode == 0:
+                return {"exit_code": 0, "summary": summary, "ok": True}
+
+            try:
+                plan_payload = json_loads_limited(
+                    result.stdout or "{}",
+                    max_bytes=_operator_max_stdout_bytes(),
+                    max_depth=_operator_max_json_depth(),
+                    label="operator keeper-manifest plan stdout",
+                    byte_limit_name="KEEPER_MANIFEST_OPERATOR_MAX_STDOUT_BYTES",
+                    depth_limit_name="KEEPER_MANIFEST_OPERATOR_MAX_JSON_DEPTH",
+                )
+            except (json.JSONDecodeError, ValueError, ResourceLimitError) as exc:
+                scrubbed_exc = _scrub_operator_diagnostic("plan", str(exc), credentials)
+                return {
+                    "exit_code": 1,
+                    "summary": {"error": scrubbed_exc},
+                    "ok": False,
+                    "error": scrubbed_exc,
+                }
+            plan_sha256 = (
+                plan_payload.get("plan_sha256") if isinstance(plan_payload, dict) else None
+            )
+            if not isinstance(plan_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", plan_sha256):
+                diag = "keeper-manifest plan --out did not return a valid 64-hex plan_sha256"
+                return {
+                    "exit_code": 1,
+                    "summary": {"error": diag},
+                    "ok": False,
+                    "error": diag,
+                }
+            if os.name == "nt":
+                if plan_root is None:
+                    diag = "temporary plan directory handle is unavailable"
+                    return {
+                        "exit_code": 1,
+                        "summary": {"error": diag},
+                        "ok": False,
+                        "error": diag,
+                    }
+                try:
+                    _verify_windows_private_plan_file(
+                        plan_root,
+                        "plan.json",
+                        dir_label="temporary plan directory",
+                        file_label="keeper-manifest plan --out artifact",
+                    )
+                except FileNotFoundError:
+                    diag = "keeper-manifest plan --out did not produce the approved plan file"
+                    return {
+                        "exit_code": 1,
+                        "summary": {"error": diag},
+                        "ok": False,
+                        "error": diag,
+                    }
+                except (OSError, ValueError, RuntimeError) as exc:
+                    diag = _scrub_operator_diagnostic("plan", str(exc), credentials)
+                    return {
+                        "exit_code": 1,
+                        "summary": {"error": diag},
+                        "ok": False,
+                        "error": diag,
+                    }
+            else:
+                try:
+                    plan_stat = os.lstat(plan_path)
+                except OSError:
+                    diag = "keeper-manifest plan --out did not produce the approved plan file"
+                    return {
+                        "exit_code": 1,
+                        "summary": {"error": diag},
+                        "ok": False,
+                        "error": diag,
+                    }
+                if (
+                    not stat.S_ISREG(plan_stat.st_mode)
+                    or (stat.S_IMODE(plan_stat.st_mode) & 0o077) != 0
+                    or (hasattr(os, "geteuid") and plan_stat.st_uid != os.geteuid())
+                ):
+                    diag = (
+                        "keeper-manifest plan --out artifact must be a private (0600) regular file"
+                    )
+                    return {
+                        "exit_code": 1,
+                        "summary": {"error": diag},
+                        "ok": False,
+                        "error": diag,
+                    }
+
+            try:
+                with private_child_cwd() as cwd:
+                    apply_result = subprocess.run(
+                        [
+                            keeper_exe,
+                            "apply",
+                            manifest_path,
+                            "--provider",
+                            "commander",
+                            "--plan",
+                            plan_path,
+                            "--expected-plan-sha256",
+                            plan_sha256,
+                            "--auto-approve",
+                        ],
+                        env=env,
+                        cwd=cwd,
+                        timeout=_operator_command_timeout_seconds(),
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+            except subprocess.TimeoutExpired:
+                logger.warning("keeper-manifest apply timed out for %s", manifest_path)
+                return {
+                    "exit_code": 124,
+                    "summary": {"error": "keeper-manifest apply timed out"},
+                    "ok": False,
+                    "error": "keeper-manifest apply timed out",
+                }
+
+            if apply_result.returncode != 0:
+                scrubbed_err = _scrub_operator_diagnostic(
                     "apply",
-                    manifest_path,
-                    "--provider",
-                    "commander",
-                    "--auto-approve",
-                ],
-                env=env,
-                timeout=_operator_command_timeout_seconds(),
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-        except subprocess.TimeoutExpired:
-            logger.warning("keeper-manifest apply timed out for %s", manifest_path)
-            return {
-                "exit_code": 124,
-                "summary": {"error": "keeper-manifest apply timed out"},
-                "ok": False,
-                "error": "keeper-manifest apply timed out",
-            }
+                    apply_result.stderr
+                    or apply_result.stdout
+                    or f"exit_code={apply_result.returncode}",
+                    credentials,
+                )
+                return {
+                    "exit_code": apply_result.returncode,
+                    "summary": {"error": scrubbed_err},
+                    "ok": False,
+                    "error": scrubbed_err,
+                }
 
-        if apply_result.returncode != 0:
-            scrubbed_err = _scrub_operator_diagnostic(
-                "apply",
-                apply_result.stderr
-                or apply_result.stdout
-                or f"exit_code={apply_result.returncode}",
-                credentials,
-            )
-            return {
-                "exit_code": apply_result.returncode,
-                "summary": {"error": scrubbed_err},
-                "ok": False,
-                "error": scrubbed_err,
-            }
-
-        try:
-            post_plan = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=_operator_command_timeout_seconds(),
-            )
-        except subprocess.TimeoutExpired:
-            return {
-                "exit_code": 124,
-                "summary": {"error": "keeper-manifest post-apply plan timed out"},
-                "ok": False,
-                "error": "keeper-manifest post-apply plan timed out",
-            }
+            try:
+                with private_child_cwd() as cwd:
+                    post_plan = subprocess.run(
+                        plan_cmd,
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                        cwd=cwd,
+                        timeout=_operator_command_timeout_seconds(),
+                    )
+            except subprocess.TimeoutExpired:
+                return {
+                    "exit_code": 124,
+                    "summary": {"error": "keeper-manifest post-apply plan timed out"},
+                    "ok": False,
+                    "error": "keeper-manifest post-apply plan timed out",
+                }
+        finally:
+            plan_dir_cm.__exit__(None, None, None)
 
         post_valid, post_summary, post_reason = _validate_operator_plan_envelope(
             post_plan.stdout or "",

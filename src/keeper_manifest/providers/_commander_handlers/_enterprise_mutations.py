@@ -18,10 +18,14 @@ from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
     _build_enforcement_flags,
     _build_enterprise_role_command_kwargs,
     _EnterpriseApplyCtx,
+    _live_role_displayname,
+    _resolve_and_verify_enterprise_node_target,
+    _resolve_and_verify_enterprise_role_target,
     _resolve_node_ref_to_display_name,
     _row_field,
-    _strip_node_ref,
+    _strip_role_ref,
     _verify_enterprise_team_target,
+    _verify_enterprise_user_target,
 )
 
 
@@ -373,6 +377,18 @@ class EnterpriseMutationMixin:
             desired_ids: set[str] = set()
             for reference in payload[field] or []:
                 leaf = str(reference).removeprefix(f"keeper-enterprise:{collection}:")
+                if collection == "roles":
+                    verified_role_id = _resolve_and_verify_enterprise_role_target(
+                        enterprise,
+                        str(reference),
+                        manifest=ctx.manifest,
+                        role_uid_to_keeper_uid=ctx.role_uid_to_keeper_uid,
+                        role_uid_to_planned_admin=ctx.role_uid_to_planned_admin,
+                        is_add=True,
+                        uid_ref=change.uid_ref,
+                    )
+                    desired_ids.add(verified_role_id)
+                    continue
                 manifest_rows = (
                     getattr(ctx.manifest, collection, None)
                     if not isinstance(ctx.manifest, Mapping)
@@ -381,21 +397,27 @@ class EnterpriseMutationMixin:
                 declared_rows = [
                     row for row in manifest_rows or [] if _row_field(row, "uid_ref") == leaf
                 ]
-                label = (
-                    _row_field(declared_rows[0], "email" if collection == "users" else "name")
-                    if len(declared_rows) == 1
-                    else leaf
-                )
+                if len(declared_rows) == 1:
+                    label = str(_row_field(declared_rows[0], "email") or "").strip()
+                    matched_user = _verify_enterprise_user_target(
+                        enterprise,
+                        label,
+                        keeper_uid=None,
+                        is_create=False,
+                        uid_ref=change.uid_ref,
+                    )
+                    if matched_user is None or not str(matched_user.get(id_field) or "").strip():
+                        raise CapabilityError(
+                            reason=f"membership reference {reference!r} has no unique native identity",
+                            uid_ref=change.uid_ref,
+                        )
+                    desired_ids.add(str(matched_user[id_field]))
+                    continue
                 matches = [
                     row
                     for row in enterprise.get(collection, [])
                     if str(row.get(id_field)) == leaf
-                    or str(
-                        row.get("username")
-                        if collection == "users"
-                        else row.get("data", {}).get("displayname") or row.get("name")
-                    ).casefold()
-                    == str(label).casefold()
+                    or str(row.get("username") or "").casefold() == leaf.casefold()
                 ]
                 if len(matches) != 1:
                     raise CapabilityError(
@@ -586,10 +608,19 @@ class EnterpriseMutationMixin:
             cascade_flag = False
 
         def _resolve_node_target(ref: str) -> str:
-            resolved = _resolve_node_ref_to_display_name(
-                ctx.manifest, ref, node_map=ctx.node_uid_to_name
+            ent_snap = getattr(ctx.active_params(), "enterprise", None)
+            if not isinstance(ent_snap, Mapping) or not isinstance(ent_snap.get("nodes"), list):
+                raise CapabilityError(
+                    reason="enterprise node native ID readback is unavailable",
+                    uid_ref=change.uid_ref,
+                )
+            return _resolve_and_verify_enterprise_node_target(
+                ent_snap,
+                ref,
+                manifest=ctx.manifest,
+                node_uid_to_keeper_uid=ctx.node_uid_to_keeper_uid,
+                uid_ref=change.uid_ref,
             )
-            return resolved or _strip_node_ref(ref)
 
         add_admin_targets = [_resolve_node_target(ref) for ref in add_node_refs]
         remove_admin_targets = [_resolve_node_target(ref) for ref in remove_node_refs]
@@ -845,22 +876,156 @@ class EnterpriseMutationMixin:
             k in role_kwargs for k in ("node", "name", "visible_below", "new_user")
         )
         observed_params: list[Any] = []
+        pre_role_ids_holder: list[set[str] | None] = [None]
+        role_name_folded = role_name.strip().casefold()
+
+        def _preflight_role_update_target(target_id: str) -> None:
+            api_mod = keeper_api_module()
+            _params = ctx.active_params()
+            if callable(getattr(api_mod, "query_enterprise", None)):
+                api_mod.query_enterprise(_params)
+            ent = getattr(_params, "enterprise", None)
+            if not isinstance(ent, Mapping) or not isinstance(ent.get("roles"), list):
+                raise CapabilityError(
+                    reason="enterprise role native ID readback is unavailable",
+                    uid_ref=change.uid_ref,
+                )
+            live_roles = ent["roles"]
+            if any(
+                not isinstance(r, Mapping)
+                or (r.get("data") is not None and not isinstance(r.get("data"), Mapping))
+                for r in live_roles
+            ):
+                raise CapabilityError(
+                    reason="enterprise role native ID readback is unavailable",
+                    uid_ref=change.uid_ref,
+                )
+            if not target_id:
+                raise CapabilityError(
+                    reason="enterprise role update requires a verified native role_id",
+                    uid_ref=change.uid_ref,
+                )
+            if sum(str(r.get("role_id") or "").strip() == target_id for r in live_roles) != 1:
+                raise CapabilityError(
+                    reason=f"enterprise role native ID {target_id!r} is missing or ambiguous",
+                    uid_ref=change.uid_ref,
+                )
+            if any(
+                str(r.get("role_id") or "").strip() != target_id
+                and _live_role_displayname(r).casefold() == target_id.casefold()
+                for r in live_roles
+            ):
+                raise CapabilityError(
+                    reason=f"enterprise role native ID {target_id!r} collides with another role displayname",
+                    uid_ref=change.uid_ref,
+                )
+            new_name_raw = str(payload_after.get("name") or "").strip()
+            if new_name_raw:
+                new_name_cf = new_name_raw.casefold()
+                for r in live_roles:
+                    rid = str(r.get("role_id") or "").strip()
+                    if rid == target_id:
+                        continue
+                    rname = _live_role_displayname(r)
+                    if rid and rid.casefold() == new_name_cf:
+                        raise CapabilityError(
+                            reason=(
+                                f"refusing to rename enterprise role to {new_name_raw!r} "
+                                f"colliding with existing role_id {rid!r}"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+                    if rname and rname.casefold() == new_name_cf:
+                        raise CapabilityError(
+                            reason=(
+                                f"refusing to rename enterprise role to {new_name_raw!r} "
+                                "colliding with existing role displayname"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+
+        if not is_role_create:
+            update_target_id = str(change.keeper_uid or "").strip()
+            self._with_keeper_session_refresh(
+                lambda: _preflight_role_update_target(update_target_id)
+            )
 
         if has_core_role_mutation:
 
-            def _run_role_op(
-                _role_kwargs: Any = role_kwargs,
-                enterprise_role_command_cls: Any = enterprise_role_command_cls,
-            ) -> Any:
+            def _run_role_op_with_node() -> Any:
                 _params = ctx.active_params()
                 observed_params.append(_params)
+                api_mod = keeper_api_module()
+                raw_node_ref = str(payload_after.get("node_uid_ref") or "").strip()
+                exec_role_kwargs = dict(role_kwargs)
+                if callable(getattr(api_mod, "query_enterprise", None)):
+                    api_mod.query_enterprise(_params)
+                ent_cur = getattr(_params, "enterprise", None)
+                if (
+                    raw_node_ref
+                    and isinstance(ent_cur, Mapping)
+                    and isinstance(ent_cur.get("nodes"), list)
+                ):
+                    exec_role_kwargs["node"] = _resolve_and_verify_enterprise_node_target(
+                        ent_cur,
+                        raw_node_ref,
+                        manifest=ctx.manifest,
+                        node_uid_to_keeper_uid=ctx.node_uid_to_keeper_uid,
+                        uid_ref=change.uid_ref,
+                    )
+                if is_role_create:
+                    if not isinstance(ent_cur, Mapping) or not isinstance(
+                        ent_cur.get("roles"), list
+                    ):
+                        raise CapabilityError(
+                            reason="enterprise role native ID readback is unavailable before CREATE",
+                            uid_ref=change.uid_ref,
+                        )
+                    live_roles_before = ent_cur["roles"]
+                    if any(
+                        not isinstance(r, Mapping)
+                        or (r.get("data") is not None and not isinstance(r.get("data"), Mapping))
+                        for r in live_roles_before
+                    ):
+                        raise CapabilityError(
+                            reason="enterprise role native ID readback is unavailable",
+                            uid_ref=change.uid_ref,
+                        )
+                    pre_ids = {
+                        str(r.get("role_id") or "").strip()
+                        for r in live_roles_before
+                        if str(r.get("role_id") or "").strip()
+                    }
+                    pre_role_ids_holder[0] = pre_ids
+                    for r in live_roles_before:
+                        rid = str(r.get("role_id") or "").strip()
+                        rname = _live_role_displayname(r).strip()
+                        if rid and rid.casefold() == role_name_folded:
+                            raise CapabilityError(
+                                reason=(
+                                    f"refusing to create enterprise role with name "
+                                    f"{role_name!r} colliding with existing role_id {rid!r}"
+                                ),
+                                uid_ref=change.uid_ref,
+                            )
+                        if rname and rname.casefold() == role_name_folded:
+                            raise CapabilityError(
+                                reason=(
+                                    f"refusing to create enterprise role with name "
+                                    f"{role_name!r} colliding with existing role displayname"
+                                ),
+                                uid_ref=change.uid_ref,
+                            )
                 _cmd = enterprise_role_command_cls()
-                return self._execute_enterprise_checked(
-                    _params, lambda: _cmd.execute(_params, **_role_kwargs)
+                res = self._execute_enterprise_checked(
+                    _params, lambda: _cmd.execute(_params, **exec_role_kwargs)
                 )
+                if is_role_create and callable(getattr(api_mod, "query_enterprise", None)):
+                    api_mod.query_enterprise(_params)
+                return res
 
             try:
-                self._with_keeper_session_refresh(_run_role_op)
+                self._with_keeper_session_refresh(_run_role_op_with_node)
             except CapabilityError:
                 raise
             except Exception as exc:
@@ -874,7 +1039,58 @@ class EnterpriseMutationMixin:
                     next_action="verify Commander enterprise admin permissions, then retry",
                 ) from exc
 
-        role_target = role_name if is_role_create else str(change.keeper_uid or role_name)
+        role_target = role_name if is_role_create else str(change.keeper_uid or role_name).strip()
+        if is_role_create:
+            if not observed_params:
+                raise CapabilityError(
+                    reason="enterprise role post-CREATE readback is unavailable",
+                    uid_ref=change.uid_ref,
+                )
+            ent_after = getattr(observed_params[-1], "enterprise", None)
+            if not isinstance(ent_after, Mapping) or not isinstance(ent_after.get("roles"), list):
+                raise CapabilityError(
+                    reason="enterprise role post-CREATE native ID readback is unavailable",
+                    uid_ref=change.uid_ref,
+                )
+            live_roles_after = ent_after["roles"]
+            pre_ids = pre_role_ids_holder[0]
+            new_matches = [
+                r
+                for r in live_roles_after
+                if isinstance(r, Mapping)
+                and (pre_ids is None or str(r.get("role_id") or "").strip() not in pre_ids)
+                and _live_role_displayname(r).casefold() == role_name_folded
+            ]
+            if len(new_matches) != 1:
+                raise CapabilityError(
+                    reason=(
+                        f"newly created enterprise role {role_name!r} matched "
+                        f"{len(new_matches)} live roles (expected exactly 1)"
+                    ),
+                    uid_ref=change.uid_ref,
+                )
+            new_role_id = str(new_matches[0].get("role_id") or "").strip()
+            if not new_role_id:
+                raise CapabilityError(
+                    reason=f"newly created enterprise role {role_name!r} has empty role_id",
+                    uid_ref=change.uid_ref,
+                )
+            if any(
+                isinstance(r, Mapping)
+                and str(r.get("role_id") or "").strip() != new_role_id
+                and _live_role_displayname(r).casefold() == new_role_id.casefold()
+                for r in live_roles_after
+            ):
+                raise CapabilityError(
+                    reason=(
+                        f"newly created enterprise role ID {new_role_id!r} collides with "
+                        "another role displayname"
+                    ),
+                    uid_ref=change.uid_ref,
+                )
+            if change.uid_ref:
+                ctx.role_uid_to_keeper_uid[_strip_role_ref(str(change.uid_ref))] = new_role_id
+            role_target = new_role_id
         self._apply_enterprise_role_managed_nodes_and_privileges_inline(
             change,
             ctx,

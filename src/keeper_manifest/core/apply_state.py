@@ -5,13 +5,20 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import stat
-import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.canonical_ref import (
+    KNOWN_REF_PREFIXES,
+    CanonicalRefError,
+    CanonicalRefIndex,
+    ResolvedNativeRef,
+    parse_canonical_ref,
+    split_known_prefix,
+)
 from keeper_manifest.core.interfaces import ApplyOutcome, VerifiedOutcome
 from keeper_manifest.core.outcome_helpers import is_outcome_checkpointable
 from keeper_manifest.core.resource_limits import json_loads_limited, positive_int_env
@@ -44,48 +51,84 @@ def _state_limits(prefix: str) -> tuple[int, int]:
     )
 
 
-def _read_state_snapshot(
-    path: Path, prefix: str, *, limits: Mapping[str, int] | None = None
-) -> Any:
-    """Read a bounded regular, single-link descriptor without following links."""
+def _read_state_snapshot_in_root(
+    root: km_fs.TypedRoot,
+    rel_path: str | os.PathLike[str],
+    prefix: str,
+    *,
+    limits: Mapping[str, int] | None = None,
+) -> dict[str, Any] | None:
+    """Read and validate a state/journal JSON snapshot strictly via caller's pinned *root*."""
     cap, depth = _state_limits(prefix)
     if limits is not None:
         cap, depth = limits.get("max_bytes", cap), limits.get("max_depth", depth)
     try:
-        # O_NOFOLLOW / O_NONBLOCK are POSIX-only; on native Windows they do not
-        # exist, so reject symlinks pre-open and fall back to 0 (fstat runs below).
-        if not hasattr(os, "O_NOFOLLOW") and path.is_symlink():
-            raise ValueError("persistent state requires a regular single-link file")
-        flags = (
-            os.O_RDONLY
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
-            | getattr(os, "O_BINARY", 0)
-        )
-        fd = os.open(path, flags)
-    except FileNotFoundError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError("persistent state requires a regular single-link file")
-        if info.st_size > cap:
-            raise ValueError("persistent state exceeds byte budget")
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            raw = handle.read(cap + 1)
-        value = json_loads_limited(
-            raw,
+        raw, _info = km_fs.read_bytes_with_stat(
+            root,
+            rel_path,
             max_bytes=cap,
-            max_depth=depth,
+            reject_hardlinks=True,
+            nonblock=True,
             label="persistent state",
-            byte_limit_name=prefix + "_MAX_BYTES",
-            depth_limit_name=prefix + "_MAX_DEPTH",
+            limit_name=prefix + "_MAX_BYTES",
         )
-        if not isinstance(value, dict):
-            raise ValueError("existing persistent state requires an object snapshot")
-        return value
-    finally:
-        os.close(fd)
+    except km_fs.MissingLeafError:
+        return None
+    except km_fs.ResourceLimitError as exc:
+        raise ValueError("persistent state exceeds byte budget") from exc
+    except ValueError as exc:
+        msg = str(exc)
+        if any(tok in msg.lower() for tok in ("symlink", "hardlink", "regular file")):
+            raise ValueError("persistent state requires a regular single-link file") from exc
+        raise
+    value = json_loads_limited(
+        raw,
+        max_bytes=cap,
+        max_depth=depth,
+        label="persistent state",
+        byte_limit_name=prefix + "_MAX_BYTES",
+        depth_limit_name=prefix + "_MAX_DEPTH",
+    )
+    if not isinstance(value, dict):
+        raise ValueError("existing persistent state requires an object snapshot")
+    return value
+
+
+def _write_state_snapshot_in_root(
+    root: km_fs.TypedRoot,
+    rel_path: str | os.PathLike[str],
+    value: Any,
+    prefix: str,
+    *,
+    limits: Mapping[str, int] | None = None,
+) -> None:
+    """Validate and atomically publish a state/journal snapshot strictly via caller's pinned *root*."""
+    cap, depth = _state_limits(prefix)
+    if limits is not None:
+        cap, depth = limits.get("max_bytes", cap), limits.get("max_depth", depth)
+    raw_text = json.dumps(value, sort_keys=True, indent=2) + "\n"
+    raw = raw_text.encode()
+    json_loads_limited(
+        raw,
+        max_bytes=cap,
+        max_depth=depth,
+        label="persistent state",
+        byte_limit_name=prefix + "_MAX_BYTES",
+        depth_limit_name=prefix + "_MAX_DEPTH",
+    )
+    _read_state_snapshot_in_root(root, rel_path, prefix, limits=limits)
+    km_fs.write_bytes_atomic(root, rel_path, raw, mode=0o600, label="persistent state")
+
+
+def _read_state_snapshot(
+    path: Path, prefix: str, *, limits: Mapping[str, int] | None = None
+) -> Any:
+    """Read a bounded regular, single-link descriptor without following links."""
+    abs_path = path.expanduser()
+    if not abs_path.is_absolute():
+        abs_path = Path.cwd() / abs_path
+    with km_fs.WorkspaceRoot(abs_path.parent, label="persistent state") as root:
+        return _read_state_snapshot_in_root(root, abs_path.name, prefix, limits=limits)
 
 
 def _write_state_snapshot(
@@ -95,7 +138,8 @@ def _write_state_snapshot(
     cap, depth = _state_limits(prefix)
     if limits is not None:
         cap, depth = limits.get("max_bytes", cap), limits.get("max_depth", depth)
-    raw = (json.dumps(value, sort_keys=True, indent=2) + "\n").encode()
+    raw_text = json.dumps(value, sort_keys=True, indent=2) + "\n"
+    raw = raw_text.encode()
     json_loads_limited(
         raw,
         max_bytes=cap,
@@ -104,51 +148,13 @@ def _write_state_snapshot(
         byte_limit_name=prefix + "_MAX_BYTES",
         depth_limit_name=prefix + "_MAX_DEPTH",
     )
-    if path.exists() or path.is_symlink():
+    if path.exists() or path.is_symlink() or km_fs.is_symlink_or_junction(path):
         _read_state_snapshot(path, prefix, limits=limits)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=path.parent)
-    temporary = Path(name)
-    try:
-        if hasattr(os, "fchmod"):  # absent on native Windows; mode is POSIX-only
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(raw)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        if os.name != "nt":  # directories cannot be opened/fsynced on native Windows
-            directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-KNOWN_REF_PREFIXES: tuple[str, ...] = (
-    "keeper-vault-sharing:folders:",
-    "keeper-vault-sharing:shared_folders:",
-    "keeper-vault-sharing:share_folders:",
-    "keeper-vault-sharing:record_shares:",
-    "keeper-msp:",
-    "msp:",
-    "keeper-vault:records:",
-    "keeper-vault:folders:",
-    "keeper-vault:shared_folders:",
-    "keeper-ksm:apps:",
-    "keeper-ksm:clients:",
-    "keeper-sharing:shared_folders:",
-    "keeper-enterprise:nodes:",
-    "keeper-enterprise:roles:",
-    "keeper-enterprise:teams:",
-    "keeper-enterprise:users:",
-    "keeper-workflow:workflows:",
-    "keeper-pam:resources:",
-    "keeper-pam:configs:",
-    "keeper-pam:gateways:",
-)
+    abs_path = path.expanduser()
+    if not abs_path.is_absolute():
+        abs_path = Path.cwd() / abs_path
+    with km_fs.OperatorOutputRoot(abs_path.parent, label="persistent state") as root:
+        km_fs.write_bytes_atomic(root, abs_path.name, raw, mode=0o600, label="persistent state")
 
 
 def _apply_namespace(subject: Any, fallback: str = "keeper-pam:resources") -> str:
@@ -223,10 +229,7 @@ def _declared_uid_refs(document: Any) -> frozenset[str]:
 
 def _split_namespace_prefix(value: str) -> tuple[str, str]:
     """Return ``(prefix, leaf)`` if *value* starts with a known namespace prefix."""
-    for prefix in KNOWN_REF_PREFIXES:
-        if value.startswith(prefix):
-            return prefix, value[len(prefix) :]
-    return "", value
+    return split_known_prefix(value, known_prefixes=KNOWN_REF_PREFIXES)
 
 
 def _is_ref_field_key(key: str) -> bool:
@@ -407,6 +410,45 @@ class ApplyStateRegistry:
             else resolved
         )
 
+    def resolve_strict_native_ref(
+        self,
+        value: str,
+        *,
+        allow_bare_leaf: bool = False,
+    ) -> str:
+        """Fail-closed native UID lookup backed by ``CanonicalRefIndex``.
+
+        Requires a verified scoped view (refuses unscoped legacy registries,
+        unbound contexts, unverified transient entries, ambiguous bare leaves,
+        unknown prefixes, and misses instead of returning *value* unchanged).
+        """
+        if self._context is None or not self._context.account_binding_verified:
+            raise CanonicalRefError(
+                "strict native ref lookup requires a verified scoped registry view",
+                kind="invalid_source",
+            )
+        index = CanonicalRefIndex(known_prefixes=KNOWN_REF_PREFIXES)
+        for (owner, namespace, leaf), uid in self._entries.items():
+            expected = (
+                self._context.key()
+                if namespace == self._namespace
+                else self._admissions.get(namespace)
+            )
+            if owner != expected:
+                continue
+            canonical = parse_canonical_ref(
+                f"{namespace}:{leaf}",
+                known_prefixes=KNOWN_REF_PREFIXES,
+            )
+            index.register(
+                ResolvedNativeRef(
+                    native_uid=uid,
+                    canonical=canonical,
+                    source="verified_create",
+                )
+            )
+        return index.resolve_native_uid(value, allow_bare_leaf=allow_bare_leaf)
+
     def resolve_manifest_refs(
         self,
         document: Mapping[str, Any],
@@ -483,7 +525,36 @@ class ApplyStateRegistry:
             ]
         return node
 
+    def save_in_root(
+        self,
+        root: km_fs.TypedRoot,
+        rel_path: str | os.PathLike[str],
+        *,
+        limits: Mapping[str, int] | None = None,
+    ) -> None:
+        rows = [
+            {"context_key": key[0], "namespace": key[1], "uid_ref": key[2], "keeper_uid": uid}
+            for key, uid in sorted(self._entries.items())
+        ]
+        legacy = [{"uid_ref": ref, "keeper_uid": uid} for ref, uid in sorted(self._legacy.items())]
+        if len(rows) + len(legacy) > positive_int_env(
+            "KEEPER_MANIFEST_APPLY_STATE_MAX_ROWS", 10_000
+        ):
+            raise ValueError("registry row budget exceeded")
+        _write_state_snapshot_in_root(
+            root,
+            rel_path,
+            {"version": 2, "entries": rows, "unscoped_legacy": legacy},
+            "KEEPER_MANIFEST_APPLY_STATE",
+            limits=limits,
+        )
+
     def save(self, path: Path | str) -> None:
+        pinned = getattr(self, "_pinned_root", None)
+        pinned_rel = getattr(self, "_pinned_rel", None)
+        if pinned is not None and pinned_rel is not None:
+            self.save_in_root(pinned, pinned_rel)
+            return
         rows = [
             {"context_key": key[0], "namespace": key[1], "uid_ref": key[2], "keeper_uid": uid}
             for key, uid in sorted(self._entries.items())
@@ -500,8 +571,7 @@ class ApplyStateRegistry:
         )
 
     @classmethod
-    def load(cls, path: Path | str) -> ApplyStateRegistry:
-        raw = _read_state_snapshot(Path(path), "KEEPER_MANIFEST_APPLY_STATE")
+    def _from_raw(cls, raw: dict[str, Any] | None) -> ApplyStateRegistry:
         result = cls()
         if raw is None:
             return result
@@ -549,6 +619,27 @@ class ApplyStateRegistry:
                 raise ValueError("invalid quarantined registry entry")
             result._legacy[row["uid_ref"]] = row["keeper_uid"]
         return result
+
+    @classmethod
+    def load_in_root(
+        cls,
+        root: km_fs.TypedRoot,
+        rel_path: str | os.PathLike[str],
+        *,
+        limits: Mapping[str, int] | None = None,
+    ) -> ApplyStateRegistry:
+        raw = _read_state_snapshot_in_root(
+            root, rel_path, "KEEPER_MANIFEST_APPLY_STATE", limits=limits
+        )
+        result = cls._from_raw(raw)
+        result._pinned_root = root.clone_pinned()  # type: ignore[attr-defined]
+        result._pinned_rel = Path(rel_path)  # type: ignore[attr-defined]
+        return result
+
+    @classmethod
+    def load(cls, path: Path | str) -> ApplyStateRegistry:
+        raw = _read_state_snapshot(Path(path), "KEEPER_MANIFEST_APPLY_STATE")
+        return cls._from_raw(raw)
 
 
 __all__ = ["KNOWN_REF_PREFIXES", "ApplyStateRegistry", "DurableContextIdentity"]

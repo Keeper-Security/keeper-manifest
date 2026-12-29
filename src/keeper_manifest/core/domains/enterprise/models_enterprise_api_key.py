@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ENTERPRISE_API_KEY_FAMILY = "keeper-enterprise-api-key.v1"
 
 
 class EnterpriseApiKeyRole(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: Literal["SIEM", "CSPM", "BILLING"]
     action: Literal["read", "read_write"] = "read"
 
@@ -17,6 +18,7 @@ class EnterpriseApiKeyRole(BaseModel):
 
 
 class EnterpriseApiKey(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     uid_ref: str
     keeper_uid: str | None = None
     name: str
@@ -32,7 +34,7 @@ class EnterpriseApiKeyManifestV1(BaseModel):
     )
     api_keys: list[EnterpriseApiKey] = Field(default_factory=lambda: list())
 
-    model_config = {"populate_by_name": True}
+    model_config = {"populate_by_name": True, "extra": "forbid"}
 
     @model_validator(mode="after")
     def _uid_refs_unique(self) -> EnterpriseApiKeyManifestV1:

@@ -12,7 +12,6 @@ from pathlib import Path
 
 import click
 from rich.console import Console
-from rich.table import Table
 
 from keeper_manifest.cli.audit_chain import AuditChainCorrupt, resolve_audit_log_path
 from keeper_manifest.cli.cmd_adopt import (
@@ -96,6 +95,8 @@ def verify_cmd(
     console = Console()
     contract_checked = False
 
+    from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
     if require_output_signature:
         _verify_output_signature(
             run_dir,
@@ -109,20 +110,30 @@ def verify_cmd(
         try:
             _check_contract_version(run_dir, console)
         except ImportError as exc:
-            console.print(f"[red]error:[/] {exc}")
+            km_output.emit_rich_segments([("error: ", "red"), (str(exc), None)], console=console)
             sys.exit(EXIT_GENERIC)
         contract_checked = True
 
     missing_core = _missing_required(run_dir, ("manifest.csv", "inventory.json"))
     if missing_core:
-        console.print("[red]error:[/] missing required artifact(s): " + ", ".join(missing_core))
+        km_output.emit_rich_segments(
+            [
+                ("error: ", "red"),
+                ("missing required artifact(s): " + ", ".join(missing_core), None),
+            ],
+            console=console,
+        )
         sys.exit(EXIT_GENERIC)
 
     if strict:
         missing = _missing_required(run_dir, _STRICT_REQUIRED)
         if missing:
-            console.print(
-                "[red]error:[/] strict verification missing artifact(s): " + ", ".join(missing)
+            km_output.emit_rich_segments(
+                [
+                    ("error: ", "red"),
+                    ("strict verification missing artifact(s): " + ", ".join(missing), None),
+                ],
+                console=console,
             )
             sys.exit(EXIT_CAPABILITY)
 
@@ -130,7 +141,7 @@ def verify_cmd(
         try:
             _check_contract_version(run_dir, console)
         except ImportError as exc:
-            console.print(f"[red]error:[/] {exc}")
+            km_output.emit_rich_segments([("error: ", "red"), (str(exc), None)], console=console)
             sys.exit(EXIT_GENERIC)
 
     audit_log = resolve_audit_log_path(run_dir / "audit.log")
@@ -138,10 +149,12 @@ def verify_cmd(
         try:
             _verify_audit_log(audit_log)
         except AuditChainCorrupt as exc:
-            console.print(f"[red]audit chain corrupt:[/] {exc}")
+            km_output.emit_rich_segments(
+                [("audit chain corrupt: ", "red"), (str(exc), None)], console=console
+            )
             sys.exit(EXIT_CAPABILITY)
         except ImportError as exc:
-            console.print(f"[red]error:[/] {exc}")
+            km_output.emit_rich_segments([("error: ", "red"), (str(exc), None)], console=console)
             sys.exit(EXIT_GENERIC)
 
     if not _verify_manifest_csv_sidecar(run_dir, console, verbose=strict):
@@ -155,22 +168,30 @@ def verify_cmd(
     try:
         manifest_rows = _parse_manifest_csv(run_dir / "manifest.csv")
     except (OSError, csv.Error, ImportError) as exc:
-        console.print(f"[red]error:[/] cannot read manifest.csv: {type(exc).__name__}")
+        km_output.emit_rich_segments(
+            [("error: ", "red"), (f"cannot read manifest.csv: {type(exc).__name__}", None)],
+            console=console,
+        )
         sys.exit(EXIT_GENERIC)
 
-    table = Table(show_header=True, header_style="bold")
-    table.add_column("Check")
-    table.add_column("Status")
-    table.add_row("contract", "ok")
-    table.add_row("audit.log", "ok" if _artifact_present(audit_log) else "skipped")
-    table.add_row(
-        "manifest.csv.sha256",
-        "ok" if _artifact_present(run_dir / "manifest.csv.sha256") else "skipped",
+    km_output.emit_rich_table(
+        None,
+        ["Check", "Status"],
+        [
+            ["contract", "ok"],
+            ["audit.log", "ok" if _artifact_present(audit_log) else "skipped"],
+            [
+                "manifest.csv.sha256",
+                "ok" if _artifact_present(run_dir / "manifest.csv.sha256") else "skipped",
+            ],
+            ["SHA256SUMS.txt", "ok" if _artifact_present(sha_file) else "skipped"],
+            ["manifest rows", len(manifest_rows)],
+        ],
+        console=console,
+        show_header=True,
+        header_style="bold",
     )
-    table.add_row("SHA256SUMS.txt", "ok" if _artifact_present(sha_file) else "skipped")
-    table.add_row("manifest rows", str(len(manifest_rows)))
-    console.print(table)
-    console.print("[green]verify ok[/]")
+    km_output.emit_rich_line("verify ok", style="green", console=console)
     sys.exit(EXIT_OK)
 
 

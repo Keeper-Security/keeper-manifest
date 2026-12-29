@@ -62,7 +62,7 @@ def test_generate_compose_creates_override_file(tmp_path: Path) -> None:
     }
 
 
-def test_generate_compose_inject_script_is_executable(tmp_path: Path) -> None:
+def test_generate_compose_inject_script_is_non_executable_owner_only(tmp_path: Path) -> None:
     manifest = tmp_path / "vault.yaml"
     output = tmp_path / "docker-compose.override.yml"
     _write_manifest(manifest)
@@ -75,7 +75,7 @@ def test_generate_compose_inject_script_is_executable(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     script = tmp_path / "inject-secrets.sh"
     assert script.is_file()
-    assert os.access(script, os.X_OK)
+    assert not os.access(script, os.X_OK)
     assert 'eval "$(keeper-manifest env --export)"' not in script.read_text(encoding="utf-8")
 
 

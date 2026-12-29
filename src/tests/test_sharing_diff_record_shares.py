@@ -85,13 +85,17 @@ def _live_record_share(
 
 
 def test_record_shares_empty_manifest_and_live_no_changes() -> None:
-    changes = compute_sharing_diff(_manifest(), live_share_records=[])
+    changes = compute_sharing_diff(
+        _manifest(), live_share_records=[], manifest_name="vault-sharing"
+    )
 
     assert changes == []
 
 
 def test_record_shares_manifest_only_adds() -> None:
-    changes = compute_sharing_diff(_manifest(_record_share()), live_share_records=[])
+    changes = compute_sharing_diff(
+        _manifest(_record_share()), live_share_records=[], manifest_name="vault-sharing"
+    )
 
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.ADD
@@ -104,6 +108,7 @@ def test_record_shares_live_owned_orphan_deletes_when_allowed() -> None:
         _manifest(),
         live_share_records=[_live_record_share()],
         allow_delete=True,
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -111,7 +116,9 @@ def test_record_shares_live_owned_orphan_deletes_when_allowed() -> None:
 
 
 def test_record_shares_live_owned_orphan_skips_without_allow_delete() -> None:
-    changes = compute_sharing_diff(_manifest(), live_share_records=[_live_record_share()])
+    changes = compute_sharing_diff(
+        _manifest(), live_share_records=[_live_record_share()], manifest_name="vault-sharing"
+    )
 
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.SKIP
@@ -122,6 +129,7 @@ def test_record_shares_same_fields_no_changes() -> None:
     changes = compute_sharing_diff(
         _manifest(_record_share()),
         live_share_records=[_live_record_share()],
+        manifest_name="vault-sharing",
     )
 
     assert changes == []
@@ -133,6 +141,7 @@ def test_record_shares_expires_at_epoch_ms_matches_iso_desired() -> None:
     changes = compute_sharing_diff(
         _manifest(_record_share(expires_at=iso)),
         live_share_records=[_live_record_share(expires_at=str(epoch_ms))],
+        manifest_name="vault-sharing",
     )
 
     assert changes == []
@@ -165,6 +174,7 @@ def test_record_shares_permission_drift_updates(
                 can_share=live_can_share,
             )
         ],
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -177,6 +187,7 @@ def test_record_shares_composite_key_matches_when_uid_ref_differs() -> None:
     changes = compute_sharing_diff(
         _manifest(_record_share(uid_ref="share.web.new")),
         live_share_records=[_live_record_share(uid_ref="share.web.old")],
+        manifest_name="vault-sharing",
     )
 
     assert changes == []
@@ -189,6 +200,7 @@ def test_record_shares_same_record_different_grantee_adds_two_rows() -> None:
             _record_share(uid_ref="share.web.b", user_email="b@example.com"),
         ),
         live_share_records=[],
+        manifest_name="vault-sharing",
     )
 
     assert [change.kind for change in changes] == [ChangeKind.ADD, ChangeKind.ADD]
@@ -207,6 +219,7 @@ def test_record_shares_grantee_type_swap_conflicts() -> None:
                 },
             )
         ],
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -218,6 +231,7 @@ def test_record_shares_live_unmanaged_skips() -> None:
     changes = compute_sharing_diff(
         _manifest(_record_share()),
         live_share_records=[_live_record_share(marker=_marker(manager="other-manager"))],
+        manifest_name="vault-sharing",
     )
 
     assert len(changes) == 1
@@ -232,7 +246,7 @@ def test_record_shares_duplicate_manifest_uid_ref_raises() -> None:
     )
 
     with pytest.raises(ValueError, match="duplicate manifest record_share uid_ref"):
-        compute_sharing_diff(manifest, live_share_records=[])
+        compute_sharing_diff(manifest, live_share_records=[], manifest_name="vault-sharing")
 
 
 def test_record_shares_manifest_name_propagates_to_change_rows() -> None:
@@ -252,4 +266,5 @@ def test_record_shares_marker_version_mismatch_raises() -> None:
         compute_sharing_diff(
             _manifest(),
             live_share_records=[_live_record_share(marker=_marker(version="9999"))],
+            manifest_name="vault-sharing",
         )

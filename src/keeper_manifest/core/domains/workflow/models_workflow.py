@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.errors import SchemaError
 
 WORKFLOW_FAMILY: Literal["keeper-workflow.v1"] = "keeper-workflow.v1"
@@ -132,11 +133,11 @@ class WorkflowManifestV1(_WorkflowModel):
 
 
 def _workflow_uid_ref(ref: str) -> str:
-    return ref.rsplit(":", 1)[-1]
+    return canonical_ref_key(ref)
 
 
 def _approver_uid_ref(ref: str) -> str:
-    return ref.rsplit(":", 1)[-1]
+    return canonical_ref_key(ref)
 
 
 def load_workflow_manifest(document: dict[str, Any]) -> WorkflowManifestV1:

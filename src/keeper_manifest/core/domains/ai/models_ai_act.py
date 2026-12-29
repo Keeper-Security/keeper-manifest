@@ -44,6 +44,8 @@ class AiActArticleStatus(StrEnum):
 class AiActLoggingRequirement(BaseModel):
     """Article 12 automatic logging configuration."""
 
+    model_config = ConfigDict(extra="forbid")
+
     uid_ref: str = Field(
         ...,
         description="Keeper Manifest uid_ref of the AI system or mcp-secrets-binding record",
@@ -63,6 +65,8 @@ class AiActLoggingRequirement(BaseModel):
 class AiActOversightGate(BaseModel):
     """Article 14 human oversight gate declaration."""
 
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     ai_system_uid_ref: str
     approval_gate_ref: str | None = Field(
@@ -80,6 +84,7 @@ class AiActOversightGate(BaseModel):
 
 
 class AiActControlMapping(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     article: str = Field(
         ...,
         description="EU AI Act article, e.g. 'art-9', 'art-12', 'art-14'",
@@ -99,7 +104,7 @@ class AiActControlMapping(BaseModel):
 class AiActProfileManifestV1(BaseModel):
     """Root model for an ai-act-profile.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("ai-act-profile.v1", alias="schema")
     name: str

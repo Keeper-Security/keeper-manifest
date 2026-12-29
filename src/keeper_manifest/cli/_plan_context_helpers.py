@@ -16,17 +16,17 @@ from keeper_manifest.core import (
     Change,
     ChangeKind,
 )
-from keeper_manifest.core.interfaces import LiveRecord, ObservedSnapshot
-from keeper_manifest.core.models_enterprise_api_key import (
+from keeper_manifest.core.domains.enterprise.models_enterprise_api_key import (
     ENTERPRISE_API_KEY_FAMILY,
 )
-from keeper_manifest.core.models_epm import (
-    EpmPolicyManifestV1,
-)
-from keeper_manifest.core.models_msp_target_admin_bootstrap import (
+from keeper_manifest.core.domains.msp.models_msp_target_admin_bootstrap import (
     MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
     MspTargetAdminBootstrapManifestV1,
 )
+from keeper_manifest.core.domains.pam.models_epm import (
+    EpmPolicyManifestV1,
+)
+from keeper_manifest.core.interfaces import LiveRecord, ObservedSnapshot
 
 from ._plan_context_order import (
     _MANIFEST_SLOT_LOADERS,
@@ -79,7 +79,7 @@ EXIT_REF = 3
 EXIT_CAPABILITY = 5
 
 try:
-    from keeper_manifest.core.models_pam_extended import (
+    from keeper_manifest.core.domains.pam.models_pam_extended import (
         PAM_EXTENDED_FAMILY,
         PamExtendedManifestV1,
     )
@@ -104,10 +104,11 @@ def _load_admin_bootstrap_context(
     discover_bootstrap_manifest = getattr(provider, "discover_msp_target_admin_bootstrap", None)
     discover_bootstrap_users = getattr(provider, "discover_target_admin_bootstrap_users", None)
     if discover_bootstrap_manifest is None and discover_bootstrap_users is None:
-        click.echo(
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(
             f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
-            f"has no {MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY} discovery support",
-            err=True,
+            f"has no {MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY} discovery support"
         )
         sys.exit(EXIT_CAPABILITY)
     try:
@@ -146,9 +147,16 @@ def _epm_policy_live_rules_from_snapshot(
     if not isinstance(rows, list):
         return {}, []
 
+    from keeper_manifest.core.boundaries.identity import index_unique_by_key  # noqa: PLC0415
+
     desired_by_name = {
-        policy.name: policy.model_dump(mode="python", exclude_unset=True)
-        for policy in manifest.policies
+        name: policy.model_dump(mode="python", exclude_unset=True)
+        for name, policy in index_unique_by_key(
+            manifest.policies,
+            key=lambda policy: str(policy.name),
+            entity_label="EPM policy",
+            hint="ensure EPM policy names are unique within the manifest",
+        ).items()
     }
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -240,9 +248,10 @@ def _discover_plan_ksm_state(ctx: click.Context, provider: Any) -> dict[str, lis
     try:
         discover_ksm_state = provider.discover_ksm_state
     except AttributeError:
-        click.echo(
-            f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} has no KSM discovery support",
-            err=True,
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(
+            f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} has no KSM discovery support"
         )
         sys.exit(EXIT_CAPABILITY)
     try:
@@ -286,10 +295,11 @@ def _discover_plan_enterprise_state(
     try:
         discover_ent = provider.discover_enterprise
     except AttributeError:
-        click.echo(
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(
             f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
-            "has no keeper-enterprise.v1 discovery support",
-            err=True,
+            "has no keeper-enterprise.v1 discovery support"
         )
         sys.exit(EXIT_CAPABILITY)
     framed_discover = getattr(provider, "discover_enterprise_for_target_mc", None)
@@ -308,10 +318,11 @@ def _discover_plan_enterprise_api_keys(
     discover_api_keys = getattr(provider, "discover_enterprise_api_keys", None)
     if discover_api_keys is None:
         if ctx.obj.get("provider", "mock") != "mock":
-            click.echo(
+            from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+            km_output.emit_err(
                 f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
-                f"has no {ENTERPRISE_API_KEY_FAMILY} discovery support",
-                err=True,
+                f"has no {ENTERPRISE_API_KEY_FAMILY} discovery support"
             )
             sys.exit(EXIT_CAPABILITY)
         return {"api_keys": []}
@@ -329,10 +340,11 @@ def _discover_plan_workflow_gates(
     discover_workflow_gates = getattr(provider, "discover_workflow_gates", None)
     if discover_workflow_gates is None:
         if ctx.obj.get("provider", "mock") != "mock":
-            click.echo(
+            from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+            km_output.emit_err(
                 f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
-                "has no workflow-gate.v1 discovery support",
-                err=True,
+                "has no workflow-gate.v1 discovery support"
             )
             sys.exit(EXIT_CAPABILITY)
         return {}
@@ -595,6 +607,56 @@ def _live_discover_gateway_ha(
         )
 
 
+def _live_discover_scim(
+    _ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    _manifest_name: str,
+) -> None:
+    manifest = slots.scim
+    assert manifest is not None
+    has_structural = bool(manifest.nodes or manifest.roles or manifest.teams or manifest.users)
+    endpoints: Any = {}
+    if manifest.endpoints or not has_structural:
+        endpoints = _discover_optional_plan_state(provider, "discover_scim_endpoints", manifest)
+    if not has_structural:
+        state.live_scim_endpoints = dict(endpoints) if isinstance(endpoints, Mapping) else {}
+        return
+    discover_structural = getattr(provider, "_discover_scim_structural_state", None)
+    if discover_structural is None:
+        state.live_scim_endpoints = dict(endpoints) if isinstance(endpoints, Mapping) else {}
+        return
+    try:
+        try:
+            structural = discover_structural(manifest_name=_manifest_name)
+        except TypeError:
+            structural = discover_structural()
+    except CapabilityError as exc:
+        _echo_capability_error("discovery failed", exc)
+        sys.exit(EXIT_CAPABILITY)
+    if not isinstance(structural, Mapping):
+        err = CapabilityError.from_command(
+            family="keeper-scim.v1",
+            command="query_enterprise",
+            reason=(
+                "keeper-scim.v1 structural discovery returned malformed state "
+                f"(expected mapping, got {type(structural).__name__})"
+            ),
+            next_action="verify Commander enterprise discovery support and retry",
+        )
+        _echo_capability_error("discovery failed", err)
+        sys.exit(EXIT_CAPABILITY)
+    merged: dict[str, Any] = {}
+    if isinstance(endpoints, Mapping) and endpoints:
+        merged["endpoints"] = dict(endpoints)
+    for key in ("nodes", "roles", "teams", "users"):
+        rows = structural.get(key)
+        if isinstance(rows, list):
+            merged[key] = rows
+    state.live_scim_endpoints = merged
+
+
 def _live_discover_generic(
     ctx: click.Context,
     provider: Any,
@@ -668,10 +730,7 @@ _PLAN_LIVE_DISCOVERY_BUILDERS: list[tuple[str, _PlanLiveDiscoveryHandler]] = [
         "email",
         _plan_live_optional_handler("email", "live_email_configs", "discover_email_configs"),
     ),
-    (
-        "scim",
-        _plan_live_optional_handler("scim", "live_scim_endpoints", "discover_scim_endpoints"),
-    ),
+    ("scim", _live_discover_scim),
     (
         "tunnel_m",
         _plan_live_optional_handler("tunnel_m", "live_tunnel_configs", "discover_tunnel_configs"),

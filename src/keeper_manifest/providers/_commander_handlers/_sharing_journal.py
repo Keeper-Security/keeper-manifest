@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.metadata import (
     MARKER_VERSION,
@@ -25,6 +25,12 @@ from keeper_manifest.providers._commander_handlers._sharing_helpers import (
 )
 from keeper_manifest.providers._commander_pace import (
     sharing_discover_acl_enabled,
+)
+from keeper_manifest.providers._gateway.sharing_effects import (
+    read_sharing_object_json as _gw_read_sharing_object_json,
+)
+from keeper_manifest.providers._gateway.sharing_effects import (
+    sync_sharing_session as _gw_sync_sharing_session,
 )
 
 
@@ -170,7 +176,7 @@ class _SharingJournalMixin:
                     )
                 if change.resource_type in {"sharing_folder", "sharing_shared_folder"}:
                     remote = _load_json(
-                        self._run_cmd(["get", change.keeper_uid, "--format", "json"]),
+                        _gw_read_sharing_object_json(self._run_cmd, change.keeper_uid),
                         command="get --format json",
                     )
                     if (
@@ -191,7 +197,7 @@ class _SharingJournalMixin:
                 )
                 _require_payload_str(payload, "user_email", change)
                 remote = _load_json(
-                    self._run_cmd(["get", uid, "--format", "json"]), command="get --format json"
+                    _gw_read_sharing_object_json(self._run_cmd, uid), command="get --format json"
                 )
                 if (
                     not isinstance(remote, dict)
@@ -517,7 +523,7 @@ class _SharingJournalMixin:
                             )
                 else:
                     try:
-                        self._run_cmd(["get", uid, "--format", "json"])
+                        _gw_read_sharing_object_json(self._run_cmd, uid)
                     except CapabilityError as exc:
                         # Match only the pinned Get command's exact-UID absence diagnostic.
                         text = f"{exc.reason}\n{exc.context.get('stderr', '')}"
@@ -597,15 +603,14 @@ class _SharingJournalMixin:
                     get_params = getattr(self._state_owner, "_get_keeper_params", None)
                     if callable(get_params):
                         params = get_params()
-                        from keepercommander import api as _keeper_api  # noqa: PLC0415
-
-                        if hasattr(_keeper_api, "sync_down"):
-                            _keeper_api.sync_down(params)
-                except Exception:  # noqa: BLE001
+                        _gw_sync_sharing_session(params)
+                except (PermissionError, OwnershipError):
+                    raise
+                except (CapabilityError, AttributeError, TypeError, OSError):
                     pass
                 # Prove the real folder, not merely the sidecar describing one.
                 remote = _load_json(
-                    self._run_cmd(["get", uid, "--format", "json"]), command="get --format json"
+                    _gw_read_sharing_object_json(self._run_cmd, uid), command="get --format json"
                 )
                 expected_path = str((change.after or {}).get("path") or "").strip("/")
                 remote_path = str(
@@ -677,7 +682,7 @@ class _SharingJournalMixin:
                 self._exit_journal_scope(saved_scope, clear_row_state=False)
 
     def _native_folder_acl_matches(self, change: Any, row: Any) -> bool:
-        from keeper_manifest.core.sharing_diff import _normalize_expires_at
+        from keeper_manifest.core.domains.vault.sharing_diff import _normalize_expires_at
 
         payload = row.payload
         if payload.get("kind") != "grantee":
@@ -716,7 +721,7 @@ class _SharingJournalMixin:
         )
 
     def _native_record_acl_matches(self, change: Any, row: Any) -> bool:
-        from keeper_manifest.core.sharing_diff import _normalize_expires_at
+        from keeper_manifest.core.domains.vault.sharing_diff import _normalize_expires_at
 
         payload = row.payload
         uid = str(
@@ -730,7 +735,7 @@ class _SharingJournalMixin:
         if not uid:
             return False
         remote = _load_json(
-            self._run_cmd(["get", uid, "--format", "json"]), command="get --format json"
+            _gw_read_sharing_object_json(self._run_cmd, uid), command="get --format json"
         )
         if not isinstance(remote, dict) or remote.get("record_uid") != uid:
             return False

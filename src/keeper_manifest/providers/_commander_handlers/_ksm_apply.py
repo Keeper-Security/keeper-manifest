@@ -47,7 +47,7 @@ from keeper_manifest.providers.commander_cli import (
 from keeper_manifest.secrets.ksm import ksm_client_add_kwargs, ksm_client_token_summary
 
 if TYPE_CHECKING:
-    from keeper_manifest.core.models_ksm import KsmManifestV1
+    from keeper_manifest.core.domains.ksm.models_ksm import KsmManifestV1
 
 
 def _runtime() -> Any:
@@ -109,6 +109,9 @@ class _KsmApplyMixin:
 
     _resolve_target_mc: Any
     _run_in_mc_if_needed: Any
+    _in_mc_scope: Any
+    _active_mc_id: Any
+    _effective_mc_identity: Any
     _parent_params_or_none: Any
     _get_keeper_params: Any
     _with_keeper_session_refresh: Any
@@ -195,18 +198,19 @@ class _KsmApplyMixin:
         manifest: KsmManifestV1 | None = None,
     ) -> list[ApplyOutcome]:
         """Apply supported ``keeper-ksm.v1`` rows via Commander."""
-        target_mc: str | int | None = self._resolve_target_mc(manifest)
+        raw_target_mc: str | int | None = self._resolve_target_mc(manifest)
+        effective_mc = self._effective_mc_identity(raw_target_mc)
         changes = _ksm_plan_changes(plan)
         self._ensure_keepercommander_version_for_apply()
-        if target_mc is not None and not dry_run:
+        if raw_target_mc is not None and not dry_run:
             return self._run_in_mc_if_needed(
-                target_mc,
+                raw_target_mc,
                 lambda: self._apply_ksm_plan_inner(
-                    plan, changes=changes, dry_run=False, target_mc=None
+                    plan, changes=changes, dry_run=False, target_mc=effective_mc
                 ),
             )
         return self._apply_ksm_plan_inner(
-            plan, changes=changes, dry_run=dry_run, target_mc=target_mc
+            plan, changes=changes, dry_run=dry_run, target_mc=effective_mc
         )
 
     def _apply_ksm_plan_inner(
@@ -574,7 +578,7 @@ class _KsmApplyMixin:
                 next_action="need KSMCommand.update_app(params, app_name_or_uid, new_name)",
             )
 
-        def _run_update_app(cmd: Any, params: Any, api: Any) -> None:
+        def _run_update_app(cmd: Any, params: Any, api: Any) -> CapabilityError | None:
             # SDK title lookup can collapse duplicate matches. Check all native
             # cached app titles, but never use a title to select the target.
             for uid, record in params.record_cache.items():
@@ -585,19 +589,39 @@ class _KsmApplyMixin:
                     data.get("type") == "app"
                     and str(data.get("title", "")).casefold() == new_name.casefold()
                 ):
-                    raise CapabilityError(
+                    return CapabilityError(
                         reason="KSM application rename would collide with an existing title",
                         next_action="choose a unique application title",
                     )
             cmd.update_app(params, app_uid, new_name)
+            api.sync_down(params)
+            self._assert_owned_ksm_app(params, cmd, app_uid)
+            updated_record = params.record_cache.get(app_uid)
+            updated_raw = (
+                updated_record.get("data_unencrypted", b"{}")
+                if isinstance(updated_record, Mapping)
+                else b"{}"
+            )
+            updated_data = json.loads(updated_raw)
+            if str(updated_data.get("title", "")) != new_name:
+                return CapabilityError(
+                    reason=(
+                        "KSM application rename readback failed: live title does not match "
+                        "requested name"
+                    ),
+                    next_action="inspect live KSM application state and re-plan before retrying",
+                )
+            return None
 
         try:
-            self._run_in_mc_if_needed(
+            err = self._run_in_mc_if_needed(
                 self._resolve_target_mc(),
                 lambda: self._run_owned_ksm_mutation(
                     app_uid, "KSMCommand.update_app", _run_update_app
                 ),
             )
+            if err is not None:
+                raise err
         except CapabilityError:
             raise
         except Exception as exc:
@@ -753,6 +777,26 @@ class _KsmApplyMixin:
             self._resolve_target_mc(),
             lambda: self.ksm_client_add(app_uid, **add_kwargs),
         )
+        expected_count = add_kwargs["count"]
+        raw_count, valid_count = _runtime()._count_ksm_client_tokens(
+            tokens, config_init=add_kwargs["config_init"]
+        )
+        if raw_count != expected_count or valid_count != expected_count:
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.add_client",
+                reason=(
+                    f"KSM client create returned {valid_count} valid token(s) "
+                    f"({raw_count} row(s)) for requested count={expected_count}; "
+                    "effect is partial or uncertain"
+                ),
+                uid_ref=change.uid_ref or name,
+                resource_type=change.resource_type,
+                next_action=(
+                    "inspect exact client IDs in the live KSM application before retrying; "
+                    "do not blindly replay client creation"
+                ),
+            )
         return outcome(
             change,
             "create",
@@ -815,7 +859,7 @@ class _KsmApplyMixin:
         if "|" not in secret_uid and not _looks_like_keeper_uid(secret_uid):
             try:
                 secret_uid = self._sharing_resolve_record_ref(secret_uid)
-            except Exception:
+            except (CapabilityError, ValueError):
                 pass  # leave uid as-is; Commander will surface the real error
         editable = _ksm_change_bool(change, "editable")
         if dry_run:
@@ -903,54 +947,204 @@ class _KsmApplyMixin:
                     "keepercommander.commands.ksm.KSMCommand"
                 ),
             ) from None
-        commander_api = _commander_api_or_none()
-        if target_mc is not None:
-            app_uid = self._ksm_create_app_in_mc(
-                change,
-                name=name,
-                target_mc=target_mc,
-                ksm_command=ksm_command,
-                commander_api=commander_api,
-            )
-        else:
-            app_uid = self._ksm_create_app_in_session(
-                change,
-                name=name,
-                ksm_command=ksm_command,
-                commander_api=commander_api,
-            )
-        if change.uid_ref:
-            app_uid_by_uid_ref[_ref_leaf(change.uid_ref, "keeper-ksm:apps:")] = app_uid
-        marker = encode_marker(
-            uid_ref=change.uid_ref or name,
-            manifest=plan.manifest_name,
-            resource_type=change.resource_type,
-            last_applied_at=self._utc_timestamp(),
-        )
-        # Marker write is best-effort for ApplicationRecord (KSM v5 apps);
-        # _write_marker returns False when it gracefully skips on ApplicationRecord
-        # (see vault.py docstring). Record the honest outcome rather than always
-        # claiming True. If _write_marker raises an unhandled error, roll back
-        # the newly created app so no orphan KSM application remains in tenant.
-        try:
-            marker_written = self._write_marker(app_uid, marker)
-        except Exception:
-            if change.uid_ref:
-                app_uid_by_uid_ref.pop(_ref_leaf(change.uid_ref, "keeper-ksm:apps:"), None)
-            if target_mc is None:
-                try:
-                    self.ksm_app_remove(app_uid, purge=False, force=True)
-                except Exception:  # noqa: BLE001 - best-effort compensating rollback
-                    pass
-            self._set_app_rows_cache(None)
-            raise
         from keeper_manifest.providers._commander_handlers._ksm_helpers import (
             _ksm_app_create_details,
+            _ksm_select_owned_sidecar,
         )
+        from keeper_manifest.providers._gateway.authority import IntentAuthorityIssuer
+        from keeper_manifest.providers._gateway.executor import execute_sealed_operation
+        from keeper_manifest.providers._gateway.operations import (
+            KsmAppCreateIntent,
+            KsmAppReadbackSnapshot,
+            UncertainWriteEffectError,
+        )
+        from keeper_manifest.providers._gateway.scope import startup_scope_from_params
+        from keeper_manifest.providers._write_leases import acquire_create_lease
 
-        marker_storage = "record" if marker_written else "none"
-        if not marker_written and self._persist_ksm_sidecar_marker(app_uid, marker):
-            marker_written, marker_storage = True, "vault_sidecar"
+        commander_api = _commander_api_or_none()
+        preflight_params = self._parent_params_or_none()
+        effective_mc = self._effective_mc_identity(target_mc, params=preflight_params)
+        if effective_mc is None and preflight_params is not None:
+            _ksm_select_owned_sidecar(preflight_params, plan.manifest_name)
+        allowed_mcs = frozenset({effective_mc}) if effective_mc is not None else frozenset()
+        scope = startup_scope_from_params(preflight_params, allowed_target_mcs=allowed_mcs)
+        lease = acquire_create_lease(
+            tenant_id=scope.tenant_id,
+            mc_context_id=scope.mc_context_id,
+            resource_type=change.resource_type,
+            uid_ref=change.uid_ref or name,
+            owner_proof=True,
+        )
+        created_context: dict[str, Any] = {"params": preflight_params}
+
+        mixin_self = self
+
+        class _KsmAppCreateAdapter:
+            def execute(self, _params: Any, *, name: str, target_mc: str | None) -> str:
+                if target_mc is not None and not mixin_self._in_mc_scope:
+                    mc_holder: dict[str, Any] = {}
+                    orig_with_mc = mixin_self._with_mc_context
+
+                    def _capture_mc(mc: Any, fn: Any) -> Any:
+                        def _wrapped(mc_params: Any) -> Any:
+                            mc_holder["params"] = mc_params
+                            return fn(mc_params)
+
+                        return orig_with_mc(mc, _wrapped)
+
+                    mixin_self._with_mc_context = _capture_mc  # type: ignore[method-assign]
+                    try:
+                        uid = mixin_self._ksm_create_app_in_mc(
+                            change,
+                            name=name,
+                            target_mc=target_mc,
+                            ksm_command=ksm_command,
+                            commander_api=commander_api,
+                        )
+                    finally:
+                        mixin_self._with_mc_context = orig_with_mc  # type: ignore[method-assign]
+                    if "params" in mc_holder:
+                        created_context["params"] = mc_holder["params"]
+                    return uid
+                uid = mixin_self._ksm_create_app_in_session(
+                    change,
+                    name=name,
+                    ksm_command=ksm_command,
+                    commander_api=commander_api,
+                )
+                created_context["params"] = mixin_self._parent_params_or_none()
+                return uid
+
+        def _readback_ksm_app(
+            _created_uid: str,
+            _out: Any,
+            *,
+            bypass_cache: bool = True,  # noqa: ARG001
+        ) -> KsmAppReadbackSnapshot:
+            active_params = created_context.get("params")
+            if (
+                active_params is not None
+                and commander_api is not None
+                and callable(getattr(commander_api, "sync_down", None))
+            ):
+                commander_api.sync_down(active_params)
+            return KsmAppReadbackSnapshot(params=active_params, ksm_command=ksm_command)
+
+        def _rollback_unverified_app(created_uid: str, post_exc: BaseException) -> None:
+            if change.uid_ref:
+                app_uid_by_uid_ref.pop(_ref_leaf(change.uid_ref, "keeper-ksm:apps:"), None)
+            self._set_app_rows_cache(None)
+            if effective_mc is not None or getattr(self, "_in_mc_scope", False):
+                mc_label = effective_mc or "<active-mc>"
+                raise UncertainWriteEffectError(
+                    reason=(
+                        f"KSM app create in MC {mc_label} failed after creating app "
+                        f"{created_uid} ({type(post_exc).__name__}); automatic rollback was not "
+                        "attempted in MC scope"
+                    ),
+                    uid_ref=change.uid_ref or name,
+                    resource_type=change.resource_type,
+                    next_action=(
+                        f"inspect and remove KSM app {created_uid} in MC {mc_label} by exact "
+                        "native UID before re-planning"
+                    ),
+                ) from post_exc
+            active_params = created_context.get("params")
+            try:
+                self._assert_owned_ksm_app(active_params, ksm_command, created_uid)
+            except Exception as own_exc:  # noqa: BLE001
+                raise UncertainWriteEffectError(
+                    reason=(
+                        f"KSM app create failed for {created_uid} ({type(post_exc).__name__}); "
+                        "automatic rollback refused because exact created-ID ownership could not "
+                        f"be verified ({type(own_exc).__name__})"
+                    ),
+                    uid_ref=change.uid_ref or name,
+                    resource_type=change.resource_type,
+                    next_action=(
+                        f"inspect and remove KSM app {created_uid} by exact native UID before "
+                        "re-planning"
+                    ),
+                ) from post_exc
+            try:
+                self.ksm_app_remove(created_uid, purge=False, force=True)
+            except Exception as rollback_exc:  # noqa: BLE001
+                raise UncertainWriteEffectError(
+                    reason=(
+                        f"KSM app create failed after creating app {created_uid} "
+                        f"({type(post_exc).__name__}) and compensating removal could not be "
+                        f"verified ({type(rollback_exc).__name__}); partial effect remains"
+                    ),
+                    uid_ref=change.uid_ref or name,
+                    resource_type=change.resource_type,
+                    next_action=(
+                        f"inspect and remove KSM app {created_uid} by exact native UID before "
+                        "re-planning"
+                    ),
+                ) from post_exc
+
+        app_intent = KsmAppCreateIntent(
+            name=name,
+            uid_ref=change.uid_ref or name,
+            target_mc=effective_mc,
+        )
+        authority = IntentAuthorityIssuer.issue_direct_cli(
+            app_intent,
+            canonical_bytes=json.dumps(
+                {
+                    "action": "ksm-app-create",
+                    "name": name,
+                    "target_mc": effective_mc,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            params=preflight_params,
+            scope=scope,
+            lease=lease,
+            observed_revision="create",
+        )
+        verified = execute_sealed_operation(
+            authority,
+            scope=scope,
+            params=preflight_params,
+            lease=lease,
+            command_cls=_KsmAppCreateAdapter,
+            observed_revision="create",
+            readback=_readback_ksm_app,
+            on_verify_failure=_rollback_unverified_app,
+            mc_scope=effective_mc,
+            uid_ref=change.uid_ref or name,
+            resource_type=change.resource_type,
+        )
+        app_uid = str(verified.target_id)
+        if change.uid_ref:
+            app_uid_by_uid_ref[_ref_leaf(change.uid_ref, "keeper-ksm:apps:")] = app_uid
+        # Separate authorized mutation: marker write is strictly outside readback.
+        try:
+            marker = encode_marker(
+                uid_ref=change.uid_ref or name,
+                manifest=plan.manifest_name,
+                resource_type=change.resource_type,
+                last_applied_at=self._utc_timestamp(),
+            )
+            if self._write_marker(app_uid, marker):
+                marker_written, marker_storage = True, "record"
+            elif self._persist_ksm_sidecar_marker(app_uid, marker):
+                marker_written, marker_storage = True, "vault_sidecar"
+            else:
+                raise CapabilityError(
+                    reason="KSM sidecar marker persistence was not verified after app creation",
+                    uid_ref=change.uid_ref or name,
+                    resource_type=change.resource_type,
+                    next_action=(
+                        f"verify KSM app {app_uid} is absent or clean up by exact native UID "
+                        "before re-planning"
+                    ),
+                )
+        except Exception as post_exc:
+            _rollback_unverified_app(app_uid, post_exc)
+            raise
         self._set_app_rows_cache(None)
         results: list[ApplyOutcome] = [
             outcome(
@@ -1106,8 +1300,6 @@ class _KsmApplyMixin:
                     next_action="inspect native state and re-plan; do not replay the create",
                 )
             _require_ksm_uid(uid)
-            commander_api.sync_down(params)
-            self._assert_owned_ksm_app(params, ksm_command, uid)
             return uid
 
         return _require_ksm_uid(_ksm_safe_sdk_call("KSMCommand.add_new_v5_app", create))

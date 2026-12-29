@@ -15,8 +15,8 @@ from pydantic import (
 )
 
 from keeper_manifest.core.diff_helpers import _duplicates
+from keeper_manifest.core.domains.enterprise.models_enterprise_api_key import EnterpriseApiKeyRole
 from keeper_manifest.core.errors import SchemaError
-from keeper_manifest.core.models_enterprise_api_key import EnterpriseApiKeyRole
 
 EVENTS_FAMILY: Literal["keeper-integrations-events.v1"] = "keeper-integrations-events.v1"
 

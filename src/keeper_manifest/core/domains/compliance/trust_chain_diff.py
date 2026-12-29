@@ -2,51 +2,29 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
-
-from keeper_manifest.core.diff import (
-    Change,
-    classify_live_item_change,
-    extract_live_collection,
+from keeper_manifest.core._diff_kernel import (
+    CollectionDiffSpec,
+    FamilyDiffSpec,
+    make_family_diff,
 )
 from keeper_manifest.core.domains.compliance.models_trust_chain import TrustChainManifestV1
 
-
-def compute_trust_chain_diff(
-    manifest: TrustChainManifestV1,
-    live: Mapping[str, Any] | None = None,
-    *,
-    manifest_name: str | None = None,
-    allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
-) -> list[Change]:
-    """Emit diff rows for every declared AI agent trust-chain rule."""
-    live_index = extract_live_collection(
-        live,
-        ("rules",),
+_SPEC = FamilyDiffSpec(
+    live_keys=("rules",),
+    live_unsupported_error=(
         "ai-agent-trust-chain.v1 live readback requires Keeper trust-chain/delegation "
-        "lifecycle APIs - pass live=None",
-    )
+        "lifecycle APIs - pass live=None"
+    ),
+    default_manifest_name="ai-agent-trust-chain",
+    collections=(CollectionDiffSpec(attr="rules", resource_type="trust_chain_rule"),),
+)
 
-    name = manifest_name or "ai-agent-trust-chain"
-    changes: list[Change] = []
-
-    for idx, rule in enumerate(manifest.rules):
-        payload = rule.model_dump(mode="python", exclude_none=True)
-        uid_ref = str(getattr(rule, "uid_ref", None) or f"{name}.rules.{idx}")
-        title = str(getattr(rule, "name", None) or uid_ref)
-        changes.append(
-            classify_live_item_change(
-                uid_ref=uid_ref,
-                resource_type="trust_chain_rule",
-                title=title,
-                payload=payload,
-                manifest_name=name,
-                live_index=live_index,
-            ),
-        )
-
-    return changes
-
+compute_trust_chain_diff = make_family_diff(
+    _SPEC,
+    TrustChainManifestV1,
+    name="compute_trust_chain_diff",
+    doc="Emit diff rows for every declared AI agent trust-chain rule.",
+    module=__name__,
+)
 
 __all__ = ["compute_trust_chain_diff"]

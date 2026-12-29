@@ -11,7 +11,7 @@ have on disk, and the subset of Commander capabilities the SDK relies on.
 ## Target version
 
 | artefact | source | reference |
-| Python module (`keepercommander`) | the `keepercommander` pin in `pyproject.toml` | `.commander-pin` records upstream source SHA `ba269195deda13bb9b5f3eae69e631b59288eb21` (`v18.2.1`); `keeper-manifest doctor` reports installed package version |
+| Python module (`keepercommander`) | the `keepercommander` pin in `pyproject.toml` | `.commander-pin` records upstream source SHA `91c88da590876f7b75fbfb390ad0cfd762eb464a` (`v18.2.2`); `keeper-manifest doctor` reports installed package version |
 | Bundled macOS `keeper` binary at `/Applications/Keeper Commander.app/Contents/Resources/app.asar/node_modules/.../keeper` | local workstation install | some operator workstations still have an older binary installed via the signed DMG |
 | Upstream repo | [`Keeper-Security/Commander`](https://github.com/Keeper-Security/Commander) | branch `release` is the canonical source-of-truth for this pin |
 
@@ -27,7 +27,7 @@ that gate even when the `keeper` binary itself is newer.
 ## Lockstep policy
 
 Keeper Manifest releases track the **Keeper Commander Python module minor line** declared in
-`pyproject.toml` (`keepercommander==18.2.1`). Each tagged Keeper Manifest release
+`pyproject.toml` (`keepercommander==18.2.2`). Each tagged Keeper Manifest release
 expects that Commander patch; mismatched installs risk silent argv drift on PAM
 verbs (`pam rotation edit`, `pam workflow create`, project import/extend flags).
 Bump procedure: upgrade Commander in a clean venv, run the verification gate plus smoke,
@@ -85,6 +85,8 @@ JSON shapes in enterprise discover. See
 18.2.0: pins `keepercommander==18.2.0` (`f9710f7ccfeadec8821748702b222e289b3a188f`). Includes the `register.py` team-grant `bool("off")` fix (`KC-1529`, PR #2510), `pam project delinea-import`, `pam project update` (`KC-1571`), `pamCloudResource` (`KC-1573..1576`), `--allow-copy`/`--allow-paste`, `--force-remove-share`, 50+ new `pam_settings.connection` keys, MSP cold-session hydration, JSON consistency, share-record owner cache sync, and security hardening fixes. See [Commander 18.2.0 Delta](COMMANDER_18.2.0_DELTA.md).
 
 18.2.1: pins `keepercommander==18.2.1` (`ba269195deda13bb9b5f3eae69e631b59288eb21`). Patch release (93 commits, zero `requirements.txt` changes; vendored `keeper_dag` `1.2.1 -> 1.2.3`, `discovery_common` `1.1.25 -> 1.1.26`). Preserves SCIM token/prefix/unique-groups on `scim edit` (`#2670`), adds `KC-1596` workflow warnings (`#2666`), honors `KEEPER_SSL_CERT_FILE` on PAM graph calls (`#2671`), restricts Service Mode `pam project import/extend/update` to `FILEDATA` (`#2661`, `KC-1592`), adds NSF record history & shared-folder add permission checks (`#2685`, `KC-1397`/`KC-1490`), rejects insecure keyrings (`#2688`), fixes `share-record --dry-run` / `scim push --dry-run`, `apply-membership` duplicate folders (`#2679`), Docker OIDC (`#2678`), Delinea review fixes (`#2689`), Linux biometric warning (`#2681`), `update_schema.py` `public_pem_key`/`private_key_passphrase`, and completes a broad security/logging sweep. See [Commander 18.2.1 Delta](COMMANDER_18.2.1_DELTA.md).
+
+18.2.2: pins `keepercommander==18.2.2` (`91c88da590876f7b75fbfb390ad0cfd762eb464a`). Patch release (26 commits; adds `tomli; python_version < "3.11"` MIT dependency upstream, unused on Python `>=3.11`). In `1.2.0`: includes the Commander `18.2.2` pin, Windows/POSIX boundary hardening, hardened USS `skipped_records` readback diagnostics (`KC-1599`, allowlisted `reason_code`, validated `record_uid` or `"unverified"`/`"invalid"`, no free-form `record_title`/`reason`), and compatibility safeguards (redacting/preserving existing `propertyFile` `keyValuePairs`, tolerating `pamProfile` metadata / empty `pamSettings`, and `ssl_verify=None`). In `1.2.1`: adds declarative `propertyFile` `property_groups` variable-group CRUD (`KC-1599`) and `pam profile` support (`KC-1593`: `--pam-profile` on first config plus UID-only `pam profile link`/`unlink` with live `revision` preconditions, structured `PLS_*` checks, and fresh `TunnelDAG` post-mutation readback). Inherits TLS verification hardening (`KC-1617`, `KC-1618`, `KC-1621`, `KC-1622`, `KC-1623`), `sync_down` revoked shared-folder key cleanup (`KC-1610`), SCIM display-name fallback hardening (`KC-1625`), `O_NOFOLLOW`/`0o600` first-run config creation (`KC-1626`), and NSF `forbid_rsa` EC-key selection (`KC-1608`). Excludes `KC-1624` (`--allow-http`), `KC-1619`/`KC-1585`, `--batch-file`/`KC-1620`/`KC-1616`, `MM-63`, and `property-file get --output`. See [Commander 18.2.2 Delta](COMMANDER_18.2.2_DELTA.md).
 
 18.1.9 (2026-11-05 recheck): pins `keepercommander==18.1.9` (`ba6c3a944ba359bbd3d8b3b261a30839f926f8ea`), wiring KC-1517 RBI `--allow-supply-user` and `--clipboard-buffer-size`, KC-1524 RDP `drive_redirection_path`, KC-1491 `pam project extend --resources-folder` / `--users-folder`, USS `--object-storage-bucket`, KC-1489 `pam action saas config --format json`, and KC-1442 `nsf-convert`. See [`COMMANDER_18.1.9_DELTA.md`](./COMMANDER_18.1.9_DELTA.md).
 
@@ -286,7 +288,7 @@ Status vocabulary:
 keeper --version  # verify the installed binary; `keeper-manifest doctor` reports runtime versions
 
 # 2. The Python module must match (install with pipx so CLI still works)
-python3 -m keepercommander --version  # expect 18.2.1 for this repo pin (verify with `keeper-manifest doctor`)
+python3 -m keepercommander --version  # expect 18.2.2 for this repo pin (verify with `keeper-manifest doctor`)
 
 # 3. JSON output must be wired for PAM listings
 keeper pam gateway list --format json | jq .gateways | head

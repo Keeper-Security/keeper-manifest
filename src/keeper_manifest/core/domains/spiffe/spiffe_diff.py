@@ -2,53 +2,51 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import (
-    Change,
-    classify_live_item_change,
-    extract_live_collection,
+from keeper_manifest.core._diff_kernel import (
+    CollectionDiffSpec,
+    FamilyDiffSpec,
+    make_family_diff,
 )
 from keeper_manifest.core.domains.spiffe.models_spiffe import SpiffeBindingManifestV1
 
 
-def compute_spiffe_diff(
-    manifest: SpiffeBindingManifestV1,
-    live: Mapping[str, Any] | None = None,
-    *,
-    manifest_name: str | None = None,
-    allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
-) -> list[Change]:
-    """Emit diff rows for every declared SPIFFE identity rule."""
-    live_index = extract_live_collection(
-        live,
-        ("rules",),
+def _spiffe_match_keys(rule: Any) -> tuple[str, ...]:
+    spiffe_id = str(getattr(rule, "spiffe_id", "") or "")
+    return (spiffe_id,) if spiffe_id else ()
+
+
+def _spiffe_rule_payload(rule: Any, manifest: SpiffeBindingManifestV1) -> dict[str, Any]:
+    payload = rule.model_dump(mode="python", exclude_none=True)
+    payload["manifest_trust_domain"] = manifest.trust_domain
+    payload["allowed_audiences"] = list(manifest.allowed_audiences)
+    return payload
+
+
+_SPEC = FamilyDiffSpec(
+    live_keys=("rules",),
+    live_unsupported_error=(
         "spiffe-binding.v1 live readback requires a Keeper SPIFFE/SVID policy "
-        "enforcement API - pass live=None",
-    )
+        "enforcement API - pass live=None"
+    ),
+    default_manifest_name="spiffe-binding",
+    collections=(
+        CollectionDiffSpec(
+            attr="rules",
+            resource_type="spiffe_rule",
+            payload_fn=_spiffe_rule_payload,
+            match_keys_fn=_spiffe_match_keys,
+        ),
+    ),
+)
 
-    name = manifest_name or "spiffe-binding"
-    changes: list[Change] = []
-
-    for idx, rule in enumerate(manifest.rules):
-        payload = rule.model_dump(mode="python", exclude_none=True)
-        uid_ref = str(getattr(rule, "uid_ref", None) or f"{name}.rules.{idx}")
-        title = str(getattr(rule, "name", None) or uid_ref)
-        spiffe_id = str(getattr(rule, "spiffe_id", "") or "")
-        changes.append(
-            classify_live_item_change(
-                uid_ref=uid_ref,
-                resource_type="spiffe_rule",
-                title=title,
-                payload=payload,
-                manifest_name=name,
-                live_index=live_index,
-                match_keys=(spiffe_id,) if spiffe_id else (),
-            ),
-        )
-
-    return changes
-
+compute_spiffe_diff = make_family_diff(
+    _SPEC,
+    SpiffeBindingManifestV1,
+    name="compute_spiffe_diff",
+    doc="Emit diff rows for every declared SPIFFE identity rule.",
+    module=__name__,
+)
 
 __all__ = ["compute_spiffe_diff"]

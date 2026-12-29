@@ -115,7 +115,7 @@ class GitHub:
         self.graphql_errors = False
 
     def __call__(self, args, **kwargs):
-        assert args[0] == "gh"
+        assert args[0] == "/usr/bin/gh"
         assert kwargs["check"] and kwargs["capture_output"] and kwargs["text"]
         assert 0 < kwargs["timeout"] <= 60
         assert "--admin" not in args and "--auto" not in args
@@ -126,7 +126,7 @@ class GitHub:
         if self.invalid is not None:
             return subprocess.CompletedProcess(args, 0, self.invalid)
         if args[1:3] == ["api", "graphql"]:
-            assert args == ["gh", "api", "graphql", "--input", "-"]
+            assert args == ["/usr/bin/gh", "api", "graphql", "--input", "-"]
             payload = json.loads(kwargs["input"])
             if self.graphql_errors:
                 return subprocess.CompletedProcess(args, 0, '{"errors": [{"message": "rejected"}]}')
@@ -151,7 +151,7 @@ class GitHub:
             return subprocess.CompletedProcess(args, 0, json.dumps({"data": value}))
         if args[1:3] == ["pr", "merge"]:
             assert args == [
-                "gh",
+                "/usr/bin/gh",
                 "pr",
                 "merge",
                 "17",
@@ -231,6 +231,7 @@ def github(monkeypatch):
     monkeypatch.setenv("GH_TOKEN", "test-token")
     monkeypatch.setattr(bot.sys, "argv", ["automate_release_pr.py"])
     monkeypatch.setattr(bot.subprocess, "run", fake)
+    monkeypatch.setattr(bot, "_resolve_trusted_executable", lambda _name: "/usr/bin/gh")
     monkeypatch.setattr(bot.time, "sleep", lambda _: None)
     return fake
 

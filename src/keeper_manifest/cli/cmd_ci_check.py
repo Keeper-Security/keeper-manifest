@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,7 @@ from typing import Any
 import click
 
 from keeper_manifest.core import CapabilityError, ManifestError, RefError, SchemaError, redact
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.safe_text import safe_text
@@ -111,9 +111,9 @@ def ci_check(
     payload = _ci_payload(plan_obj, status=status, strict=strict)
 
     if as_json:
-        click.echo(json.dumps(payload, indent=2))
+        km_output.emit_json(payload, indent=2)
     elif message:
-        click.echo(_message_line(plan_obj, status=status))
+        km_output.emit_terminal(_message_line(plan_obj, status=status))
 
     sys.exit(EXIT_CHANGES if drift else EXIT_OK)
 
@@ -150,7 +150,7 @@ def _message_line(plan_obj: Plan, *, status: str) -> str:
 def _emit_error(detail: str, *, as_json: bool, message: bool) -> None:
     redacted = redact(detail)
     if as_json:
-        click.echo(json.dumps({"status": "error", "changes": [], "error": redacted}, indent=2))
+        km_output.emit_json({"status": "error", "changes": [], "error": redacted}, indent=2)
     else:
         prefix = "Keeper Manifest CI check: error; " if message else "ci-check error: "
-        click.echo(f"{prefix}{safe_text(redacted, mode='plain')}", err=True)
+        km_output.emit_err(f"{prefix}{safe_text(redacted, mode='plain')}")

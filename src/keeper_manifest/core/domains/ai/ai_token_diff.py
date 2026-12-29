@@ -43,17 +43,35 @@ def compute_ai_token_diff(
             )
         return changes
 
-    live_by_name: dict[str, dict[str, Any]] = {}
+    live_by_name: dict[str, list[dict[str, Any]]] = {}
     for row in live.get("tokens") or []:
         if isinstance(row, Mapping) and row.get("name") is not None:
-            live_by_name[str(row["name"])] = dict(row)
+            live_by_name.setdefault(str(row["name"]), []).append(dict(row))
 
     for idx, token in enumerate(manifest.tokens):
         payload = token.model_dump(mode="python", exclude_none=True)
         uid_ref = getattr(token, "uid_ref", None) or f"{name}.{idx}"
         token_name = getattr(token, "name", None)
         title = str(token_name) if token_name else str(uid_ref)
-        live_row = live_by_name.get(str(token_name)) if token_name is not None else None
+        matches = live_by_name.get(str(token_name), []) if token_name is not None else []
+        if len(matches) > 1:
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=str(uid_ref),
+                    resource_type="ai_capability_token",
+                    title=title,
+                    before={},
+                    after=payload,
+                    reason=(
+                        f"ambiguous live token match: {len(matches)} live rows share "
+                        f"name {str(token_name)!r}"
+                    ),
+                    manifest_name=name,
+                ),
+            )
+            continue
+        live_row = matches[0] if len(matches) == 1 else None
 
         if live_row is None:
             changes.append(

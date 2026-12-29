@@ -17,7 +17,13 @@ import click
 import yaml
 
 from keeper_manifest.core import CapabilityError
+from keeper_manifest.core.boundaries.output import emit_terminal, emit_terminal_fields
 from keeper_manifest.core.errors import ManifestError
+from keeper_manifest.core.resource_limits import (
+    ResourceLimitError,
+    json_loads_limited,
+    positive_int_env,
+)
 from keeper_manifest.core.schema import validate_manifest
 from keeper_manifest.migrate.output import (
     publish_migration_bundle,
@@ -27,6 +33,8 @@ from keeper_manifest.migrate.output import (
 
 _PASTE_UID = "PASTE_UID_HERE"
 _SENSITIVE_NAME_RE = re.compile(r"(password|passwd|secret|token|api[_-]?key|private[_-]?key)", re.I)
+_DEFAULT_MAX_AWS_JSON_BYTES = 16 * 1024 * 1024
+_DEFAULT_MAX_AWS_JSON_DEPTH = 64
 
 
 @dataclass(frozen=True)
@@ -161,14 +169,14 @@ def from_aws_cmd(
 
     if dry_run:
         for secret, uid_ref in zip(secrets, _resolve_uid_refs(secrets), strict=True):
-            click.echo(f"{uid_ref}\t{secret.source}\t{secret.value_type}\t{secret.name}")
+            emit_terminal_fields((uid_ref, secret.source, secret.value_type, secret.name))
         return
 
     try:
         write_aws_migration(secrets, output_dir, allow_plaintext=allow_plaintext_output)
     except (ValueError, ManifestError, OSError) as exc:
         raise click.ClickException(scrub_migration_text(str(exc))) from exc
-    click.echo(f"wrote {output_dir}")
+    emit_terminal(f"wrote {output_dir}")
 
 
 def _discover_ssm(client: Any, path_prefix: str, *, dry_run: bool = False) -> list[AwsSecret]:
@@ -408,10 +416,21 @@ def _is_sensitive_name(name: str) -> bool:
 
 
 def _decode_json(raw: str) -> str | dict[str, Any] | list[Any]:
+    max_bytes = positive_int_env("KEEPER_MANIFEST_AWS_MAX_JSON_BYTES", _DEFAULT_MAX_AWS_JSON_BYTES)
+    max_depth = positive_int_env("KEEPER_MANIFEST_AWS_MAX_JSON_DEPTH", _DEFAULT_MAX_AWS_JSON_DEPTH)
     try:
-        value = json.loads(raw)
-    except json.JSONDecodeError:
-        return raw
+        value = json_loads_limited(
+            raw,
+            max_bytes=max_bytes,
+            max_depth=max_depth,
+            label="AWS secret JSON payload",
+            byte_limit_name="KEEPER_MANIFEST_AWS_MAX_JSON_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_AWS_MAX_JSON_DEPTH",
+        )
+    except ResourceLimitError as exc:
+        if "JSON parse failed" in str(exc):
+            return raw
+        raise
     if isinstance(value, dict | list):
         return value
     return raw

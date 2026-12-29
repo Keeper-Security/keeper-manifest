@@ -6,84 +6,33 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-_SENSITIVE_OPTION_NAMES = (
-    "--github-token",
-    "--slack-webhook",
-    "--servicenow-api-key",
-    "--password",
-    "--passphrase",
-    "--api-key",
-    "--secret",
-    "--token",
+from keeper_manifest.core.redact import (
+    _ARGV_REDACTED,
+    _redact_argv,
 )
-_SENSITIVE_OPTION_SUFFIXES = (
-    "-token",
-    "-secret",
-    "-webhook",
-    "-api-key",
-    "-key",
-    "-password",
-)
+
 _REDACTION_PLACEHOLDER = "***REDACTED***"
 
 
-def _is_sensitive_option(arg: str) -> bool:
-    return arg in _SENSITIVE_OPTION_NAMES or any(
-        arg.endswith(suffix) for suffix in _SENSITIVE_OPTION_SUFFIXES
-    )
-
-
-def _redact_assignment_arg(arg: str) -> str | None:
-    if "=" not in arg or not arg.startswith("--"):
-        return None
-    opt_name, _, _ = arg.partition("=")
-    if _is_sensitive_option(opt_name):
-        return f"{opt_name}={_REDACTION_PLACEHOLDER}"
-    return arg
-
-
-def _append_option_value(args: list[str], index: int, redacted: list[str]) -> int:
-    redacted.append(args[index])
-    if index + 1 >= len(args):
-        return index + 1
-    redacted.append(_REDACTION_PLACEHOLDER)
-    return index + 2
-
-
 def _redact_sensitive_args(args: Sequence[str]) -> tuple[str, ...]:
-    """Strip secret-bearing values from a CLI arglist.
+    """Strip secret-bearing values from a CLI arglist using the canonical argv redactor.
 
     Defense-in-depth for ``ShimCommandResult.args``, which is JSON-serialized
-    by Commander's ``migrate.py``. Without this, drift_watch's token options
-    leak via JSON/log output (pentest finding NEW-H1, BLOCKER for Commander
-    PR approval, 2026-05-10).
-
-    Matches exact option names and suffixes such as ``--custom-token``. Handles
-    both ``--opt value`` and ``--opt=value`` forms.
-
-    Note: the suffix list (``-token``, ``-secret``, ``-webhook``,
-    ``-api-key``, ``-key``, ``-password``) is intentionally safety-first.
-    Flags like ``--public-key`` or ``--shared-key`` may be over-redacted
-    (their values replaced with the placeholder) even though they are not
-    secrets. Minor false-positive on public-key-style flags is accepted:
-    log fidelity yields to leak prevention.
+    by Commander's ``migrate.py``. Delegates directly to
+    ``keeper_manifest.core.redact._redact_argv`` while preserving the shim's
+    diagnostic placeholder sentinel (``***REDACTED***``).
     """
-    redacted: list[str] = []
-    args_list = list(args)
-    i = 0
-    while i < len(args_list):
-        arg = args_list[i]
-        assignment = _redact_assignment_arg(arg)
-        if assignment is not None:
-            redacted.append(assignment)
-            i += 1
-            continue
-        if _is_sensitive_option(arg):
-            i = _append_option_value(args_list, i, redacted)
-            continue
-        redacted.append(arg)
-        i += 1
-    return tuple(redacted)
+    raw = list(args)
+    redacted = _redact_argv(raw)
+    out: list[str] = []
+    for orig, entry in zip(raw, redacted, strict=True):
+        if entry == _ARGV_REDACTED and orig != _ARGV_REDACTED:
+            out.append(_REDACTION_PLACEHOLDER)
+        elif _ARGV_REDACTED in entry and _ARGV_REDACTED not in orig:
+            out.append(entry.replace(_ARGV_REDACTED, _REDACTION_PLACEHOLDER))
+        else:
+            out.append(entry)
+    return tuple(out)
 
 
 @dataclass(frozen=True)

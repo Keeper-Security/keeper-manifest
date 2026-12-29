@@ -16,9 +16,10 @@ import click
 import yaml
 
 from keeper_manifest.core import CapabilityError
+from keeper_manifest.core.boundaries.net import require_safe_url
+from keeper_manifest.core.boundaries.output import emit_terminal, emit_terminal_fields
 from keeper_manifest.core.errors import ManifestError
 from keeper_manifest.core.schema import validate_manifest
-from keeper_manifest.core.url_guard import require_safe_url
 from keeper_manifest.migrate.output import (
     publish_migration_bundle,
     reject_symlink_path,
@@ -193,14 +194,14 @@ def from_azure_cmd(
 
     if dry_run:
         for secret, uid_ref in zip(secrets, _resolve_uid_refs(secrets), strict=True):
-            click.echo(f"{uid_ref}\t{secret.source}\t{secret.name}")
+            emit_terminal_fields((uid_ref, secret.source, secret.name))
         return
 
     try:
         write_azure_migration(secrets, output_dir, allow_plaintext=allow_plaintext_output)
     except (ValueError, ManifestError, OSError) as exc:
         raise click.ClickException(scrub_migration_text(str(exc))) from exc
-    click.echo(f"wrote {output_dir}")
+    emit_terminal(f"wrote {output_dir}")
 
 
 def _resolve_uid_refs(secrets: list[AzureSecret]) -> list[str]:

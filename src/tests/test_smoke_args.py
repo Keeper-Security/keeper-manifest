@@ -281,3 +281,124 @@ def test_build_smoke_envs_env_mode_clears_login_helper(monkeypatch: pytest.Monke
         assert var not in sdk_env
     assert keeper_env["KEEPER_PASSWORD"] == "admin-password"  # pragma: allowlist secret
     assert "KEEPER_MANIFEST_LOGIN_HELPER unset" in auth_path
+
+
+def test_runner_prepared_plan_helper_enforces_plan_sha_allow_delete_and_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import json
+    import os
+    import stat
+
+    import _runner
+
+    calls: list[list[str]] = []
+    created_paths: list[tuple[Path, Path]] = []
+
+    def fake_sdk_capture(
+        ok_codes: list[int], args: list[str], *, env: dict[str, str]
+    ) -> tuple[int, str]:
+        del ok_codes, env
+        calls.append(list(args))
+        out_idx = args.index("--out") + 1
+        plan_file = Path(args[out_idx])
+        created_paths.append((plan_file.parent, plan_file))
+        payload = {"schema": "keeper-manifest.prepared-plan.v1", "operations": []}
+        plan_file.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.chmod(plan_file, 0o600)
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return 2, json.dumps({"plan_sha256": digest, "plan_out": str(plan_file)})
+
+    def fake_sdk(args: list[str], *, env: dict[str, str]) -> None:
+        del env
+        calls.append(list(args))
+        plan_file = Path(args[args.index("--plan") + 1])
+        st = os.lstat(plan_file)
+        assert stat.S_ISREG(st.st_mode)
+        assert (st.st_mode & 0o077) == 0
+
+    monkeypatch.setattr(_runner, "_sdk_capture", fake_sdk_capture)
+    monkeypatch.setattr(_runner, "_sdk", fake_sdk)
+
+    manifest = Path("empty.yaml")
+    tmp_dir, plan_file, sha = _runner._prepare_plan_artifact(
+        manifest, env={"KEEPER_CONFIG": "cfg.json"}, allow_delete=True, label="destroy plan"
+    )
+    assert tmp_dir.exists() and plan_file.exists()
+    assert "--allow-delete" in calls[0]
+    assert "--out" in calls[0]
+    assert len(sha) == 64
+
+    try:
+        _runner._apply_prepared_plan_artifact(
+            manifest,
+            plan_file=plan_file,
+            plan_sha256=sha,
+            env={"KEEPER_CONFIG": "cfg.json"},
+            allow_delete=True,
+        )
+    finally:
+        _runner._cleanup_plan_artifact(tmp_dir, plan_file)
+
+    assert calls[1] == [
+        "apply",
+        "--allow-delete",
+        "--plan",
+        str(plan_file),
+        "--expected-plan-sha256",
+        sha,
+        "--auto-approve",
+        str(manifest),
+    ]
+    assert not plan_file.exists()
+    assert not tmp_dir.exists()
+
+
+def test_runner_prepared_plan_helper_rejects_raw_sha_and_broad_mode_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import json
+    import os
+
+    import _runner
+
+    seen: list[tuple[Path, Path]] = []
+
+    def fake_raw_sha_capture(
+        ok_codes: list[int], args: list[str], *, env: dict[str, str]
+    ) -> tuple[int, str]:
+        del ok_codes, env
+        plan_file = Path(args[args.index("--out") + 1])
+        seen.append((plan_file.parent, plan_file))
+        payload = {"schema": "keeper-manifest.prepared-plan.v1", "operations": []}
+        text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        plan_file.write_text(text, encoding="utf-8")
+        os.chmod(plan_file, 0o600)
+        raw_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        return 2, json.dumps({"plan_sha256": raw_sha})
+
+    monkeypatch.setattr(_runner, "_sdk_capture", fake_raw_sha_capture)
+    with pytest.raises(_runner.SmokeError, match="mismatch"):
+        _runner._prepare_plan_artifact(Path("m.yaml"), env={})
+    assert not seen[-1][1].exists() and not seen[-1][0].exists()
+
+    def fake_broad_mode_capture(
+        ok_codes: list[int], args: list[str], *, env: dict[str, str]
+    ) -> tuple[int, str]:
+        del ok_codes, env
+        plan_file = Path(args[args.index("--out") + 1])
+        seen.append((plan_file.parent, plan_file))
+        payload = {"schema": "keeper-manifest.prepared-plan.v1", "operations": []}
+        plan_file.write_text(json.dumps(payload), encoding="utf-8")
+        os.chmod(plan_file, 0o640)
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return 2, json.dumps({"plan_sha256": digest})
+
+    monkeypatch.setattr(_runner, "_sdk_capture", fake_broad_mode_capture)
+    with pytest.raises(_runner.SmokeError, match="permissions too broad"):
+        _runner._prepare_plan_artifact(Path("m.yaml"), env={})
+    assert not seen[-1][1].exists() and not seen[-1][0].exists()

@@ -31,6 +31,7 @@ def _provider() -> CommanderCliProvider:
     provider._config = None
     provider._password = None
     provider._bin = "keeper"
+    provider._bin_path = "keeper"
     provider._service_timeout = 1
     provider._can_attempt_in_process_login = lambda: False
     return provider
@@ -527,7 +528,19 @@ def test_node_delta_update_uses_keeper_uid_and_native_displayname(monkeypatch):
         "keeper_manifest.providers._commander_handlers.enterprise.enterprise_node_command_class",
         lambda: lambda: command,
     )
-    ctx = _EnterpriseApplyCtx(None, lambda: object(), False, set(), set())
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
+    ctx = _EnterpriseApplyCtx(
+        None,
+        lambda: SimpleNamespace(
+            enterprise={"nodes": [{"node_id": 123, "data": {"displayname": "Old"}}]}
+        ),
+        False,
+        set(),
+        set(),
+    )
     change = Change(
         ChangeKind.UPDATE,
         "logical",
@@ -598,6 +611,7 @@ def test_team_membership_reconciles_actual_ids_after_new_entities_exist(monkeypa
         module, "keeper_api_module", lambda: SimpleNamespace(query_enterprise=lambda p: None)
     )
     handler._with_keeper_session_refresh = lambda fn: fn()
+    params.enterprise["managed_nodes"] = []
     ctx = _EnterpriseApplyCtx(
         SimpleNamespace(
             users=[SimpleNamespace(uid_ref="user.logical", email="new@example.test")],
@@ -609,6 +623,7 @@ def test_team_membership_reconciles_actual_ids_after_new_entities_exist(monkeypa
         set(),
         set(),
         created_team_uids={"team.logical": "TEAM_NATIVE"},
+        role_uid_to_keeper_uid={"role.logical": "201"},
     )
     change = Change(
         ChangeKind.CREATE,

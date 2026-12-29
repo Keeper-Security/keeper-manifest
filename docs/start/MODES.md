@@ -30,7 +30,7 @@ Core actions:
 - Validate schemas offline (`validate`).
 - Preview deltas versus mock storage or a Commander-backed tenant (`plan`, `diff`).
 - Apply writes once approvals land (`apply`; `--dry-run` stays default until explicitly lifted).
-- Import unmanaged entities (`import`), lift Commander exports (`export`), discover unmanaged rows (`discover`).
+- Write a live tenant as YAML (`export --tenant`), take ownership of what is already there across vault, PAM, sharing, KSM, enterprise, and MSP (`import` — ownership-only; Python-only in this release), and list unmanaged rows in a PAM project file (`discover`).
 - Run refusal tooling (`refusal`), compliance-facing reports (`report ...`), bundles (`bundle`), or Keeper Commander passthrough when debugging (`keeper-run`).
 
 ---

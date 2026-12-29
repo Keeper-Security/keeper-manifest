@@ -42,6 +42,11 @@ from typing import Any
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.metadata import MANAGER_NAME
+from keeper_manifest.core.path_guard import atomic_write_text
+from keeper_manifest.core.safe_subprocess import (
+    resolve_safe_keeper_executable,
+    scrubbed_env,
+)
 from keeper_manifest.core.schema import SHARING_FAMILY
 from keeper_manifest.core.sharing_diff import (
     _RECORD_SHARE_RESOURCE,
@@ -142,9 +147,10 @@ def _pam_attach_filename() -> str:
 
 def _prepare_machine_attachment_file() -> list[Path]:
     path = Path.home() / _pam_attach_filename()
-    path.write_text(
+    atomic_write_text(
+        path,
         "Keeper Manifest live smoke attachment. Safe to delete.\n",
-        encoding="utf-8",
+        mode=0o600,
     )
     return [path]
 
@@ -182,10 +188,15 @@ def _verify_pam_machine_attachment(records: Sequence[Any]) -> None:
     if not config_path:
         raise AssertionError("KEEPER_CONFIG must be populated by the smoke runner before verify()")
 
+    child_env = scrubbed_env()
+    child_env["KEEPER_CONFIG"] = config_path
+    keeper_bin = resolve_safe_keeper_executable("keeper")
     blob = ""
     for fmt in ("json", "detail", "fields"):
         completed = subprocess.run(
-            ["keeper", "--config", config_path, "get", keeper_uid, "--format", fmt],
+            [keeper_bin, "--config", config_path, "get", keeper_uid, "--format", fmt],
+            env=child_env,
+            shell=False,
             capture_output=True,
             text=True,
             check=False,
@@ -196,7 +207,9 @@ def _verify_pam_machine_attachment(records: Sequence[Any]) -> None:
             return
 
     fr = subprocess.run(
-        ["keeper", "--config", config_path, "file-report", "--format", "json"],
+        [keeper_bin, "--config", config_path, "file-report", "--format", "json"],
+        env=child_env,
+        shell=False,
         capture_output=True,
         text=True,
         check=False,
@@ -1138,9 +1151,30 @@ def run_cli_manifest_example_matrix(
     """
     root = repo_root if repo_root is not None else _REPO_ROOT
     logger = log or logging.getLogger("sdk_smoke.scenarios.gg5")
-    run_env = os.environ.copy()
+    forbidden_extra_exact = frozenset(
+        {
+            "BASH_ENV",
+            "ENV",
+            "IFS",
+            "NODE_OPTIONS",
+            "PATH",
+            "PROMPT_COMMAND",
+            "PYTHONHOME",
+            "PYTHONINSPECT",
+            "PYTHONOPT",
+            "PYTHONPATH",
+            "PYTHONSTARTUP",
+            "PYTHONUSERBASE",
+        }
+    )
+    forbidden_extra_prefixes = ("LD_", "DYLD_", "BASH_FUNC_")
+    run_env = scrubbed_env()
     if extra_env:
-        run_env.update(extra_env)
+        for key, value in extra_env.items():
+            upper = key.upper()
+            if upper in forbidden_extra_exact or upper.startswith(forbidden_extra_prefixes):
+                raise ValueError(f"refusing disallowed extra_env override: {key!r}")
+            run_env[key] = value
 
     failures: list[str] = []
     for spec in _CLI_MANIFEST_EXAMPLES:
@@ -1163,10 +1197,12 @@ def run_cli_manifest_example_matrix(
             validate_cmd,
             cwd=str(root),
             env=run_env,
+            shell=False,
             capture_output=True,
             text=True,
             check=False,
             stdin=subprocess.DEVNULL,
+            timeout=120,
         )
         tail_err = val.stderr.strip()[-400:] if val.stderr.strip() else ""
         if val.returncode not in validate_ok:
@@ -1207,10 +1243,12 @@ def run_cli_manifest_example_matrix(
             plan_cmd,
             cwd=str(root),
             env=run_env,
+            shell=False,
             capture_output=True,
             text=True,
             check=False,
             stdin=subprocess.DEVNULL,
+            timeout=120,
         )
         logger.info(
             "GG5 plan result scenario=%s rc=%s provider=%s",

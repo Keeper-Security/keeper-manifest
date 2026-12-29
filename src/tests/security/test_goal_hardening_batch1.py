@@ -182,21 +182,34 @@ class TestVaultMigrationHardening:
             "secret//double",
         ],
     )
-    def test_vault_urls_reject_traversal_and_special_chars(self, bad_path: str) -> None:
+    def test_vault_urls_reject_traversal_and_special_chars(
+        self, monkeypatch: pytest.MonkeyPatch, bad_path: str
+    ) -> None:
+        monkeypatch.setattr(
+            "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+        )
         client = from_vault.VaultHttpClient("https://vault.example", "tok", kv_version=2)
         with pytest.raises(ValueError):
             client._list_url(bad_path)
         with pytest.raises(ValueError):
             client._read_url(bad_path)
 
-    def test_vault_url_quotes_safe_segments(self) -> None:
+    def test_vault_url_quotes_safe_segments(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+        )
         client = from_vault.VaultHttpClient("https://vault.example", "tok", kv_version=2)
         assert (
             client._read_url("secret/team a/db+1")
             == "https://vault.example/v1/secret/data/team%20a/db%2B1"
         )
 
-    def test_vault_list_recursive_rejects_traversal_key_from_server(self) -> None:
+    def test_vault_list_recursive_rejects_traversal_key_from_server(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+        )
         client = from_vault.VaultHttpClient("https://vault.example", "tok", kv_version=2)
         client.list = MagicMock(return_value=["../../sys/raw/core"])  # type: ignore[method-assign]
         with pytest.raises(ValueError):
@@ -205,6 +218,9 @@ class TestVaultMigrationHardening:
     def test_vault_get_json_uses_safe_urlopen_and_enforces_size_cap(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setattr(
+            "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+        )
         monkeypatch.setenv("KEEPER_MANIFEST_VAULT_MAX_RESPONSE_BYTES", "32")
         client = from_vault.VaultHttpClient("https://vault.example", "tok", kv_version=2)
 

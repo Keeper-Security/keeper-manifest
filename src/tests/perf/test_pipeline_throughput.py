@@ -427,7 +427,9 @@ def _run_synthetic_discover_probe(
     from keeper_manifest.providers._commander import transport_helpers
     from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _b: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
 
     data_key = b"\x71" * 32

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from keeper_manifest.core.boundaries.env_export import render_ksm_env_eval_hint
 from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 
 if TYPE_CHECKING:
@@ -114,7 +115,7 @@ def _render_docker_env_snippet(candidates: list[CredentialCandidate]) -> str:
         #   keeper-manifest run -- docker-compose up
         #
         # Or generate a .env file from KSM:
-        #   eval "$(./ksm-env.sh)" && docker-compose --env-file /dev/stdin up < <(env)
+        #   {render_ksm_env_eval_hint()} && docker-compose --env-file /dev/stdin up < <(env)
         #
         # KSM-managed variables:
         {vars_list}

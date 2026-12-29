@@ -10,6 +10,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
+uv run --all-packages python scripts/security/check_checkout_origin.py --checkout .
 uv run --all-packages ruff check .
 uv run --all-packages ruff format --check .
 uv run --all-packages bandit -q -c pyproject.toml \
@@ -20,7 +21,16 @@ uv run --all-packages bandit -q -c pyproject.toml \
   src/keeper-manifest-drift-watch/keeper_manifest_drift_watch \
   integrations \
   scripts
+uv run --all-packages pytest -q \
+  src/tests/test_checkout_origin_guard.py \
+  src/tests/test_boundary_guard.py \
+  src/tests/test_core_boundary_gate.py \
+  src/tests/security/test_b1_gate_entrypoint.py
 python3 scripts/security/execution_surface.py --check
+python3 scripts/security/boundary_guard.py --check
+python3 scripts/security/core_boundary_gate.py --root . --manifest scripts/security/migrated_modules.json --legacy-policy scripts/security/legacy_non_core_policy.json --print-summary
+python3 scripts/security/check_schema_field_dispositions.py --root .
+uv run --all-packages python scripts/security/check_routes_and_contracts.py
 uv run --all-packages mypy -p keeper_manifest
 uv run --all-packages mypy -p keeper_manifest_mcp_server
 uv run --all-packages mypy -p keeper_manifest_drift_watch
@@ -34,7 +44,14 @@ fi
 uv run --all-packages pytest -q src/keeper-manifest-mcp-server/tests
 uv run --all-packages pytest -q src/keeper-manifest-drift-watch/tests
 uv run --all-packages python scripts/coverage/capability_audit.py --fail-on-drift
-uv run --all-packages mkdocs build --strict --site-dir /tmp/km-mkdocs-gate
+_tmp_mkdocs="$(mktemp -d "${TMPDIR:-/tmp}/km-mkdocs-gate.XXXXXX")"
+_tmp_baseline=""
+_cleanup_gate_tmp() {
+  rm -rf "$_tmp_mkdocs"
+  [[ -n "$_tmp_baseline" ]] && rm -f "$_tmp_baseline"
+}
+trap _cleanup_gate_tmp EXIT
+uv run --all-packages mkdocs build --strict --site-dir "$_tmp_mkdocs"
 # Run detect-secrets locally against the trusted baseline when available offline
 # so secret-scan failures are caught before pushing (CI also runs secret-scan.yml).
 _ds_cmd=()
@@ -45,7 +62,6 @@ elif command -v uvx >/dev/null 2>&1 && uvx --offline detect-secrets==1.5.0 --ver
 fi
 if [[ ${#_ds_cmd[@]} -gt 0 ]]; then
   _tmp_baseline="$(mktemp -t km-secrets-baseline.XXXXXX.json)"
-  trap 'rm -f "$_tmp_baseline"' EXIT
   if git rev-parse --verify origin/main >/dev/null 2>&1 && git cat-file -e "origin/main:.secrets.baseline" 2>/dev/null; then
     git show "origin/main:.secrets.baseline" > "$_tmp_baseline"
   elif [[ -f .secrets.baseline ]]; then

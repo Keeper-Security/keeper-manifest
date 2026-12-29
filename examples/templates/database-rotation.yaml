@@ -5,9 +5,7 @@
 # Preview: none (avoid pam_configurations[].default_rotation_schedule unless KEEPER_MANIFEST_PREVIEW=1)
 # Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
 # =============================================================================
-# Nested rotation_settings under each pamUser is the GA Commander path. Use `scripts[]`
-# on the pam_configuration for org-wide hooks (notifications, CMDB tags) that must run
-# adjacent to rotation events.
+# Nested rotation_settings under each pamUser is the GA Commander path.
 
 schema: pam-environment.v1
 version: "1"
@@ -42,14 +40,6 @@ pam_configurations:
       ai_terminate_session_on_detection: "off"
     network_id: corp-data-net
     network_cidr: 10.60.0.0/22
-    # Hook dictionaries are Commander-specific - keep IDs aligned with your gateway build.
-    scripts:
-      - id: corp-data-pre-rotate-notify
-        type: webhook
-        description: "Ping data-platform Slack + CMDB maintenance window"
-      - id: corp-data-post-rotate-verify
-        type: command
-        description: "Run SQL connectivity smoke as the new secret lands"
     port_mapping:
       - "35432=postgresql"
       - "33306=mysql"

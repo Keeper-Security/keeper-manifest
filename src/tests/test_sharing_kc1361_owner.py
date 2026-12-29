@@ -31,6 +31,7 @@ def test_record_share_to_owner_is_conflict() -> None:
         _record_share_manifest(),
         live_share_records=[],
         record_owner_emails={REC: "owner@example.com"},
+        manifest_name="vault-sharing",
     )
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.CONFLICT
@@ -58,6 +59,7 @@ def test_share_folder_grantee_to_owner_is_conflict() -> None:
         manifest,
         live_share_folders=[],
         shared_folder_owner_emails={SF: "owner@example.com"},
+        manifest_name="vault-sharing",
     )
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.CONFLICT

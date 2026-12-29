@@ -11,6 +11,7 @@ import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from keeper_manifest.core.boundaries.identity import select_unique_by_key
 from keeper_manifest.core.diff import Change
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.planner import Plan
@@ -282,7 +283,12 @@ def _rotation_config_ref(
     config_ref = _non_empty_str(resource.get("pam_configuration_uid_ref"))
     configs = [cfg for cfg in source.get("pam_configurations") or [] if isinstance(cfg, Mapping)]
     if config_ref:
-        config = next((cfg for cfg in configs if cfg.get("uid_ref") == config_ref), None)
+        config = select_unique_by_key(
+            configs,
+            lambda cfg: str(cfg.get("uid_ref") or ""),
+            config_ref,
+            entity_label="pam_configuration",
+        )
         config_title = _non_empty_str(config.get("title")) if config is not None else None
         return config_ref, config_title
     if len(configs) == 1:

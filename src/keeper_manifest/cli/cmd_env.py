@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-import shlex
 import sys
+import unicodedata
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +12,8 @@ from typing import Any
 
 import click
 
+from keeper_manifest.core.boundaries import env_export as km_env_export
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.credential_refs import (
     CredentialResolver,
     ResolutionPolicy,
@@ -21,7 +23,6 @@ from keeper_manifest.core.credential_refs import (
 )
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.manifest_loader import merge_manifest_documents
-from keeper_manifest.core.redact import redact
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -36,43 +37,13 @@ _REF_KEYS = (
 )
 _SUPPORTED_ENV_PROVIDERS: frozenset[str] = frozenset({"mock", "commander"})
 _ENV_RESOLVER: ContextVar[CredentialResolver | None] = ContextVar("env_resolver", default=None)
-_DANGEROUS_EXPORT_ENV_NAMES: frozenset[str] = frozenset(
-    {
-        "LD_PRELOAD",
-        "LD_LIBRARY_PATH",
-        "LD_AUDIT",
-        "LD_CONFIG_PATH",
-        "DYLD_INSERT_LIBRARIES",
-        "DYLD_LIBRARY_PATH",
-        "DYLD_FRAMEWORK_PATH",
-        "BASH_ENV",
-        "ENV",
-        "PATH",
-        "PYTHONPATH",
-        "PYTHONSTARTUP",
-        "PYTHONHOME",
-        "PYTHONUSERBASE",
-        "PROMPT_COMMAND",
-        "IFS",
-        "SHELLOPTS",
-        "BASHOPTS",
-        "CDPATH",
-        "GLOBIGNORE",
-        "PERL5OPT",
-        "RUBYOPT",
-        "NODE_OPTIONS",
-        "CLASSPATH",
-    }
-)
-_DANGEROUS_EXPORT_ENV_PREFIXES: tuple[str, ...] = ("LD_", "DYLD_", "BASH_FUNC_")
 
 
 def _validate_export_var_name(name: str) -> None:
-    upper = name.upper()
-    if upper in _DANGEROUS_EXPORT_ENV_NAMES or any(
-        upper.startswith(prefix) for prefix in _DANGEROUS_EXPORT_ENV_PREFIXES
-    ):
-        raise click.UsageError(f"refusing to export dangerous environment variable name {name!r}")
+    try:
+        km_env_export.validate_export_var_name(name, context="env export")
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
 
 
 @dataclass(frozen=True)
@@ -129,7 +100,9 @@ def env_cmd(
     if reveal:
         if manifest_path is None:
             raise click.UsageError("--reveal requires an explicit [MANIFEST] or --manifest path")
-        if manifest_path.is_symlink():
+        from keeper_manifest.core.path_guard import is_symlink_or_junction  # noqa: PLC0415
+
+        if is_symlink_or_junction(manifest_path):
             raise click.UsageError(f"refusing --reveal on symlinked manifest path: {manifest_path}")
     try:
         provider = _validate_env_provider(str((ctx.obj or {}).get("provider") or "mock"))
@@ -167,14 +140,21 @@ def env_cmd(
             ]
         for mapping, value in zip(mappings, values):
             if export_shell:
-                click.echo(f"export {mapping.var_name}={shlex.quote(value)}")
+                km_output.emit_terminal_raw(
+                    km_env_export.render_posix_export_line(
+                        mapping.var_name, value, context="env export"
+                    ),
+                    redact_secrets=False,
+                )
             else:
-                click.echo(f"{mapping.var_name}={value}")
+                # When reveal=False the value is the literal "********" mask (which redact()
+                # would collapse to "***"); when reveal=True the operator explicitly opted in.
+                km_output.emit_terminal(f"{mapping.var_name}={value}", redact_secrets=False)
     except CapabilityError as exc:
-        click.echo(f"error: {redact(str(exc))}", err=True)
+        km_output.emit_err(f"error: {exc}")
         sys.exit(EXIT_CAPABILITY)
     except Exception as exc:  # noqa: BLE001
-        click.echo(f"error: {redact(str(exc))}", err=True)
+        km_output.emit_err(f"error: {exc}")
         sys.exit(EXIT_GENERIC)
     sys.exit(EXIT_OK)
 
@@ -254,6 +234,12 @@ def _var_name_for(node: dict[str, Any], *, path: str, parent_key: str, ref_key: 
     for key in ("env_var", "var_name", "name"):
         value = node.get(key)
         if isinstance(value, str) and value.strip():
+            if key in ("env_var", "var_name") and (
+                not value.isascii()
+                or value != value.strip()
+                or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+            ):
+                return value
             return _normalise_env_name(value)
     if parent_key and _looks_like_env_name(parent_key):
         return parent_key
@@ -268,7 +254,8 @@ def _var_name_for(node: dict[str, Any], *, path: str, parent_key: str, ref_key: 
 
 
 def _normalise_env_name(value: str) -> str:
-    clean = re.sub(r"[^A-Za-z0-9]+", "_", value).strip("_").upper()
+    normalized = unicodedata.normalize("NFKC", value)
+    clean = re.sub(r"[^A-Za-z0-9]+", "_", normalized).strip("_").upper()
     return clean or "KSM_VALUE"
 
 

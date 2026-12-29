@@ -10,6 +10,7 @@ from typing import Literal, cast
 
 import click
 
+from keeper_manifest.core.errors import CollisionError
 from keeper_manifest.core.planner import Plan
 
 
@@ -20,7 +21,11 @@ def build_plan(
     *,
     allow_delete: bool,
 ) -> Plan:
-    bundle = runtime._load_plan_context(ctx, manifest_path)
+    try:
+        bundle = runtime._load_plan_context(ctx, manifest_path)
+    except runtime.CapabilityError as exc:
+        runtime._echo_capability_error("provider error", exc)
+        sys.exit(runtime.EXIT_CAPABILITY)
     ctx.obj["_plan_bundle"] = bundle
     try:
         changes, capability_subject = runtime._dispatch_plan_changes(
@@ -29,8 +34,15 @@ def build_plan(
             bundle,
             allow_delete=allow_delete,
         )
+    except CollisionError as exc:
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"conflict: {exc}")
+        sys.exit(runtime.EXIT_CONFLICT)
     except runtime.OwnershipError as exc:
-        click.echo(f"ownership error: {exc}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"ownership error: {exc}")
         sys.exit(runtime.EXIT_CAPABILITY)
     except runtime.CapabilityError as exc:
         runtime._echo_capability_error("discovery failed", exc)
@@ -52,8 +64,68 @@ def build_plan(
             ),
         )
 
+    plan_sidecars = getattr(bundle.provider, "plan_sidecar_reconciliations", None)
+    if callable(plan_sidecars):
+        live_records = getattr(bundle, "live", ())
+        try:
+            sidecar_changes = plan_sidecars(capability_subject, live_records, changes)
+        except runtime.OwnershipError as exc:
+            from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+            km_output.emit_err(f"ownership error: {exc}")
+            sys.exit(runtime.EXIT_CAPABILITY)
+        except runtime.CapabilityError as exc:
+            runtime._echo_capability_error("sidecar planning failed", exc)
+            sys.exit(runtime.EXIT_CAPABILITY)
+        if sidecar_changes:
+            changes.extend(sidecar_changes)
+
     plan_obj = cast("Plan", runtime.core_build_plan(bundle.manifest_name, changes, bundle.order))
     plan_obj.allow_delete = allow_delete
+    base_manifest_path = ctx.obj.get("_merged_manifest_base_path") or manifest_path
+    try:
+        plan_obj._source_path = str(Path(base_manifest_path).resolve())
+    except OSError:
+        plan_obj._source_path = str(base_manifest_path)
+    source_digest = ctx.obj.get("_apply_source_digest") or ctx.obj.get("_plan_source_digest")
+    if isinstance(source_digest, str) and source_digest.strip():
+        plan_obj._source_digest = source_digest.strip().lower()
+    else:
+        import hashlib
+        import json
+
+        from keeper_manifest.core.boundaries import fs as km_fs
+
+        include_paths_obj = ctx.obj.get("_manifest_include_paths")
+        try:
+            if include_paths_obj:
+                inputs: list[dict[str, str]] = []
+                for path in include_paths_obj:
+                    canonical = Path(path).expanduser().resolve()
+                    with km_fs.WorkspaceRoot(canonical.parent, label="manifest") as root:
+                        raw = km_fs.read_bytes(root, canonical.name, label="manifest")
+                    inputs.append(
+                        {
+                            "path": str(canonical),
+                            "sha256": hashlib.sha256(raw).hexdigest(),
+                        }
+                    )
+                if len(inputs) == 1:
+                    plan_obj._source_digest = inputs[0]["sha256"]
+                else:
+                    plan_obj._source_digest = hashlib.sha256(
+                        json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()
+                    ).hexdigest()
+            else:
+                raw_bytes = km_fs.read_bytes_limited(
+                    manifest_path,
+                    max_bytes=5 * 1024 * 1024,
+                    label="manifest source",
+                    limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                )
+                plan_obj._source_digest = hashlib.sha256(raw_bytes).hexdigest()
+        except (OSError, ValueError, km_fs.ResourceLimitError):
+            pass
     if bundle.k8s_eso is not None:
         plan_obj._k8s_eso_manifest = bundle.k8s_eso
         live_bindings = ctx.obj.pop("_k8s_eso_live_bindings", None)
@@ -61,6 +133,9 @@ def build_plan(
             plan_obj._k8s_eso_live_bindings = dict(live_bindings)
     elif bundle.terraform is not None:
         plan_obj._terraform_manifest = bundle.terraform
+        tf_digest = ctx.obj.pop("_terraform_workspace_digest", None)
+        if isinstance(tf_digest, str) and tf_digest.strip():
+            plan_obj._terraform_workspace_digest = tf_digest.strip().lower()
     enforce_lock_gate(runtime, ctx, plan_obj, manifest_path)
     return plan_obj
 
@@ -96,7 +171,9 @@ def enforce_lock_gate(
         runtime._echo_capability_error("lock error", exc)
         sys.exit(runtime.EXIT_CAPABILITY)
     except NotImplementedError as exc:
-        click.echo(f"capability error: {runtime.redact(str(exc))}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"capability error: {runtime.redact(str(exc))}")
         sys.exit(runtime.EXIT_CAPABILITY)
 
 
@@ -111,10 +188,9 @@ def maybe_seed_mock_from_state_manifest(
         return
     resolved_seed = state_from.expanduser().resolve()
     if not resolved_seed.is_file():
-        click.echo(
-            f"capability error: --state-from path does not exist ({state_from})",
-            err=True,
-        )
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"capability error: --state-from path does not exist ({state_from})")
         sys.exit(runtime.EXIT_CAPABILITY)
     if ctx.obj.get("provider", "mock") != "mock":
         click.echo(
@@ -169,10 +245,9 @@ def load_spec_state_manifest_for_mock(
         return None
     resolved_seed = state_from.expanduser().resolve()
     if not resolved_seed.is_file():
-        click.echo(
-            f"capability error: --state-from path does not exist ({state_from})",
-            err=True,
-        )
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"capability error: --state-from path does not exist ({state_from})")
         sys.exit(runtime.EXIT_CAPABILITY)
     if ctx.obj.get("provider", "mock") != "mock":
         click.echo(
@@ -184,10 +259,11 @@ def load_spec_state_manifest_for_mock(
     try:
         typed = runtime.load_declarative_manifest(resolved_seed)
     except Exception as exc:
-        click.echo(
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(
             "capability error: --state-from for keeper-manifest-spec.v1 must be a "
-            f"valid keeper-manifest-spec.v1 manifest ({type(exc).__name__})",
-            err=True,
+            f"valid keeper-manifest-spec.v1 manifest ({type(exc).__name__})"
         )
         sys.exit(runtime.EXIT_CAPABILITY)
     if not isinstance(typed, runtime.KeeperManifestSpecManifestV1):

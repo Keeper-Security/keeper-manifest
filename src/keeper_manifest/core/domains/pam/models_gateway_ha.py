@@ -18,7 +18,7 @@ class GatewayHaStrategy(StrEnum):
 
 
 class GatewayHaMember(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     uid_ref: str = Field(
         ...,
@@ -42,7 +42,7 @@ class GatewayHaMember(BaseModel):
 
 
 class GatewayHaHealthCheck(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     interval_seconds: int = Field(30, ge=5)
     timeout_seconds: int = Field(10, ge=1)
@@ -59,7 +59,7 @@ class GatewayHaHealthCheck(BaseModel):
 
 
 class GatewayHaCluster(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     name: str
     description: str | None = None
@@ -91,7 +91,7 @@ class GatewayHaCluster(BaseModel):
 class GatewayHaManifestV1(BaseModel):
     """Root model for a gateway-ha.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("gateway-ha.v1", alias="schema")
     name: str

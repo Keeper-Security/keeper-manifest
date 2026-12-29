@@ -31,6 +31,38 @@ def test_operator_module_importable_without_kopf() -> None:
     assert hasattr(mod, "_run_keeper_manifest_apply")
 
 
+_FAKE_PLAN_SHA = "a" * 64
+
+
+def _materialize_fake_plan_out(
+    cmd: list[str],
+    stdout_json: str,
+    *,
+    mode: int = 0o600,
+    include_sha: bool = True,
+    plan_sha256: str = _FAKE_PLAN_SHA,
+    use_real_ntfs: bool = True,
+) -> str:
+    import json
+    import os
+    import sys
+
+    if "--out" not in cmd:
+        return stdout_json
+    out_path = cmd[cmd.index("--out") + 1]
+    if use_real_ntfs and os.name == "nt" and sys.platform == "win32" and mode == 0o600:
+        _write_win_private_plan_file(out_path)
+    else:
+        with open(out_path, "w", encoding="utf-8") as fh:
+            fh.write("{}\n")
+        os.chmod(out_path, mode)
+    if not include_sha:
+        return stdout_json
+    payload = json.loads(stdout_json)
+    payload["plan_sha256"] = plan_sha256
+    return json.dumps(payload)
+
+
 def _plan_json(
     *,
     create: int = 0,
@@ -347,14 +379,25 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
             assert rec_out["planSummary"]["conflict"] == 0
 
     # 2. Positive converged dry_run=False: pre-plan rc=2 JSON + apply rc=0 human text + post-plan rc=0 JSON -> reconcile succeeds!
+    observed_plan_paths: list[str] = []
+
     def converged_live_side_effect(cmd, **_kw):  # type: ignore[no-untyped-def]
         if cmd[1] == "apply":
+            assert "--plan" in cmd
+            assert "--expected-plan-sha256" in cmd
+            assert cmd[cmd.index("--expected-plan-sha256") + 1] == _FAKE_PLAN_SHA
+            assert "--auto-approve" in cmd
+            observed_plan_paths.append(cmd[cmd.index("--plan") + 1])
             return MagicMock(returncode=0, stdout="Applied 1 change.\n", stderr="")
         if not hasattr(converged_live_side_effect, "plan_calls"):
             converged_live_side_effect.plan_calls = 0  # type: ignore[attr-defined]
         converged_live_side_effect.plan_calls += 1  # type: ignore[attr-defined]
         if converged_live_side_effect.plan_calls == 1:  # type: ignore[attr-defined]
-            return MagicMock(returncode=2, stdout=_plan_json(create=1, noop=1), stderr="")
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_fake_plan_out(cmd, _plan_json(create=1, noop=1)),
+                stderr="",
+            )
         return MagicMock(
             returncode=0,
             stdout=_plan_json(
@@ -386,6 +429,7 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
             "conflict": 0,
             "noop": 2,
         }
+    assert observed_plan_paths and not pathlib.Path(observed_plan_paths[0]).exists()
 
     # Also verify already-clean dry_run=False (pre-plan rc=0 with 0 pending changes) succeeds without invoking apply.
     clean_live_calls: list[list[str]] = []
@@ -402,7 +446,11 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
     # 3. Apply timeout MUST NOT return prior plan rc=0 or rc=2 as success!
     def plan_ok_apply_timeout(cmd, **_kw):  # type: ignore[no-untyped-def]
         if cmd[1] == "plan":
-            return MagicMock(returncode=2, stdout=_plan_json(create=1), stderr="")
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_fake_plan_out(cmd, _plan_json(create=1)),
+                stderr="",
+            )
         raise subprocess.TimeoutExpired(cmd="keeper-manifest apply", timeout=1)
 
     with patch("subprocess.run", side_effect=plan_ok_apply_timeout):
@@ -425,7 +473,11 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
 
         def _plan_ok_apply_bad(cmd, _rc=bad_apply_rc, **_kw):  # type: ignore[no-untyped-def]
             if cmd[1] == "plan":
-                return MagicMock(returncode=2, stdout=_plan_json(create=1), stderr="")
+                return MagicMock(
+                    returncode=2,
+                    stdout=_materialize_fake_plan_out(cmd, _plan_json(create=1)),
+                    stderr="",
+                )
             return MagicMock(returncode=_rc, stdout="partial text\n", stderr=secret_stderr)
 
         with patch("subprocess.run", side_effect=_plan_ok_apply_bad):
@@ -496,7 +548,11 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
                 return MagicMock(returncode=0, stdout="Applied partially\n", stderr="")
             _idx[0] += 1
             if _idx[0] == 1:
-                return MagicMock(returncode=2, stdout=_plan_json(update=1, noop=1), stderr="")
+                return MagicMock(
+                    returncode=2,
+                    stdout=_materialize_fake_plan_out(cmd, _plan_json(update=1, noop=1)),
+                    stderr="",
+                )
             return _bp
 
         with patch("subprocess.run", side_effect=_unconverged_post_plan):
@@ -561,7 +617,11 @@ def test_km26_r2_k8s_operator_accepts_real_skip_only_plan_envelopes(
         if cmd[1] == "apply":
             return MagicMock(returncode=0, stdout="Applied 1 change\n", stderr="")
         if len([c for c in calls if c == "plan"]) == 1:
-            return MagicMock(returncode=2, stdout=create_plan_json, stderr="")
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_fake_plan_out(cmd, create_plan_json),
+                stderr="",
+            )
         return MagicMock(returncode=0, stdout=skip_plan_json, stderr="")
 
     with patch("subprocess.run", side_effect=live_skip_post):
@@ -574,15 +634,24 @@ def test_km26_r2_k8s_operator_accepts_real_skip_only_plan_envelopes(
 def test_operator_explicit_commander_for_every_phase(dry_run: bool) -> None:
     mod = _load_operator()
     assert mod is not None
-    replies = [MagicMock(returncode=2, stdout=_plan_json(create=1), stderr="")]
-    if not dry_run:
-        replies.extend(
-            [
-                MagicMock(returncode=0, stdout="", stderr=""),
-                MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr=""),
-            ]
-        )
-    with patch("subprocess.run", side_effect=replies) as run:
+    phase_idx = [0]
+
+    def _run(cmd, **_kw):  # type: ignore[no-untyped-def]
+        phase_idx[0] += 1
+        if phase_idx[0] == 1:
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_fake_plan_out(cmd, _plan_json(create=1)),
+                stderr="",
+            )
+        if phase_idx[0] == 2:
+            assert cmd[cmd.index("--expected-plan-sha256") + 1] == _FAKE_PLAN_SHA
+            assert "--plan" in cmd
+            assert "--auto-approve" in cmd
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr="")
+
+    with patch("subprocess.run", side_effect=_run) as run:
         result = mod._run_keeper_manifest_apply(
             "schema: keeper-vault.v1\nrecords: []\n", {}, dry_run
         )
@@ -593,3 +662,293 @@ def test_operator_explicit_commander_for_every_phase(dry_run: bool) -> None:
     for call in run.call_args_list:
         cmd = call.args[0]
         assert cmd[cmd.index("--provider") + 1] == "commander"
+
+
+@pytest.mark.parametrize(
+    ("include_sha", "mode"),
+    [(False, 0o600), (True, 0o644)],
+)
+def test_operator_refuses_live_apply_without_private_plan_and_sha(
+    include_sha: bool, mode: int
+) -> None:
+    mod = _load_operator()
+    assert mod is not None
+    calls: list[list[str]] = []
+
+    def _run(cmd, **_kw):  # type: ignore[no-untyped-def]
+        calls.append(cmd)
+        return MagicMock(
+            returncode=2,
+            stdout=_materialize_fake_plan_out(
+                cmd, _plan_json(create=1), mode=mode, include_sha=include_sha
+            ),
+            stderr="",
+        )
+
+    with patch("subprocess.run", side_effect=_run):
+        res = mod._run_keeper_manifest_apply("schema: keeper-vault.v1\nrecords: []\n", {}, False)
+    assert res["ok"] is False
+    assert all(c[1] != "apply" for c in calls)
+
+
+def _clear_keeper_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    for key in list(os.environ):
+        if key.startswith(("KM_", "KSM_", "KEEPER_")):
+            monkeypatch.delenv(key, raising=False)
+
+
+def _write_win_private_plan_file(out_path: str, payload: str = "{}\n") -> None:
+    from keeper_manifest.core.boundaries import fs as km_fs
+
+    target = pathlib.Path(out_path)
+    with km_fs.OperatorOutputRoot(target.parent, label="test plan") as out_root:
+        km_fs.write_text_atomic(out_root, target.name, payload, mode=0o600, label="test plan")
+
+
+def _icacls_grant_users(path: str, *, is_dir: bool) -> None:
+    perm = "*S-1-5-32-545:(OI)(CI)(R)" if is_dir else "*S-1-5-32-545:(R)"
+    subprocess.run(["icacls", path, "/grant", perm], check=True, capture_output=True, text=True)
+
+
+def _replace_with_junction(target_path: str, backing_dir: pathlib.Path) -> None:
+    import shutil
+
+    backing_dir.mkdir(parents=True, exist_ok=True)
+    p = pathlib.Path(target_path)
+    if p.is_dir():
+        shutil.rmtree(p)
+    elif p.exists():
+        p.unlink()
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(p), str(backing_dir)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_operator_windows_plan_privacy_contract(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows branch must create via private_temp_root and verify dir+file with require_protected=True."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    mod = _load_operator()
+    assert mod is not None
+    _clear_keeper_env(monkeypatch)
+
+    fake_dir = tmp_path / "km-op-win"
+    fake_dir.mkdir()
+    fake_root = SimpleNamespace(path=fake_dir, _pinned_win_handle=lambda: 101)
+    dacl_checks: list[tuple[int, bool]] = []
+    calls: list[list[str]] = []
+
+    @contextmanager
+    def _fake_private_temp_root(*, prefix: str = ""):
+        yield fake_root
+
+    monkeypatch.setattr(mod.os, "name", "nt")
+    monkeypatch.setattr(mod, "resolve_safe_keeper_executable", lambda _n: "keeper-manifest.exe")
+    monkeypatch.setattr(mod, "_build_operator_env", lambda _c: {})
+    monkeypatch.setattr(mod, "private_child_cwd", lambda: _fake_private_temp_root())
+    monkeypatch.setattr(mod, "private_temp_root", _fake_private_temp_root)
+    monkeypatch.setattr(mod, "_win_fd_to_handle", lambda _fd: 202)
+    monkeypatch.setattr(mod._win_ntfs, "handle_dev_ino", lambda _h, label="": (1, 1))
+    monkeypatch.setattr(
+        mod._win_ntfs,
+        "open_dir_handle_no_follow",
+        lambda *_a, **_kw: (fake_dir, 101, fake_dir.stat()),
+    )
+    monkeypatch.setattr(mod._win_ntfs, "close_handle", lambda _h: None)
+
+    def _fake_verify(handle: int, *, require_protected: bool, label: str = "") -> None:
+        dacl_checks.append((handle, require_protected))
+
+    def _fake_open_child(*_a: object, **_kw: object) -> int:
+        import os
+
+        plan_file = fake_dir / "plan.json"
+        return os.open(plan_file, os.O_RDONLY)
+
+    monkeypatch.setattr(mod._win_ntfs, "verify_private_handle_dacl", _fake_verify)
+    monkeypatch.setattr(mod._win_ntfs, "open_child_rw_fd", _fake_open_child)
+
+    def _run(cmd, **_kw):  # type: ignore[no-untyped-def]
+        calls.append(cmd)
+        if cmd[1] == "plan" and "--out" in cmd:
+            return MagicMock(
+                returncode=2,
+                stdout=_materialize_fake_plan_out(cmd, _plan_json(create=1), use_real_ntfs=False),
+                stderr="",
+            )
+        if cmd[1] == "apply":
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr="")
+
+    with patch("subprocess.run", side_effect=_run):
+        res = mod._run_keeper_manifest_apply("schema: keeper-vault.v1\nrecords: []\n", {}, False)
+
+    assert res["ok"] is True
+    assert [c[1] for c in calls] == ["plan", "apply", "plan"]
+    assert dacl_checks == [(101, True), (101, True), (202, True)]
+
+
+@pytest.mark.parametrize(
+    ("fail_stage", "exc_cls", "exc_msg"),
+    [
+        ("dir", PermissionError, "grants access to untrusted Windows principal 'S-1-5-32-545'"),
+        ("dir", ValueError, "refused symlink or junction"),
+        ("file", PermissionError, "grants access to untrusted Windows principal 'S-1-5-32-545'"),
+        ("file", ValueError, "refused symlink or junction"),
+    ],
+)
+def test_operator_windows_rejects_untrusted_or_reparse_plan_paths(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_stage: str,
+    exc_cls: type[Exception],
+    exc_msg: str,
+) -> None:
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    mod = _load_operator()
+    assert mod is not None
+    _clear_keeper_env(monkeypatch)
+
+    fake_dir = tmp_path / "km-op-win-bad"
+    fake_dir.mkdir()
+    fake_root = SimpleNamespace(path=fake_dir, _pinned_win_handle=lambda: 101)
+    calls: list[list[str]] = []
+
+    @contextmanager
+    def _fake_private_temp_root(*, prefix: str = ""):
+        yield fake_root
+
+    monkeypatch.setattr(mod.os, "name", "nt")
+    monkeypatch.setattr(mod, "resolve_safe_keeper_executable", lambda _n: "keeper-manifest.exe")
+    monkeypatch.setattr(mod, "_build_operator_env", lambda _c: {})
+    monkeypatch.setattr(mod, "private_child_cwd", lambda: _fake_private_temp_root())
+    monkeypatch.setattr(mod, "private_temp_root", _fake_private_temp_root)
+    monkeypatch.setattr(mod, "_win_fd_to_handle", lambda _fd: 202)
+    monkeypatch.setattr(mod._win_ntfs, "handle_dev_ino", lambda _h, label="": (1, 1))
+    monkeypatch.setattr(
+        mod._win_ntfs,
+        "open_dir_handle_no_follow",
+        lambda *_a, **_kw: (fake_dir, 101, fake_dir.stat()),
+    )
+    monkeypatch.setattr(mod._win_ntfs, "close_handle", lambda _h: None)
+
+    def _fake_verify(handle: int, *, require_protected: bool, label: str = "") -> None:
+        if fail_stage == "dir" and handle == 101:
+            raise exc_cls(exc_msg)
+        if fail_stage == "file" and handle == 202:
+            raise exc_cls(exc_msg)
+
+    def _fake_open_child(*_a: object, **_kw: object) -> int:
+        import os
+
+        return os.open(fake_dir / "plan.json", os.O_RDONLY)
+
+    monkeypatch.setattr(mod._win_ntfs, "verify_private_handle_dacl", _fake_verify)
+    monkeypatch.setattr(mod._win_ntfs, "open_child_rw_fd", _fake_open_child)
+
+    def _run(cmd, **_kw):  # type: ignore[no-untyped-def]
+        calls.append(cmd)
+        return MagicMock(
+            returncode=2,
+            stdout=_materialize_fake_plan_out(cmd, _plan_json(create=1), use_real_ntfs=False),
+            stderr="",
+        )
+
+    with patch("subprocess.run", side_effect=_run):
+        res = mod._run_keeper_manifest_apply("schema: keeper-vault.v1\nrecords: []\n", {}, False)
+
+    assert res["ok"] is False
+    assert all(c[1] != "apply" for c in calls)
+    if fail_stage == "dir":
+        assert calls == []
+
+
+@pytest.mark.skipif(
+    __import__("os").name != "nt",
+    reason="native Windows NTFS test",
+)
+def test_operator_windows_native_ntfs_positive_and_hostile(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_operator()
+    assert mod is not None
+    _clear_keeper_env(monkeypatch)
+    monkeypatch.setattr(mod, "resolve_safe_keeper_executable", lambda _n: "keeper-manifest.exe")
+    real_run = subprocess.run
+
+    # Positive: real private Windows temp dir + D:P plan.json
+    pos_calls: list[list[str]] = []
+
+    def _pos_run(cmd, **_kw):  # type: ignore[no-untyped-def]
+        pos_calls.append(cmd)
+        if cmd[1] == "plan" and "--out" in cmd:
+            out_path = cmd[cmd.index("--out") + 1]
+            _write_win_private_plan_file(out_path)
+            payload = {"summary": {"create": 1, "update": 0, "delete": 0, "conflict": 0, "noop": 0}}
+            import json
+
+            payload["manifest_name"] = "acme-lab"  # type: ignore[assignment]
+            payload["warnings"] = []  # type: ignore[assignment]
+            payload["order"] = []  # type: ignore[assignment]
+            payload["changes"] = []  # type: ignore[assignment]
+            payload["plan_sha256"] = _FAKE_PLAN_SHA  # type: ignore[assignment]
+            return MagicMock(returncode=2, stdout=json.dumps(payload), stderr="")
+        if cmd[1] == "apply":
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr="")
+
+    with patch("subprocess.run", side_effect=_pos_run):
+        res = mod._run_keeper_manifest_apply("schema: keeper-vault.v1\nrecords: []\n", {}, False)
+    assert res["ok"] is True
+    assert [c[1] for c in pos_calls] == ["plan", "apply", "plan"]
+
+    # Hostile cases: broad BUILTIN\Users ACE and junction swap on dir and file
+    for mode in ("dir_users_ace", "file_users_ace", "dir_junction", "file_junction"):
+        calls: list[list[str]] = []
+
+        def _hostile_run(cmd, _mode: str = mode, **_kw):  # type: ignore[no-untyped-def]
+            exe = pathlib.Path(str(cmd[0])).name.lower() if cmd else ""
+            if exe not in {"keeper-manifest", "keeper-manifest.exe"}:
+                return real_run(cmd, **_kw)
+            calls.append(cmd)
+            out_path = cmd[cmd.index("--out") + 1]
+            plan_dir = str(pathlib.Path(out_path).parent)
+            _write_win_private_plan_file(out_path)
+            if _mode == "dir_users_ace":
+                _icacls_grant_users(plan_dir, is_dir=True)
+            elif _mode == "file_users_ace":
+                _icacls_grant_users(out_path, is_dir=False)
+            elif _mode == "dir_junction":
+                _replace_with_junction(plan_dir, tmp_path / "op-dir-target")
+            elif _mode == "file_junction":
+                _replace_with_junction(out_path, tmp_path / "op-file-target")
+            import json
+
+            payload = {
+                "manifest_name": "acme-lab",
+                "summary": {"create": 1, "update": 0, "delete": 0, "conflict": 0, "noop": 0},
+                "warnings": [],
+                "order": [],
+                "changes": [],
+                "plan_sha256": _FAKE_PLAN_SHA,
+            }
+            return MagicMock(returncode=2, stdout=json.dumps(payload), stderr="")
+
+        with patch("subprocess.run", side_effect=_hostile_run):
+            bad_res = mod._run_keeper_manifest_apply(
+                "schema: keeper-vault.v1\nrecords: []\n", {}, False
+            )
+        assert bad_res["ok"] is False, mode
+        assert all(c[1] != "apply" for c in calls), mode

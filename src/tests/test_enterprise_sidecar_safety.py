@@ -48,6 +48,7 @@ def _sidecar(params: Any, uid: str, owner: Any = True, *, notes: str | None = No
     params.record_cache[uid] = {
         "data_unencrypted": json.dumps(
             {
+                "type": "general",
                 "title": ent._enterprise_sidecar_title(params, "lab"),
                 "notes": notes if notes is not None else json.dumps({"managed": _managed()}),
             }
@@ -204,9 +205,71 @@ def test_existing_sidecar_load_failure_never_falls_back_to_create(
 def test_owned_exact_sidecar_update_remains_supported(sdk: Any) -> None:
     params = _params()
     _sidecar(params, "owned")
+
+    def persist_update(p: Any, record: Any) -> None:
+        sdk.calls.append("update")
+        p.record_cache[record.record_uid] = {
+            "data_unencrypted": json.dumps(
+                {
+                    "type": "general",
+                    "title": ent._enterprise_sidecar_title(p, "lab"),
+                    "notes": record.notes,
+                }
+            )
+        }
+
+    sdk.rm.update_record = persist_update
     assert ent._save_enterprise_ownership_index(params, "lab", _managed()) is True
     assert sdk.calls.count("update") == 1
     assert "add" not in sdk.calls
+
+
+def test_c366_noop_update_with_stale_managed_nodes_returns_false(sdk: Any) -> None:
+    """C366: UID matches on readback, but stale notes content must return False."""
+    params = _params()
+    _sidecar(
+        params, "owned", notes=json.dumps({"kind": "km_sidecar_index", "managed": {"nodes": {}}})
+    )
+    # sdk fixture's default update_record is a no-op that leaves record_cache stale.
+    assert ent._save_enterprise_ownership_index(params, "lab", _managed()) is False
+    assert sdk.calls.count("update") == 1
+    assert ent._load_enterprise_ownership_index(params, "lab")["nodes"] == {}
+
+
+def test_c366_noop_add_returns_false(sdk: Any) -> None:
+    """C366: add_record_to_folder that does not persist notes must return False."""
+    params = _params()
+
+    def noop_add(p: Any, record: Any) -> None:
+        sdk.calls.append("add")
+        record.record_uid = "created"
+
+    sdk.rm.add_record_to_folder = noop_add
+    assert ent._save_enterprise_ownership_index(params, "lab", _managed()) is False
+    assert sdk.calls.count("add") == 1
+
+
+def test_c366_sync_enterprise_error_includes_native_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    params = _params()
+    change = Change(
+        ChangeKind.CREATE, "node.managed", "enterprise_node", "Managed", after={"name": "Managed"}
+    )
+    outcomes = [ApplyOutcome("node.managed", "42", "create")]
+    monkeypatch.setattr(ent, "_save_enterprise_ownership_index", lambda *args: False)
+    ctx = SimpleNamespace(
+        active_params=lambda: params,
+        external_node_uids=set(),
+        external_role_uids=set(),
+        node_uid_to_name={},
+        created_team_uids={},
+    )
+    with pytest.raises(CapabilityError, match=r"nodes:42"):
+        ent._sync_enterprise_ownership_sidecar_index(
+            Plan("lab", [change], [change.uid_ref]),
+            ctx,
+            outcomes,
+            strip_node_ref=lambda value: value,
+        )
 
 
 def test_save_refreshes_ownership_before_write(sdk: Any) -> None:
@@ -244,7 +307,7 @@ def test_new_sidecar_requires_exact_native_owned_readback(sdk: Any, owner: Any) 
 
     def add(p: Any, record: Any) -> None:
         record.record_uid = "created"
-        _sidecar(p, "created", owner)
+        _sidecar(p, "created", owner, notes=record.notes)
 
     sdk.rm.add_record_to_folder = add
     assert ent._save_enterprise_ownership_index(params, "lab", _managed()) is (owner is True)

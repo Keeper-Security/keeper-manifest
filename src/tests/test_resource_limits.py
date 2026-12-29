@@ -6,6 +6,7 @@ import csv
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -179,13 +180,22 @@ def test_read_bytes_limited_checks_actual_read_size_after_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import os
     import stat
 
     path = tmp_path / "payload.bin"
     path.write_bytes(b"abcd")
+    real_fstat = os.fstat
+
+    def _fake_fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        if stat.S_ISREG(st.st_mode):
+            return SimpleNamespace(st_size=1, st_mode=stat.S_IFREG | 0o600)
+        return st
+
     monkeypatch.setattr(
         "keeper_manifest.core.resource_limits.os.fstat",
-        lambda _fd: SimpleNamespace(st_size=1, st_mode=stat.S_IFREG | 0o600),
+        _fake_fstat,
     )
 
     with pytest.raises(ResourceLimitError, match="TEST_MAX_BYTES=3"):
@@ -307,3 +317,135 @@ def test_km18_missing_include_preserves_public_path_diagnostic(tmp_path) -> None
     with pytest.raises(ManifestError, match="manifest not found") as error:
         merge_manifest_documents([missing])
     assert str(missing) in str(error.value)
+
+
+def test_read_text_confined_dirfd_guards_and_no_fd_leak(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    from keeper_manifest.core.resource_limits import (
+        open_confined_regular_fd,
+        read_text_confined,
+    )
+
+    root = tmp_path / "root"
+    nested = root / "a" / "b"
+    nested.mkdir(parents=True)
+    target = nested / "ok.yaml"
+    target.write_text("hello: world\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_file = outside / "secret.yaml"
+    outside_file.write_text("secret: yes\n", encoding="utf-8")
+
+    # Happy path works and does not leak descriptors.
+    fd_dir = Path("/dev/fd")
+    before = len(list(fd_dir.iterdir())) if fd_dir.is_dir() else None
+    canonical, text = read_text_confined(
+        root, target, max_bytes=64, label="manifest", limit_name="LIMIT"
+    )
+    assert canonical == target.resolve()
+    assert text == "hello: world\n"
+
+    # Byte cap is enforced on the opened regular descriptor.
+    with pytest.raises(ResourceLimitError, match="LIMIT"):
+        read_text_confined(root, target, max_bytes=4, label="manifest", limit_name="LIMIT")
+
+    # Parent symlink and leaf symlink are both refused.
+    sym_parent = root / "sym"
+    sym_parent.symlink_to(outside)
+    with pytest.raises(ResourceLimitError, match="symlink"):
+        open_confined_regular_fd(root, sym_parent / "secret.yaml", label="manifest")
+
+    sym_leaf = root / "leaf.yaml"
+    sym_leaf.symlink_to(outside_file)
+    with pytest.raises(ResourceLimitError, match="symlink"):
+        open_confined_regular_fd(root, sym_leaf, label="manifest")
+
+    # Directory and '..' segments are refused.
+    with pytest.raises(ResourceLimitError, match="non-regular"):
+        open_confined_regular_fd(root, nested, label="manifest")
+    with pytest.raises(ResourceLimitError, match="outside workspace root"):
+        open_confined_regular_fd(root, nested / ".." / "b" / "ok.yaml", label="manifest")
+
+    # Fail closed when platform lacks dir_fd support.
+    monkeypatch.setattr(os, "supports_dir_fd", set())
+    with pytest.raises(ResourceLimitError, match="not supported"):
+        open_confined_regular_fd(root, target, label="manifest")
+
+    if before is not None:
+        assert len(list(fd_dir.iterdir())) == before
+
+
+def test_open_confined_refuses_root_and_ancestor_symlink_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Swapping workspace root or ancestor during open cannot leak OUTSIDE_CANARY."""
+    import os
+
+    from keeper_manifest.core.resource_limits import read_text_confined
+
+    parent = tmp_path / "holder"
+    root = parent / "root"
+    root.mkdir(parents=True)
+    (root / "manifest.yaml").write_text("INSIDE\n", encoding="utf-8")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "manifest.yaml").write_text("OUTSIDE_CANARY\n", encoding="utf-8")
+
+    # Swap workspace root segment right before it is opened.
+    real_open = os.open
+    swapped = {"done": False}
+    former_root = parent / "former_root"
+
+    def _swap_root(path: Any, flags: int, mode: int = 0o600, *, dir_fd: int | None = None) -> int:
+        if not swapped["done"] and os.fspath(path) == "root" and dir_fd is not None:
+            swapped["done"] = True
+            root.rename(former_root)
+            root.symlink_to(outside)
+        if dir_fd is None:
+            return real_open(path, flags, mode)
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", _swap_root)
+    monkeypatch.setattr(os, "supports_dir_fd", set(os.supports_dir_fd) | {_swap_root})
+    with pytest.raises(ResourceLimitError, match="symlink"):
+        read_text_confined(
+            root, root / "manifest.yaml", max_bytes=128, label="manifest", limit_name="LIMIT"
+        )
+    root.unlink()
+    former_root.rename(root)
+
+    # Swap ancestor ('holder') segment right before it is opened.
+    outside_parent = tmp_path / "outside_holder"
+    (outside_parent / "root").mkdir(parents=True)
+    (outside_parent / "root" / "manifest.yaml").write_text("OUTSIDE_CANARY\n", encoding="utf-8")
+    swapped_anc = {"done": False}
+    former_parent = tmp_path / "former_holder"
+
+    def _swap_ancestor(
+        path: Any, flags: int, mode: int = 0o600, *, dir_fd: int | None = None
+    ) -> int:
+        if not swapped_anc["done"] and os.fspath(path) == "holder" and dir_fd is not None:
+            swapped_anc["done"] = True
+            parent.rename(former_parent)
+            parent.symlink_to(outside_parent)
+        if dir_fd is None:
+            return real_open(path, flags, mode)
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", _swap_ancestor)
+    monkeypatch.setattr(os, "supports_dir_fd", set(os.supports_dir_fd) | {_swap_ancestor})
+    with pytest.raises(ResourceLimitError, match="symlink"):
+        read_text_confined(
+            root, root / "manifest.yaml", max_bytes=128, label="manifest", limit_name="LIMIT"
+        )
+    parent.unlink()
+    former_parent.rename(parent)
+
+    # Positive in-root read works after restoring.
+    monkeypatch.setattr(os, "open", real_open)
+    _, text = read_text_confined(
+        root, root / "manifest.yaml", max_bytes=128, label="manifest", limit_name="LIMIT"
+    )
+    assert text == "INSIDE\n"

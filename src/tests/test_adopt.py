@@ -1309,14 +1309,23 @@ def test_fetch_custom_type_fields_returns_empty_without_commander(
     monkeypatch.setattr(_import_mod, "_RECORD_TYPE_CACHE", {})
     monkeypatch.setattr(_import_mod, "_COMMANDER_SESSION", None)
 
+    import importlib
+
     real_import = builtins.__import__
+    real_import_module = importlib.import_module
 
     def mock_import(name: str, *args: object, **kwargs: object) -> object:
         if name == "keepercommander" or name.startswith("keepercommander."):
             raise ImportError("No module named 'keepercommander'")
         return real_import(name, *args, **kwargs)
 
+    def mock_import_module(name: str, package: str | None = None) -> object:
+        if name == "keepercommander" or name.startswith("keepercommander."):
+            raise ImportError("No module named 'keepercommander'")
+        return real_import_module(name, package)
+
     monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(importlib, "import_module", mock_import_module)
 
     from keeper_manifest.cli.cmd_adopt import _fetch_custom_type_fields
 

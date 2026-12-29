@@ -28,6 +28,7 @@ class AttestationRequirement(StrEnum):
 
 
 class DelegationScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     uid_refs: list[str] = Field(
         default_factory=list,
         description="Keeper Manifest uid_refs the sub-agent may access under this delegation",
@@ -49,6 +50,7 @@ class DelegationScope(BaseModel):
 
 
 class AgentDelegationRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
     description: str | None = None
     orchestrator_uid_ref: str = Field(
@@ -72,7 +74,7 @@ class AgentDelegationRule(BaseModel):
 class TrustChainManifestV1(BaseModel):
     """Root model for an ai-agent-trust-chain.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("ai-agent-trust-chain.v1", alias="schema")
     name: str

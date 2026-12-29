@@ -121,6 +121,7 @@ def test_resolve_post_import_capability_error_on_workflow_approver_uid_refs_upda
                         manifest="proj",
                         resource_type="pamMachine",
                     ),
+                    owned=True,
                 )
             ],
             changes=[change],
@@ -131,6 +132,7 @@ def test_ensure_pam_workflow_raises_capability_when_import_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     real_import = builtins.__import__
+    real_import_module = importlib.import_module
 
     def fake_import(
         name: str,
@@ -143,23 +145,26 @@ def test_ensure_pam_workflow_raises_capability_when_import_missing(
             raise ImportError("simulated missing pam workflow")
         return real_import(name, globals, locals, fromlist, level)
 
+    def fake_import_module(name: str, package: str | None = None) -> object:
+        if name == "keepercommander.commands.workflow.config_commands":
+            raise ImportError("simulated missing pam workflow")
+        return real_import_module(name, package)
+
     monkeypatch.setattr(builtins, "__import__", fake_import)
-    importlib.reload(commander_cli_mod)
-    try:
-        with pytest.raises(CapabilityError, match="pam workflow"):
-            commander_cli_mod._ensure_pam_workflow_config_commands_available()
-    finally:
-        monkeypatch.undo()
-        importlib.reload(commander_cli_mod)
+    monkeypatch.setattr(importlib, "import_module", fake_import_module)
+    with pytest.raises(CapabilityError, match="pam workflow"):
+        commander_cli_mod._ensure_pam_workflow_config_commands_available()
 
 
 def test_planner_suppresses_workflow_settings_when_no_readback() -> None:
-    # Commander exposes no workflow readback (get --format json omits it; there is no
-    # pam workflow view --format json), so a live record always reports workflow_settings
-    # as absent.  Treating it as drift re-issued an UPDATE on every re-plan forever
-    # (live-proof docs/live-proof/2026-07-01-commander-18.0.9-workflow.*).  workflow_settings
-    # is therefore write-only: the marker-owned record must re-plan CLEAN, exactly like
-    # ssl_verification and the write-only connection keys.
+    # Commander exposes no workflow readback (get --format json omits it), so the
+    # parent pamMachine record itself must not emit perpetual UPDATE drift.
+    # Instead, workflow_settings is surfaced as a first-class ``pam_workflow_settings``
+    # sidecar row with a canonical desired_digest and ``readback_status="unverified-live"``.
+    from keeper_manifest.providers._commander_handlers._vault_records import (
+        plan_sidecar_reconciliations_for_provider,
+    )
+
     manifest = Manifest.model_validate(
         {
             "version": "1",
@@ -214,6 +219,15 @@ def test_planner_suppresses_workflow_settings_when_no_readback() -> None:
         if c.kind == ChangeKind.UPDATE and c.uid_ref == "m1" and c.resource_type == "pamMachine"
     ]
     assert update_rows == []
+    sidecar_rows = plan_sidecar_reconciliations_for_provider(
+        object(), manifest, live_records, changes
+    )
+    wf_rows = [c for c in sidecar_rows if c.resource_type == "pam_workflow_settings"]
+    assert len(wf_rows) == 1
+    assert wf_rows[0].kind is ChangeKind.UPDATE
+    assert wf_rows[0].keeper_uid == "k1"
+    assert wf_rows[0].after["readback_status"] == "unverified-live"
+    assert len(str(wf_rows[0].after["desired_digest"])) == 64
 
 
 def test_mock_provider_dry_run_records_workflow_argvs() -> None:

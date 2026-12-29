@@ -98,6 +98,45 @@ class _ExtrasKsmCommand(FakeKsmCommand):
         cls.remove_all_client_calls.append({"app_name_or_uid": app_name_or_uid, "force": force})
 
     @classmethod
+    def add_client(
+        cls,
+        params: FakeKeeperParams,
+        app_name_or_uid: str,
+        count: int,
+        unlock_ip: bool,
+        first_access_expire_on: int,
+        access_expire_in_min: int | None,
+        *,
+        client_name: str | None = None,
+        config_init: str | None = None,
+        silent: bool = True,
+        client_type: int = 1,
+    ) -> list[dict[str, str]]:
+        cls.add_client_calls.append(
+            {
+                "app_name_or_uid": app_name_or_uid,
+                "count": count,
+                "unlock_ip": unlock_ip,
+                "first_access_expire_on": first_access_expire_on,
+                "access_expire_in_min": access_expire_in_min,
+                "client_name": client_name,
+                "config_init": config_init,
+                "silent": silent,
+                "client_type": client_type,
+            }
+        )
+        out: list[dict[str, str]] = []
+        for idx in range(count):
+            cls.clients_state.append((f"new-client-{idx}", client_name or "cli"))
+            row = {"deviceToken": f"fake-device-token-{idx}"}
+            if config_init:
+                row["config"] = f"fake-bootstrap-token-{idx}"
+            else:
+                row["oneTimeToken"] = f"US:fake-bootstrap-token-{idx}"
+            out.append(row)
+        return out
+
+    @classmethod
     def remove_share(
         cls,
         params: FakeKeeperParams,
@@ -282,7 +321,7 @@ def test_apply_ksm_client_create_calls_add_client_without_exposing_token(monkeyp
             "client_type": 1,
         }
     ]
-    assert outcomes[0].details["tokens_created"] == 1
+    assert outcomes[0].details["tokens_created"] == 2
     assert "fake-bootstrap-token" not in json.dumps(outcomes[0].details)
 
 

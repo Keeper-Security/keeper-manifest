@@ -52,7 +52,7 @@ jobs:
           EXIT_CODE=$?
           set -e
           echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
-          SUMMARY="$(python3 - "$PLAN_JSON" <<'PY'
+          SUMMARY="$(python3 -I -P - "$PLAN_JSON" <<'PY'
           import json
           import sys
           with open(sys.argv[1], encoding="utf-8") as stream:
@@ -86,9 +86,9 @@ jobs:
           while IFS= read -r -d '' file; do
             checked=$((checked + 1))
             rc=0
-            uv run keeper-manifest validate "$file" >/dev/null 2>&1 </dev/null || rc=$?
+            uv run keeper-manifest validate -- "$file" >/dev/null 2>&1 </dev/null || rc=$?
             if [ "$rc" -eq 0 ]; then
-              uv run keeper-manifest --provider mock plan "$file" --json >/dev/null 2>&1 </dev/null || rc=$?
+              uv run keeper-manifest --provider mock plan --json -- "$file" >/dev/null 2>&1 </dev/null || rc=$?
               if [ "$rc" -eq 2 ]; then rc=0; fi
             fi
             if [ "$rc" -ne 0 ]; then

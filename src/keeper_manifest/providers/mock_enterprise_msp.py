@@ -8,10 +8,10 @@ from copy import deepcopy
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
+from keeper_manifest.core.domains.msp.models_msp import managed_company_marker
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.metadata import encode_marker, utc_timestamp
-from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
-from keeper_manifest.core.models_msp import managed_company_marker
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers import mock_apply_capabilities
 
@@ -560,7 +560,7 @@ def apply_msp_plan_to_state(
         raise ValueError(
             "MSP mock apply only accepts managed_company rows; "
             f"offending uid_refs: {joined}; "
-            "next_action: build an MSP-only plan or call apply_plan for PAM/vault rows"
+            "next_action: build an MSP-only plan or run 'keeper-manifest apply' on a separate PAM/vault manifest"
         )
 
     outcomes: list[ApplyOutcome] = []

@@ -14,8 +14,10 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.indexing import index_unique
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
 from keeper_manifest.core.planner import Plan
@@ -43,6 +45,7 @@ from keeper_manifest.providers._commander.rotation import (
     _rotation_command_kwargs,
     _rotation_plan_changes,
 )
+from keeper_manifest.providers._commander_facade import import_commander_module
 
 _CANONICAL_ROTATION_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
 
@@ -233,7 +236,18 @@ def _read_gateway_discovery_rules(
             )
         rules = parsed.get("rules")
         if isinstance(rules, list):
-            return [dict(item) for item in rules if isinstance(item, Mapping)]
+            normalized_rules = [dict(item) for item in rules if isinstance(item, Mapping)]
+            index_unique(
+                (r for r in normalized_rules if str(r.get("rule_id") or "").strip()),
+                key_fn=lambda r: str(r.get("rule_id") or "").strip(),
+                error_factory=lambda key, _first, _second: CapabilityError(
+                    reason=f"duplicate gateway discovery rule_id {key!r} returned by readback",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="inspect gateway discovery rules in Keeper Commander and deduplicate",
+                ),
+            )
+            return normalized_rules
     raise CapabilityError(
         reason="PAM discovery rule list readback did not return a rules list",
         uid_ref=change.uid_ref,
@@ -300,8 +314,10 @@ def _normalise_rotation_readback(row: dict[str, Any], record_uid: str) -> dict[s
 def _sync_down_with_rotation_cache_stash(params: Any) -> dict[str, dict[str, Any]]:
     """Hydrate Commander rotation cache and return a stable copy of stashed rows."""
     try:
-        from keepercommander import api as km_api
-        from keepercommander import utils as km_utils
+        from keeper_manifest.providers._commander_facade import import_commander_module
+
+        km_api = import_commander_module("keepercommander.api")
+        km_utils = import_commander_module("keepercommander.utils")
     except ImportError:
         return {}
 
@@ -334,12 +350,12 @@ def _sync_down_with_rotation_cache_stash(params: Any) -> dict[str, dict[str, Any
         return response
 
     try:
-        km_api.communicate_rest = _patched_communicate_rest
+        setattr(km_api, "communicate_rest", _patched_communicate_rest)
         km_api.sync_down(params)
     except Exception:  # noqa: BLE001 - intentional broad catch: rotation cache extraction fallback
         return stash
     finally:
-        km_api.communicate_rest = original_communicate_rest
+        setattr(km_api, "communicate_rest", original_communicate_rest)
 
     cache = getattr(params, "record_rotation_cache", None)
     if isinstance(cache, dict):
@@ -429,8 +445,11 @@ class RotationHandler:
             self._ensure_keepercommander_version_for_apply()
             if command_cls is None:
                 try:
-                    from keepercommander.commands.discoveryrotation import (
-                        PAMCreateRecordRotationCommand,
+                    from keeper_manifest.providers._commander_facade import import_commander_attr
+
+                    PAMCreateRecordRotationCommand = import_commander_attr(
+                        "keepercommander.commands.discoveryrotation",
+                        "PAMCreateRecordRotationCommand",
                     )
                 except (ImportError, AttributeError) as exc:
                     safe_exc = redact_command_output(None, str(exc), extra_secrets=extra_secrets)
@@ -562,8 +581,11 @@ class RotationHandler:
             import io  # noqa: PLC0415
             import json as _json  # noqa: PLC0415
 
-            from keepercommander.commands.discoveryrotation import (  # noqa: PLC0415
-                PAMGatewayActionDiscoverRuleListCommand,
+            from keeper_manifest.providers._commander_facade import commander_attr  # noqa: PLC0415
+
+            PAMGatewayActionDiscoverRuleListCommand = commander_attr(
+                "keepercommander.commands.discoveryrotation",
+                "PAMGatewayActionDiscoverRuleListCommand",
             )
 
             params = self._get_keeper_params()
@@ -573,11 +595,11 @@ class RotationHandler:
                 gw_raw = dr.get("gateway_uid_ref") or dr.get("gateway_uid") or dr.get("gateway")
                 if not gw_raw:
                     continue
-                gw = str(gw_raw).rsplit(":", 1)[-1].strip()
+                gw = canonical_ref_key(str(gw_raw))
                 cfg_raw = (
                     dr.get("config_uid_ref") or dr.get("configuration_uid") or dr.get("config_uid")
                 )
-                cfg = str(cfg_raw).rsplit(":", 1)[-1].strip() if cfg_raw else ""
+                cfg = canonical_ref_key(str(cfg_raw)) if cfg_raw else ""
                 key = (gw, cfg)
                 if key in rules_by_gw:
                     continue
@@ -604,11 +626,11 @@ class RotationHandler:
                 gw_raw = dr.get("gateway_uid_ref") or dr.get("gateway_uid") or dr.get("gateway")
                 if not gw_raw:
                     continue
-                gw = str(gw_raw).rsplit(":", 1)[-1].strip()
+                gw = canonical_ref_key(str(gw_raw))
                 cfg_raw = (
                     dr.get("config_uid_ref") or dr.get("configuration_uid") or dr.get("config_uid")
                 )
-                cfg = str(cfg_raw).rsplit(":", 1)[-1].strip() if cfg_raw else ""
+                cfg = canonical_ref_key(str(cfg_raw)) if cfg_raw else ""
                 candidates = rules_by_gw.get((gw, cfg), [])
                 uid_ref = str(dr.get("uid_ref") or "")
                 name = str(dr.get("name") or uid_ref)
@@ -658,7 +680,7 @@ class RotationHandler:
 
             if live_discovery_rules or "discovery_rules" not in result:
                 result["discovery_rules"] = live_discovery_rules
-        except Exception:  # noqa: BLE001
+        except (CapabilityError, ImportError, AttributeError, TypeError, ValueError):
             pass
 
         return result
@@ -933,7 +955,9 @@ class RotationHandler:
                     next_action="upgrade keepercommander",
                 )
 
-            from keepercommander import api
+            from keeper_manifest.providers._commander_facade import keeper_api_module
+
+            api = keeper_api_module()
 
             api.sync_down(params)
             if uids_to_verify:
@@ -1036,11 +1060,16 @@ class RotationHandler:
                 ),
                 change=change,
             )
-            after_by_id = {
-                str(r.get("rule_id") or "").strip(): r
-                for r in after_rules
-                if str(r.get("rule_id") or "").strip()
-            }
+            after_by_id: dict[str, dict[str, Any]] = index_unique(
+                (r for r in after_rules if str(r.get("rule_id") or "").strip()),
+                key_fn=lambda r: str(r.get("rule_id") or "").strip(),
+                error_factory=lambda key, _first, _second: CapabilityError(
+                    reason=f"duplicate gateway discovery rule_id {key!r} returned by readback",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="inspect gateway discovery rules in Keeper Commander and deduplicate",
+                ),
+            )
             if change.kind is ChangeKind.CREATE:
                 created_ids = sorted(set(after_by_id) - prior_rule_ids)
                 if len(created_ids) != 1:
@@ -1155,9 +1184,9 @@ class RotationHandler:
         """
         try:
             self._ensure_keepercommander_version_for_apply()
-            router_helper = importlib.import_module("keepercommander.commands.pam.router_helper")
-            pam_pb2 = importlib.import_module("keepercommander.proto.pam_pb2")
-            km_utils = importlib.import_module("keepercommander.utils")
+            router_helper = import_commander_module("keepercommander.commands.pam.router_helper")
+            pam_pb2 = import_commander_module("keepercommander.proto.pam_pb2")
+            km_utils = import_commander_module("keepercommander.utils")
         except (ImportError, AttributeError) as exc:
             safe_exc = redact_command_output(None, str(exc))
             raise CapabilityError.from_command(
@@ -1208,7 +1237,7 @@ class RotationHandler:
 
         try:
             self._ensure_keepercommander_version_for_apply()
-            mod = importlib.import_module("keepercommander.commands.discoveryrotation")
+            mod = import_commander_module("keepercommander.commands.discoveryrotation")
             cmd = mod.PAMRouterGetRotationInfo()
         except (ImportError, AttributeError) as exc:
             raise CapabilityError.from_command(

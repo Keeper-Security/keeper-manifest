@@ -1,0 +1,262 @@
+{
+  "policy": "legacy_not_migrated",
+  "note": "Reviewed fail-on-new legacy inventory for non-core roots. These files \u2014 including integrations/kubernetes/operator/operator.py \u2014 are NOT migrated to src/keeper_manifest/core/boundaries/*. Any new file violation or increased max_count fails closed.",
+  "roots": [
+    "integrations",
+    "scripts/smoke"
+  ],
+  "entries": [
+    {
+      "file": "integrations/kubernetes/operator/operator.py",
+      "rule": "raw-file-io",
+      "target": "os.unlink",
+      "max_count": 1
+    },
+    {
+      "file": "integrations/kubernetes/operator/operator.py",
+      "rule": "raw-subprocess-exec",
+      "target": "subprocess.run",
+      "max_count": 3
+    },
+    {
+      "file": "integrations/pulumi/keeper_pam/__init__.py",
+      "rule": "raw-subprocess-exec",
+      "target": "subprocess.run",
+      "max_count": 1
+    },
+    {
+      "file": "integrations/terraform/modules/keeper_pam_environment/scripts/keeper_manifest_tf_bridge.py",
+      "rule": "raw-file-io",
+      "target": "Path.open",
+      "max_count": 1
+    },
+    {
+      "file": "integrations/terraform/modules/keeper_pam_environment/scripts/keeper_manifest_tf_bridge.py",
+      "rule": "raw-subprocess-exec",
+      "target": "subprocess.run",
+      "max_count": 4
+    },
+    {
+      "file": "scripts/smoke/_live_ops.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/_live_ops.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander.commands.folder",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/_live_ops.py",
+      "rule": "raw-subprocess-exec",
+      "target": "subprocess.run",
+      "max_count": 2
+    },
+    {
+      "file": "scripts/smoke/_manifests.py",
+      "rule": "raw-file-io",
+      "target": "Path.unlink",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/_manifests.py",
+      "rule": "raw-file-io",
+      "target": "Path.write_text",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/_runner.py",
+      "rule": "raw-file-io",
+      "target": "Path.read_text",
+      "max_count": 3
+    },
+    {
+      "file": "scripts/smoke/_runner.py",
+      "rule": "raw-file-io",
+      "target": "Path.rmdir",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/_runner.py",
+      "rule": "raw-file-io",
+      "target": "Path.unlink",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/_runner.py",
+      "rule": "raw-file-io",
+      "target": "os.chmod",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/_runner.py",
+      "rule": "raw-yaml-parse",
+      "target": "yaml.safe_load",
+      "max_count": 2
+    },
+    {
+      "file": "scripts/smoke/identity.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander",
+      "max_count": 5
+    },
+    {
+      "file": "scripts/smoke/identity.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander.auth.login_steps",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/identity.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander.config_storage.loader",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/identity.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander.error",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/identity.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander.params",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/identity.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander.proto",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/identity.py",
+      "rule": "raw-file-io",
+      "target": "Path.mkdir",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/identity.py",
+      "rule": "raw-file-io",
+      "target": "Path.read_text",
+      "max_count": 2
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander",
+      "max_count": 2
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander.commands.folder",
+      "max_count": 2
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander.commands.record",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander.commands.recordv3",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander.commands.register",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "raw-file-io",
+      "target": "Path.mkdir",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "raw-file-io",
+      "target": "Path.unlink",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "raw-file-io",
+      "target": "Path.write_text",
+      "max_count": 2
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "raw-file-io",
+      "target": "os.open",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "raw-file-io",
+      "target": "shutil.rmtree",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/live_two_account_adversarial.py",
+      "rule": "raw-subprocess-exec",
+      "target": "subprocess.run",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/parallel_guard.py",
+      "rule": "raw-file-io",
+      "target": "Path.mkdir",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/parallel_guard.py",
+      "rule": "raw-file-io",
+      "target": "Path.open",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/parallel_guard.py",
+      "rule": "raw-file-io",
+      "target": "Path.read_text",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/parallel_guard.py",
+      "rule": "raw-file-io",
+      "target": "Path.unlink",
+      "max_count": 2
+    },
+    {
+      "file": "scripts/smoke/sandbox.py",
+      "rule": "direct-keepercommander-import",
+      "target": "keepercommander",
+      "max_count": 2
+    },
+    {
+      "file": "scripts/smoke/scenarios.py",
+      "rule": "raw-file-io",
+      "target": "Path.unlink",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/scenarios.py",
+      "rule": "raw-file-io",
+      "target": "Path.write_text",
+      "max_count": 1
+    },
+    {
+      "file": "scripts/smoke/scenarios.py",
+      "rule": "raw-subprocess-exec",
+      "target": "subprocess.run",
+      "max_count": 4
+    }
+  ]
+}

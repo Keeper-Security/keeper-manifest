@@ -23,6 +23,8 @@ class _Params:
     def __init__(self) -> None:
         self.current_folder = ""
         self.sync_calls = 0
+        self.folder_cache: dict[str, Any] = {}
+        self.shared_folder_cache: dict[str, Any] = {}
 
 
 def _disable_apply_version_gate(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -35,7 +37,7 @@ def _disable_apply_version_gate(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     return CommanderCliProvider(
@@ -104,6 +106,23 @@ def _install_folder_add(
     class _FakeFolderAddCommand:
         def execute(self, params: _Params, **kwargs: Any) -> str:
             calls.append({"params": params, **kwargs})
+            params.folder_cache["SF_UID"] = types.SimpleNamespace(
+                uid="SF_UID",
+                name=str(kwargs.get("folder") or "Ops Shared"),
+                type="shared_folder",
+                parent_uid=params.current_folder,
+                subfolders=[],
+            )
+            parent = params.folder_cache.get(params.current_folder)
+            if parent is not None and "SF_UID" not in parent.subfolders:
+                parent.subfolders.append("SF_UID")
+            params.shared_folder_cache["SF_UID"] = {
+                "shared_folder_uid": "SF_UID",
+                "default_manage_records": bool(kwargs.get("manage_records")),
+                "default_manage_users": bool(kwargs.get("manage_users")),
+                "default_can_edit": bool(kwargs.get("can_edit")),
+                "default_can_share": bool(kwargs.get("can_share")),
+            }
             return "SF_UID"
 
     fake_folder.FolderAddCommand = _FakeFolderAddCommand  # type: ignore[attr-defined]
@@ -115,6 +134,16 @@ def _install_folder_add(
     monkeypatch.setattr(keepercommander.commands, "folder", fake_folder, raising=False)
     monkeypatch.setitem(sys.modules, "keepercommander.api", fake_api)
     monkeypatch.setitem(sys.modules, "keepercommander.commands.folder", fake_folder)
+    from base64 import urlsafe_b64encode
+
+    from keeper_manifest.providers import _commander_cli_helpers
+
+    acct_uid = urlsafe_b64encode(b"offline-sharing-account").rstrip(b"=").decode("ascii")
+    monkeypatch.setattr(
+        _commander_cli_helpers,
+        "_pam_shared_folder_owner_uids",
+        lambda _params: {"SF_UID": acct_uid},
+    )
 
 
 def _bind_owned_membership_target(
@@ -122,6 +151,7 @@ def _bind_owned_membership_target(
 ) -> list[dict[str, Any]]:
     params = native_params()
     add_owned_folder(params, "SF_UID", "Ops Shared", shared=True)
+    provider._folder_uid = "SF_UID"
     install_owner_reader(monkeypatch)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
@@ -130,6 +160,26 @@ def _bind_owned_membership_target(
     def native_write(_command: ShareFolderCommand, active: Any, **parsed: Any) -> None:
         assert active is params
         calls.append(parsed)
+        action = str(parsed.get("action") or "grant").lower()
+        mr = parsed.get("manage_records")
+        mu = parsed.get("manage_users")
+        for fuid in parsed.get("folder") or ():
+            sf = active.shared_folder_cache.setdefault(
+                fuid, {"shared_folder_uid": fuid, "users": [], "teams": [], "records": []}
+            )
+            users = sf.setdefault("users", [])
+            for u in parsed.get("user") or ():
+                users[:] = [
+                    x for x in users if str(x.get("username") or "").casefold() != u.casefold()
+                ]
+                if action == "grant":
+                    users.append(
+                        {
+                            "username": u,
+                            "manage_records": mr == "on",
+                            "manage_users": mu == "on",
+                        }
+                    )
 
     monkeypatch.setattr(ShareFolderCommand, "execute", native_write)
     return calls
@@ -140,6 +190,16 @@ def test_commander_apply_creates_shared_folder_with_folder_add_command(
 ) -> None:
     _disable_apply_version_gate(monkeypatch)
     params = _Params()
+    params.account_uid_bytes = b"offline-sharing-account"  # type: ignore[attr-defined]
+    params.root_folder = types.SimpleNamespace(  # type: ignore[attr-defined]
+        type="/", uid=None, subfolders=["folder-uid"]
+    )
+    params.folder_cache["folder-uid"] = types.SimpleNamespace(
+        uid="folder-uid",
+        type="user_folder",
+        parent_uid="",
+        subfolders=[],
+    )
     calls: list[dict[str, Any]] = []
     provider = _provider(monkeypatch)
     _install_folder_add(monkeypatch, calls)
@@ -169,7 +229,8 @@ def test_commander_apply_creates_shared_folder_with_folder_add_command(
             "can_share": False,
         }
     ]
-    assert params.sync_calls == 2
+    # Pre-write sync, gateway witness refresh before mutation, and post-write readback sync.
+    assert params.sync_calls == 3
 
 
 def test_commander_apply_updates_shared_folder_membership(

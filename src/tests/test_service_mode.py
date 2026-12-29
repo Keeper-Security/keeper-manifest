@@ -66,7 +66,10 @@ def test_service_mode_reuses_running_service_without_keeper_binary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_service_env(monkeypatch)
-    monkeypatch.setattr("keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: None)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
     client = FakeServiceClient(results=[{"status": "success", "data": [{"uid": "UID1"}]}])
 
     provider = CommanderCliProvider(
@@ -87,7 +90,10 @@ def test_service_mode_pam_project_import_uses_filedata(
     tmp_path,
 ) -> None:
     _clear_service_env(monkeypatch)
-    monkeypatch.setattr("keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: None)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
     payload_path = tmp_path / "pam_import.json"
     payload = {"project": "acme", "pam_data": {"resources": []}}
     payload_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -108,7 +114,10 @@ def test_service_mode_requires_api_key_before_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_service_env(monkeypatch)
-    monkeypatch.setattr("keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: None)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
     provider = CommanderCliProvider(folder_uid="folder-uid", service_mode=True)
 
     with pytest.raises(CapabilityError, match="API key is required"):
@@ -120,7 +129,7 @@ def test_service_mode_starts_configured_service_when_health_fails(
 ) -> None:
     _clear_service_env(monkeypatch)
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/bin/keeper",
     )
     client = FakeServiceClient(
@@ -153,7 +162,10 @@ def test_service_mode_command_failure_raises_capability(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_service_env(monkeypatch)
-    monkeypatch.setattr("keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: None)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
     client = FakeServiceClient(statuses=[{"status": "failed", "message": "denied"}])
     provider = CommanderCliProvider(
         folder_uid="folder-uid",

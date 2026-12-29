@@ -72,13 +72,21 @@ def test_py08_partial_node_update_preserves_display_name_in_node_uid_to_name(
             ],
         }
     )
+    fake_api = SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: fake_api,
+    )
     ctx = _EnterpriseApplyCtx(
         manifest=manifest,
-        active_params=lambda: SimpleNamespace(enterprise={}),
+        active_params=lambda: SimpleNamespace(
+            enterprise={"nodes": [{"node_id": 1001, "data": {"displayname": "Engineering"}}]}
+        ),
         dry_run=False,
         external_role_uids=set(),
         external_node_uids=set(),
         node_uid_to_name={"node.eng": "Engineering", "node.platform": "Platform"},
+        node_uid_to_keeper_uid={"node.eng": "1001"},
     )
 
     # Partial update on node.eng omits 'name'
@@ -94,7 +102,7 @@ def test_py08_partial_node_update_preserves_display_name_in_node_uid_to_name(
     handler._apply_enterprise_node_change(parent_update, ctx, dict(parent_update.after or {}))
     assert ctx.node_uid_to_name["node.eng"] == "Engineering"
 
-    # Child node resolves parent_uid_ref -> "Engineering", never raw "node.eng"
+    # Child node resolves parent_uid_ref -> verified native node_id "1001"
     child_create = Change(
         kind=ChangeKind.CREATE,
         uid_ref="node.platform",
@@ -107,7 +115,7 @@ def test_py08_partial_node_update_preserves_display_name_in_node_uid_to_name(
         },
     )
     handler._apply_enterprise_node_change(child_create, ctx, dict(child_create.after or {}))
-    assert executed_kwargs[-1]["parent"] == "Engineering"
+    assert executed_kwargs[-1]["parent"] == "1001"
 
 
 def test_py09_root_node_parent_ref_and_omitted_parent_do_not_drift() -> None:
@@ -117,7 +125,7 @@ def test_py09_root_node_parent_ref_and_omitted_parent_do_not_drift() -> None:
         {
             "schema": "keeper-enterprise.v1",
             "nodes": [
-                {"uid_ref": "node.root", "name": "root", "external": True},
+                {"uid_ref": "node.root", "name": "dogfood-20261121-py", "external": True},
                 {
                     "uid_ref": "node.eng",
                     "name": "Engineering",
@@ -251,6 +259,7 @@ def test_py10_team_create_verifies_materialization_queries_enterprise_and_keys_m
             "role_uid_refs": ["keeper-enterprise:roles:role.dev"],
         },
     )
+    params.enterprise["managed_nodes"] = []
     ctx = _EnterpriseApplyCtx(
         manifest=manifest,
         active_params=lambda: params,
@@ -258,11 +267,12 @@ def test_py10_team_create_verifies_materialization_queries_enterprise_and_keys_m
         external_role_uids=set(),
         external_node_uids=set(),
         node_uid_to_name={"node.eng": "Engineering"},
+        role_uid_to_keeper_uid={"role.dev": "200"},
     )
     res = handler._apply_enterprise_team_change(team_change, ctx, dict(team_change.after or {}))
     assert res.keeper_uid == "TEAM_UID_NEW_1"
     assert ctx.created_team_uids["team.platform"] == "TEAM_UID_NEW_1"
-    assert cmd_calls[0]["node"] == "Engineering"
+    assert cmd_calls[0]["node"] == "100"
     assert query_count["n"] >= 1
 
     handler._reconcile_enterprise_team_memberships(team_change, ctx)
@@ -316,7 +326,9 @@ def test_py11_enterprise_ownership_sidecar_enables_allow_delete(
         rec.record_uid = "ENT_SIDECAR_UID"
         p.record_owner_cache[rec.record_uid] = RecordOwner(True, "self-account")
         p.record_cache["ENT_SIDECAR_UID"] = {
-            "data_unencrypted": json.dumps({"title": rec.title, "notes": rec.notes})
+            "data_unencrypted": json.dumps(
+                {"type": "general", "title": rec.title, "notes": rec.notes}
+            )
         }
 
     rm_mod.add_record_to_folder = fake_add  # type: ignore[attr-defined]

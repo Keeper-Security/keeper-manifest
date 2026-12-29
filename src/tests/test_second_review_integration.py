@@ -278,6 +278,9 @@ def test_ksm_string_false_never_becomes_write_access():
 def test_top_cyberark_refuses_unrepresentable_folder_before_auth(monkeypatch):
     import importlib
 
+    monkeypatch.setattr(
+        "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+    )
     from click.testing import CliRunner
 
     from keeper_manifest.cli.main import main
@@ -305,7 +308,10 @@ def test_top_cyberark_refuses_unrepresentable_folder_before_auth(monkeypatch):
     assert result.exit_code == 2 and "folder" in result.output.lower()
 
 
-def test_cyberark_builder_maps_native_layout_and_rejects_ignored_controls():
+def test_cyberark_builder_maps_native_layout_and_rejects_ignored_controls(monkeypatch):
+    monkeypatch.setattr(
+        "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+    )
     from keeper_manifest.migrate.from_cyberark import build_cyberark_import_kwargs
 
     assert (

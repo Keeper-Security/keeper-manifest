@@ -17,6 +17,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
@@ -323,8 +324,10 @@ def _privileged_access_desired_refs(
     for membership in data.get("group_memberships") or []:
         if not isinstance(membership, Mapping):
             continue
-        user_ref = str(membership.get("user_uid_ref") or "").rsplit(":", 1)[-1]
-        group_ref = str(membership.get("group_uid_ref") or "").rsplit(":", 1)[-1]
+        user_raw = str(membership.get("user_uid_ref") or "")
+        group_raw = str(membership.get("group_uid_ref") or "")
+        user_ref = canonical_ref_key(user_raw) if user_raw else ""
+        group_ref = canonical_ref_key(group_raw) if group_raw else ""
         principal = user_principal_by_ref.get(user_ref, user_ref)
         group_name = group_name_by_ref.get(group_ref, group_ref)
         config_uid = user_config_by_ref.get(user_ref, default)

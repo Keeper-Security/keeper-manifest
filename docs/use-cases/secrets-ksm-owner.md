@@ -42,7 +42,8 @@ record_shares:
 ```bash
 keeper-manifest validate acme-ksm.yaml
 keeper-manifest plan acme-ksm.yaml --provider mock
-keeper-manifest apply acme-ksm.yaml --provider commander --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json acme-ksm.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve acme-ksm.yaml
 ```
 
 You get app create and delete, client device provisioning, one-time token generation, record/folder share reconciliation, config output, and `ksm-usage` reporting.
@@ -77,7 +78,8 @@ Scan a codebase, generate a `keeper-vault.v1` import manifest and rewrite plan i
 ```bash
 keeper-manifest migrate scan ./my-app
 keeper-manifest migrate plan ./my-app --output ./ksm-migration/ --app-name my-app
-keeper-manifest apply ./ksm-migration/vault-import.yaml --provider commander --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json ./ksm-migration/vault-import.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve ./ksm-migration/vault-import.yaml
 keeper-manifest migrate apply ./ksm-migration/ --uid-map ./ksm-migration/uid-map.yaml --no-dry-run
 keeper-manifest migrate inject-sdk ./my-app --language python --plan ./ksm-migration/
 ```

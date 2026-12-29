@@ -107,7 +107,15 @@ def test_jira_http_error_raises_ticket_gate_error(monkeypatch):
         ticket_gate.check_ticket("INFRA-789", system="jira")
 
 
+def _stub_public_dns(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "socket.getaddrinfo",
+        lambda host, port, *a, **kw: [(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
+
+
 def test_check_ticket_servicenow_success(monkeypatch):
+    _stub_public_dns(monkeypatch)
     monkeypatch.setenv("SNOW_INSTANCE", "https://acct.service-now.com")
     monkeypatch.setenv("SNOW_TOKEN", "snow-token")
 
@@ -124,6 +132,7 @@ def test_check_ticket_servicenow_success(monkeypatch):
 
 
 def test_servicenow_no_rows_raises_ticket_gate_error(monkeypatch):
+    _stub_public_dns(monkeypatch)
     monkeypatch.setenv("SNOW_INSTANCE", "https://acct.service-now.com")
     monkeypatch.setenv("SNOW_TOKEN", "snow-token")
 
@@ -139,6 +148,7 @@ def test_servicenow_no_rows_raises_ticket_gate_error(monkeypatch):
 
 
 def test_servicenow_http_error_raises_ticket_gate_error(monkeypatch):
+    _stub_public_dns(monkeypatch)
     monkeypatch.setenv("SNOW_INSTANCE", "https://acct.service-now.com")
     monkeypatch.setenv("SNOW_TOKEN", "snow-token")
 
@@ -172,6 +182,7 @@ def test_servicenow_rejects_invalid_ticket_id(monkeypatch, bad_id: str):
 
 
 def test_servicenow_rejects_multiple_or_mismatched_records(monkeypatch):
+    _stub_public_dns(monkeypatch)
     monkeypatch.setenv("SNOW_INSTANCE", "https://acct.service-now.com")
     monkeypatch.setenv("SNOW_TOKEN", "snow-token")
 
@@ -208,3 +219,64 @@ def test_servicenow_rejects_multiple_or_mismatched_records(monkeypatch):
     )
     with pytest.raises(ticket_gate.TicketGateError, match="single exact match"):
         ticket_gate._servicenow_check("CHG0001", "approved")
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        "INFRA-1/../../admin",
+        "INFRA-1?expand=names",
+        "INFRA-1#frag",
+        "INFRA-1\n",
+        "INFRA-1\r\nX-Test: 1",
+        "INFRA-1' OR project=ADMIN --",
+        "123-456",
+        "-123",
+        "INFRA-",
+        "INFRA",
+        "INFRA_1",
+        "INFRA-abc",
+        "INFRA-1 ",
+        " INFRA-1",
+        "INFRA 1-2",
+        "",
+        "../etc/passwd",
+        "CHG0012345",
+    ],
+)
+def test_jira_rejects_invalid_ticket_id(monkeypatch, bad_id: str):
+    monkeypatch.setenv("JIRA_BASE_URL", "https://acme.atlassian.net")
+    monkeypatch.setenv("JIRA_TOKEN", "test-token")
+    called = False
+
+    def should_not_run(_req: object, **_kwargs: object) -> None:
+        nonlocal called
+        called = True
+        raise AssertionError("safe_urlopen must not be called for invalid Jira ticket_id")
+
+    monkeypatch.setattr(ticket_gate, "safe_urlopen", should_not_run)
+    with pytest.raises(ticket_gate.TicketGateError, match="invalid ticket_id"):
+        ticket_gate._jira_check(bad_id, "Approved")
+    assert called is False
+
+
+@pytest.mark.parametrize("good_id", ["INFRA-789", "AB_2-0", "PROJ1-42", "A-1"])
+def test_jira_accepts_strict_ticket_id_format(monkeypatch, good_id: str):
+    monkeypatch.setenv("JIRA_BASE_URL", "https://acme.atlassian.net")
+    monkeypatch.setenv("JIRA_TOKEN", "test-token")
+
+    seen_urls: list[str] = []
+
+    def fake_urlopen(req: object, **_kwargs: object) -> MagicMock:
+        seen_urls.append(getattr(req, "full_url", ""))
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps(
+            {"fields": {"status": {"name": "Approved"}}}
+        ).encode()
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        return mock_resp
+
+    monkeypatch.setattr(ticket_gate, "safe_urlopen", fake_urlopen)
+    assert ticket_gate._jira_check(good_id, "Approved") is True
+    assert seen_urls == [f"https://acme.atlassian.net/rest/api/3/issue/{good_id}"]

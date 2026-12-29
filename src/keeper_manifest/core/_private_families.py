@@ -29,7 +29,9 @@ def load_private_manifest(family: str, document: dict[str, Any]) -> Any | None:
     if family != KEEPER_DRIVE_FAMILY:
         return None
     try:
-        from keeper_manifest.core.models_keeper_drive import load_keeper_drive_manifest
+        from keeper_manifest.core.domains.vault.models_keeper_drive import (
+            load_keeper_drive_manifest,
+        )
     except ImportError:
         return None
 

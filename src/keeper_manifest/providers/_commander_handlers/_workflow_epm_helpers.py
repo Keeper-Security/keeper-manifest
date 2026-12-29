@@ -39,8 +39,13 @@ def _read_workflow_records(
 
     ensure_commander_version()
     try:
-        from keepercommander.commands.workflow.config_commands import (  # noqa: PLC0415
-            WorkflowReadCommand,
+        from keeper_manifest.providers._commander_facade import (
+            import_commander_attr,  # noqa: PLC0415
+        )
+
+        WorkflowReadCommand = import_commander_attr(
+            "keepercommander.commands.workflow.config_commands",
+            "WorkflowReadCommand",
         )
     except ImportError as exc:
         raise CapabilityError.from_command(

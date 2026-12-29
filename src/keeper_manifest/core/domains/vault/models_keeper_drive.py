@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from keeper_manifest.core.canonical_ref import canonical_key_leaf, split_known_prefix
 from keeper_manifest.core.errors import SchemaError
 
 KEEPER_DRIVE_FAMILY: Literal["keeper-drive.v1"] = "keeper-drive.v1"
@@ -77,40 +78,77 @@ class KeeperDriveManifestV1(_KeeperDriveModel):
 
     @model_validator(mode="after")
     def _refs_are_consistent(self) -> KeeperDriveManifestV1:
-        seen: dict[str, str] = {}
+        seen_raw: set[str] = set()
+        seen_canonical: set[tuple[str, str]] = set()
         duplicates: list[str] = []
         for uid_ref, kind in self.iter_uid_refs():
-            if uid_ref in seen:
+            prefix_kind = (
+                "folders"
+                if kind == "keeper_drive_folder"
+                else "files"
+                if kind == "keeper_drive_file"
+                else "shares"
+            )
+            canonical = _canonical_drive_key(uid_ref, prefix_kind)
+            if uid_ref in seen_raw or (kind, canonical) in seen_canonical:
                 duplicates.append(uid_ref)
-            seen[uid_ref] = kind
+            seen_raw.add(uid_ref)
+            seen_canonical.add((kind, canonical))
         if duplicates:
             raise ValueError(f"duplicate uid_ref values: {sorted(set(duplicates))}")
 
-        # Use leaf UIDs (after stripping prefix) for cross-type ref checks so
-        # that manifests using full-prefix uid_refs (e.g. "keeper-drive:folders:
-        # acme-eng") are treated equivalently to short-form uid_refs (e.g.
-        # "acme-eng") - both are valid UidRef patterns.
-        folder_leaf_uids = {_ref_uid(folder.uid_ref) for folder in self.folders}
-        file_leaf_uids = {_ref_uid(file.uid_ref) for file in self.files}
-        missing_folders = sorted(
-            {
-                _ref_uid(ref)
-                for ref in [f.parent_folder_uid_ref for f in self.folders]
-                + [f.folder_uid_ref for f in self.files]
-                if ref is not None and _ref_uid(ref) not in folder_leaf_uids
-            }
-        )
+        folder_keys = {_canonical_drive_key(folder.uid_ref, "folders") for folder in self.folders}
+        file_keys = {_canonical_drive_key(file.uid_ref, "files") for file in self.files}
+        folder_leaf_counts: dict[str, int] = {}
+        for key in folder_keys:
+            leaf = canonical_key_leaf(key)
+            folder_leaf_counts[leaf] = folder_leaf_counts.get(leaf, 0) + 1
+        file_leaf_counts: dict[str, int] = {}
+        for key in file_keys:
+            leaf = canonical_key_leaf(key)
+            file_leaf_counts[leaf] = file_leaf_counts.get(leaf, 0) + 1
+
+        missing_folders: set[str] = set()
+        ambiguous_folders: set[str] = set()
+        for ref in [f.parent_folder_uid_ref for f in self.folders] + [
+            f.folder_uid_ref for f in self.files
+        ]:
+            if ref is None:
+                continue
+            target_key = _canonical_drive_key(ref, "folders")
+            if target_key in folder_keys:
+                continue
+            if ":" not in target_key:
+                count = folder_leaf_counts.get(target_key, 0)
+                if count == 1:
+                    continue
+                if count > 1:
+                    ambiguous_folders.add(ref)
+                    continue
+            missing_folders.add(target_key)
+        if ambiguous_folders:
+            raise ValueError(f"ambiguous KeeperDrive folder refs: {sorted(ambiguous_folders)}")
         if missing_folders:
-            raise ValueError(f"unknown KeeperDrive folder refs: {missing_folders}")
-        missing_files = sorted(
-            {
-                _ref_uid(share.file_uid_ref)
-                for share in self.shares
-                if _ref_uid(share.file_uid_ref) not in file_leaf_uids
-            }
-        )
+            raise ValueError(f"unknown KeeperDrive folder refs: {sorted(missing_folders)}")
+
+        missing_files: set[str] = set()
+        ambiguous_files: set[str] = set()
+        for share in self.shares:
+            target_key = _canonical_drive_key(share.file_uid_ref, "files")
+            if target_key in file_keys:
+                continue
+            if ":" not in target_key:
+                count = file_leaf_counts.get(target_key, 0)
+                if count == 1:
+                    continue
+                if count > 1:
+                    ambiguous_files.add(share.file_uid_ref)
+                    continue
+            missing_files.add(target_key)
+        if ambiguous_files:
+            raise ValueError(f"ambiguous KeeperDrive file refs: {sorted(ambiguous_files)}")
         if missing_files:
-            raise ValueError(f"unknown KeeperDrive file refs: {missing_files}")
+            raise ValueError(f"unknown KeeperDrive file refs: {sorted(missing_files)}")
         return self
 
     def iter_uid_refs(self) -> list[tuple[str, str]]:
@@ -121,8 +159,9 @@ class KeeperDriveManifestV1(_KeeperDriveModel):
         return refs
 
 
-def _ref_uid(ref: str) -> str:
-    return ref.rsplit(":", 1)[-1]
+def _canonical_drive_key(ref: str, kind: str) -> str:
+    prefix, remainder = split_known_prefix(ref, known_prefixes=(f"keeper-drive:{kind}:",))
+    return remainder if prefix else ref
 
 
 def load_keeper_drive_manifest(document: dict[str, Any]) -> KeeperDriveManifestV1:

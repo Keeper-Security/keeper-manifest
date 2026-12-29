@@ -10,7 +10,10 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
+import stat
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -176,6 +179,34 @@ def collect_inventory() -> tuple[list[dict[str, Any]], list[str], list[str]]:
     return inventory, details, unsafe + parse_errors
 
 
+def _atomic_write_text(path: Path, content: str, *, mode: int = 0o644) -> None:
+    """Atomically write *content* to *path*, refusing symlink or non-regular targets."""
+    if path.is_symlink():
+        raise ValueError(f"refusing to write symlink target: {path}")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"refusing to overwrite non-regular target: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        if os.name == "posix" and hasattr(os, "fchmod"):
+            os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--update", action="store_true", help="write the reviewed sink inventory")
@@ -193,7 +224,7 @@ def main() -> int:
         return 1
 
     if args.update:
-        BASELINE.write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(BASELINE, json.dumps(inventory, indent=2) + "\n")
         print(f"Updated {BASELINE.relative_to(ROOT)} with {len(inventory)} reviewed sink groups.")
         return 0
 

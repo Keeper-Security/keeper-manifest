@@ -157,7 +157,7 @@ def test_provider_dispatches_ksm_sentinel_to_in_tree_helper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which",
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
         lambda _bin: "/usr/local/bin/keeper",
     )
     monkeypatch.setenv("KEEPER_MANIFEST_LOGIN_HELPER", "ksm")

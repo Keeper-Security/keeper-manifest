@@ -24,6 +24,7 @@ class RotationNotifyMode(StrEnum):
 
 
 class RotationSchedule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     type: RotationScheduleType = RotationScheduleType.interval
     cron: str | None = Field(
         None,
@@ -49,6 +50,7 @@ class RotationSchedule(BaseModel):
 
 
 class RotationPasswordPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     min_length: int = Field(20, ge=12)
     max_length: int = Field(64, le=256)
     require_uppercase: bool = True
@@ -66,6 +68,7 @@ class RotationPasswordPolicy(BaseModel):
 
 
 class RotationNotification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     mode: RotationNotifyMode = RotationNotifyMode.none_
     target: str | None = Field(
         None,
@@ -76,6 +79,7 @@ class RotationNotification(BaseModel):
 
 
 class RotationPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
     description: str | None = None
     applies_to: list[str] = Field(
@@ -113,7 +117,7 @@ class RotationPolicy(BaseModel):
 class RotationPolicyManifestV1(BaseModel):
     """Root model for a rotation-policy.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("rotation-policy.v1", alias="schema")
     name: str

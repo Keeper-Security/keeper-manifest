@@ -22,12 +22,14 @@ from urllib.parse import urlparse, urlsplit
 import click
 import yaml
 
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.boundaries.net import _is_localhost, require_safe_url
+from keeper_manifest.core.boundaries.output import emit_terminal
 from keeper_manifest.core.errors import CapabilityError, ManifestError
+from keeper_manifest.core.path_guard import atomic_write_text
 from keeper_manifest.core.redact import redact_command_output
 from keeper_manifest.core.schema import validate_manifest
-from keeper_manifest.core.url_guard import _is_localhost, require_safe_url
 from keeper_manifest.migrate.output import (
-    publish_migration_bundle,
     reject_symlink_path,
     scrub_migration_payload,
     scrub_migration_text,
@@ -216,7 +218,9 @@ def _credential_environment(kwargs: dict[str, Any]) -> dict[str, str]:
             )
         username, password = matching_pair
     elif username is None:
-        username = canonical_pair[0] or legacy_pair[0]
+        raise ValueError(
+            "explicit CyberArk password requires its own username; refusing ambient username"
+        )
     if not username or not password:
         raise ValueError(
             "native CyberArk execution requires an explicit complete username/password account pair"
@@ -243,16 +247,20 @@ def _credential_environment(kwargs: dict[str, Any]) -> dict[str, str]:
     if not kwargs.get("no_verify_ssl") and not (
         os.environ.get("KEEPER_CYBERARK_CA_BUNDLE") or os.environ.get("_CYBERARK_CA_BUNDLE")
     ):
-        import requests
+        import certifi
 
         # Commander otherwise silently disables verification for on-prem PVWA.
-        environment["KEEPER_CYBERARK_CA_BUNDLE"] = requests.certs.where()
+        environment["KEEPER_CYBERARK_CA_BUNDLE"] = certifi.where()
     return environment
 
 
 def _validate_config_target(params: Any, uid: str) -> None:
-    from keepercommander import vault
-    from keepercommander.commands.discoveryrotation import PamConfigurationEditMixin
+    from keeper_manifest.providers._commander_facade import commander_attr, keeper_vault_module
+
+    vault = keeper_vault_module()
+    PamConfigurationEditMixin = commander_attr(
+        "keepercommander.commands.discoveryrotation", "PamConfigurationEditMixin"
+    )
 
     record = vault.KeeperRecord.load(params, uid)
     if (
@@ -497,8 +505,15 @@ def from_cyberark_cmd(
         raise click.UsageError(
             "live CyberArk import requires --config with an existing PAM configuration UID"
         )
-    password = os.environ.get(password_env) if execute_live else None
-    api_key = os.environ.get(api_key_env) if execute_live else None
+    from keeper_manifest.core.credential_refs import read_allowed_env_var  # noqa: PLC0415
+
+    try:
+        password = (
+            read_allowed_env_var(password_env, label="password_env") if execute_live else None
+        )
+        api_key = read_allowed_env_var(api_key_env, label="api_key_env") if execute_live else None
+    except CapabilityError as exc:
+        raise click.UsageError(scrub_migration_text(exc.reason)) from None
     try:
         kwargs = build_cyberark_import_kwargs(
             server=server,
@@ -570,14 +585,10 @@ def from_cyberark_cmd(
     if output_path is not None:
         try:
             reject_symlink_path(output_path)
-            out_parent = output_path.parent if str(output_path.parent) != "" else Path(".")
-            publish_migration_bundle(
-                out_parent,
-                {output_path.name: yaml.safe_dump(stub, sort_keys=False)},
-                converter="from-cyberark",
-                record_count=len(stub.get("pam_configurations", [])),
-                requires_plaintext_consent=False,
-                allow_plaintext=True,
+            atomic_write_text(
+                output_path,
+                yaml.safe_dump(stub, sort_keys=False),
+                mode=0o600,
             )
         except (ManifestError, ValueError, OSError) as exc:
             raise click.ClickException(
@@ -589,15 +600,14 @@ def from_cyberark_cmd(
             delegated_summary,
             extra_secrets=[password, api_key],
         )
-        click.echo(
-            scrub_migration_text(
-                json.dumps(scrubbed_summary, indent=2, default=str),
-                extra_secrets=[password, api_key],
-            )
+        km_output.emit_json(
+            scrubbed_summary,
+            default=str,
+            extra_secrets=[password, api_key],
         )
         return
 
-    click.echo(
+    emit_terminal(
         f"{'Invoked' if execute_live else 'Prepared preview for'} CyberArk PAM import for {server} via Commander `pam project cyberark-import` "
         f"(supported={delegated_summary['commander_supported']}, dry_run={dry_run})."
     )

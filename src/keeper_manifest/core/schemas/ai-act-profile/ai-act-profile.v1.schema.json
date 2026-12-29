@@ -13,14 +13,247 @@
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "ai-act-profile.v1",
       "description": "Must be 'ai-act-profile.v1'"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "risk_tier": {
+      "$ref": "#/$defs/AiActRiskTier",
+      "default": "high_risk"
+    },
+    "annex_iii_category": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AiActAnnexIiiCategory"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "enforcement_deadline": {
+      "default": "2026-08-02",
+      "title": "Enforcement Deadline",
+      "type": "string"
+    },
+    "logging_requirements": {
+      "items": {
+        "$ref": "#/$defs/AiActLoggingRequirement"
+      },
+      "title": "Logging Requirements",
+      "type": "array"
+    },
+    "oversight_gates": {
+      "items": {
+        "$ref": "#/$defs/AiActOversightGate"
+      },
+      "title": "Oversight Gates",
+      "type": "array"
+    },
+    "controls": {
+      "items": {
+        "$ref": "#/$defs/AiActControlMapping"
+      },
+      "title": "Controls",
+      "type": "array"
+    },
+    "evidence_output_dir": {
+      "default": "ai-act-evidence/",
+      "title": "Evidence Output Dir",
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "AiActAnnexIiiCategory": {
+      "description": "Annex III high-risk AI system categories relevant to PAM.",
+      "enum": [
+        "biometric_identification",
+        "critical_infrastructure",
+        "education_training",
+        "employment_hr",
+        "essential_services",
+        "law_enforcement",
+        "migration_asylum",
+        "justice_democracy"
+      ],
+      "title": "AiActAnnexIiiCategory",
+      "type": "string"
+    },
+    "AiActArticleStatus": {
+      "enum": [
+        "compliant",
+        "partially_compliant",
+        "gap",
+        "not_applicable"
+      ],
+      "title": "AiActArticleStatus",
+      "type": "string"
+    },
+    "AiActControlMapping": {
+      "properties": {
+        "article": {
+          "description": "EU AI Act article, e.g. 'art-9', 'art-12', 'art-14'",
+          "title": "Article",
+          "type": "string"
+        },
+        "obligation": {
+          "title": "Obligation",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/AiActArticleStatus"
+        },
+        "keeper_manifest_families_used": {
+          "description": "Keeper Manifest manifest families satisfying this obligation, e.g. 'ai-token.v1'",
+          "items": {
+            "type": "string"
+          },
+          "title": "Keeper Manifest Families Used",
+          "type": "array"
+        },
+        "remediation_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required when status=gap or partially_compliant",
+          "title": "Remediation Note"
+        }
+      },
+      "required": [
+        "article",
+        "obligation",
+        "status"
+      ],
+      "title": "AiActControlMapping",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "AiActLoggingRequirement": {
+      "description": "Article 12 automatic logging configuration.",
+      "properties": {
+        "uid_ref": {
+          "description": "Keeper Manifest uid_ref of the AI system or mcp-secrets-binding record",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "retain_days": {
+          "default": 365,
+          "description": "Minimum log retention per Art. 12(1)",
+          "maximum": 3650,
+          "minimum": 30,
+          "title": "Retain Days",
+          "type": "integer"
+        },
+        "log_inputs": {
+          "default": true,
+          "title": "Log Inputs",
+          "type": "boolean"
+        },
+        "log_outputs": {
+          "default": true,
+          "title": "Log Outputs",
+          "type": "boolean"
+        },
+        "log_credential_access": {
+          "default": true,
+          "title": "Log Credential Access",
+          "type": "boolean"
+        },
+        "log_human_overrides": {
+          "default": true,
+          "title": "Log Human Overrides",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "uid_ref"
+      ],
+      "title": "AiActLoggingRequirement",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "AiActOversightGate": {
+      "description": "Article 14 human oversight gate declaration.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "ai_system_uid_ref": {
+          "title": "Ai System Uid Ref",
+          "type": "string"
+        },
+        "approval_gate_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "uid_ref of a slack-approval-gate.v1 or itsm-approval-gate.v1 manifest",
+          "title": "Approval Gate Ref"
+        },
+        "override_allowed": {
+          "default": true,
+          "description": "Human operators can override AI decisions",
+          "title": "Override Allowed",
+          "type": "boolean"
+        },
+        "stop_button": {
+          "default": true,
+          "description": "Humans can interrupt or stop AI system operations",
+          "title": "Stop Button",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "ai_system_uid_ref"
+      ],
+      "title": "AiActOversightGate",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "AiActRiskTier": {
+      "description": "EU AI Act risk classification tiers.",
+      "enum": [
+        "unacceptable",
+        "high_risk",
+        "limited_risk",
+        "minimal_risk"
+      ],
+      "title": "AiActRiskTier",
+      "type": "string"
     }
   }
 }

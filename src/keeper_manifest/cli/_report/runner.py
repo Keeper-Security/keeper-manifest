@@ -8,15 +8,18 @@ import hashlib
 import io
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import weakref
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 
 import keeper_manifest._obs as _obs
+from keeper_manifest.core.boundaries import exec as km_exec
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries.exec import resolve_safe_keeper_executable
 from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.redact import _redact_argv, redact_command_output
 
@@ -59,7 +62,11 @@ def _effective_mc_context_id(params: Any) -> str:
     if mc_attr is not None and str(mc_attr).strip():
         return str(mc_attr).strip()
     try:
-        from keepercommander.commands import msp as _msp_mod  # noqa: PLC0415
+        from keeper_manifest.providers._commander_facade import (
+            import_commander_module,  # noqa: PLC0415
+        )
+
+        _msp_mod = import_commander_module("keepercommander.commands.msp")
 
         current_mc = getattr(_msp_mod, "current_mc_id", None)
         mc_dict = getattr(_msp_mod, "mc_params_dict", None) or {}
@@ -183,11 +190,19 @@ def _run_in_process_report_command(
     *,
     password: str | None,
 ) -> str:
-    from keepercommander import api as kc_api
-    from keepercommander.commands.enterprise import EnterpriseInfoCommand, EnterpriseRoleCommand
-
     from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.providers._commander_facade import (
+        commander_attr,
+        enterprise_role_command_class,
+        keeper_api_module,
+    )
     from keeper_manifest.providers._commander_mixins import _shared
+
+    kc_api = keeper_api_module()
+    EnterpriseInfoCommand = commander_attr(
+        "keepercommander.commands.enterprise", "EnterpriseInfoCommand"
+    )
+    EnterpriseRoleCommand = enterprise_role_command_class()
 
     params = session.params
     ctx_key = _session_context_key(params)
@@ -283,9 +298,15 @@ def _run_in_process_report_command(
         ) from None
 
 
-def _run_bounded(
-    cmd: list[str], *, timeout: int, env: dict[str, str]
-) -> subprocess.CompletedProcess[str]:
+@dataclass(frozen=True)
+class _BoundedResult:
+    args: Any
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+def _run_bounded(cmd: list[str], *, timeout: int, env: dict[str, str]) -> _BoundedResult:
     """Run Commander with output spooled outside process memory."""
     cap = _MAX_KEEPER_OUTPUT_BYTES
     with (
@@ -293,16 +314,14 @@ def _run_bounded(
         tempfile.TemporaryFile(mode="w+b") as stderr_file,
     ):
         with private_child_cwd() as cwd:
-            result = subprocess.run(
-                cmd,
-                check=False,
-                stdout=stdout_file,
-                stderr=stderr_file,
-                text=False,
-                stdin=subprocess.DEVNULL,
+            resolved = km_exec.UserCommandExec.resolve_and_audit(cmd, cwd=cwd)
+            result = km_exec.UserCommandExec.run(
+                resolved,
                 env=child_env_for_private_cwd(env),
+                stdin=subprocess.DEVNULL,
+                stdout=stdout_file.fileno(),
+                stderr=stderr_file.fileno(),
                 timeout=timeout,
-                cwd=cwd,
             )
         if result.stdout is not None or result.stderr is not None:
             # Test doubles and compatible wrappers may return captured text
@@ -359,11 +378,11 @@ def _run_bounded(
     if truncated:
         _obs.record_metric("output_truncated_count", 1, stage="transport", outcome="truncated")
 
-    return subprocess.CompletedProcess(
-        result.args,
-        result.returncode,
-        stdout[:cap],
-        stderr[:cap],
+    return _BoundedResult(
+        args=result.args,
+        returncode=result.returncode,
+        stdout=stdout[:cap],
+        stderr=stderr[:cap],
     )
 
 
@@ -405,9 +424,17 @@ def _assert_config_matches_requested_email(cfg: str | None) -> None:
     if not os.path.isfile(config_path):
         return
     try:
-        with open(config_path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, json.JSONDecodeError):
+        cfg_p = Path(config_path)
+        with km_fs.WorkspaceRoot(cfg_p.parent, label="commander config") as cfg_root:
+            data = json.loads(
+                km_fs.read_text(
+                    cfg_root,
+                    cfg_p.name,
+                    max_bytes=1024 * 1024,
+                    label="commander config",
+                )
+            )
+    except (OSError, ValueError, json.JSONDecodeError):
         return
     if not isinstance(data, dict):
         return
@@ -453,13 +480,17 @@ def run_keeper_batch(
             return _run_in_process_report_command(active_session, argv, password=password)
 
         bin_name = keeper_bin or os.environ.get("KEEPER_BIN", "keeper")
-        keeper_exe = shutil.which(bin_name)
-        if not keeper_exe:
+        try:
+            if os.sep in bin_name or (os.altsep and os.altsep in bin_name):
+                keeper_exe = resolve_safe_keeper_executable(bin_name, explicit_operator_pin=True)
+            else:
+                keeper_exe = resolve_safe_keeper_executable(bin_name)
+        except (FileNotFoundError, ValueError) as exc:
             _obs.record_metric("errors_count", 1, stage="report", outcome="error")
             raise CapabilityError(
-                reason=f"keeper CLI not found on PATH (looked up '{bin_name}')",
-                next_action="install Keeper Commander or set KEEPER_BIN",
-            )
+                reason=f"keeper CLI not found or refused on PATH (looked up '{bin_name}'): {exc}",
+                next_action="install Keeper Commander in a trusted directory or set KEEPER_BIN",
+            ) from exc
         base = [os.path.abspath(keeper_exe), "--batch-mode"]
         cfg = (
             config_file
@@ -473,7 +504,7 @@ def run_keeper_batch(
         pwd = password or os.environ.get("KEEPER_PASSWORD")
         if pwd:
             env["KEEPER_PASSWORD"] = pwd
-        result: subprocess.CompletedProcess[str] | None = None
+        result: _BoundedResult | None = None
         try:
             for attempt in range(2):
                 _obs.record_metric("commander_subprocess_calls", 1, stage="transport", outcome="ok")
@@ -526,12 +557,16 @@ def run_keeper_passthrough(
     from keeper_manifest.core.errors import CapabilityError
 
     bin_name = keeper_bin or os.environ.get("KEEPER_BIN", "keeper")
-    keeper_exe = shutil.which(bin_name)
-    if not keeper_exe:
+    try:
+        if os.sep in bin_name or (os.altsep and os.altsep in bin_name):
+            keeper_exe = resolve_safe_keeper_executable(bin_name, explicit_operator_pin=True)
+        else:
+            keeper_exe = resolve_safe_keeper_executable(bin_name)
+    except (FileNotFoundError, ValueError) as exc:
         raise CapabilityError(
-            reason=f"keeper CLI not found on PATH (looked up '{bin_name}')",
-            next_action="install Keeper Commander or set KEEPER_BIN",
-        )
+            reason=f"keeper CLI not found or refused on PATH (looked up '{bin_name}'): {exc}",
+            next_action="install Keeper Commander in a trusted directory or set KEEPER_BIN",
+        ) from exc
     base = [os.path.abspath(keeper_exe), "--batch-mode"]
     cfg = (
         config_file or os.environ.get("KEEPER_COMMANDER_CONFIG") or os.environ.get("KEEPER_CONFIG")
@@ -542,7 +577,7 @@ def run_keeper_passthrough(
     pwd = password or os.environ.get("KEEPER_PASSWORD")
     if pwd:
         env["KEEPER_PASSWORD"] = pwd
-    result: subprocess.CompletedProcess[str] | None = None
+    result: _BoundedResult | None = None
     try:
         for attempt in range(2):
             result = _run_bounded(base + argv, timeout=_KEEPER_REPORT_TIMEOUT_SECONDS, env=env)
@@ -556,4 +591,4 @@ def run_keeper_passthrough(
             next_action="inspect Commander session health and retry the report",
         ) from None
     assert result is not None
-    return result
+    return cast("subprocess.CompletedProcess[str]", result)

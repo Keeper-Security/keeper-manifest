@@ -11,7 +11,7 @@ python3 -P -m keeper_manifest.cli plan acme-msp-topology.yaml --provider mock --
 python3 -P -m keeper_manifest.cli apply acme-msp-topology.yaml --provider mock --dry-run
 ```
 
-Swap `--provider commander` only inside an authenticated MSP session once policy allows.
+Swap `--provider commander` only inside an authenticated MSP session once policy allows (set `KEEPER_CONFIG` if `config.json` is outside `~/.keeper/config.json`; see [`../README.md`](../README.md) for POSIX/Windows examples and saved-plan `apply`).
 
 ## Evidence
 

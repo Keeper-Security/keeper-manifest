@@ -9,9 +9,11 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from keeper_manifest.core.boundaries.identity import select_unique_by_key
 from keeper_manifest.core.diff import Change
 from keeper_manifest.core.errors import (
     CapabilityError,
+    OwnershipError,
 )
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.providers._commander_cli_helpers import (
@@ -282,7 +284,7 @@ def _discover_folder_tree_in_memory(
                     else str(raw_data)
                 )
                 parsed = json.loads(decoded)
-            except Exception:
+            except (ValueError, TypeError):
                 return None
             if not isinstance(parsed, dict):
                 return None
@@ -316,6 +318,206 @@ def _discover_folder_tree_in_memory(
                 records.append(record)
     records.sort(key=lambda r: (r.title.casefold(), r.keeper_uid))
     return records
+
+
+def _select_unique_row(
+    rows: list[dict[str, str]],
+    *,
+    field: str,
+    value: str,
+    entity_label: str,
+    hint: str = "pin an explicit keeper_uid",
+) -> dict[str, str] | None:
+    """Return the single row where ``row[field]`` matches ``value``, or ``None``.
+
+    Raises ``OwnershipError`` on duplicate matches so row ordering cannot alter
+    the selected target.
+    """
+    return select_unique_by_key(
+        rows,
+        key=lambda row: str(row.get(field) or ""),
+        target=value,
+        entity_label=entity_label,
+        hint=hint,
+        casefold=False,
+        error_factory=lambda msg: OwnershipError(reason=msg),
+    )
+
+
+def _resolve_live_gateway_row(
+    gateway_rows: list[dict[str, str]],
+    *,
+    gateway_uid: str = "",
+    gateway_name: str = "",
+    label: str = "reference-existing gateway",
+) -> dict[str, str] | None:
+    """Resolve a live gateway row by explicit UID or unique name."""
+    uid = gateway_uid.strip()
+    if uid:
+        return _select_unique_row(
+            gateway_rows,
+            field="gateway_uid",
+            value=uid,
+            entity_label=f"{label} UID",
+            hint="refusing ambiguous gateway resolution",
+        )
+    name = gateway_name.strip()
+    if name:
+        return _select_unique_row(
+            gateway_rows,
+            field="gateway_name",
+            value=name,
+            entity_label=label,
+            hint="pin an explicit keeper_uid",
+        )
+    return None
+
+
+def _resolve_live_config_row(
+    config_rows: list[dict[str, str]],
+    *,
+    config_uid: str = "",
+    config_name: str = "",
+    gateway_uid: str = "",
+    label: str = "reference-existing PAM configuration",
+) -> dict[str, str] | None:
+    """Resolve a live PAM configuration row by UID, unique title, or unique gateway binding."""
+    uid = config_uid.strip()
+    if uid:
+        return _select_unique_row(
+            config_rows,
+            field="config_uid",
+            value=uid,
+            entity_label=f"{label} with keeper_uid",
+            hint="refusing ambiguous configuration resolution",
+        )
+    name = config_name.strip()
+    if name:
+        return _select_unique_row(
+            config_rows,
+            field="config_name",
+            value=name,
+            entity_label=f"{label} title",
+            hint="pin an explicit keeper_uid",
+        )
+    gw_uid = gateway_uid.strip()
+    if gw_uid:
+        return _select_unique_row(
+            config_rows,
+            field="gateway_uid",
+            value=gw_uid,
+            entity_label=f"{label} attached to gateway",
+            hint="declare an explicit configuration title or keeper_uid",
+        )
+    return None
+
+
+def _check_pam_config_gateway_linkage(
+    config_row: Mapping[str, Any],
+    gateway_row: Mapping[str, Any] | None,
+    *,
+    expected_gateway_uid: str = "",
+    config_label: str = "",
+    gateway_ref: str = "",
+) -> str | None:
+    """Return an error message if ``config_row`` is not bound to the selected gateway/app."""
+    target_gw_uid = str(
+        (gateway_row.get("gateway_uid") if gateway_row is not None else "")
+        or expected_gateway_uid
+        or ""
+    ).strip()
+    actual_gw_uid = str(config_row.get("gateway_uid") or "").strip()
+    cfg_name = (
+        config_label
+        or str(config_row.get("config_name") or config_row.get("config_uid") or "").strip()
+    )
+    if target_gw_uid and actual_gw_uid != target_gw_uid:
+        if actual_gw_uid:
+            if gateway_ref:
+                return (
+                    f"pam_configuration '{cfg_name}' declares gateway_uid_ref='{gateway_ref}' "
+                    f"(uid={target_gw_uid}) but tenant pairs it with gateway uid "
+                    f"'{actual_gw_uid}'"
+                )
+            return (
+                f"PAM configuration '{cfg_name}' is bound to gateway uid "
+                f"'{actual_gw_uid}', not selected gateway uid '{target_gw_uid}'"
+            )
+        if "gateway_uid" in config_row:
+            if gateway_ref:
+                return (
+                    f"pam_configuration '{cfg_name}' declares gateway_uid_ref='{gateway_ref}' "
+                    f"(uid={target_gw_uid}) but tenant reports no gateway_uid binding"
+                )
+            return (
+                f"PAM configuration '{cfg_name}' has no gateway_uid binding; "
+                f"expected selected gateway uid '{target_gw_uid}'"
+            )
+    actual_controller = str(config_row.get("controller_uid") or "").strip()
+    if actual_controller and target_gw_uid and actual_controller != target_gw_uid:
+        return (
+            f"PAM configuration '{cfg_name}' controller_uid '{actual_controller}' "
+            f"does not match selected gateway uid '{target_gw_uid}'"
+        )
+    cfg_app_uid = str(config_row.get("app_uid") or config_row.get("ksm_app_uid") or "").strip()
+    gw_app_uid = str(gateway_row.get("app_uid") or "").strip() if gateway_row is not None else ""
+    if cfg_app_uid and gw_app_uid and cfg_app_uid != gw_app_uid:
+        return (
+            f"PAM configuration '{cfg_name}' app_uid '{cfg_app_uid}' "
+            f"does not match selected gateway app_uid '{gw_app_uid}'"
+        )
+    return None
+
+
+def _resolve_reference_gateway_and_config(
+    gateway_rows: list[dict[str, str]],
+    config_rows: list[dict[str, str]],
+    *,
+    gateway_uid: str = "",
+    gateway_name: str = "",
+    config_uid: str = "",
+    config_name: str = "",
+    declared_app_uid: str = "",
+    gateway_ref: str = "",
+) -> tuple[dict[str, str] | None, dict[str, str] | None]:
+    """Resolve and cross-check a ``(gateway_row, config_row)`` pair across validate and apply."""
+    gateway_row = _resolve_live_gateway_row(
+        gateway_rows,
+        gateway_uid=gateway_uid,
+        gateway_name=gateway_name,
+    )
+    resolved_gw_uid = (
+        str(gateway_row.get("gateway_uid") or "").strip() if gateway_row is not None else ""
+    )
+    if gateway_row is not None and not resolved_gw_uid:
+        raise OwnershipError(
+            reason=f"reference-existing gateway '{gateway_name or gateway_uid}' has no gateway_uid"
+        )
+    if declared_app_uid and gateway_row is not None:
+        gw_app_uid = str(gateway_row.get("app_uid") or "").strip()
+        if gw_app_uid and gw_app_uid != declared_app_uid:
+            raise OwnershipError(
+                reason=(
+                    f"reference-existing gateway '{gateway_row.get('gateway_name') or resolved_gw_uid}' "
+                    f"app_uid '{gw_app_uid}' does not match declared app_uid '{declared_app_uid}'"
+                )
+            )
+    config_row = _resolve_live_config_row(
+        config_rows,
+        config_uid=config_uid,
+        config_name=config_name,
+        gateway_uid=resolved_gw_uid,
+    )
+    if gateway_row is not None and config_row is not None:
+        linkage_issue = _check_pam_config_gateway_linkage(
+            config_row,
+            gateway_row,
+            config_label=config_row.get("config_name") or config_name or config_uid,
+            gateway_ref=gateway_ref,
+        )
+        if linkage_issue:
+            raise OwnershipError(reason=linkage_issue)
+    return gateway_row, config_row
 
 
 SessionRefresh = Callable[[Callable[[], Any]], Any]

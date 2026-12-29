@@ -350,10 +350,10 @@ def test_bug37_login_cache_cleared_on_user_mismatch(
         SimpleNamespace(TOTP=lambda _secret: SimpleNamespace(now=lambda: "123456")),
     )
     monkeypatch.setattr(helper_module, "_sleep_past_totp_edge", lambda *_args, **_kw: None)
-    monkeypatch.setattr("keepercommander.params.KeeperParams", _FakeParams)
     monkeypatch.setattr(
         "keepercommander.config_storage.loader.load_config_properties", lambda _: None
     )
+    monkeypatch.setattr("keepercommander.params.KeeperParams", _FakeParams)
     monkeypatch.setattr("keepercommander.api.login", fake_login)
     caplog.set_level(logging.INFO, logger="keeper_manifest.auth.helper")
 

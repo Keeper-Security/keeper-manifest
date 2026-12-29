@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
@@ -310,6 +311,56 @@ class _EnterpriseDiscoverMixin:
             if scim_id is not None:
                 result[str(scim_id)] = row
         return result
+
+    def _discover_scim_structural_state(
+        self, *, manifest_name: str | None = None
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Read fresh enterprise nodes/roles/teams/users bypassing ReadSnapshotCache (C328)."""
+        try:
+            api_mod = keeper_api_module()
+            params = self._get_keeper_params()
+            self._with_keeper_session_refresh(lambda: api_mod.query_enterprise(params))
+            sync_fn = getattr(api_mod, "sync_down", None)
+            if callable(sync_fn) and isinstance(getattr(params, "record_cache", None), Mapping):
+                self._with_keeper_session_refresh(lambda: sync_fn(params))
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError.from_command(
+                family="keeper-scim.v1",
+                command="query_enterprise",
+                exc=exc,
+                reason=(
+                    f"Commander enterprise structural readback failed: {type(exc).__name__}: {exc}"
+                ),
+                next_action="verify Commander enterprise admin login and retry plan",
+            ) from exc
+
+        ent_snapshot = getattr(params, "enterprise", None)
+        if not isinstance(ent_snapshot, dict):
+            raise CapabilityError.from_command(
+                family="keeper-scim.v1",
+                command="query_enterprise",
+                reason=(
+                    "keeper-scim.v1 structural discovery requires Commander enterprise snapshot "
+                    "(params.enterprise unset after api.query_enterprise)"
+                ),
+                next_action=(
+                    "ensure login is enterprise administrator and rerun sync "
+                    "(Commander query_enterprise prerequisites)"
+                ),
+            )
+        rows_by_key = {
+            key: [dict(row) for row in (ent_snapshot.get(key) or []) if isinstance(row, Mapping)]
+            for key in ("nodes", "roles", "teams", "users")
+        }
+        if isinstance(getattr(params, "record_cache", None), Mapping):
+            from keeper_manifest.providers._commander.enterprise import (  # noqa: PLC0415
+                _attach_scim_structural_bindings,
+            )
+
+            rows_by_key = _attach_scim_structural_bindings(rows_by_key, params, manifest_name or "")
+        return rows_by_key
 
     def apply_device_approval_plan(
         self, plan: Plan, *, dry_run: bool = False

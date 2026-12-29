@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import inspect
 import json
-import os
-import shutil
-from collections.abc import Mapping
+import secrets
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import (
@@ -19,11 +20,16 @@ from keeper_manifest.core.errors import (
 )
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import encode_marker
+from keeper_manifest.core.normalize import (
+    PAM_MULTICONFIG_NEXT_ACTION,
+    pam_multiconfiguration_gap_reason,
+)
 from keeper_manifest.core.outcome_helpers import (
     assert_outcomes_postconditions,
     noop_outcome,
     outcome,
     reason_conflict_outcome,
+    verified_outcome,
 )
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.provider_helpers import (
@@ -57,6 +63,11 @@ from keeper_manifest.providers._commander_handlers._pam_record_updates import (
     pam_record_update_rows,
     run_pam_project_update,
     with_generated_passwords,
+)
+from keeper_manifest.providers._gateway.executor import (
+    PARTIAL_FAILURE_MARKERS,
+    GatewayExecutor,
+    parse_json_object_output,
 )
 from keeper_manifest.providers.commander_cli import (
     LOGGER,
@@ -144,6 +155,188 @@ def _assert_pam_record_owned_for_delete(params: Any, keeper_uid: str) -> None:
         raise OwnershipError(
             reason="PAM delete native record ownership is unproven; refusing before effects"
         )
+
+
+_SIDECAR_RESOURCE_TYPES = frozenset(
+    {
+        "pam_rotation_script",
+        "pam_resource_attachment",
+        "pam_folder_permission",
+        "pam_workflow_settings",
+        "pam_tunnel_settings",
+    }
+)
+
+
+def _make_inline_workflow_verifier(
+    owner: Any,
+    *,
+    argv: list[str],
+    desired_approvers: set[str],
+    uid_ref: str | None,
+    resource_type: str,
+) -> Any:
+    """Build a readback verifier for ``pam workflow create`` approver lists."""
+
+    def _verify_inline_workflow(
+        _out: Any,
+        *,
+        bypass_cache: bool = True,
+        _argv: list[str] = argv,
+        _desired: set[str] = desired_approvers,
+    ) -> None:
+        assert bypass_cache
+        verify_out = owner._run_cmd(["pam", "workflow", "read", _argv[3], "--format", "json"])
+        parsed_verify = parse_json_object_output(
+            verify_out,
+            label=f"inline PAM workflow_settings readback for '{_argv[3]}' (C320)",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="verify `pam workflow read --format json` output and re-run",
+        )
+        if parsed_verify.get("status") == "no_workflow" or not isinstance(
+            parsed_verify.get("approvers"), list
+        ):
+            raise CapabilityError(
+                reason=(
+                    "inline PAM workflow_settings readback missing "
+                    f"workflow approvers list on '{_argv[3]}' (C320)"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="verify workflow configuration in Commander and re-run",
+            )
+        live_emails = {
+            entry["email"].strip().lower()
+            for entry in parsed_verify["approvers"]
+            if isinstance(entry, Mapping)
+            and entry.get("type") in (None, "", "user")
+            and isinstance(entry.get("email"), str)
+            and entry["email"].strip()
+        }
+        missing = sorted(_desired - live_emails)
+        if missing:
+            raise CapabilityError(
+                reason=(
+                    "inline PAM workflow_settings readback missing "
+                    f"approvers {missing} on '{_argv[3]}' (C320)"
+                ),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="verify approver emails in Commander and re-run",
+            )
+
+    return _verify_inline_workflow
+
+
+def _call_sidecar_apply(
+    owner: Any,
+    attr: str,
+    vault_method: str,
+    live_records: list[LiveRecord],
+    *,
+    planned_changes: Sequence[Change],
+) -> list[ApplyOutcome]:
+    """Always forward ``planned_changes`` to sidecar apply hooks while respecting test seams."""
+    fn = getattr(owner, attr)
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        sig = None
+    if sig is not None and (
+        "planned_changes" in sig.parameters
+        or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    ):
+        return list(fn(live_records, planned_changes=planned_changes))
+    qualname = str(getattr(fn, "__qualname__", "") or "")
+    if "_pam_core_handler" in qualname:
+        get_attr = getattr(owner, "_get_provider_attr", None)
+        provider_fn = get_attr(attr) if callable(get_attr) else None
+        provider_qual = str(getattr(provider_fn, "__qualname__", "") or "")
+        vault_handler_fn = get_attr("_vault_handler") if callable(get_attr) else None
+        if callable(vault_handler_fn) and provider_qual.startswith("_VaultMixin."):
+            return list(
+                getattr(vault_handler_fn(), vault_method)(
+                    live_records, planned_changes=planned_changes
+                )
+            )
+    return list(fn(live_records))
+
+
+def _apply_planned_folder_permissions(
+    owner: Any,
+    planned_rows: Sequence[Change],
+    *,
+    dry_run: bool,
+) -> list[ApplyOutcome]:
+    """Apply actionable planned ``pam_folder_permission`` rows directly and fail closed."""
+    seen_refs: dict[str, str] = {}
+    actionable_rows: list[Change] = []
+    for row in planned_rows:
+        if row.resource_type != "pam_folder_permission":
+            continue
+        if row.kind is ChangeKind.CONFLICT:
+            raise CapabilityError(
+                reason=(
+                    f"pam_folder_permission: refusing to apply conflicted plan row "
+                    f"{row.uid_ref!r}: {row.reason}"
+                ),
+                uid_ref=row.uid_ref or "",
+                resource_type="pam_folder_permission",
+                next_action="resolve the plan conflict and re-run plan before apply",
+            )
+        if row.uid_ref:
+            norm_ref = row.uid_ref.casefold()
+            if norm_ref in seen_refs:
+                raise CapabilityError(
+                    reason=(
+                        f"pam_folder_permission: duplicate planned row for "
+                        f"uid_ref {row.uid_ref!r} (conflicts with {seen_refs[norm_ref]!r})"
+                    ),
+                    uid_ref=row.uid_ref,
+                    resource_type="pam_folder_permission",
+                    next_action="remove duplicate folder permission entries and re-run plan",
+                )
+            seen_refs[norm_ref] = row.uid_ref
+        if row.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+            actionable_rows.append(row)
+
+    out: list[ApplyOutcome] = []
+    for row in actionable_rows:
+        after = row.after or {}
+        folder_uid = str(row.keeper_uid or after.get("folder_uid") or "").strip()
+        grantee = str(after.get("grantee") or "").strip()
+        manage_records = bool(after.get("manage_records"))
+        manage_users = bool(after.get("manage_users"))
+        details: dict[str, Any] = {
+            "dry_run": dry_run,
+            "folder_uid": folder_uid,
+            "grantee": grantee,
+            "manage_records": manage_records,
+            "manage_users": manage_users,
+        }
+        if dry_run:
+            out.append(outcome(row, row.kind.value, details, keeper_uid=folder_uid))
+            continue
+        if not folder_uid or not grantee:
+            raise CapabilityError(
+                reason=(
+                    f"pam_folder_permission row {row.uid_ref!r} is missing "
+                    f"folder_uid={folder_uid!r} or grantee={grantee!r}"
+                ),
+                uid_ref=row.uid_ref or "",
+                resource_type="pam_folder_permission",
+                next_action="resolve shared folder UID and re-run plan before apply",
+            )
+        owner._share_folder_to_grantee(
+            shared_folder_uid=folder_uid,
+            grantee_kind="user",
+            identifier=grantee,
+            manage_records=manage_records,
+            manage_users=manage_users,
+        )
+        out.append(verified_outcome(row, row.kind.value, details, keeper_uid=folder_uid))
+    return out
 
 
 def _runtime_pam_core() -> Any:
@@ -283,8 +476,15 @@ class _PamCoreApplyMixin:
         # already (see unsupported_capabilities on the wrapper mixin). If an
         # SDK caller bypasses the CLI and hands us a plan directly, we still
         # refuse.
+        manifest_src = self._get_manifest_source()
+        if (multi_cfg_gap := pam_multiconfiguration_gap_reason(manifest_src)) is not None:
+            raise CapabilityError(
+                reason=multi_cfg_gap,
+                resource_type="pam_configuration",
+                next_action=PAM_MULTICONFIG_NEXT_ACTION,
+            )
         hits = self._detect_unsupported_capabilities(
-            self._get_manifest_source(),
+            manifest_src,
             allow_nested_rotation=self._rotation_apply_is_enabled(),
         )
         if hits:
@@ -300,6 +500,34 @@ class _PamCoreApplyMixin:
 
         self._ensure_keepercommander_version_for_apply()
 
+        # Pre-write C322 guard: reject unsupported inline workflow_settings.allowed_timezone
+        # before creating or updating any PAM record.
+        if isinstance(manifest_src, Mapping):
+            planned_refs = {
+                c.uid_ref
+                for c in plan.ordered()
+                if c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE) and c.uid_ref
+            }
+            for res in manifest_src.get("resources") or []:
+                if not isinstance(res, Mapping):
+                    continue
+                if planned_refs and res.get("uid_ref") not in planned_refs:
+                    continue
+                ws = res.get("workflow_settings")
+                if isinstance(ws, Mapping):
+                    tz = ws.get("allowed_timezone")
+                    if isinstance(tz, str) and tz.strip():
+                        raise CapabilityError(
+                            reason=(
+                                "workflow_settings.allowed_timezone is unsupported by Commander "
+                                "`pam workflow` (no --timezone option); remove allowed_timezone "
+                                "before applying (C322)"
+                            ),
+                            uid_ref=str(res.get("uid_ref") or ""),
+                            resource_type=str(res.get("type") or ""),
+                            next_action="remove workflow_settings.allowed_timezone and re-run",
+                        )
+
         outcomes: list[ApplyOutcome] = []
         creates_updates = [
             c for c in plan.ordered() if c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
@@ -307,8 +535,14 @@ class _PamCoreApplyMixin:
         gateway_creates_updates = [
             change for change in creates_updates if change.resource_type == "gateway"
         ]
+        sidecar_creates_updates = [
+            change for change in creates_updates if change.resource_type in _SIDECAR_RESOURCE_TYPES
+        ]
         pam_creates_updates = [
-            change for change in creates_updates if change.resource_type != "gateway"
+            change
+            for change in creates_updates
+            if change.resource_type != "gateway"
+            and change.resource_type not in _SIDECAR_RESOURCE_TYPES
         ]
         gateway_deletes = [change for change in plan.deletes if change.resource_type == "gateway"]
         deletes = [change for change in plan.deletes if change.resource_type != "gateway"]
@@ -337,6 +571,231 @@ class _PamCoreApplyMixin:
                     checkpoint=checkpoint,
                     outcomes=outcomes,
                 )
+            if dry_run and sidecar_creates_updates:
+                for s_change in sidecar_creates_updates:
+                    outcomes.append(
+                        outcome(
+                            s_change,
+                            s_change.kind.value,
+                            {"dry_run": True, "sidecar": s_change.resource_type},
+                            keeper_uid=s_change.keeper_uid or "",
+                        )
+                    )
+        elif sidecar_creates_updates:
+            if dry_run:
+                for s_change in sidecar_creates_updates:
+                    outcomes.append(
+                        outcome(
+                            s_change,
+                            s_change.kind.value,
+                            {"dry_run": True, "sidecar": s_change.resource_type},
+                            keeper_uid=s_change.keeper_uid or "",
+                        )
+                    )
+            else:
+                try:
+                    live_records = self._discover()
+                except CapabilityError as exc:
+                    raise CapabilityError.from_command(
+                        family="pam-environment.v1",
+                        exc=exc,
+                        reason=f"discover() before standalone sidecar apply failed: {exc.reason}",
+                        next_action=exc.next_action,
+                        context={**exc.context, "partial_outcomes": list(outcomes)},
+                    ) from exc
+                actionable_types = {c.resource_type for c in sidecar_creates_updates}
+                if "pam_folder_permission" in actionable_types:
+                    outcomes.extend(
+                        _apply_planned_folder_permissions(
+                            self, sidecar_creates_updates, dry_run=False
+                        )
+                    )
+                if "pam_rotation_script" in actionable_types:
+                    try:
+                        outcomes.extend(
+                            _call_sidecar_apply(
+                                self,
+                                "_apply_rotation_scripts",
+                                "apply_rotation_scripts",
+                                live_records,
+                                planned_changes=plan.changes,
+                            )
+                        )
+                    except CapabilityError as exc:
+                        raise CapabilityError.from_command(
+                            family="pam-environment.v1",
+                            exc=exc,
+                            reason=f"rotation script attach failed: {exc.reason}",
+                            next_action=exc.next_action,
+                            context={**exc.context, "partial_outcomes": list(outcomes)},
+                        ) from exc
+                if "pam_resource_attachment" in actionable_types:
+                    try:
+                        outcomes.extend(
+                            _call_sidecar_apply(
+                                self,
+                                "_apply_resource_attachments",
+                                "apply_resource_attachments",
+                                live_records,
+                                planned_changes=plan.changes,
+                            )
+                        )
+                    except CapabilityError as exc:
+                        raise CapabilityError.from_command(
+                            family="pam-environment.v1",
+                            exc=exc,
+                            reason=f"resource attachment upload failed: {exc.reason}",
+                            next_action=exc.next_action,
+                            context={**exc.context, "partial_outcomes": list(outcomes)},
+                        ) from exc
+                if "pam_workflow_settings" in actionable_types:
+                    wf_rows = [
+                        c
+                        for c in sidecar_creates_updates
+                        if c.resource_type == "pam_workflow_settings"
+                    ]
+                    get_attr_fn = getattr(self, "_get_provider_attr", None)
+                    provider_read_cache = (
+                        get_attr_fn("_read_cache") if callable(get_attr_fn) else None
+                    )
+                    executor = GatewayExecutor(read_cache=provider_read_cache)
+                    for wf_change in wf_rows:
+                        wf_after = wf_change.after or {}
+                        target_ref = str(wf_after.get("target_uid_ref") or "").strip()
+                        target_type = str(
+                            wf_after.get("target_resource_type") or "pamMachine"
+                        ).strip()
+                        target_uid = wf_after.get("target_uid") or wf_change.keeper_uid
+                        synthetic_parent = Change(
+                            kind=wf_change.kind,
+                            uid_ref=target_ref,
+                            resource_type=target_type,
+                            title=wf_change.title,
+                            keeper_uid=str(target_uid) if target_uid else None,
+                        )
+                        try:
+                            wf_argvs = [
+                                argv
+                                for argv in _resolve_post_import_tuning_argvs(
+                                    self._get_manifest_source(),
+                                    plan=plan,
+                                    live_records=live_records,
+                                    changes=[synthetic_parent],
+                                    manifest_name=plan.manifest_name,
+                                ).get(target_ref, [])
+                                if len(argv) >= 2 and argv[0] == "pam" and argv[1] == "workflow"
+                            ]
+                            for argv in wf_argvs:
+                                _ensure_pam_workflow_config_commands_available()
+                                desired_approvers = (
+                                    {
+                                        argv[i + 1].strip().lower()
+                                        for i, tok in enumerate(argv[:-1])
+                                        if tok == "-u" and argv[i + 1].strip()
+                                    }
+                                    if len(argv) >= 4 and argv[2] == "create"
+                                    else set()
+                                )
+                                verifier = (
+                                    _make_inline_workflow_verifier(
+                                        self,
+                                        argv=argv,
+                                        desired_approvers=desired_approvers,
+                                        uid_ref=wf_change.uid_ref,
+                                        resource_type=wf_change.resource_type,
+                                    )
+                                    if desired_approvers
+                                    else None
+                                )
+
+                                def _run_wf_cmd(_argv: list[str] = argv) -> str:
+                                    return self._run_cmd(_argv)
+
+                                executor.run(
+                                    _run_wf_cmd,
+                                    partial_failure_markers=PARTIAL_FAILURE_MARKERS,
+                                    readback=verifier,
+                                    invalidate_all=True,
+                                    label=(
+                                        "inline PAM workflow_settings failed to configure "
+                                        f"declared approvers on '{target_uid}' (C320)"
+                                    ),
+                                    uid_ref=wf_change.uid_ref,
+                                    resource_type=wf_change.resource_type,
+                                    next_action=(
+                                        "verify approver emails exist in the Keeper enterprise "
+                                        "and re-run apply"
+                                    ),
+                                )
+                            wf_details = {
+                                "sidecar": "pam_workflow_settings",
+                                "argvs": wf_argvs,
+                                "desired_digest": wf_after.get("desired_digest"),
+                                "readback_status": "unverified-live",
+                            }
+                            outcomes.append(
+                                outcome(
+                                    wf_change,
+                                    wf_change.kind.value,
+                                    wf_details,
+                                    keeper_uid=str(target_uid or ""),
+                                )
+                            )
+                        except CapabilityError as exc:
+                            raise CapabilityError.from_command(
+                                family="pam-environment.v1",
+                                exc=exc,
+                                reason=f"pam_workflow_settings apply failed: {exc.reason}",
+                                next_action=exc.next_action,
+                                context={**exc.context, "partial_outcomes": list(outcomes)},
+                            ) from exc
+                if "pam_tunnel_settings" in actionable_types:
+                    ts_rows = [
+                        c
+                        for c in sidecar_creates_updates
+                        if c.resource_type == "pam_tunnel_settings"
+                    ]
+                    for ts_change in ts_rows:
+                        ts_after = ts_change.after or {}
+                        target_ref = str(ts_after.get("target_uid_ref") or "").strip()
+                        target_uid = ts_after.get("target_uid") or ts_change.keeper_uid
+                        synthetic_db = Change(
+                            kind=ts_change.kind,
+                            uid_ref=target_ref,
+                            resource_type="pamDatabase",
+                            title=ts_change.title,
+                            keeper_uid=str(target_uid) if target_uid else None,
+                        )
+                        try:
+                            ts_argvs = _db_proxy_post_import_argvs(
+                                self._get_manifest_source(),
+                                [synthetic_db],
+                                dry_run=False,
+                            )
+                            for argv in ts_argvs:
+                                self._run_cmd(argv)
+                            outcomes.append(
+                                outcome(
+                                    ts_change,
+                                    ts_change.kind.value,
+                                    {
+                                        "sidecar": "pam_tunnel_settings",
+                                        "argvs": ts_argvs,
+                                        "desired_digest": ts_after.get("desired_digest"),
+                                        "db_proxy_local_port_applied": False,
+                                        "readback_status": "unverified-live",
+                                    },
+                                    keeper_uid=str(target_uid or ""),
+                                )
+                            )
+                        except CapabilityError as exc:
+                            raise CapabilityError.from_command(
+                                family="pam-environment.v1",
+                                exc=exc,
+                                reason=f"pam_tunnel_settings apply failed: {exc.reason}",
+                                next_action=exc.next_action,
+                                context={**exc.context, "partial_outcomes": list(outcomes)},
+                            ) from exc
 
         if gateway_deletes:
             outcomes.extend(
@@ -487,17 +946,23 @@ class _PamCoreApplyMixin:
         checkpoint: ApplyCheckpoint | None,
         outcomes: list[ApplyOutcome],
     ) -> None:
+        src = self._get_manifest_source()
+        if (multi_cfg_gap := pam_multiconfiguration_gap_reason(src)) is not None:
+            raise CapabilityError(
+                reason=multi_cfg_gap,
+                resource_type="pam_configuration",
+                next_action=PAM_MULTICONFIG_NEXT_ACTION,
+            )
         _pam_database_db_proxy_apply_gate(
-            self._get_manifest_source(),
+            src,
             pam_creates_updates,
             dry_run=dry_run,
         )
         rotation_preview_argvs = (
-            _preview_rotation_argvs_by_ref(self._get_manifest_source())
+            _preview_rotation_argvs_by_ref(src)
             if dry_run and self._rotation_apply_is_enabled()
             else {}
         )
-        src = self._get_manifest_source()
         # Only the hand-off to Commander sees the generated values.
         import_source = src if dry_run else with_generated_passwords(src, pam_creates_updates)
         payload = self._to_pam_import_json(import_source)
@@ -558,237 +1023,176 @@ class _PamCoreApplyMixin:
             prev_folder_uid = get_attr("_folder_uid")
             had_prev_folder_uid = True
         secure_dir = _runtime_pam_core().tempfile.mkdtemp(prefix=".km-pam-")
-        with _runtime_pam_core().tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False, dir=secure_dir
-        ) as handle:
-            temp_path = Path(handle.name)
-            try:
-                cmd = [
-                    "pam",
-                    "project",
-                    "import"
-                    if has_pam_configuration_create
-                    else "extend"
-                    if _has_existing(pam_creates_updates)
-                    else "import",
-                ]
-                synthetic_config = None
-                created_reference_config = False
-                if ref_pam_cfgs := _reference_existing_pam_configs(self._get_manifest_source()):
-                    # Direct keeper_uid reference: use pam project extend against the existing config.
-                    # Strip the reference_existing entry from the import payload so Commander
-                    # doesn't try to create a new PAM configuration.
-                    ref_cfg_info = self._resolve_pam_config_by_keeper_uid(
-                        ref_pam_cfgs[0]["keeper_uid"]
-                    )
-                    synthetic_config = ref_cfg_info
-                    payload.pop("pam_configuration", None)
-                    # Prefer the PAM config's EXISTING folder names (derived from pam config list)
-                    # over the manifest-name-based ones. Using the wrong folder names in
-                    # pam project extend causes resources to be created in an unlinked folder
-                    # that Commander cannot reconcile back to the PAM project.
-                    src_sf = self._get_manifest_source().get("shared_folders")
-                    src_res_sf = src_sf.get("resources") if isinstance(src_sf, Mapping) else None
-                    src_usr_sf = src_sf.get("users") if isinstance(src_sf, Mapping) else None
-                    manifest_res_uid = (
-                        str(src_res_sf.get("keeper_uid") or src_res_sf.get("folder_uid") or "")
-                        if isinstance(src_res_sf, Mapping)
-                        else ""
-                    )
-                    manifest_usr_uid = (
-                        str(src_usr_sf.get("keeper_uid") or src_usr_sf.get("folder_uid") or "")
-                        if isinstance(src_usr_sf, Mapping)
-                        else ""
-                    )
-                    manifest_res_name = (
-                        str(src_res_sf.get("name") or "") if isinstance(src_res_sf, Mapping) else ""
-                    )
-                    manifest_usr_name = (
-                        str(src_usr_sf.get("name") or "") if isinstance(src_usr_sf, Mapping) else ""
-                    )
-                    existing_res = (
-                        manifest_res_name
-                        or ref_cfg_info.get("existing_resources_folder_title")
-                        or ""
-                    )
-                    existing_usr = (
-                        manifest_usr_name or ref_cfg_info.get("existing_users_folder_title") or ""
-                    )
-                    existing_res_uid = (
-                        manifest_res_uid or ref_cfg_info.get("existing_resources_folder_uid") or ""
-                    )
-                    existing_usr_uid = (
-                        manifest_usr_uid or ref_cfg_info.get("existing_users_folder_uid") or ""
-                    )
-                    res_folder = existing_res or f"{plan.manifest_name} - Resources"
-                    usr_folder = existing_usr or f"{plan.manifest_name} - Users"
-                    if not dry_run:
-                        if bool(existing_res_uid) != bool(existing_usr_uid):
+        temp_path = Path(secure_dir) / f"pam-payload-{secrets.token_hex(16)}.json"
+        try:
+            cmd = [
+                "pam",
+                "project",
+                "import"
+                if has_pam_configuration_create
+                else "extend"
+                if _has_existing(pam_creates_updates)
+                else "import",
+            ]
+            synthetic_config = None
+            created_reference_config = False
+            if ref_pam_cfgs := _reference_existing_pam_configs(self._get_manifest_source()):
+                # Direct keeper_uid reference: use pam project extend against the existing config.
+                # Strip the reference_existing entry from the import payload so Commander
+                # doesn't try to create a new PAM configuration.
+                ref_cfg_info = self._resolve_pam_config_by_keeper_uid(ref_pam_cfgs[0]["keeper_uid"])
+                synthetic_config = ref_cfg_info
+                payload.pop("pam_configuration", None)
+                # Prefer the PAM config's EXISTING folder names (derived from pam config list)
+                # over the manifest-name-based ones. Using the wrong folder names in
+                # pam project extend causes resources to be created in an unlinked folder
+                # that Commander cannot reconcile back to the PAM project.
+                src_sf = self._get_manifest_source().get("shared_folders")
+                src_res_sf = src_sf.get("resources") if isinstance(src_sf, Mapping) else None
+                src_usr_sf = src_sf.get("users") if isinstance(src_sf, Mapping) else None
+                manifest_res_uid = (
+                    str(src_res_sf.get("keeper_uid") or src_res_sf.get("folder_uid") or "")
+                    if isinstance(src_res_sf, Mapping)
+                    else ""
+                )
+                manifest_usr_uid = (
+                    str(src_usr_sf.get("keeper_uid") or src_usr_sf.get("folder_uid") or "")
+                    if isinstance(src_usr_sf, Mapping)
+                    else ""
+                )
+                manifest_res_name = (
+                    str(src_res_sf.get("name") or "") if isinstance(src_res_sf, Mapping) else ""
+                )
+                manifest_usr_name = (
+                    str(src_usr_sf.get("name") or "") if isinstance(src_usr_sf, Mapping) else ""
+                )
+                existing_res = (
+                    manifest_res_name or ref_cfg_info.get("existing_resources_folder_title") or ""
+                )
+                existing_usr = (
+                    manifest_usr_name or ref_cfg_info.get("existing_users_folder_title") or ""
+                )
+                existing_res_uid = (
+                    manifest_res_uid or ref_cfg_info.get("existing_resources_folder_uid") or ""
+                )
+                existing_usr_uid = (
+                    manifest_usr_uid or ref_cfg_info.get("existing_users_folder_uid") or ""
+                )
+                res_folder = existing_res or f"{plan.manifest_name} - Resources"
+                usr_folder = existing_usr or f"{plan.manifest_name} - Users"
+                if not dry_run:
+                    if bool(existing_res_uid) != bool(existing_usr_uid):
+                        raise OwnershipError(
+                            reason="PAM scaffold has an incomplete explicit folder UID binding"
+                        )
+                    if existing_res_uid and existing_usr_uid:
+                        # A configured UID bypasses name lookup, not ownership.
+                        # Prove both before caching either or importing records.
+                        params = self._get_keeper_params()
+                        api = _runtime_pam_core().keeper_api_module()
+                        api.sync_down(params)
+                        if existing_res_uid == existing_usr_uid:
                             raise OwnershipError(
-                                reason="PAM scaffold has an incomplete explicit folder UID binding"
+                                reason="PAM scaffold resources and users must be distinct"
                             )
-                        if existing_res_uid and existing_usr_uid:
-                            # A configured UID bypasses name lookup, not ownership.
-                            # Prove both before caching either or importing records.
-                            params = self._get_keeper_params()
-                            api = _runtime_pam_core().keeper_api_module()
-                            api.sync_down(params)
-                            if existing_res_uid == existing_usr_uid:
-                                raise OwnershipError(
-                                    reason="PAM scaffold resources and users must be distinct"
-                                )
-                            owner_uids = _pam_shared_folder_owner_uids(params, api)
-                            for uid in (existing_res_uid, existing_usr_uid):
-                                _assert_pam_scaffold_shared_folder(
-                                    params,
-                                    uid,
-                                    owner_uids=owner_uids,
-                                    allow_shared_members=True,
-                                )
-                            for uid in (existing_res_uid, existing_usr_uid):
-                                LOGGER.info(
-                                    "PAM selected folder_uid=%r type=shared_folder "
-                                    "owner_proof=server_ownerAccountUid",
-                                    uid,
-                                )
-                            self._set_folder_uid(existing_res_uid)
-                            self._set_last_resolved_folder_uid(existing_res_uid)
-                            self._set_resolved_resources_folder_uid(existing_res_uid)
-                            self._set_last_resolved_users_folder_uid(existing_usr_uid)
-                            payload = _payload_for_extend(
-                                payload,
-                                resources_folder_name=res_folder,
-                                users_folder_name=usr_folder,
+                        owner_uids = _pam_shared_folder_owner_uids(params, api)
+                        for uid in (existing_res_uid, existing_usr_uid):
+                            _assert_pam_scaffold_shared_folder(
+                                params,
+                                uid,
+                                owner_uids=owner_uids,
+                                allow_shared_members=True,
                             )
-                        else:
-                            scaffold = self._ensure_reference_project_scaffold(
-                                project_name=plan.manifest_name,
-                                gateway_app_uid=ref_cfg_info["app_uid"],
-                                existing_resources_folder_name=existing_res or None,
-                                existing_users_folder_name=existing_usr or None,
+                        for uid in (existing_res_uid, existing_usr_uid):
+                            LOGGER.info(
+                                "PAM selected folder_uid=%r type=shared_folder "
+                                "owner_proof=server_ownerAccountUid",
+                                uid,
                             )
-                            self._invalidate_keeper_params()
-                            _advance_verified_runtime_context(
-                                self,
-                                prev_folder_uid=prev_folder_uid,
-                                had_prev_folder_uid=had_prev_folder_uid,
-                            )
-                            self._set_folder_uid(scaffold["resources_uid"])
-                            self._set_last_resolved_folder_uid(scaffold["resources_uid"])
-                            self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
-                            payload = _payload_for_extend(
-                                payload,
-                                resources_folder_name=scaffold["resources_name"],
-                                users_folder_name=scaffold["users_name"],
-                            )
-                    else:
+                        self._set_folder_uid(existing_res_uid)
+                        self._set_last_resolved_folder_uid(existing_res_uid)
+                        self._set_resolved_resources_folder_uid(existing_res_uid)
+                        self._set_last_resolved_users_folder_uid(existing_usr_uid)
                         payload = _payload_for_extend(
                             payload,
                             resources_folder_name=res_folder,
                             users_folder_name=usr_folder,
                         )
-                    cmd = [
-                        "pam",
-                        "project",
-                        "extend",
-                        "--config",
-                        _require_pam_config_uid(ref_cfg_info, dry_run=dry_run),
-                        "--file",
-                    ]
-                elif (
-                    _uses_reference_existing(self._get_manifest_source())
-                    or existing_gateway_for_create is not None
-                ):
-                    try:
+                    else:
+                        scaffold = self._ensure_reference_project_scaffold(
+                            project_name=plan.manifest_name,
+                            gateway_app_uid=ref_cfg_info["app_uid"],
+                            existing_resources_folder_name=existing_res or None,
+                            existing_users_folder_name=existing_usr or None,
+                        )
+                        self._invalidate_keeper_params()
+                        _advance_verified_runtime_context(
+                            self,
+                            prev_folder_uid=prev_folder_uid,
+                            had_prev_folder_uid=had_prev_folder_uid,
+                        )
+                        self._set_folder_uid(scaffold["resources_uid"])
+                        self._set_last_resolved_folder_uid(scaffold["resources_uid"])
+                        self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
+                        payload = _payload_for_extend(
+                            payload,
+                            resources_folder_name=scaffold["resources_name"],
+                            users_folder_name=scaffold["users_name"],
+                        )
+                else:
+                    payload = _payload_for_extend(
+                        payload,
+                        resources_folder_name=res_folder,
+                        users_folder_name=usr_folder,
+                    )
+                cmd = [
+                    "pam",
+                    "project",
+                    "extend",
+                    "--config",
+                    _require_pam_config_uid(ref_cfg_info, dry_run=dry_run),
+                    "--file",
+                ]
+            elif (
+                _uses_reference_existing(self._get_manifest_source())
+                or existing_gateway_for_create is not None
+            ):
+                try:
+                    synthetic_config = self._resolve_reference_configuration(payload)
+                except CapabilityError:
+                    if not has_pam_configuration_create:
+                        raise
+                    config_name = self._extend_config_name_for_create(payload)
+                    if not dry_run:
+                        gateway_row = (
+                            existing_gateway_for_create or self._resolve_reference_gateway(payload)
+                        )
+                        scaffold = self._ensure_reference_project_scaffold(
+                            project_name=plan.manifest_name,
+                            gateway_app_uid=gateway_row["app_uid"],
+                        )
+                        self._invalidate_keeper_params()
+                        _advance_verified_runtime_context(
+                            self,
+                            prev_folder_uid=prev_folder_uid,
+                            had_prev_folder_uid=had_prev_folder_uid,
+                        )
+                        self._set_folder_uid(scaffold["resources_uid"])
+                        self._set_last_resolved_folder_uid(scaffold["resources_uid"])
+                        self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
+                        self._create_pam_configuration_for_existing_gateway(
+                            gateway=gateway_row,
+                            shared_folder_uid=scaffold["resources_uid"],
+                            config_title=config_name,
+                        )
+                        self._clear_pam_config_rows_cache()
                         synthetic_config = self._resolve_reference_configuration(payload)
-                    except CapabilityError:
-                        if not has_pam_configuration_create:
-                            raise
-                        config_name = self._extend_config_name_for_create(payload)
-                        if not dry_run:
-                            gateway_row = (
-                                existing_gateway_for_create
-                                or self._resolve_reference_gateway(payload)
-                            )
-                            scaffold = self._ensure_reference_project_scaffold(
-                                project_name=plan.manifest_name,
-                                gateway_app_uid=gateway_row["app_uid"],
-                            )
-                            self._invalidate_keeper_params()
-                            _advance_verified_runtime_context(
-                                self,
-                                prev_folder_uid=prev_folder_uid,
-                                had_prev_folder_uid=had_prev_folder_uid,
-                            )
-                            self._set_folder_uid(scaffold["resources_uid"])
-                            self._set_last_resolved_folder_uid(scaffold["resources_uid"])
-                            self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
-                            self._create_pam_configuration_for_existing_gateway(
-                                gateway=gateway_row,
-                                shared_folder_uid=scaffold["resources_uid"],
-                                config_title=config_name,
-                            )
-                            self._clear_pam_config_rows_cache()
-                            synthetic_config = self._resolve_reference_configuration(payload)
-                            created_reference_config = True
-                            payload = _payload_for_extend(
-                                payload,
-                                resources_folder_name=scaffold["resources_name"],
-                                users_folder_name=scaffold["users_name"],
-                            )
-                            cmd = [
-                                "pam",
-                                "project",
-                                "extend",
-                                "--config",
-                                _require_pam_config_uid(synthetic_config, dry_run=dry_run),
-                                "--file",
-                            ]
-                        else:
-                            payload = _payload_for_extend(
-                                payload,
-                                resources_folder_name=f"{plan.manifest_name} - Resources",
-                                users_folder_name=f"{plan.manifest_name} - Users",
-                            )
-                            synthetic_config = None
-                            cmd = [
-                                "pam",
-                                "project",
-                                "extend",
-                                "--config",
-                                config_name,
-                                "--file",
-                            ]
-                    if synthetic_config is not None and not created_reference_config:
-                        if not dry_run:
-                            scaffold = self._ensure_reference_project_scaffold(
-                                project_name=plan.manifest_name,
-                                gateway_app_uid=synthetic_config["app_uid"],
-                            )
-                            # Scaffold uses subprocess `keeper` while earlier stage-5
-                            # work may have warmed in-process KeeperParams. Idle or
-                            # alternate sessions can leave cached params stale for the
-                            # graph-heavy `pam project extend` call (session_token_expired).
-                            self._invalidate_keeper_params()
-                            _advance_verified_runtime_context(
-                                self,
-                                prev_folder_uid=prev_folder_uid,
-                                had_prev_folder_uid=had_prev_folder_uid,
-                            )
-                            self._set_folder_uid(scaffold["resources_uid"])
-                            self._set_last_resolved_folder_uid(scaffold["resources_uid"])
-                            self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
-                            payload = _payload_for_extend(
-                                payload,
-                                resources_folder_name=scaffold["resources_name"],
-                                users_folder_name=scaffold["users_name"],
-                            )
-                        else:
-                            payload = _payload_for_extend(
-                                payload,
-                                resources_folder_name=f"{plan.manifest_name} - Resources",
-                                users_folder_name=f"{plan.manifest_name} - Users",
-                            )
+                        created_reference_config = True
+                        payload = _payload_for_extend(
+                            payload,
+                            resources_folder_name=scaffold["resources_name"],
+                            users_folder_name=scaffold["users_name"],
+                        )
                         cmd = [
                             "pam",
                             "project",
@@ -797,15 +1201,98 @@ class _PamCoreApplyMixin:
                             _require_pam_config_uid(synthetic_config, dry_run=dry_run),
                             "--file",
                         ]
-                os.chmod(temp_path, 0o600)
-                json.dump(payload, handle, indent=2, default=_secret_str_unmask_default)
-            except Exception:
-                temp_path.unlink(missing_ok=True)
-                raise
+                    else:
+                        payload = _payload_for_extend(
+                            payload,
+                            resources_folder_name=f"{plan.manifest_name} - Resources",
+                            users_folder_name=f"{plan.manifest_name} - Users",
+                        )
+                        synthetic_config = None
+                        cmd = [
+                            "pam",
+                            "project",
+                            "extend",
+                            "--config",
+                            config_name,
+                            "--file",
+                        ]
+                if synthetic_config is not None and not created_reference_config:
+                    if not dry_run:
+                        scaffold = self._ensure_reference_project_scaffold(
+                            project_name=plan.manifest_name,
+                            gateway_app_uid=synthetic_config["app_uid"],
+                        )
+                        # Scaffold uses subprocess `keeper` while earlier stage-5
+                        # work may have warmed in-process KeeperParams. Idle or
+                        # alternate sessions can leave cached params stale for the
+                        # graph-heavy `pam project extend` call (session_token_expired).
+                        self._invalidate_keeper_params()
+                        _advance_verified_runtime_context(
+                            self,
+                            prev_folder_uid=prev_folder_uid,
+                            had_prev_folder_uid=had_prev_folder_uid,
+                        )
+                        self._set_folder_uid(scaffold["resources_uid"])
+                        self._set_last_resolved_folder_uid(scaffold["resources_uid"])
+                        self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
+                        payload = _payload_for_extend(
+                            payload,
+                            resources_folder_name=scaffold["resources_name"],
+                            users_folder_name=scaffold["users_name"],
+                        )
+                    else:
+                        payload = _payload_for_extend(
+                            payload,
+                            resources_folder_name=f"{plan.manifest_name} - Resources",
+                            users_folder_name=f"{plan.manifest_name} - Users",
+                        )
+                    cmd = [
+                        "pam",
+                        "project",
+                        "extend",
+                        "--config",
+                        _require_pam_config_uid(synthetic_config, dry_run=dry_run),
+                        "--file",
+                    ]
+            with km_fs.OperatorOutputRoot(Path(secure_dir)) as out_root:
+                temp_path = km_fs.write_text_atomic(
+                    out_root,
+                    temp_path.name,
+                    json.dumps(payload, indent=2, default=_secret_str_unmask_default),
+                    mode=0o600,
+                    label="pam project payload",
+                )
+        except Exception:
+            try:
+                with km_fs.WorkspaceRoot(
+                    temp_path.parent, label="pam project payload cleanup"
+                ) as cleanup_root:
+                    km_fs.unlink_if_exists(
+                        cleanup_root, temp_path.name, label="pam project payload"
+                    )
+            except (FileNotFoundError, OSError, ValueError):
+                pass
+            km_fs.rmtree_no_follow(secure_dir, ignore_errors=True)
+            raise
         fast_batch_markers_embedded = False
         fast_batch_created_uids: dict[str, str] = {}
+        pre_existing_uids: frozenset[str] = frozenset()
         try:
             if not dry_run:
+                if any(c.kind is ChangeKind.CREATE for c in pam_creates_updates):
+                    cmd_folder_uid = (
+                        self._get_provider_attr("_folder_uid") if had_prev_folder_uid else None
+                    )
+                    if had_prev_folder_uid and callable(getattr(self, "_set_folder_uid", None)):
+                        self._set_folder_uid(prev_folder_uid)
+                    try:
+                        pre_apply_records = self._discover()
+                    finally:
+                        if had_prev_folder_uid and callable(getattr(self, "_set_folder_uid", None)):
+                            self._set_folder_uid(cmd_folder_uid)
+                    pre_existing_uids = frozenset(
+                        rec.keeper_uid for rec in pre_apply_records if rec.keeper_uid
+                    )
                 # Before extend: it matches by title, so a renamed record must
                 # carry its new title already or extend creates a second one.
                 self._update_existing_pam_records(plan, pam_creates_updates, synthetic_config)
@@ -1009,6 +1496,32 @@ class _PamCoreApplyMixin:
                     resources_uid=self._get_last_resolved_folder_uid(),
                     users_uid=self._get_last_resolved_users_folder_uid(),
                 )
+                for fp_row in plan.changes:
+                    if fp_row.resource_type == "pam_folder_permission" and fp_row.kind in (
+                        ChangeKind.CREATE,
+                        ChangeKind.UPDATE,
+                    ):
+                        fp_after = fp_row.after or {}
+                        fp_fuid = str(
+                            fp_row.keeper_uid
+                            or fp_after.get("folder_uid")
+                            or self._get_last_resolved_folder_uid()
+                            or self._get_last_resolved_users_folder_uid()
+                            or ""
+                        )
+                        outcomes.append(
+                            verified_outcome(
+                                fp_row,
+                                fp_row.kind.value,
+                                {
+                                    "dry_run": False,
+                                    "folder_uid": fp_fuid,
+                                    "grantee": str(fp_after.get("grantee") or ""),
+                                },
+                                keeper_uid=fp_fuid,
+                            )
+                        )
+            verified_cfg_for_apply = synthetic_config
             if created_reference_config:
                 synthetic_config = None
             for change in pam_creates_updates:
@@ -1048,8 +1561,16 @@ class _PamCoreApplyMixin:
         finally:
             if had_prev_folder_uid and callable(getattr(self, "_set_folder_uid", None)):
                 self._set_folder_uid(prev_folder_uid)
-            temp_path.unlink(missing_ok=True)
-            shutil.rmtree(secure_dir, ignore_errors=True)
+            try:
+                with km_fs.WorkspaceRoot(
+                    temp_path.parent, label="pam project payload cleanup"
+                ) as cleanup_root:
+                    km_fs.unlink_if_exists(
+                        cleanup_root, temp_path.name, label="pam project payload"
+                    )
+            except FileNotFoundError:
+                pass
+            km_fs.rmtree_no_follow(secure_dir, ignore_errors=True)
 
         if not dry_run:
             try:
@@ -1065,6 +1586,47 @@ class _PamCoreApplyMixin:
             finally:
                 if had_prev_folder_uid and callable(getattr(self, "_set_folder_uid", None)):
                     self._set_folder_uid(prev_folder_uid)
+            active_folder_params = self._get_cached_keeper_params() or self._get_provider_attr(
+                "_last_in_process_params"
+            )
+            if (
+                verified_cfg_for_apply is not None
+                and verified_cfg_for_apply.get("config_uid")
+                and all(
+                    rec.keeper_uid != verified_cfg_for_apply["config_uid"] for rec in live_records
+                )
+            ):
+                v_cfg_uid = str(verified_cfg_for_apply["config_uid"])
+                v_cfg_name = str(verified_cfg_for_apply.get("config_name") or "")
+                owners_map = (
+                    getattr(active_folder_params, "record_owner_cache", None)
+                    if active_folder_params is not None
+                    else None
+                )
+                v_owner_verified = (
+                    (getattr(owners_map.get(v_cfg_uid), "owner", None) is True)
+                    if isinstance(owners_map, Mapping)
+                    else None
+                )
+                live_records.append(
+                    LiveRecord(
+                        keeper_uid=v_cfg_uid,
+                        title=v_cfg_name,
+                        resource_type="pam_configuration",
+                        folder_uid=None,
+                        payload={
+                            "title": v_cfg_name,
+                            "config_uid": v_cfg_uid,
+                            **(
+                                {"_vault_owner_verified": v_owner_verified}
+                                if v_owner_verified is not None
+                                else {}
+                            ),
+                        },
+                        marker=None,
+                        owned=v_owner_verified,
+                    )
+                )
             live_by_key, live_by_title = _index_live_records_for_title_matching(live_records)
 
             now = self._utc_timestamp()
@@ -1085,9 +1647,6 @@ class _PamCoreApplyMixin:
             )
             pending_batch_markers: list[tuple[int, Change, LiveRecord, dict[str, Any]]] = []
             subfolders_by_ref = _manifest_subfolder_paths_by_ref(self._get_manifest_source())
-            active_folder_params = self._get_cached_keeper_params() or self._get_provider_attr(
-                "_last_in_process_params"
-            )
             live_by_uid = {rec.keeper_uid: rec for rec in live_records}
 
             for offset, (change, _apc_outcome) in enumerate(
@@ -1169,16 +1728,135 @@ class _PamCoreApplyMixin:
                         continue
 
                     live = matches[0]
+                    if live.owned is not True:
+                        raise OwnershipError(
+                            reason=(
+                                f"refusing to tune or mark live {change.resource_type} "
+                                f"'{live.keeper_uid}': native ownership is unverified "
+                                f"(owned={live.owned!r})"
+                            ),
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                        )
+                    marker_data = live.marker or {}
+                    marker_ref = str(marker_data.get("uid_ref") or "").strip()
+                    marker_manifest = str(marker_data.get("manifest") or "").strip()
+                    if change.uid_ref and marker_ref and marker_ref != change.uid_ref:
+                        raise OwnershipError(
+                            reason=(
+                                f"refusing to tune or mark foreign-marker record "
+                                f"'{live.keeper_uid}' (marker uid_ref '{marker_ref}' != "
+                                f"'{change.uid_ref}')"
+                            ),
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                        )
+                    if (
+                        plan.manifest_name
+                        and marker_manifest
+                        and marker_manifest != plan.manifest_name
+                    ):
+                        raise OwnershipError(
+                            reason=(
+                                f"refusing to tune or mark foreign-manifest record "
+                                f"'{live.keeper_uid}' (marker manifest '{marker_manifest}' != "
+                                f"'{plan.manifest_name}')"
+                            ),
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                        )
+                    if change.kind is ChangeKind.CREATE:
+                        if created_uid and live.keeper_uid != created_uid:
+                            raise OwnershipError(
+                                reason=(
+                                    f"refusing to tune or mark live record '{live.keeper_uid}' "
+                                    f"for CREATE '{change.uid_ref}': does not match created UID "
+                                    f"'{created_uid}'"
+                                ),
+                                uid_ref=change.uid_ref,
+                                resource_type=change.resource_type,
+                            )
+                        if (
+                            not created_uid
+                            and live.keeper_uid in pre_existing_uids
+                            and not (
+                                change.uid_ref
+                                and marker_ref == change.uid_ref
+                                and (
+                                    not plan.manifest_name or marker_manifest == plan.manifest_name
+                                )
+                            )
+                        ):
+                            raise OwnershipError(
+                                reason=(
+                                    f"refusing to tune or mark pre-existing record "
+                                    f"'{live.keeper_uid}' for CREATE '{change.uid_ref or change.title}': "
+                                    "import/extend appears to have skipped creation"
+                                ),
+                                uid_ref=change.uid_ref,
+                                resource_type=change.resource_type,
+                            )
                     post_import_argvs = _resolve_post_import_tuning_argvs(
                         self._get_manifest_source(),
                         plan=plan,
                         live_records=live_records,
                         changes=[change],
+                        manifest_name=plan.manifest_name,
+                        pre_existing_uids=pre_existing_uids,
+                        created_uids_by_ref=fast_batch_created_uids,
                     ).get(change.uid_ref or "", [])
+                    get_attr_fn = getattr(self, "_get_provider_attr", None)
+                    provider_read_cache = (
+                        get_attr_fn("_read_cache") if callable(get_attr_fn) else None
+                    )
+                    executor = GatewayExecutor(read_cache=provider_read_cache)
                     for argv in post_import_argvs:
-                        if len(argv) >= 2 and argv[0] == "pam" and argv[1] == "workflow":
+                        is_pam_workflow = (
+                            len(argv) >= 2 and argv[0] == "pam" and argv[1] == "workflow"
+                        )
+                        if is_pam_workflow:
                             _ensure_pam_workflow_config_commands_available()
-                        self._run_cmd(argv)
+                        desired_approvers = (
+                            {
+                                argv[i + 1].strip().lower()
+                                for i, tok in enumerate(argv[:-1])
+                                if tok == "-u" and argv[i + 1].strip()
+                            }
+                            if is_pam_workflow and len(argv) >= 4 and argv[2] == "create"
+                            else set()
+                        )
+
+                        _verify_inline_workflow = _make_inline_workflow_verifier(
+                            self,
+                            argv=argv,
+                            desired_approvers=desired_approvers,
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                        )
+
+                        def _run_tuning_cmd(_argv: list[str] = argv) -> str:
+                            return self._run_cmd(_argv)
+
+                        executor.run(
+                            _run_tuning_cmd,
+                            partial_failure_markers=(
+                                PARTIAL_FAILURE_MARKERS if is_pam_workflow else ()
+                            ),
+                            readback=_verify_inline_workflow if desired_approvers else None,
+                            invalidate_all=True,
+                            label=(
+                                "inline PAM workflow_settings failed to configure "
+                                f"declared approvers on '{live.keeper_uid}' (C320)"
+                                if is_pam_workflow
+                                else "post-import tuning command"
+                            ),
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action=(
+                                "verify approver emails exist in the Keeper enterprise "
+                                "and re-run apply"
+                            ),
+                        )
                     marker = encode_marker(
                         uid_ref=change.uid_ref or change.title,
                         manifest=plan.manifest_name,
@@ -1271,7 +1949,22 @@ class _PamCoreApplyMixin:
                     )
 
             try:
-                outcomes.extend(self._apply_rotation_settings(plan, live_records))
+                rot_sig = inspect.signature(self._apply_rotation_settings)
+                accepts_rot_kwargs = (
+                    "pre_existing_uids" in rot_sig.parameters
+                    and "created_uids_by_ref" in rot_sig.parameters
+                )
+                if accepts_rot_kwargs:
+                    outcomes.extend(
+                        self._apply_rotation_settings(
+                            plan,
+                            live_records,
+                            pre_existing_uids=pre_existing_uids,
+                            created_uids_by_ref=fast_batch_created_uids,
+                        )
+                    )
+                else:
+                    outcomes.extend(self._apply_rotation_settings(plan, live_records))
             except CapabilityError as exc:
                 raise CapabilityError.from_command(
                     family="pam-environment.v1",
@@ -1282,7 +1975,15 @@ class _PamCoreApplyMixin:
                 ) from exc
 
             try:
-                outcomes.extend(self._apply_rotation_scripts(live_records))
+                outcomes.extend(
+                    _call_sidecar_apply(
+                        self,
+                        "_apply_rotation_scripts",
+                        "apply_rotation_scripts",
+                        live_records,
+                        planned_changes=plan.changes,
+                    )
+                )
             except CapabilityError as exc:
                 raise CapabilityError.from_command(
                     family="pam-environment.v1",
@@ -1293,7 +1994,15 @@ class _PamCoreApplyMixin:
                 ) from exc
 
             try:
-                outcomes.extend(self._apply_resource_attachments(live_records))
+                outcomes.extend(
+                    _call_sidecar_apply(
+                        self,
+                        "_apply_resource_attachments",
+                        "apply_resource_attachments",
+                        live_records,
+                        planned_changes=plan.changes,
+                    )
+                )
             except CapabilityError as exc:
                 raise CapabilityError.from_command(
                     family="pam-environment.v1",

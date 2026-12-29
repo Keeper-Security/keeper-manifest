@@ -627,6 +627,9 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
     app_1 = "AAAAAAAAAAAAAAAAAAAAAA"
     sec_1 = "CCCCCCCCCCCCCCCCCCCCCA"  # pragma: allowlist secret
 
+    fake_clients_1: list[Any] = []
+    fake_shares_1: list[Any] = [SimpleNamespace(secretUid=sec_1, editable=False)]
+
     class FakeKSMCmd:
         @staticmethod
         def get_app_record(params: Any, uid: str) -> Any:
@@ -639,6 +642,12 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
         @staticmethod
         def add_client(params: Any, **kwargs: Any) -> None:
             calls.append("ksm_add_client")
+            fake_clients_1.append(
+                SimpleNamespace(
+                    clientId=f"cli1-{len(fake_clients_1):02d}-synthetic-id",
+                    clientName=kwargs.get("client_name", ""),
+                )
+            )
 
         @staticmethod
         def add_app_share(params: Any, *args: Any, **kwargs: Any) -> None:
@@ -647,6 +656,11 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
         @staticmethod
         def share_secret(**kwargs: Any) -> None:
             calls.append("ksm_add_share")
+            for suid in kwargs.get("secret_uids", ()):
+                fake_shares_1[:] = [s for s in fake_shares_1 if s.secretUid != suid]
+                fake_shares_1.append(
+                    SimpleNamespace(secretUid=suid, editable=bool(kwargs.get("is_editable", False)))
+                )
 
         @staticmethod
         def update_secrets_user_permissions(params: Any, app_uid: str) -> None:
@@ -657,7 +671,8 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
             return [
                 SimpleNamespace(
                     appRecordUid=app_1,
-                    shares=[SimpleNamespace(secretUid=sec_1, editable=False)],
+                    shares=list(fake_shares_1),
+                    clients=list(fake_clients_1),
                 )
             ]
 
@@ -1262,7 +1277,27 @@ def test_live_diff_unblocked_for_all_19_previously_offline_families() -> None:
 
     for compute, manifest, key in cases:
         dumped = manifest.model_dump(mode="python", exclude_none=True, by_alias=True)
-        noops = compute(manifest, live={key: dumped[key]}, manifest_name="mcp-test")
+        live_items = dumped[key]
+        if compute is compute_secret_scanner_diff:
+            # secret_scanner_diff propagates manifest-level bridge settings onto each repo row.
+            bridge_settings = {
+                "source": str(dumped["source"]),
+                "require_liveness_verified": bool(dumped["require_liveness_verified"]),
+                "dry_run_mode": bool(dumped["dry_run_mode"]),
+                "webhook": dumped["webhook"],
+            }
+            live_items = [{"repo": repo, **bridge_settings} for repo in live_items]
+        elif compute is compute_spiffe_diff:
+            # spiffe_diff propagates manifest trust_domain and allowed_audiences onto each rule row.
+            live_items = [
+                {
+                    **rule,
+                    "manifest_trust_domain": dumped["trust_domain"],
+                    "allowed_audiences": list(dumped.get("allowed_audiences", [])),
+                }
+                for rule in live_items
+            ]
+        noops = compute(manifest, live={key: live_items}, manifest_name="mcp-test")
         assert noops[0].kind is ChangeKind.NOOP
 
 
@@ -1276,6 +1311,8 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
     rec_1 = "CCCCCCCCCCCCCCCCCCCCCA"  # pragma: allowlist secret
     ksm_calls: list[tuple[str, Any]] = []
 
+    fake_clients_2: list[Any] = []
+
     class FakeKSMCmd:
         @staticmethod
         def get_app_record(params: Any, uid: str) -> Any:
@@ -1288,6 +1325,12 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
         @staticmethod
         def add_client(params: Any, **kwargs: Any) -> None:
             ksm_calls.append(("add_client", kwargs))
+            fake_clients_2.append(
+                SimpleNamespace(
+                    clientId=f"cli2-{len(fake_clients_2):02d}-synthetic-id",
+                    clientName=kwargs.get("client_name", ""),
+                )
+            )
 
         @staticmethod
         def add_app_share(params: Any, *args: Any, **kwargs: Any) -> None:
@@ -1307,6 +1350,7 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
                 SimpleNamespace(
                     appRecordUid=app_1,
                     shares=[SimpleNamespace(secretUid=rec_1, editable=False)],
+                    clients=list(fake_clients_2),
                 )
             ]
 
@@ -1402,14 +1446,23 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
                 dry_run=False,
             )
 
+    tok_app_uid = app_1
     tok_provider = AiTokenProvider(
-        manifest_source={"tokens": [{"uid_ref": "t.1", "name": "Tok", "ksm_app_uid": "app-1"}]}
+        manifest_source={"tokens": [{"uid_ref": "t.1", "name": "Tok", "ksm_app_uid": tok_app_uid}]}
     )
-    monkeypatch.setattr(
-        tok_provider,
-        "_get_keeper_params",
-        lambda: SimpleNamespace(record_cache={"app-1": {}}),
+    tok_params = SimpleNamespace(
+        record_cache={
+            tok_app_uid: {
+                "record_uid": tok_app_uid,
+                "version": 5,
+                "data_unencrypted": b'{"type":"app","title":"App"}',
+                "record_key_unencrypted": b"k" * 32,
+                "revision": 1,
+            }
+        },
+        record_owner_cache={tok_app_uid: RecordOwner(True, b"self")},
     )
+    monkeypatch.setattr(tok_provider, "_get_keeper_params", lambda: tok_params)
     tok_live = tok_provider.discover_ai_token_configuration()
     assert len(tok_live["tokens"]) == 1
     tok_outcomes = tok_provider.apply_ai_token_plan(
@@ -1419,7 +1472,7 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
                     kind=ChangeKind.CREATE,
                     uid_ref="t.1",
                     resource_type="ai_capability_token",
-                    after={"name": "Tok", "ksm_app_uid": "app-1", "ttl_seconds": 1800},
+                    after={"name": "Tok", "ksm_app_uid": tok_app_uid, "ttl_seconds": 1800},
                 )
             ]
         ),
@@ -1521,11 +1574,19 @@ def test_gateway_ha_same_process_apply_invalidates_sdk_and_provider_caches(
 def test_ai_token_delete_enforces_allow_delete_and_calls_remove_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from keepercommander.params import RecordOwner
+
     from keeper_manifest.providers.ai_token_provider import AiTokenProvider
 
+    app_uid = base64.urlsafe_b64encode(b"\x11" * 16).decode("ascii").rstrip("=")
+    client_id = base64.urlsafe_b64encode(b"\x33" * 32).decode("ascii").rstrip("=")
     removed: list[dict[str, Any]] = []
 
     class FakeKSMWithRemove:
+        @staticmethod
+        def get_app_record(params: Any, uid: str) -> Any:
+            return params.record_cache.get(uid)
+
         @staticmethod
         def add_client(*_a: Any, **_kw: Any) -> None:
             raise AssertionError("add_client must not be called on DELETE")
@@ -1546,21 +1607,35 @@ def test_ai_token_delete_enforces_allow_delete_and_calls_remove_client(
                 }
             )
 
+        @staticmethod
+        def get_app_info(params: Any, uid: Any) -> list[Any]:
+            clients = [] if removed else [SimpleNamespace(clientId=client_id, id="Tok")]
+            return [SimpleNamespace(appRecordUid=uid, clients=clients)]
+
     fake_ksm = ModuleType("keepercommander.commands.ksm")
     fake_ksm.KSMCommand = FakeKSMWithRemove  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keepercommander.commands.ksm", fake_ksm)
 
     provider = AiTokenProvider(
-        manifest_source={"tokens": [{"uid_ref": "t.1", "name": "Tok", "ksm_app_uid": "app-1"}]}
+        manifest_source={"tokens": [{"uid_ref": "t.1", "name": "Tok", "ksm_app_uid": app_uid}]}
     )
-    monkeypatch.setattr(
-        provider, "_get_keeper_params", lambda: SimpleNamespace(record_cache={"app-1": {}})
+    params = SimpleNamespace(
+        record_cache={
+            app_uid: {
+                "record_uid": app_uid,
+                "version": 5,
+                "data_unencrypted": b'{"type":"app","title":"App"}',
+                "revision": 1,
+            }
+        },
+        record_owner_cache={app_uid: RecordOwner(True, b"self")},
     )
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     delete_change = _change(
         kind=ChangeKind.DELETE,
         uid_ref="t.1",
         resource_type="ai_capability_token",
-        before={"name": "Tok", "ksm_app_uid": "app-1"},
+        before={"name": "Tok", "ksm_app_uid": app_uid, "client_id": client_id},
     )
     plan_denied = _plan([delete_change])
     with pytest.raises(CapabilityError, match="allow_delete"):
@@ -1575,8 +1650,8 @@ def test_ai_token_delete_enforces_allow_delete_and_calls_remove_client(
     assert removed == [
         {
             "params": removed[0]["params"],
-            "app_name_or_uid": "app-1",
-            "client_names_and_hashes": ["Tok"],
+            "app_name_or_uid": app_uid,
+            "client_names_and_hashes": [client_id],
             "force": True,
         }
     ]

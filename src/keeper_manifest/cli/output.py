@@ -7,6 +7,7 @@ from typing import Any
 
 import click
 
+from keeper_manifest.core.boundaries import output as km_output
 from keeper_manifest.core.errors import ManifestError
 from keeper_manifest.core.redact import redact, redact_lines
 
@@ -39,9 +40,9 @@ def _capability_context_lines(exc: ManifestError) -> list[str]:
 
 def _echo_capability_error(prefix: str, exc: ManifestError) -> None:
     """Print a CapabilityError without leaking secret-bearing reason/context data."""
-    click.echo(f"{prefix}: {_format_capability_error(exc)}", err=True)
+    km_output.emit_err(f"{prefix}: {_format_capability_error(exc)}")
     for line in _capability_context_lines(exc):
-        click.echo(line, err=True)
+        km_output.emit_err(line)
 
 
 def _emit_credential_leakage_warning(
@@ -52,22 +53,30 @@ def _emit_credential_leakage_warning(
 ) -> None:
     if sealed:
         click.echo(
-            f"\n\u26a0\ufe0f  SEALED MANIFEST - {manifest_path.name} contains "
-            f"{len(findings)} plain-text credential value(s).\n"
-            "   This file is a one-shot seed. NEVER commit it to git.\n"
-            "   Apply once, then delete or encrypt at rest (e.g. SOPS/age).\n",
+            km_output.safe_text(
+                f"\n\u26a0\ufe0f  SEALED MANIFEST - {manifest_path.name} contains "
+                f"{len(findings)} plain-text credential value(s).\n"
+                "   This file is a one-shot seed. NEVER commit it to git.\n"
+                "   Apply once, then delete or encrypt at rest (e.g. SOPS/age).\n",
+                mode="terminal",
+                allow_newlines=True,
+            ),
             err=True,
         )
         return
     click.echo(
-        f"\n\u26a0\ufe0f  SECURITY WARNING - {manifest_path.name} contains "
-        f"{len(findings)} plain-text credential value(s):\n",
+        km_output.safe_text(
+            f"\n\u26a0\ufe0f  SECURITY WARNING - {manifest_path.name} contains "
+            f"{len(findings)} plain-text credential value(s):\n",
+            mode="terminal",
+            allow_newlines=True,
+        ),
         err=True,
     )
     for f in findings[:5]:
-        click.echo(f"   \u2022 {f.path}  [{f.field_type}]", err=True)
+        km_output.emit_err(f"   \u2022 {f.path}  [{f.field_type}]")
     if len(findings) > 5:
-        click.echo(f"   \u2026 and {len(findings) - 5} more.", err=True)
+        km_output.emit_err(f"   \u2026 and {len(findings) - 5} more.")
     click.echo(
         "\n   Preferred patterns:\n"
         "   \u2022 Rotated users  → omit 'password' (rotation sets it on first run)\n"

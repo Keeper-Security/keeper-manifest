@@ -9,15 +9,24 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import logging
 import re
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.pam.secrets_sync_diff import (
+    extract_skipped_records,
+    format_skipped_reason_summary,
+    format_skipped_record,
+)
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import redact_command_output
+from keeper_manifest.core.safe_text import safe_text
 from keeper_manifest.providers._commander.uss import (
     _network_raw,
     _require_canonical_uss_uid,
@@ -45,6 +54,11 @@ _UPGRADE_KEEPERCOMMANDER = (
 )
 _USS_EMPTY_LIST_HINT = "No Universal Sync configurations found"
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
+_SKIPPED_HEADER_RE = re.compile(r"^SKIPPED:\s*\d+\s*$")
+_SKIPPED_DETAIL_RE = re.compile(
+    r"^\s{2,}(?:(?P<title>.+?)\s+\((?P<uid>[A-Za-z0-9_\-]+)\)|(?P<bare_uid>[^:]+?)):\s*(?P<reason>.*?)(?:\s+\[(?P<code>[^\]]+)\])?\s*$"
+)
+_LOGGER = logging.getLogger(__name__)
 _USS_RUN_FAILURE_SNIPPETS: tuple[str, ...] = (
     "is down",
     "no connected gateways",
@@ -72,10 +86,11 @@ def _preflight_owned_uss_uids(
             _coalesced_sync_down(params, force=True)
         elif not bool(getattr(params, "record_cache", None)):
             _ensure_vault_session_synced(params)
+        from keeper_manifest.providers._write_leases import require_verified_owner_flag
+
         owners = getattr(params, "record_owner_cache", None)
         for field, uid in checked:
-            owner_entry = owners.get(uid) if isinstance(owners, Mapping) else None
-            if getattr(owner_entry, "owner", None) is not True:
+            if not require_verified_owner_flag(owners, uid):
                 raise CapabilityError(
                     reason=(
                         f"keeper-secrets-sync.v1 {field} {uid!r} native ownership is "
@@ -104,10 +119,166 @@ def _assert_uss_run_output_succeeded(stdout: str, stderr: str, *, change: Change
         )
 
 
+def _known_record_uids_from_params(params: Any) -> frozenset[str]:
+    record_cache = getattr(params, "record_cache", None)
+    if not isinstance(record_cache, Mapping):
+        return frozenset()
+    return frozenset(key for key in record_cache if isinstance(key, str))
+
+
+def extract_uss_skipped_records(
+    sync_result: Any,
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> list[dict[str, str]]:
+    """Delegate to canonical ``secrets_sync_diff.extract_skipped_records``."""
+    return extract_skipped_records(sync_result, known_record_uids=known_record_uids)
+
+
+def format_uss_skipped_record(
+    skipped: Mapping[str, Any],
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> str:
+    """Delegate to canonical ``secrets_sync_diff.format_skipped_record``."""
+    return format_skipped_record(skipped, known_record_uids=known_record_uids)
+
+
+def _dedupe_skipped_records(entries: list[dict[str, str]]) -> list[dict[str, str]]:
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, str]] = []
+    for entry in entries:
+        uid = entry.get("record_uid", "")
+        code = entry.get("reason_code", "")
+        if uid in ("invalid", "unverified"):
+            out.append(entry)
+            continue
+        key = (uid, code)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(entry)
+    return out
+
+
+def _scrub_skipped_payload(
+    container: dict[str, Any],
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> None:
+    """Replace raw ``skipped_records`` (including inside JSON ``data``) with bounded entries."""
+    if "skipped_records" in container:
+        container["skipped_records"] = extract_skipped_records(
+            container,
+            known_record_uids=known_record_uids,
+        )
+    raw_data = container.get("data")
+    if isinstance(raw_data, (str, bytes)):
+        try:
+            parsed = json.loads(raw_data)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict) and "skipped_records" in parsed:
+            parsed["skipped_records"] = extract_skipped_records(
+                parsed,
+                known_record_uids=known_record_uids,
+            )
+            container["data"] = json.dumps(parsed)
+    elif isinstance(raw_data, Mapping) and "skipped_records" in raw_data:
+        copied = dict(raw_data)
+        copied["skipped_records"] = extract_skipped_records(
+            copied,
+            known_record_uids=known_record_uids,
+        )
+        container["data"] = copied
+
+
+def _extract_uss_skipped_from_row(
+    row: dict[str, Any],
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> list[dict[str, str]]:
+    collected = list(extract_uss_skipped_records(row, known_record_uids=known_record_uids))
+    _scrub_skipped_payload(row, known_record_uids=known_record_uids)
+    folders = row.get("folders")
+    if isinstance(folders, list):
+        sanitized_folders: list[Any] = []
+        for folder in folders:
+            if isinstance(folder, Mapping):
+                collected.extend(
+                    extract_uss_skipped_records(
+                        folder,
+                        known_record_uids=known_record_uids,
+                    )
+                )
+                folder_copy = dict(folder)
+                _scrub_skipped_payload(folder_copy, known_record_uids=known_record_uids)
+                sanitized_folders.append(folder_copy)
+            else:
+                sanitized_folders.append(folder)
+        row["folders"] = sanitized_folders
+    return _dedupe_skipped_records(collected)
+
+
+def _extract_uss_skipped_from_run_output(
+    result: Any,
+    stdout: str,
+    stderr: str,
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> list[dict[str, str]]:
+    collected: list[dict[str, str]] = []
+    if isinstance(result, Mapping):
+        collected.extend(extract_uss_skipped_records(result, known_record_uids=known_record_uids))
+    elif isinstance(result, (str, bytes)):
+        try:
+            parsed = json.loads(result)
+        except (TypeError, ValueError):
+            parsed = None
+        collected.extend(extract_uss_skipped_records(parsed, known_record_uids=known_record_uids))
+
+    combined_clean = safe_text(f"{stdout}\n{stderr}", mode="plain", allow_newlines=True)
+    stripped_stdout = _ANSI_ESCAPE_RE.sub("", stdout.strip())
+    if stripped_stdout.startswith("{"):
+        try:
+            parsed_out = json.loads(stripped_stdout)
+        except (TypeError, ValueError):
+            parsed_out = None
+        collected.extend(
+            extract_uss_skipped_records(parsed_out, known_record_uids=known_record_uids)
+        )
+
+    in_skipped_block = False
+    for line in combined_clean.splitlines():
+        if _SKIPPED_HEADER_RE.match(line.strip()):
+            in_skipped_block = True
+            continue
+        if in_skipped_block:
+            match = _SKIPPED_DETAIL_RE.match(line)
+            if match is None:
+                if line.strip():
+                    in_skipped_block = False
+                continue
+            uid = (match.group("uid") or "").strip()
+            code = (match.group("code") or "").strip()
+            collected.extend(
+                extract_skipped_records(
+                    {
+                        "skipped_records": [
+                            {
+                                "record_uid": uid,
+                                "reason_code": code,
+                            }
+                        ]
+                    },
+                    known_record_uids=known_record_uids,
+                )
+            )
+    return _dedupe_skipped_records(collected)
+
+
 def _uss_list_rows_from_output(result: Any, stdout: str) -> list[dict[str, Any]]:
     """Normalize Commander USS list output into row dicts."""
-    import json
-
     if isinstance(result, list):
         return [dict(row) for row in result if isinstance(row, dict)]
 
@@ -307,7 +478,7 @@ def apply_secrets_sync_plan(
         )
         buf_out, buf_err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
-            _run_commander_verb(
+            run_result = _run_commander_verb(
                 lambda fn: fn(),
                 lambda verified_params=verified_params: verified_params,
                 command_module=_USS_COMMAND_MODULE,
@@ -319,13 +490,37 @@ def apply_secrets_sync_plan(
                 failure_label="keeper-secrets-sync.v1 run",
                 next_action=_UPGRADE_KEEPERCOMMANDER,
             )
-        _assert_uss_run_output_succeeded(buf_out.getvalue(), buf_err.getvalue(), change=change)
+        stdout_text = buf_out.getvalue()
+        stderr_text = buf_err.getvalue()
+        _assert_uss_run_output_succeeded(stdout_text, stderr_text, change=change)
+        known_uids = _known_record_uids_from_params(verified_params)
+        skipped_records = _extract_uss_skipped_from_run_output(
+            run_result,
+            stdout_text,
+            stderr_text,
+            known_record_uids=known_uids,
+        )
+        details: dict[str, Any] = {"dry_run": False, "kwargs": kwargs}
+        if skipped_records:
+            warnings = [
+                format_uss_skipped_record(entry, known_record_uids=known_uids)
+                for entry in skipped_records
+            ]
+            skipped_count = len(skipped_records)
+            details["skipped_records"] = skipped_records
+            details["skipped_count"] = skipped_count
+            details["warnings"] = warnings
+            _LOGGER.warning(
+                "keeper-secrets-sync.v1 run skipped %d record(s) (reason_codes: %s)",
+                int(skipped_count),
+                format_skipped_reason_summary(skipped_records),
+            )
         outcomes.append(
             ApplyOutcome(
                 uid_ref=change.uid_ref or "",
                 keeper_uid=str(kwargs["network"]),
                 action="run",
-                details={"dry_run": False, "kwargs": kwargs},
+                details=details,
             )
         )
 
@@ -365,9 +560,29 @@ def discover_secrets_sync(provider: Any, manifest_source: Any) -> dict[str, Any]
         with contextlib.redirect_stdout(buffer):
             result = cls().execute(params, format="json")
         rows = _uss_list_rows_from_output(result, buffer.getvalue())
-        return {
-            str(row["record_uid"]): row for row in rows if isinstance(row.get("record_uid"), str)
-        }
+        known_uids = _known_record_uids_from_params(params)
+        discovered: dict[str, Any] = {}
+        for row in rows:
+            rec_uid = row.get("record_uid")
+            if not isinstance(rec_uid, str):
+                continue
+            skipped_records = _extract_uss_skipped_from_row(row, known_record_uids=known_uids)
+            if skipped_records:
+                warnings = [
+                    format_uss_skipped_record(entry, known_record_uids=known_uids)
+                    for entry in skipped_records
+                ]
+                skipped_count = len(skipped_records)
+                row["skipped_records"] = skipped_records
+                row["skipped_count"] = skipped_count
+                row["warnings"] = warnings
+                _LOGGER.warning(
+                    "keeper-secrets-sync.v1 list reported %d skipped record(s) (reason_codes: %s)",
+                    int(skipped_count),
+                    format_skipped_reason_summary(skipped_records),
+                )
+            discovered[rec_uid] = row
+        return discovered
 
     try:
         return provider._with_keeper_session_refresh(_run)
@@ -381,4 +596,9 @@ def discover_secrets_sync(provider: Any, manifest_source: Any) -> dict[str, Any]
         ) from exc
 
 
-__all__ = ["apply_secrets_sync_plan", "discover_secrets_sync"]
+__all__ = [
+    "apply_secrets_sync_plan",
+    "discover_secrets_sync",
+    "extract_uss_skipped_records",
+    "format_uss_skipped_record",
+]

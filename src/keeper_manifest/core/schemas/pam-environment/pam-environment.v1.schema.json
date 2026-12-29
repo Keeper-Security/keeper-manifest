@@ -1131,6 +1131,11 @@
             "type": "object"
           }
         },
+        "script_archive_record_uid": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{22}$",
+          "description": "Optional canonical 22-character UID of an operator-owned private, unshared v3 record used to retain replaced rotation script FileRecords before unlinking from this pamUser."
+        },
         "rotation_settings": {
           "type": "object",
           "additionalProperties": false,

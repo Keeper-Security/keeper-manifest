@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import subprocess
-import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -64,7 +63,9 @@ def test_cspm_normalizers_hmac_and_remediation_stub() -> None:
 
     stub = cspm_bridge.generate_remediation_stub(generic[0], action="rotate")
     assert stub["name"] == "cspm-remediation-root-ite"
-    assert stub["resources"][0]["uid_ref"] == "discovered.root-item"
+    assert stub["resources"][0]["uid_ref"] == (
+        f"discovered.{cspm_bridge._resource_uid_suffix('/Root/Item/')}"
+    )
     assert stub["# Suggested action"] == "rotate"
 
 
@@ -97,48 +98,41 @@ def test_cspm_webhook_handler_verifies_and_maps_payload(
     assert result["exit_code"] == 2
     assert result["remediations"][0]["action"] == "rotate"
     assert result["remediations"][0]["manifest"]["resources"][0]["uid_ref"] == (
-        "discovered.secret-prod"
+        f"discovered.{cspm_bridge._resource_uid_suffix('secret/prod')}"
     )
 
 
 def test_slack_post_and_poll_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    class Response:
+    class _Resp:
         def __init__(self, payload: dict[str, Any]) -> None:
-            self._payload = payload
+            self._raw = json.dumps(payload).encode("utf-8")
+            self.headers: dict[str, str] = {}
 
-        def raise_for_status(self) -> None:
-            return None
+        def read(self, _n: int = -1) -> bytes:
+            return self._raw
 
-        def json(self) -> dict[str, Any]:
-            return self._payload
+        def __enter__(self) -> _Resp:
+            return self
 
-    def post(url: str, **kwargs: Any) -> Response:
-        calls.append((url, kwargs))
-        return Response({"ok": True, "ts": "123.456"})
+        def __exit__(self, *args: object) -> bool:
+            return False
 
-    def get(url: str, **kwargs: Any) -> Response:
-        calls.append((url, kwargs))
-        return Response(
+    def fake_urlopen(req: Any, **kwargs: Any) -> _Resp:
+        calls.append((req.full_url, kwargs))
+        if req.full_url == "https://slack.com/api/chat.postMessage":
+            return _Resp({"ok": True, "ts": "123.456"})
+        return _Resp(
             {
                 "ok": True,
                 "message": {"reactions": [{"name": "white_check_mark", "count": 1}]},
             }
         )
 
-    class _FakeSession:
-        trust_env = True
-
-        def post(self, url: str, **kwargs: Any) -> Response:
-            assert kwargs.get("allow_redirects") is False
-            return post(url, **kwargs)
-
-        def get(self, url: str, **kwargs: Any) -> Response:
-            assert kwargs.get("allow_redirects") is False
-            return get(url, **kwargs)
-
-    monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(Session=_FakeSession))
+    monkeypatch.setattr(slack_gate, "safe_urlopen", fake_urlopen)
     monkeypatch.setattr(slack_gate.time, "sleep", lambda seconds: None)
 
     ts = slack_gate._post_approval_request("C1", "manifest", "gate", "xoxb-token")
@@ -147,43 +141,44 @@ def test_slack_post_and_poll_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ts == "123.456"
     assert approved is True
     assert calls[0][0] == "https://slack.com/api/chat.postMessage"
-    assert calls[1][1]["params"] == {"channel": "C1", "timestamp": "123.456"}
+    assert calls[1][0] == "https://slack.com/api/reactions.get?channel=C1&timestamp=123.456"
+    assert calls[0][1]["allow_http"] is False
+    assert calls[0][1]["allow_localhost"] is False
+    assert calls[0][1]["allow_private_targets"] is False
 
 
 def test_slack_failure_reject_and_timeout_paths(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Response:
+    import json
+
+    class _Resp:
         def __init__(self, payload: dict[str, Any]) -> None:
-            self._payload = payload
+            self._raw = json.dumps(payload).encode("utf-8")
+            self.headers: dict[str, str] = {}
 
-        def raise_for_status(self) -> None:
-            return None
+        def read(self, _n: int = -1) -> bytes:
+            return self._raw
 
-        def json(self) -> dict[str, Any]:
-            return self._payload
+        def __enter__(self) -> _Resp:
+            return self
 
-    class _FakeSession:
-        trust_env = True
+        def __exit__(self, *args: object) -> bool:
+            return False
 
-        def post(self, *a: Any, **kw: Any) -> Response:
-            assert kw.get("allow_redirects") is False
-            return Response({"ok": False, "error": "bad_auth"})
+    def fake_urlopen(req: Any, **_kw: Any) -> _Resp:
+        if req.full_url == "https://slack.com/api/chat.postMessage":
+            return _Resp({"ok": False, "error": "bad_auth"})
+        return _Resp({"ok": True, "message": {"reactions": [{"name": "x", "count": 1}]}})
 
-        def get(self, *a: Any, **kw: Any) -> Response:
-            assert kw.get("allow_redirects") is False
-            return Response({"ok": True, "message": {"reactions": [{"name": "x", "count": 1}]}})
-
-    monkeypatch.setitem(
-        sys.modules,
-        "requests",
-        SimpleNamespace(Session=_FakeSession),
-    )
+    monkeypatch.setattr(slack_gate, "safe_urlopen", fake_urlopen)
 
     with pytest.raises(slack_gate.SlackGateError, match="bad_auth"):
         slack_gate._post_approval_request("C1", "manifest", "gate", "xoxb-token")
 
     assert slack_gate._poll_reactions("C1", "1", "xoxb-token", 1, "block") is False
-    assert slack_gate._poll_reactions("C1", "1", "xoxb-token", 0, "auto_approve") is True
     assert slack_gate._poll_reactions("C1", "1", "xoxb-token", 0, "auto_reject") is False
+
+    with pytest.raises(slack_gate.SlackGateError, match="auto-approve disabled"):
+        slack_gate._poll_reactions("C1", "1", "xoxb-token", 0, "auto_approve")
 
     with pytest.raises(slack_gate.SlackGateError, match="timed out"):
         slack_gate._poll_reactions("C1", "1", "xoxb-token", 0, "block")
@@ -213,23 +208,31 @@ def test_langchain_tools_require_dependency(monkeypatch: pytest.MonkeyPatch) -> 
 def test_langchain_validate_plan_apply_subprocess_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import os
+
     calls: list[list[str]] = []
     results = [
-        SimpleNamespace(returncode=0, stdout="ok\n", stderr=""),
-        SimpleNamespace(
-            returncode=2,
-            stdout='{"summary":{"create":1,"update":2,"delete":0,"conflict":0,"noop":3}}',
-            stderr="",
+        (0, "ok\n", ""),
+        (
+            2,
+            '{"summary":{"create":1,"update":2,"delete":0,"conflict":0,"noop":3}}',
+            "",
         ),
-        SimpleNamespace(returncode=0, stdout="applied\n", stderr=""),
+        (0, "applied\n", ""),
     ]
 
-    def run(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
-        calls.append(cmd)
-        return results.pop(0)
+    def run(command: Any, **kwargs: Any) -> SimpleNamespace:
+        calls.append([command.executable, *command.args])
+        rc, out, err = results.pop(0)
+        if isinstance(kwargs.get("stdout"), int) and out:
+            os.write(kwargs["stdout"], out.encode("utf-8"))
+        if isinstance(kwargs.get("stderr"), int) and err:
+            os.write(kwargs["stderr"], err.encode("utf-8"))
+        return SimpleNamespace(returncode=rc, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(langchain, "_require_langchain", lambda: None)
-    monkeypatch.setattr(langchain.subprocess, "run", run)
+    monkeypatch.setattr(langchain, "_resolve_km_bin", lambda: "/usr/bin/true")
+    monkeypatch.setattr(langchain.UserCommandExec, "run", run)
     # Bypass filesystem check so the test focuses on subprocess arg construction.
     monkeypatch.setattr(langchain, "_validate_manifest_path", lambda p: p)
 
@@ -242,33 +245,43 @@ def test_langchain_validate_plan_apply_subprocess_paths(
         "APPLIED (DRY RUN) (exit 0): applied"
     )
     assert calls == [
-        ["keeper-manifest", "validate", "manifest.yaml"],
-        ["keeper-manifest", "plan", "manifest.yaml", "--json"],
-        ["keeper-manifest", "apply", "manifest.yaml", "--dry-run"],
+        ["/usr/bin/true", "validate", "manifest.yaml"],
+        ["/usr/bin/true", "plan", "manifest.yaml", "--json"],
+        ["/usr/bin/true", "apply", "manifest.yaml", "--dry-run"],
     ]
 
 
 def test_langchain_timeout_and_error_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
     monkeypatch.setattr(langchain, "_require_langchain", lambda: None)
+    monkeypatch.setattr(langchain, "_resolve_km_bin", lambda: "/usr/bin/true")
     # Bypass filesystem check so the test focuses on subprocess error handling.
     monkeypatch.setattr(langchain, "_validate_manifest_path", lambda p: p)
 
     def timeout(*args: Any, **kwargs: Any) -> None:
         raise subprocess.TimeoutExpired(cmd="keeper-manifest", timeout=120)
 
-    monkeypatch.setattr(langchain.subprocess, "run", timeout)
+    monkeypatch.setattr(langchain.UserCommandExec, "run", timeout)
     assert "timed out" in langchain.KeeperManifestValidateTool()._run("manifest.yaml")
     assert "timed out" in langchain.KeeperManifestPlanTool()._run("manifest.yaml")
     assert "timed out" in langchain.KeeperManifestApplyTool()._run("manifest.yaml")
 
-    def failed(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+    def failed(command: Any, **kwargs: Any) -> SimpleNamespace:
+        cmd = [command.executable, *command.args]
         if "plan" in cmd:
-            return SimpleNamespace(returncode=5, stdout="", stderr="provider down")
-        if "apply" in cmd:
-            return SimpleNamespace(returncode=5, stdout="", stderr="apply down")
-        return SimpleNamespace(returncode=4, stdout="bad schema", stderr="")
+            rc, out, err = 5, "", "provider down"
+        elif "apply" in cmd:
+            rc, out, err = 5, "", "apply down"
+        else:
+            rc, out, err = 4, "bad schema", ""
+        if isinstance(kwargs.get("stdout"), int) and out:
+            os.write(kwargs["stdout"], out.encode("utf-8"))
+        if isinstance(kwargs.get("stderr"), int) and err:
+            os.write(kwargs["stderr"], err.encode("utf-8"))
+        return SimpleNamespace(returncode=rc, stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(langchain.subprocess, "run", failed)
+    monkeypatch.setattr(langchain.UserCommandExec, "run", failed)
     assert langchain.KeeperManifestValidateTool()._run("manifest.yaml") == (
         "INVALID (exit 4): bad schema"
     )

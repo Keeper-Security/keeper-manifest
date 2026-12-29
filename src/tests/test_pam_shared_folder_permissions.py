@@ -39,11 +39,18 @@ from tests.sharing_native_fixtures import add_owned_folder, install_owner_reader
 def _provider(
     monkeypatch: pytest.MonkeyPatch, manifest_source: dict[str, Any]
 ) -> tuple[CommanderCliProvider, list[dict[str, Any]]]:
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     params = native_params()
+    add_owned_folder(params, "PIN_FOLDER_UID", "PIN_FOLDER_UID", shared=False)
+    pin_node = params.folder_cache["PIN_FOLDER_UID"]
     for uid in ("RES_FOLDER_UID", "RES_UID", "USERS_UID"):
         add_owned_folder(params, uid, uid, shared=True)
+        params.folder_cache[uid].parent_uid = "PIN_FOLDER_UID"
+        params.root_folder.subfolders.remove(uid)
+        pin_node.subfolders.append(uid)
     install_owner_reader(monkeypatch)
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(
@@ -55,9 +62,35 @@ def _provider(
     def native_write(_command: ShareFolderCommand, active: Any, **parsed: Any) -> None:
         assert active is params
         calls.append(parsed)
+        action = parsed.get("action")
+        users = parsed.get("user") or []
+        folders = parsed.get("folder") or []
+        want_mr = parsed.get("manage_records") == "on"
+        want_mu = parsed.get("manage_users") == "on"
+        for fuid in folders:
+            sf_entry = active.shared_folder_cache.setdefault(
+                fuid, {"shared_folder_uid": fuid, "owner_account_uid": "owner", "users": []}
+            )
+            users_list = sf_entry.setdefault("users", [])
+            for uname in users:
+                if action == "remove":
+                    sf_entry["users"] = [u for u in users_list if u.get("username") != uname]
+                else:
+                    existing = next((u for u in users_list if u.get("username") == uname), None)
+                    if existing is None:
+                        users_list.append(
+                            {
+                                "username": uname,
+                                "manage_records": want_mr,
+                                "manage_users": want_mu,
+                            }
+                        )
+                    else:
+                        existing["manage_records"] = want_mr
+                        existing["manage_users"] = want_mu
 
     monkeypatch.setattr(ShareFolderCommand, "execute", native_write)
-    provider = CommanderCliProvider(folder_uid="ANY", manifest_source=manifest_source)
+    provider = CommanderCliProvider(folder_uid="PIN_FOLDER_UID", manifest_source=manifest_source)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
     return provider, calls
@@ -210,3 +243,30 @@ def test_helper_skips_rows_with_blank_name(monkeypatch: pytest.MonkeyPatch) -> N
     assert calls[0]["action"] == "grant"
     assert calls[0]["user"] == ["ok@example.com"]
     assert calls[0]["folder"] == ["RES_UID"]
+
+
+def test_helper_does_not_swallow_capability_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CapabilityError from _share_folder_to_grantee must fail closed, never warn and skip."""
+    from keeper_manifest.core.errors import CapabilityError
+
+    manifest = {
+        "shared_folders": {
+            "resources": {
+                "permissions": [
+                    {"name": "ops@example.com", "manage_records": True, "manage_users": False},
+                ],
+            },
+        },
+    }
+    provider, _calls = _provider(monkeypatch, manifest)
+
+    def _boom(**_kw: Any) -> None:
+        raise CapabilityError(reason="grant rejected by server")
+
+    monkeypatch.setattr(provider, "_share_folder_to_grantee", _boom)
+
+    with pytest.raises(CapabilityError, match="grant rejected by server"):
+        provider._pam_apply_manifest_shared_folder_permissions(
+            resources_uid="RES_UID",
+            users_uid=None,
+        )

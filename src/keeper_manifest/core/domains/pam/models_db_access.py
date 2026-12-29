@@ -33,6 +33,7 @@ class SqlAssistMode(StrEnum):
 
 
 class DbSessionAudit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     record_queries: bool = True
     retain_days: int = Field(365, ge=1, le=3650)
     alert_on_ddl: bool = Field(
@@ -44,6 +45,7 @@ class DbSessionAudit(BaseModel):
 
 
 class DbAccessRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     uid_ref: str = Field(..., description="Keeper Manifest uid_ref of the pamDatabase resource")
     db_engine: DbEngine
     account_mode: DbAccountMode = DbAccountMode.jit_checkout
@@ -87,7 +89,7 @@ class DbAccessRule(BaseModel):
 class DbAccessPolicyManifestV1(BaseModel):
     """Root model for a db-access-policy.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("db-access-policy.v1", alias="schema")
     name: str

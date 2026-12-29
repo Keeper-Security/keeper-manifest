@@ -8,13 +8,18 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from keeper_manifest.core.field_names import field_name_matches, norm_field_name
+from keeper_manifest.core._unicode17 import casefold_17, nfc_17
+from keeper_manifest.core.field_names import (
+    canonical_collision_key,
+    extract_field_label,
+    field_name_matches,
+)
 from keeper_manifest.core.metadata import (
     MANAGER_NAME as _DEFAULT_MANAGER_NAME,
 )
 from keeper_manifest.core.metadata import (
-    MARKER_FIELD_LABEL,
     is_accepted_manager,
+    is_reserved_system_label,
 )
 from keeper_manifest.core.normalize import normalize_rbi_repeatable_connection_list
 
@@ -36,12 +41,7 @@ _RBI_WRITE_ONLY_CONNECTION_KEYS = frozenset(
 _PAM_WRITE_ONLY_CONNECTION_KEYS = frozenset(
     {"scrollback", "rotate_on_termination", "clear_launch_user", "ai", "ignore_server_cert"}
 )
-_PAM_WRITE_ONLY_TOP_LEVEL_FIELDS = frozenset({"ssl_verification", "workflow_settings"})
-# ``workflow_settings`` is applied via ``pam workflow create|update`` but Commander
-# exposes no readback (``get --format json`` omits it and there is no
-# ``pam workflow view --format json``), so a live record always reports None.
-# Treat it as write-only: suppress the desired-only re-plan drift when live is None,
-# exactly like ``ssl_verification`` and the write-only connection keys.
+_PAM_WRITE_ONLY_TOP_LEVEL_FIELDS = frozenset({"ssl_verification"})
 
 
 _DIFF_IGNORED_FIELDS = frozenset(
@@ -49,6 +49,8 @@ _DIFF_IGNORED_FIELDS = frozenset(
         "uid_ref",
         "attachments",
         "scripts",
+        "rotation_scripts",
+        "script_archive_record_uid",
         "custom_fields",
         "record_uid",
         # ``generate: true`` is create-time credential intent. Providers write
@@ -77,8 +79,16 @@ _DIFF_IGNORED_FIELDS = frozenset(
         "users",
         "gateway",
         "gateway_uid_ref",
-        # Apply-time manual step: pam tunnel edit --keeper-db-proxy
+        # First-class sidecars planned in ``plan_sidecar_reconciliations_for_provider``.
         "tunnel_settings",
+        "workflow_settings",
+        # Policy-only governance bindings (no live Keeper record readback).
+        "aal_binding",
+        "mtls_binding",
+        "dpop_binding",
+        "nist_identity",
+        "rotation_when",
+        "secret_class",
     }
 )
 
@@ -551,11 +561,6 @@ def _field_diff_pam_user(
         elif key == "managed":
             if not _pam_user_managed_flag_equivalent(live.get(key), desired.get(key)):
                 changed.append(key)
-        elif key == "rotation_scripts":
-            # No readback available (Commander 17.x lacks pam rotation info --format=json
-            # for script attachments).  Exclude from field diff to prevent spurious UPDATE
-            # rows; apply handles attachment unconditionally.
-            pass
         elif key == "saas_plugins":
             # Commander returns null (None) when no SaaS plugins are configured,
             # while the manifest default is [].  Treat None and [] as equivalent
@@ -670,18 +675,138 @@ def _vault_normalized_field_type(field_type: Any) -> str:
 
 
 def _vault_field_label(entry: Mapping[str, Any]) -> str:
-    return str(entry.get("label") or entry.get("name") or entry.get("type") or "")
+    return extract_field_label(entry) or str(entry.get("type") or "")
 
 
 def _vault_norm_field_label(entry: Mapping[str, Any]) -> str:
-    return norm_field_name(_vault_field_label(entry))
+    raw = _vault_field_label(entry)
+    key = canonical_collision_key(raw)
+    if key:
+        return key
+    return casefold_17(nfc_17(raw).strip())
 
 
 # Live values a manifest is not expected to repeat. An update must not drop them
 # just because the manifest leaves them out or only says ``generate: true``.
 _VAULT_PRESERVED_FIELD_TYPES = frozenset(
-    {"password", "onetimecode", "passkey", "keypair", "pincode", "secret", "fileref"}
+    {
+        "password",
+        "onetimecode",
+        "passkey",
+        "keypair",
+        "keyvaluepairs",
+        "pincode",
+        "secret",
+        "fileref",
+    }
 )
+
+# Custom field types whose value may appear in a manifest as plain text.
+_VAULT_PLAIN_CUSTOM_TYPES = frozenset({"login", "url", "email", "phone", "text", "name", "host"})
+# Every field type a manifest can express. Keeper has more, such as one-time codes and dates.
+_VAULT_MANIFEST_FIELD_TYPES = (
+    _VAULT_PLAIN_CUSTOM_TYPES
+    | _VAULT_FILE_REF_FIELD_TYPES
+    | {"password", "address", "secretquestion", "securityquestion", "multiline", "secret"}
+    | {"pincode", "paymentcard", "bankaccount", "keypair"}
+)
+
+
+def _vault_keep_live_custom_secrets(desired: list[Any], live: list[Any]) -> list[Any]:
+    """Fill each secret custom field that the manifest names without a value.
+
+    Such a row means "this secret exists and is not kept in Git", so the live
+    value stands. A plain field without a value still means an empty field.
+    """
+    from keeper_manifest.core.redact import holds_secret  # noqa: PLC0415
+    from keeper_manifest.core.sealed import is_secret_label  # noqa: PLC0415
+
+    def key(entry: Mapping[str, Any]) -> tuple[str, str]:
+        return _vault_normalized_field_type(entry.get("type")), _vault_norm_field_label(entry)
+
+    def _label_candidates(item: Mapping[str, Any] | None) -> list[str]:
+        if item is None:
+            return []
+        candidates = [
+            val
+            for attr in ("label", "name", "key")
+            if isinstance(val := item.get(attr), str) and val.strip()
+        ]
+        if not candidates:
+            fallback = extract_field_label(item)
+            if fallback:
+                candidates.append(fallback)
+        return candidates
+
+    live_by_key: dict[tuple[str, str], Any] = {}
+    live_by_label: dict[str, list[Any]] = {}
+    for entry in live:
+        if isinstance(entry, Mapping):
+            entry_type, entry_label = key(entry)
+            live_by_key.setdefault((entry_type, entry_label), entry)
+            if entry_label:
+                live_by_label.setdefault(entry_label, []).append(entry)
+    out: list[Any] = []
+    for entry in desired:
+        if not isinstance(entry, Mapping):
+            out.append(entry)
+            continue
+        entry_key = key(entry)
+        live_entry = live_by_key.get(entry_key)
+        used_label_fallback = False
+        if live_entry is None and entry_key[1]:
+            label_matches = live_by_label.get(entry_key[1], [])
+            if len(label_matches) == 1:
+                live_entry = label_matches[0]
+                used_label_fallback = True
+        is_typed = "type" in entry
+        field_type = _vault_normalized_field_type(entry.get("type")) if is_typed else ""
+        live_is_typed = live_entry is not None and "type" in live_entry
+        live_field_type = (
+            _vault_normalized_field_type(live_entry.get("type"))
+            if live_entry is not None and live_is_typed
+            else ""
+        )
+        is_secret_entry = (
+            (is_typed and field_type not in _VAULT_PLAIN_CUSTOM_TYPES)
+            or (live_is_typed and live_field_type not in _VAULT_PLAIN_CUSTOM_TYPES)
+            or any(
+                is_secret_label(c) for c in _label_candidates(entry) + _label_candidates(live_entry)
+            )
+            or (live_entry is not None and holds_secret(live_entry.get("value")))
+        )
+        if (
+            live_entry is not None
+            and not _vault_field_has_value(entry)
+            and not entry.get("value_ksm_ref")
+            and not entry.get("value_env_ref")
+            and is_secret_entry
+        ):
+            if used_label_fallback:
+                if not _vault_field_has_value(live_entry):
+                    out.append(entry)
+                    continue
+                if live_is_typed and str(live_entry.get("type") or "").strip() and not is_typed:
+                    out.append(copy.deepcopy(live_entry))
+                    continue
+                preserved = copy.deepcopy(dict(entry))
+                live_val = live_entry.get("value")
+                if isinstance(entry.get("value"), list):
+                    preserved["value"] = (
+                        copy.deepcopy(live_val)
+                        if isinstance(live_val, list)
+                        else [copy.deepcopy(live_val)]
+                    )
+                elif isinstance(live_val, list) and len(live_val) == 1:
+                    preserved["value"] = copy.deepcopy(live_val[0])
+                else:
+                    preserved["value"] = copy.deepcopy(live_val)
+                out.append(preserved)
+            else:
+                out.append(copy.deepcopy(live_entry))
+        else:
+            out.append(entry)
+    return out
 
 
 def _vault_is_preserved_field(entry: Any) -> bool:
@@ -698,11 +823,47 @@ def _vault_field_has_value(entry: Mapping[str, Any]) -> bool:
     return any(v and not (isinstance(v, Mapping) and v.get("generate")) for v in values)
 
 
-def _vault_preserved_types_not_declared(fields: list[Any]) -> frozenset[str]:
-    declared = {
-        _vault_normalized_field_type(e.get("type")) for e in fields if isinstance(e, Mapping)
-    }
-    return _VAULT_PRESERVED_FIELD_TYPES - declared
+def _vault_preserved_live_index_for_entry(
+    live: list[Any],
+    entry: Mapping[str, Any],
+    matched_indices: set[int],
+    *,
+    allow_single_type_fallback: bool,
+) -> int | None:
+    field_type = _vault_normalized_field_type(entry.get("type"))
+    same_type = [
+        (idx, candidate)
+        for idx, candidate in enumerate(live)
+        if idx not in matched_indices
+        and _vault_is_preserved_field(candidate)
+        and _vault_normalized_field_type(candidate.get("type")) == field_type
+    ]
+    label = _vault_norm_field_label(entry)
+    exact = next((idx for idx, cand in same_type if _vault_norm_field_label(cand) == label), None)
+    if exact is not None:
+        return exact
+    if allow_single_type_fallback and len(same_type) == 1:
+        return same_type[0][0]
+    return None
+
+
+def _vault_declared_preserved_live_indices(
+    live: list[Any],
+    desired: list[Any],
+) -> set[int]:
+    matched: set[int] = set()
+    for entry in desired:
+        if not isinstance(entry, Mapping) or not _vault_is_preserved_field(entry):
+            continue
+        idx = _vault_preserved_live_index_for_entry(
+            live,
+            entry,
+            matched,
+            allow_single_type_fallback=False,
+        )
+        if idx is not None:
+            matched.add(idx)
+    return matched
 
 
 def _vault_merge_fields_for_update(
@@ -713,36 +874,43 @@ def _vault_merge_fields_for_update(
 ) -> list[Any]:
     """Replace ``fields[]`` with *patch* but keep live credentials it does not set.
 
+    Matches preserved live credentials individually by type+label (with
+    single-same-type fallback only for empty/placeholder patch entries) so
+    declaring one entry of a type can never wipe unmatched sibling credentials
+    of the same type.
+
     ``new_password`` fills a ``generate: true`` password only when the live record
     has none to keep.
     """
     live = [e for e in existing if _vault_is_preserved_field(e) and _vault_field_has_value(e)]
+    matched_live_indices: set[int] = set()
     out: list[Any] = []
     for entry in patch:
         if not isinstance(entry, Mapping):
             out.append(copy.deepcopy(entry))
             continue
         merged = {k: copy.deepcopy(v) for k, v in entry.items() if k != "generate"}
-        if _vault_is_preserved_field(entry) and not _vault_field_has_value(entry):
+        if _vault_is_preserved_field(entry):
             field_type = _vault_normalized_field_type(entry.get("type"))
-            same_type = [
-                e for e in live if _vault_normalized_field_type(e.get("type")) == field_type
-            ]
-            label = _vault_norm_field_label(entry)
-            match = next((e for e in same_type if _vault_norm_field_label(e) == label), None)
-            if match is None and len(same_type) == 1:
-                match = same_type[0]
-            if match is not None:
-                merged["value"] = copy.deepcopy(match["value"])
-            elif entry.get("generate") and field_type == "password" and new_password:
-                merged["value"] = [new_password()]
-            else:
-                merged["value"] = []
+            has_value = _vault_field_has_value(entry)
+            match_idx = _vault_preserved_live_index_for_entry(
+                live,
+                entry,
+                matched_live_indices,
+                allow_single_type_fallback=not has_value,
+            )
+            if not has_value:
+                if match_idx is not None:
+                    matched_live_indices.add(match_idx)
+                    merged["value"] = copy.deepcopy(live[match_idx]["value"])
+                elif entry.get("generate") and field_type == "password" and new_password:
+                    merged["value"] = [new_password()]
+                else:
+                    merged["value"] = []
+            elif match_idx is not None:
+                matched_live_indices.add(match_idx)
         out.append(merged)
-    undeclared = _vault_preserved_types_not_declared(patch)
-    out.extend(
-        copy.deepcopy(e) for e in live if _vault_normalized_field_type(e.get("type")) in undeclared
-    )
+    out.extend(copy.deepcopy(e) for idx, e in enumerate(live) if idx not in matched_live_indices)
     return out
 
 
@@ -810,8 +978,17 @@ def _vault_flatten_login_field_entries(entries: Any) -> dict[str, Any]:
     return out
 
 
-def _vault_norm_login_field_map(m: dict[str, Any]) -> dict[str, Any]:
-    return {norm_field_name(k): v for k, v in m.items()}
+def _vault_norm_login_field_key(key: str) -> str:
+    ckey = canonical_collision_key(key)
+    if ckey:
+        return ckey
+    return casefold_17(nfc_17(key).strip())
+
+
+def _vault_norm_login_field_map(m: dict[str, Any]) -> list[tuple[str, Any]]:
+    """Collision-preserving Unicode-safe representation of flattened login fields."""
+    items = [(_vault_norm_login_field_key(str(k)), _vault_canonical_value(v)) for k, v in m.items()]
+    return sorted(items, key=lambda item: json.dumps(item, sort_keys=True, default=str))
 
 
 def _vault_flatten_live_login_scalar_map(
@@ -823,28 +1000,57 @@ def _vault_flatten_live_login_scalar_map(
     for label in flat_desired:
         got = live.get(label)
         if got is None:
-            for lk, lv in live.items():
-                if lk in _DIFF_IGNORED_FIELDS:
-                    continue
-                if field_name_matches(lk, label):
-                    got = lv
-                    break
+            label_ckey = canonical_collision_key(label)
+            exact_hits: list[Any] = []
+            if label_ckey:
+                for lk, lv in live.items():
+                    if lk in _DIFF_IGNORED_FIELDS:
+                        continue
+                    if canonical_collision_key(lk) == label_ckey:
+                        exact_hits.append(lv)
+            if len(exact_hits) == 1:
+                got = exact_hits[0]
+            elif len(exact_hits) == 0:
+                fuzzy_hits: list[Any] = []
+                for lk, lv in live.items():
+                    if lk in _DIFF_IGNORED_FIELDS:
+                        continue
+                    if field_name_matches(lk, label):
+                        fuzzy_hits.append(lv)
+                if len(fuzzy_hits) == 1:
+                    got = fuzzy_hits[0]
         out[label] = got
     return out
+
+
+def _vault_normalize_custom_identity_token(value: str) -> str:
+    normalized = nfc_17(value).strip()
+    if not normalized:
+        return ""
+    ckey = canonical_collision_key(normalized)
+    return ckey if ckey else casefold_17(normalized)
 
 
 def _vault_normalize_custom_entry(entry: dict[str, Any]) -> dict[str, Any]:
     normalised = dict(entry)
     for key in ("key", "label", "name", "type"):
         if isinstance(normalised.get(key), str):
-            normalised[key] = norm_field_name(normalised[key])
+            normalised[key] = _vault_normalize_custom_identity_token(normalised[key])
     return normalised
 
 
 def _vault_sorted_custom_json(entries: list[dict[str, Any]]) -> str:
     norm = sorted(
         (_vault_normalize_custom_entry(e) for e in entries),
-        key=lambda e: str(e.get("key") or e.get("label") or e.get("name") or e.get("type") or ""),
+        key=lambda e: json.dumps(
+            (
+                str(e.get("key") or e.get("label") or e.get("name") or e.get("type") or ""),
+                str(e.get("type") or ""),
+                _vault_canonical_value(e.get("value")),
+            ),
+            sort_keys=True,
+            default=str,
+        ),
     )
     return json.dumps(norm, sort_keys=True)
 
@@ -885,7 +1091,7 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
         live_fields = live.get("fields")
         if isinstance(live_fields, list) and live_fields:
             # Commander in-process RecordGetUidCommand returns write-only fields
-            # (type "password", "secret", "pinCode") as value:[""] - the vault
+            # (type "password", "secret", "pincode") as value:[""] - the vault
             # value is encrypted at rest and is not decrypted for JSON output.
             # Normalise: when a live write-only field has a blank value but the
             # matching desired field has a non-blank value, promote the live field
@@ -893,7 +1099,7 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
             # Genuine drift (old-secret → new-secret) is still detected because
             # both values are non-blank and differ; field-added / field-removed
             # cases remain detectable because the entry count differs.
-            _WRITE_ONLY_FIELD_TYPES = {"password", "secret", "pinCode"}
+            _WRITE_ONLY_FIELD_TYPES = {"password", "secret", "pincode"}
 
             def _maybe_promote_blank(
                 live_entry: dict[str, Any],
@@ -957,15 +1163,15 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
                 vals = entry.get("value")
                 return isinstance(vals, list) and not any(vals)
 
-            undeclared = _vault_preserved_types_not_declared(desired_fields)
+            declared_preserved = _vault_declared_preserved_live_indices(
+                live_normalised,
+                desired_fields,
+            )
             live_filtered = [
                 e
-                for e in live_normalised
+                for idx, e in enumerate(live_normalised)
                 if not _is_injected_empty(e)
-                and not (
-                    isinstance(e, dict)
-                    and _vault_normalized_field_type(e.get("type")) in undeclared
-                )
+                and not (_vault_is_preserved_field(e) and idx not in declared_preserved)
             ]
             if _vault_canonical_field_entries(live_filtered) != _vault_canonical_field_entries(
                 desired_fields
@@ -986,21 +1192,22 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
     d_list = [
         e
         for e in (d_raw if isinstance(d_raw, list) else [])
-        if isinstance(e, dict)
-        and not field_name_matches(
-            e.get("key") or e.get("label") or e.get("name"), MARKER_FIELD_LABEL
-        )
+        if isinstance(e, dict) and not is_reserved_system_label(extract_field_label(e))
     ]
     live_custom = live.get("custom")
     l_raw = live_custom if isinstance(live_custom, list) else []
     l_list = [
         e
         for e in l_raw
-        if isinstance(e, dict)
-        and not field_name_matches(
-            e.get("key") or e.get("label") or e.get("name"), MARKER_FIELD_LABEL
-        )
+        if isinstance(e, dict) and not is_reserved_system_label(extract_field_label(e))
     ]
+    # A type that no manifest can express is kept by updates, so it is not drift.
+    l_list = [
+        e
+        for e in l_list
+        if "type" not in e or _vault_normalized_field_type(e["type"]) in _VAULT_MANIFEST_FIELD_TYPES
+    ]
+    d_list = _vault_keep_live_custom_secrets(d_list, l_list)
     if _vault_sorted_custom_json(l_list) != _vault_sorted_custom_json(d_list):
         changed.append("custom")
 

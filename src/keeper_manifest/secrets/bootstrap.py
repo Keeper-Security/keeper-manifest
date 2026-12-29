@@ -23,8 +23,59 @@ from pathlib import Path
 from typing import Any
 
 from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.path_guard import (
+    is_canonical_os_root_alias,
+    is_symlink_or_junction,
+)
 from keeper_manifest.core.redact import redact
-from keeper_manifest.secrets.ksm import KsmSecretStore
+from keeper_manifest.providers._gateway.authority import IntentAuthorityIssuer
+from keeper_manifest.providers._gateway.executor import execute_sealed_operation
+from keeper_manifest.providers._gateway.operations import VaultRecordCreateIntent
+from keeper_manifest.providers._gateway.scope import startup_scope_from_params
+from keeper_manifest.providers._write_leases import acquire_create_lease
+from keeper_manifest.secrets.ksm import KsmSecretStore, _private_storage_cls
+
+
+def _reject_config_symlink_path(
+    config_path: Path, *, partial: dict[str, Any] | None = None
+) -> None:
+    """Reject symlink/junction targets (including dangling symlinks) and symlink ancestors."""
+    ctx = dict(partial) if partial else {}
+    if is_symlink_or_junction(config_path):
+        raise CapabilityError(
+            reason=f"KSM bootstrap config path must not be a symlink or junction: {config_path}",
+            next_action="choose a regular file path inside a non-symlink directory",
+            context=ctx,
+        )
+    probe = config_path if config_path.is_absolute() else (Path.cwd() / config_path)
+    probe = Path(os.path.normpath(probe)) if ".." in probe.parts else probe
+    for parent in probe.parents:
+        if is_symlink_or_junction(parent) and not is_canonical_os_root_alias(parent):
+            raise CapabilityError(
+                reason=f"KSM bootstrap config path must not traverse a symlink or junction: {parent}",
+                next_action="choose a --config-out path with no symlinked parent directories",
+                context=ctx,
+            )
+
+
+def _chmod_regular_no_follow(path: Path, mode: int) -> None:
+    """Restrict *path* permissions without following a symlink leaf."""
+    if is_symlink_or_junction(path):
+        return
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+    abs_path = path.expanduser()
+    if not abs_path.is_absolute():
+        abs_path = Path.cwd() / abs_path
+    with contextlib.suppress(OSError, ValueError):
+        with km_fs.WorkspaceRoot(abs_path.parent, label="ksm bootstrap config") as root:
+            km_fs.chmod_regular_no_follow(
+                root,
+                abs_path.name,
+                mode,
+                label="ksm bootstrap config",
+            )
+
 
 # Placeholders to support unit test monkeypatching without circular imports at load-time
 KSMCommand = None
@@ -37,27 +88,27 @@ def _ksm_command_cls() -> Any:
     patched = globals().get("KSMCommand")
     if patched is not None:
         return patched
-    from keepercommander.commands.ksm import KSMCommand as ImportedKSMCommand
+    from keeper_manifest.providers._commander_facade import ksm_command_class
 
-    return ImportedKSMCommand
+    return ksm_command_class()
 
 
 def _record_add_command_cls() -> Any:
     patched = globals().get("RecordAddCommand")
     if patched is not None:
         return patched
-    from keepercommander.commands.recordv3 import RecordAddCommand as ImportedRecordAddCommand
+    from keeper_manifest.providers._commander_facade import record_add_command_class
 
-    return ImportedRecordAddCommand
+    return record_add_command_class()
 
 
 def _commander_api_module() -> Any:
     patched = globals().get("commander_api")
     if patched is not None:
         return patched
-    from keepercommander import api as imported_commander_api
+    from keeper_manifest.providers._commander_facade import keeper_api_module
 
-    return imported_commander_api
+    return keeper_api_module()
 
 
 @dataclass(frozen=True)
@@ -221,12 +272,13 @@ def _validate_inputs(
         )
 
     config_path = Path(config_out).expanduser()
+    _reject_config_symlink_path(config_path)
     if not config_path.parent.is_dir():
         raise CapabilityError(
             reason=f"KSM bootstrap config parent does not exist: {config_path.parent}",
             next_action="create the parent directory or choose a different --config-out path",
         )
-    if config_path.exists() and not overwrite:
+    if (config_path.exists() or os.path.lexists(config_path)) and not overwrite:
         raise CapabilityError(
             reason=f"KSM bootstrap config already exists at {config_path}",
             next_action="pass --overwrite or choose a different --config-out path",
@@ -444,9 +496,6 @@ def _redeem_one_time_token(
         from keeper_secrets_manager_core import (
             SecretsManager,
         )
-        from keeper_secrets_manager_core.storage import (
-            FileKeyValueStorage,
-        )
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keeper_secrets_manager_core is required to redeem the KSM client token: {exc}",
@@ -454,18 +503,27 @@ def _redeem_one_time_token(
             context=dict(partial),
         ) from exc
 
+    _reject_config_symlink_path(config_path, partial=partial)
     if config_path.exists() and overwrite:
-        config_path.unlink()
+        if is_symlink_or_junction(config_path):
+            raise CapabilityError(
+                reason=f"KSM bootstrap config path must not be a symlink or junction: {config_path}",
+                next_action="remove the symlink and pass a regular file path",
+                context=dict(partial),
+            )
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
 
-    # `FileKeyValueStorage` creates the config with the ambient umask (commonly
-    # 0o022 -> 0o644) and writes the redeemed clientKey/appKey/privateKey into it.
-    # Tightening the umask for the duration closes the window in which the file is
-    # world-readable while `get_secrets()` completes its network round-trip.
+        with km_fs.WorkspaceRoot(config_path.parent, label="ksm bootstrap config") as cfg_root:
+            km_fs.unlink_if_exists(cfg_root, config_path.name, label="ksm bootstrap config")
+
+    # Use Keeper Manifest's private storage adapter so neither icacls.exe nor
+    # cmd.exe is ever invoked and the file is created with 0o600 / protected
+    # NTFS DACL from byte zero. Keep umask tightened defensively in case an
+    # injected test double writes directly to the path.
+    storage_cls = _private_storage_cls()
     previous_umask = os.umask(0o077)
     try:
-        client = _quiet_call(
-            SecretsManager, token=token, config=FileKeyValueStorage(str(config_path))
-        )
+        client = _quiet_call(SecretsManager, token=token, config=storage_cls(str(config_path)))
         _quiet_call(client.get_secrets)
     except Exception as exc:
         raise _bootstrap_error(
@@ -481,8 +539,7 @@ def _redeem_one_time_token(
         # leaves a partial config containing redeemed key material on disk -- the
         # previous success-only chmod left that file permanently at 0o644.
         if config_path.exists():
-            with contextlib.suppress(OSError):
-                os.chmod(config_path, 0o600)
+            _chmod_regular_no_follow(config_path, 0o600)
 
 
 VERIFY_RETRY_SECONDS_ENV = "KEEPER_MANIFEST_KSM_BOOTSTRAP_VERIFY_TIMEOUT"
@@ -673,6 +730,156 @@ def _create_record(
         if folder_uid is not None
         else None
     )
+    expected_type = str(record_data.get("type") or "")
+    expected_title = str(record_data.get("title") or "")
+    uncertain_next_action = (
+        "inspect the vault by exact UID before retrying; "
+        "do not retry blindly or adopt a record by title"
+    )
+
+    before_cache = getattr(params, "record_cache", None)
+    before_uids = (
+        frozenset(str(k) for k in before_cache)
+        if isinstance(before_cache, Mapping)
+        else frozenset()
+    )
+    scope = startup_scope_from_params(params, startup_folder_uid=target_folder)
+    uid_ref_label = expected_title or target_folder or "bootstrap-record"
+    create_lease = acquire_create_lease(
+        tenant_id=scope.tenant_id,
+        mc_context_id=scope.mc_context_id,
+        resource_type=expected_type or "encryptedNotes",
+        uid_ref=uid_ref_label,
+        native_uid=target_folder,
+        owner_proof=True,
+    )
+    create_intent = VaultRecordCreateIntent(
+        folder_uid=target_folder or "",
+        allow_root=target_folder is None,
+        record_type=expected_type,
+        title=expected_title,
+        fields_json=json.dumps(
+            record_data.get("fields", []), sort_keys=True, separators=(",", ":")
+        ),
+        custom_json=json.dumps(
+            record_data.get("custom", []), sort_keys=True, separators=(",", ":")
+        ),
+        notes=record_data.get("notes"),
+        uid_ref=uid_ref_label,
+        preexisting_uids=before_uids,
+    )
+    create_authority = IntentAuthorityIssuer.issue_direct_cli(
+        create_intent,
+        canonical_bytes=json.dumps(record_data, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        ),
+        params=params,
+        scope=scope,
+        lease=create_lease,
+        observed_revision="create",
+    )
+
+    def _readback_created_record(
+        target_uid: str,
+        _out: Any,
+        *,
+        bypass_cache: bool = True,  # noqa: ARG001
+    ) -> Any:
+        ctx = {**partial, "record_uid": target_uid}
+        _sync_down(params=params, partial=ctx)
+        cache = getattr(params, "record_cache", None)
+        entry = cache.get(target_uid) if isinstance(cache, Mapping) else None
+        if not isinstance(entry, Mapping):
+            raise CapabilityError(
+                reason=(
+                    f"bootstrap record create readback uncertain: {target_uid[:6]}... "
+                    "is missing from record_cache after sync"
+                ),
+                next_action=uncertain_next_action,
+                context=ctx,
+            )
+        embedded_uid = entry.get("record_uid")
+        if embedded_uid is not None and str(embedded_uid) != target_uid:
+            raise CapabilityError(
+                reason=(
+                    f"bootstrap record {target_uid[:6]}... readback returned mismatched record_uid"
+                ),
+                next_action=uncertain_next_action,
+                context=ctx,
+            )
+        if not _record_is_owned(params, target_uid):
+            raise CapabilityError(
+                reason=f"bootstrap record {target_uid[:6]}... is not proven owned by this account",
+                next_action=uncertain_next_action,
+                context=ctx,
+            )
+        if _record_is_in_shared_folder(params, target_uid):
+            raise CapabilityError(
+                reason=f"bootstrap record {target_uid[:6]}... was placed inside a shared folder",
+                next_action="remove the shared bootstrap record and rerun with a clean root session",
+                context=ctx,
+            )
+        sub_cache = getattr(params, "subfolder_record_cache", None)
+        if target_folder is not None:
+            _validate_owned_user_folder(params, target_folder, partial=ctx)
+            if not isinstance(sub_cache, Mapping):
+                raise CapabilityError(
+                    reason=(
+                        f"bootstrap record {target_uid[:6]}... folder membership cache is "
+                        "unavailable after sync"
+                    ),
+                    next_action=uncertain_next_action,
+                    context=ctx,
+                )
+            if target_uid not in (sub_cache.get(target_folder) or ()):
+                raise CapabilityError(
+                    reason=(
+                        f"bootstrap record {target_uid[:6]}... is missing from target personal "
+                        "folder after sync"
+                    ),
+                    next_action=uncertain_next_action,
+                    context=ctx,
+                )
+            for f_uid, rec_uids in sub_cache.items():
+                if f_uid != target_folder and rec_uids and target_uid in rec_uids:
+                    raise CapabilityError(
+                        reason=(
+                            f"bootstrap record {target_uid[:6]}... appeared in an unexpected "
+                            "folder after sync"
+                        ),
+                        next_action=uncertain_next_action,
+                        context=ctx,
+                    )
+        elif isinstance(sub_cache, Mapping):
+            for f_uid, rec_uids in sub_cache.items():
+                if f_uid and rec_uids and target_uid in rec_uids:
+                    raise CapabilityError(
+                        reason=(
+                            f"bootstrap record {target_uid[:6]}... was placed inside a non-root "
+                            "folder after sync"
+                        ),
+                        next_action=uncertain_next_action,
+                        context=ctx,
+                    )
+        observed = _record_data(dict(entry))
+        observed_type = str(observed.get("type") or "")
+        observed_title = str(observed.get("title") or "")
+        if expected_type and observed_type != expected_type:
+            raise CapabilityError(
+                reason=(
+                    f"bootstrap record {target_uid[:6]}... type mismatch after sync "
+                    f"(expected {expected_type!r}, got {observed_type!r})"
+                ),
+                next_action=uncertain_next_action,
+                context=ctx,
+            )
+        if expected_title and observed_title != expected_title:
+            raise CapabilityError(
+                reason=(f"bootstrap record {target_uid[:6]}... title mismatch after sync"),
+                next_action=uncertain_next_action,
+                context=ctx,
+            )
+        return params
 
     had_current_folder = hasattr(params, "current_folder")
     prev_current_folder = getattr(params, "current_folder", None)
@@ -681,15 +888,24 @@ def _create_record(
         # shared folder and encrypt bootstrap records under the shared folder key).
         if had_current_folder or prev_current_folder is not None:
             params.current_folder = None
-        uid = _quiet_call(
-            record_add_command().execute,
-            params,
-            data=json.dumps(record_data),
-            force=False,
-            folder=target_folder,
-            attach=[],
-        )
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            verified = execute_sealed_operation(
+                create_authority,
+                scope=scope,
+                params=params,
+                lease=create_lease,
+                readback=_readback_created_record,
+                command_cls=record_add_command,
+                observed_revision="create",
+                uid_ref=uid_ref_label,
+                resource_type=expected_type or "encryptedNotes",
+            )
     except CapabilityError:
+        raise
+    except (PermissionError, TypeError, ValueError):
         raise
     except Exception as exc:
         raise _bootstrap_error(
@@ -704,21 +920,7 @@ def _create_record(
         elif hasattr(params, "current_folder"):
             with contextlib.suppress(AttributeError):
                 delattr(params, "current_folder")
-    if not uid:
-        raise CapabilityError(
-            reason=f"Commander did not return a UID for record {record_data.get('title')!r}",
-            next_action="verify keepercommander record-add support for this tenant",
-            context=dict(partial),
-        )
-    uid_str = str(uid)
-    _sync_down(params=params, partial={**partial, "record_uid": uid_str})
-    if _record_is_in_shared_folder(params, uid_str):
-        raise CapabilityError(
-            reason=f"bootstrap record {uid_str[:6]}... was placed inside a shared folder",
-            next_action="remove the shared bootstrap record and rerun with a clean root session",
-            context={**partial, "record_uid": uid_str},
-        )
-    return uid_str
+    return str(verified.target_id)
 
 
 def _sync_down(*, params: Any, partial: dict[str, Any]) -> None:

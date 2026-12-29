@@ -32,6 +32,8 @@ class ReportType(StrEnum):
 
 
 class ControlMapping(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     control_id: str = Field(
         ...,
         description="Control identifier, e.g. 'AC-2', 'CC6.1', 'A.9.2.3'",
@@ -60,6 +62,8 @@ class ControlMapping(BaseModel):
 
 
 class AttestationRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     uid_ref: str
     title: str
     record_type: str = Field(
@@ -71,6 +75,8 @@ class AttestationRecord(BaseModel):
 
 
 class ComplianceBundleState(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     last_generated_at: str | None = Field(
         None,
         description="ISO 8601 timestamp from the last external evidence generation run",
@@ -78,6 +84,8 @@ class ComplianceBundleState(BaseModel):
 
 
 class ComplianceBundleScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     manifest_paths: list[str] = Field(
         default_factory=list,
         description="Keeper Manifest manifest files in scope for this compliance bundle",
@@ -91,7 +99,7 @@ class ComplianceBundleScope(BaseModel):
 class ComplianceBundleManifestV1(BaseModel):
     """Root model for a compliance-bundle.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("compliance-bundle.v1", alias="schema")
     name: str

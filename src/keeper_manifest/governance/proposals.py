@@ -144,5 +144,11 @@ def _summarise_blast_radius(
             "edge_count": len(br.get("edges", [])),
         }
     except Exception as exc:  # noqa: BLE001 - intentional broad catch: optional blast-radius fallback
-        log.debug("blast_radius failed for %s: %s", record_uid, exc)
-        return {"downstream_count": 0, "principal_count": 0, "edge_count": 0}
+        log.warning("blast_radius failed for %s: %s: %s", record_uid, type(exc).__name__, exc)
+        return {
+            "downstream_count": 0,
+            "principal_count": 0,
+            "edge_count": 0,
+            "blast_radius_unavailable": True,
+            "error": type(exc).__name__,
+        }

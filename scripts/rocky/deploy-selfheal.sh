@@ -32,19 +32,30 @@ fi
 
 echo "✓ SSH reachable"
 
-# Upload selfheal script
-"${SCP[@]}" "$DIR/keeper-gw-selfheal.sh" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.sh"
-"${SCP[@]}" "$DIR/keeper-gw-selfheal.service" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.service"
-"${SCP[@]}" "$DIR/keeper-gw-selfheal.timer" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.timer"
+# Stage uploads in a private per-run directory rather than predictable /tmp paths.
+REMOTE_STAGE="$("${SSH[@]}" "umask 077 && mktemp -d -t km-selfheal.XXXXXX")"
+if [[ -z "$REMOTE_STAGE" || "$REMOTE_STAGE" != /* ]]; then
+  echo "ERROR: failed to create remote staging directory" >&2
+  exit 1
+fi
+trap '"${SSH[@]}" "rm -rf -- $(printf "%q" "$REMOTE_STAGE")" >/dev/null 2>&1 || true' EXIT
+
+"${SCP[@]}" "$DIR/keeper-gw-selfheal.sh" "${ROCKY_USER}@${ROCKY_HOST}:${REMOTE_STAGE}/keeper-gw-selfheal.sh"
+"${SCP[@]}" "$DIR/keeper-gw-selfheal.service" "${ROCKY_USER}@${ROCKY_HOST}:${REMOTE_STAGE}/keeper-gw-selfheal.service"
+"${SCP[@]}" "$DIR/keeper-gw-selfheal.timer" "${ROCKY_USER}@${ROCKY_HOST}:${REMOTE_STAGE}/keeper-gw-selfheal.timer"
 
 echo "✓ Files uploaded"
 
 # Install
+STAGE_Q="$(printf '%q' "$REMOTE_STAGE")"
 "${SSH[@]}" "
-  sudo cp /tmp/keeper-gw-selfheal.sh /usr/local/bin/keeper-gw-selfheal.sh
-  sudo chmod +x /usr/local/bin/keeper-gw-selfheal.sh
-  sudo cp /tmp/keeper-gw-selfheal.service /etc/systemd/system/keeper-gw-selfheal.service
-  sudo cp /tmp/keeper-gw-selfheal.timer /etc/systemd/system/keeper-gw-selfheal.timer
+  set -euo pipefail
+  for f in keeper-gw-selfheal.sh keeper-gw-selfheal.service keeper-gw-selfheal.timer; do
+    test -f ${STAGE_Q}/\$f && test ! -L ${STAGE_Q}/\$f
+  done
+  sudo install -m 0755 -o root -g root ${STAGE_Q}/keeper-gw-selfheal.sh /usr/local/bin/keeper-gw-selfheal.sh
+  sudo install -m 0644 -o root -g root ${STAGE_Q}/keeper-gw-selfheal.service /etc/systemd/system/keeper-gw-selfheal.service
+  sudo install -m 0644 -o root -g root ${STAGE_Q}/keeper-gw-selfheal.timer /etc/systemd/system/keeper-gw-selfheal.timer
   sudo systemctl daemon-reload
   sudo systemctl enable --now keeper-gw-selfheal.timer
   sudo systemctl list-timers keeper-gw-selfheal.timer --no-pager

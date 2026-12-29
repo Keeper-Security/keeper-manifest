@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class _StrictModel(BaseModel):
@@ -56,6 +56,10 @@ class AlertPatternMapping(_StrictModel):
         default=None,
         description="AI triage classification from Keeper Secrets Scanner (`true_positive`, `test_fixture`, etc.)",
     )
+    repositories: list[str] | None = Field(
+        default=None,
+        description="Optional org/repo allowlist restricting which repositories may trigger this mapping",
+    )
 
 
 class WebhookConfig(_StrictModel):
@@ -99,3 +103,28 @@ class SecretScannerBridgeManifestV1(_StrictModel):
     dry_run_mode: bool = Field(
         False, description="Log alerts without triggering rotation (testing)"
     )
+
+    @model_validator(mode="after")
+    def _validate_mapping_repos_subset_of_root(self) -> SecretScannerBridgeManifestV1:
+        """Ensure every mapping's repository allowlist is a subset of root ``repos``."""
+        root_repos = {item.strip().lower() for item in self.repos if item.strip()}
+        if not root_repos:
+            return self
+        for idx, mapping in enumerate(self.mappings):
+            mapping_slugs: list[str] = []
+            for key in ("repository", "repo"):
+                val = getattr(mapping, key, None)
+                if isinstance(val, str) and val.strip():
+                    mapping_slugs.append(val.strip().lower())
+            for list_key in ("repositories", "repos"):
+                items = getattr(mapping, list_key, None)
+                if isinstance(items, (list, tuple, set)):
+                    mapping_slugs.extend(
+                        str(item).strip().lower() for item in items if str(item).strip()
+                    )
+            outside = sorted(slug for slug in set(mapping_slugs) if slug not in root_repos)
+            if outside:
+                raise ValueError(
+                    f"mappings[{idx}] repositories {outside!r} must be a subset of root repos"
+                )
+        return self

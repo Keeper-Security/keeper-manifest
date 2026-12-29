@@ -61,7 +61,26 @@ def compute_identity_diff(
             continue
         live_obj = live.get(key)
         if live_obj is None:
-            live_obj = _find_live_match(desired_obj, live, used_live_keys)
+            matches = _find_live_matches(desired_obj, live, used_live_keys)
+            if len(matches) > 1:
+                changes.append(
+                    Change(
+                        kind=ChangeKind.CONFLICT,
+                        uid_ref=desired_obj.uid_ref,
+                        resource_type=desired_obj.resource_type,
+                        title=desired_obj.title,
+                        before={"candidate_count": len(matches), "name": desired_obj.title},
+                        after=desired_obj.payload,
+                        reason=(
+                            f"ambiguous live {desired_obj.block} identity: "
+                            f"found {len(matches)} matching objects"
+                        ),
+                        manifest_name=manifest_name,
+                    )
+                )
+                used_live_keys.update(obj.key for obj in matches)
+                continue
+            live_obj = matches[0] if matches else None
         if live_obj is None:
             changes.append(
                 Change(
@@ -281,17 +300,21 @@ def _normalise_payload(block: str, payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _find_live_match(
+def _find_live_matches(
     desired_obj: _IdentityObject,
     live: Mapping[str, _IdentityObject],
     used_live_keys: set[str],
-) -> _IdentityObject | None:
+) -> list[_IdentityObject]:
+    desired_keys = _identity_match_key(desired_obj)
+    if not desired_keys:
+        return []
+    matches: list[_IdentityObject] = []
     for live_obj in live.values():
         if live_obj.key in used_live_keys or live_obj.block != desired_obj.block:
             continue
-        if _identity_match_key(desired_obj) & _identity_match_key(live_obj):
-            return live_obj
-    return None
+        if desired_keys & _identity_match_key(live_obj):
+            matches.append(live_obj)
+    return matches
 
 
 def _identity_match_key(obj: _IdentityObject) -> set[str]:

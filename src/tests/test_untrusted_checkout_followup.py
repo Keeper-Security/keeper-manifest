@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
@@ -49,6 +49,41 @@ def _write_terraform_workspace(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 def _prepend_path(monkeypatch: pytest.MonkeyPatch, bin_dir: Path) -> None:
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+
+def _allow_test_stub(monkeypatch: pytest.MonkeyPatch, stub: Path) -> None:
+    from keeper_manifest.core import safe_subprocess
+
+    allowed = os.path.realpath(str(stub))
+    real_untrusted = safe_subprocess._reject_untrusted_executable
+    real_writable = safe_subprocess._check_writable_untrusted_parent
+    real_explicit_pin = safe_subprocess._check_explicit_pin_executable
+    real_temp = safe_subprocess._reject_temp_root_executable
+
+    def _untrusted(name: str, resolved: str, *, untrusted_roots: tuple[str, ...]) -> None:
+        if os.path.realpath(resolved) == allowed:
+            return
+        real_untrusted(name, resolved, untrusted_roots=untrusted_roots)
+
+    def _writable(name: str, resolved: str) -> None:
+        if os.path.realpath(resolved) == allowed:
+            return
+        real_writable(name, resolved)
+
+    def _explicit_pin(name: str, resolved: str) -> None:
+        if os.path.realpath(resolved) == allowed:
+            return
+        real_explicit_pin(name, resolved)
+
+    def _temp(name: str, resolved: str) -> None:
+        if os.path.realpath(resolved) == allowed:
+            return
+        real_temp(name, resolved)
+
+    monkeypatch.setattr(safe_subprocess, "_reject_untrusted_executable", _untrusted)
+    monkeypatch.setattr(safe_subprocess, "_check_writable_untrusted_parent", _writable)
+    monkeypatch.setattr(safe_subprocess, "_check_explicit_pin_executable", _explicit_pin)
+    monkeypatch.setattr(safe_subprocess, "_reject_temp_root_executable", _temp)
 
 
 # A1 ---------------------------------------------------------------------------
@@ -113,6 +148,7 @@ def test_a2_relative_keeper_config_file_survives_private_cwd(
     keeper = _script(
         tmp_path / "keeper", 'test -f "$KEEPER_CONFIG_FILE" && echo FOUND || echo MISSING\n'
     )
+    _allow_test_stub(monkeypatch, keeper)
     (tmp_path / "rel.json").write_text("{}", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("KEEPER_CONFIG_FILE", "rel.json")
@@ -127,7 +163,7 @@ def test_a2_relative_keeper_config_file_survives_private_cwd(
 def test_a2_all_private_cwd_callers_anchor_keeper_config_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from keeper_manifest.cli import cmd_discover, cmd_history
+    from keeper_manifest.cli import cmd_history
     from keeper_manifest.integrations import eso_bridge
     from keeper_manifest.providers import commander_version
 
@@ -136,24 +172,24 @@ def test_a2_all_private_cwd_callers_anchor_keeper_config_file(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     seen_env = tmp_path / "seen-env"
-    _script(
+    keeper_stub = _script(
         bin_dir / "keeper",
         f'printf "%s\\n" "$KEEPER_CONFIG_FILE" >> "{seen_env}"\n'
-        'if [ "$1" = "--version" ]; then echo "18.2.1"; exit 0; fi\n'
+        'if [ "$1" = "--version" ]; then echo "18.2.2"; exit 0; fi\n'
         'if [ "$1" = "tree" ]; then echo "--format json --shares permission"; exit 0; fi\n'
         'if [ "$1" = "get" ]; then echo "{\\"record_uid\\":\\"AAAAAAAAAAAAAAAAAAAAAA\\"}"; exit 0; fi\n'
         'echo "[]"\n',
     )
+    _allow_test_stub(monkeypatch, keeper_stub)
     expected = str(cfg.resolve())
     monkeypatch.chdir(tmp_path)
     _prepend_path(monkeypatch, bin_dir)
     monkeypatch.setenv("KEEPER_CONFIG_FILE", "rel.json")
-    monkeypatch.setattr(commander_version, "get_commander_version", lambda: (18, 2, 1))
+    monkeypatch.setattr(commander_version, "get_commander_version", lambda: (18, 2, 2))
     monkeypatch.setattr(commander_version, "supports_export_owned_only", lambda: False)
 
-    assert cmd_discover._run_pam_list("machine") == []
     assert cmd_history._run_audit_log_report() == []
-    assert commander_version.keeper_binary_version() == "18.2.1"
+    assert commander_version.keeper_binary_version() == "18.2.2"
     commander_version.supports_tree_format_json_shares.cache_clear()
     try:
         assert commander_version.supports_tree_format_json_shares() is True
@@ -162,25 +198,32 @@ def test_a2_all_private_cwd_callers_anchor_keeper_config_file(
     # Popen path in eso_bridge._resolve_via_commander.
     assert eso_bridge._resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") is not None
 
-    # Patched subprocess.run path in eso_bridge._resolve_via_commander.
+    # Patched UserCommandExec.run path in eso_bridge._resolve_via_commander.
     captured_eso_env: dict[str, str] = {}
 
-    def fake_run(*_args, **kwargs):
+    def fake_run(_command, **kwargs):
         captured_eso_env.update(kwargs["env"])
+        out_fd = kwargs.get("stdout")
+        if isinstance(out_fd, int):
+            os.write(out_fd, json.dumps({"record_uid": "AAAAAAAAAAAAAAAAAAAAAA"}).encode("utf-8"))
         return subprocess.CompletedProcess(
             args=[],
             returncode=0,
-            stdout=json.dumps({"record_uid": "AAAAAAAAAAAAAAAAAAAAAA"}),
-            stderr="",
+            stdout=b"",
+            stderr=b"",
         )
 
-    with patch.object(eso_bridge.subprocess, "run", side_effect=fake_run):
+    with (
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(eso_bridge.UserCommandExec, "run", side_effect=fake_run),
+    ):
         assert eso_bridge._resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") is not None
     assert captured_eso_env["KEEPER_CONFIG_FILE"] == expected
 
     lines = seen_env.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 5
-    assert all(line == expected for line in lines)
+    # cmd_history and eso_bridge anchor KEEPER_CONFIG_FILE;
+    # commander_version probes use TrustedToolExec and scrub it.
+    assert lines == [expected, "", "", expected]
 
 
 def test_a2_scanner_bridge_anchors_relative_config_env_vars(
@@ -197,11 +240,14 @@ def test_a2_scanner_bridge_anchors_relative_config_env_vars(
     monkeypatch.setenv("KEEPER_CONFIG_FILE", "rel-file.json")
     monkeypatch.setenv("KEEPER_CONFIG", "rel.json")
     monkeypatch.setenv("KEEPER_COMMANDER_CONFIG", "rel-cmd.json")
-    fake_result = MagicMock(returncode=0, stderr="")
-    with patch("subprocess.run", return_value=fake_result) as mock_run:
+    from keeper_manifest.core.child_cwd import child_env_for_private_cwd
+
+    with patch("subprocess.run") as mock_run:
         result = trigger_rotation("db.one", str(manifest))
-    assert result["triggered"] is True
-    env = mock_run.call_args.kwargs["env"]
+    mock_run.assert_not_called()
+    assert result["triggered"] is False
+    assert result["supported"] is False
+    env = child_env_for_private_cwd()
     assert env["KEEPER_CONFIG_FILE"] == str((tmp_path / "rel-file.json").resolve())
     assert env["KEEPER_CONFIG"] == str((tmp_path / "rel.json").resolve())
     assert env["KEEPER_COMMANDER_CONFIG"] == str((tmp_path / "rel-cmd.json").resolve())
@@ -225,6 +271,7 @@ def test_a3_diff_and_ci_check_gate_terraform_execution(
 
     manifest, bin_dir, marker = _write_terraform_workspace(tmp_path)
     _prepend_path(monkeypatch, bin_dir)
+    _allow_test_stub(monkeypatch, bin_dir / "terraform")
     runner = CliRunner()
 
     refused = runner.invoke(main, ["--provider", "commander", verb, str(manifest)])
@@ -260,6 +307,7 @@ def test_a4_shim_plan_apply_and_diff_gate_terraform_execution(
 
     manifest, bin_dir, marker = _write_terraform_workspace(tmp_path)
     _prepend_path(monkeypatch, bin_dir)
+    _allow_test_stub(monkeypatch, bin_dir / "terraform")
 
     # shim.plan
     with pytest.raises(click.ClickException, match="Refusing to execute Terraform workspace code"):

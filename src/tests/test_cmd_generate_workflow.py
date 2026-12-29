@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
+import click
 import pytest
 from click.testing import CliRunner
 
 from keeper_manifest.cli import main
+from keeper_manifest.cli.cmd_generate_workflow import _normalize_manifest_path
 
 
 def test_generate_github_workflow_creates_file(tmp_path: Path, monkeypatch) -> None:
@@ -135,3 +137,58 @@ def test_checked_in_ci_example_uses_scoped_credentials_and_hash_lock() -> None:
     assert "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" in text
     assert "KEEPER_DECLARATIVE_FOLDER" in text
     assert "github.ref_protected" in text
+
+
+def test_generate_workflow_accepts_windows_relative_manifest_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert _normalize_manifest_path(PureWindowsPath(r"config\vault.yaml")) == "config/vault.yaml"
+    assert _normalize_manifest_path(PureWindowsPath(r".\config\vault.yaml")) == "config/vault.yaml"
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "generate-workflow",
+            "--platform",
+            "github",
+            "--manifest",
+            r"config\vault.yaml",
+            "--dry-run",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "keeper-manifest ci-check config/vault.yaml --provider commander" in result.output
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        r"C:\vault.yaml",
+        r"C:vault.yaml",
+        r"\\srv\share\v.yaml",
+        r"\vault.yaml",
+        r"..\vault.yaml",
+        r"config\..\vault.yaml",
+        r"-vault.yaml",
+        r".\-vault.yaml",
+        "config/vault.yaml\nrun: echo unsafe",
+        "config/my vault.yaml",
+        r"config\vault.yaml:stream",
+    ],
+)
+def test_generate_workflow_rejects_unsafe_windows_manifest_paths(
+    tmp_path: Path, monkeypatch, bad_path: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(click.ClickException):
+        _normalize_manifest_path(PureWindowsPath(bad_path))
+
+    result = CliRunner().invoke(
+        main,
+        ["generate-workflow", "--platform", "github", f"--manifest={bad_path}", "--dry-run"],
+    )
+    assert result.exit_code != 0
+    assert not (tmp_path / ".github/workflows/keeper-drift-check.yml").exists()

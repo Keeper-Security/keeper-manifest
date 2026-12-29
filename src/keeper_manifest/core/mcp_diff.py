@@ -10,7 +10,7 @@ from keeper_manifest.core.diff import (
     classify_live_item_change,
     extract_live_collection,
 )
-from keeper_manifest.core.models_mcp import McpSecretsBindingManifestV1
+from keeper_manifest.core.domains.integrations.models_mcp import McpSecretsBindingManifestV1
 
 
 def compute_mcp_diff(

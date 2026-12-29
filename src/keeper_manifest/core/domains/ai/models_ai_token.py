@@ -34,7 +34,7 @@ class FederationType(StrEnum):
 
 
 class WorkloadIdentityBinding(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     federation_type: FederationType
     issuer_uri: str  # OIDC issuer URL
@@ -44,7 +44,7 @@ class WorkloadIdentityBinding(BaseModel):
 
 
 class AiTokenResourceBinding(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     uid_ref: str = Field(..., description="Keeper Manifest uid_ref of the Keeper PAM resource")
     scope: TokenScope = TokenScope.read
@@ -59,7 +59,7 @@ class AiTokenResourceBinding(BaseModel):
 
 
 class AiCapabilityToken(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     name: str
     description: str | None = None
@@ -105,7 +105,7 @@ class AiCapabilityToken(BaseModel):
 class AiTokenManifestV1(BaseModel):
     """Root model for an ai-token.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("ai-token.v1", alias="schema")
     name: str

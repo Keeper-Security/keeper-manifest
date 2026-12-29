@@ -94,7 +94,8 @@
       "additionalProperties": false,
       "properties": {
         "keeper_uid_ref": {
-          "$ref": "#/definitions/non_empty_string"
+          "$ref": "#/definitions/non_empty_string",
+          "pattern": "^[A-Za-z0-9_-]{21}[AQgw]$"
         },
         "remote_key": {
           "$ref": "#/definitions/non_empty_string"
@@ -120,6 +121,10 @@
         },
         "namespace": {
           "$ref": "#/definitions/non_empty_string"
+        },
+        "adopt_existing_secret": {
+          "type": "boolean",
+          "default": false
         },
         "data": {
           "type": "array",

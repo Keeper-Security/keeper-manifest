@@ -15,6 +15,9 @@ from typing import Any, TypeGuard
 
 import yaml
 
+from keeper_manifest.core.boundaries import exec as km_exec
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries.exec import resolve_safe_keeper_executable
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord, Provider
@@ -24,6 +27,7 @@ from keeper_manifest.integrations.k8s import (
     generate_cluster_secret_store,
     generate_external_secret,
 )
+from keeper_manifest.providers._gateway.executor import execute_verified_write
 
 _KUBECTL_TIMEOUT_SECONDS = 120
 _KUBECONFIG_ENV = "KEEPER_MANIFEST_KUBECONFIG"
@@ -33,28 +37,42 @@ OWNERSHIP_MANAGED_BY_VALUE = "keeper-manifest"
 OWNERSHIP_MANAGED_BY_ANNOTATION = "keeper-manifest.keepersecurity.com/managed-by"
 OWNERSHIP_MANIFEST_IDENTITY_ANNOTATION = "keeper-manifest.keepersecurity.com/manifest-identity"
 OWNERSHIP_UID_REF_ANNOTATION = "keeper-manifest.keepersecurity.com/uid-ref"
+OWNERSHIP_TARGET_SECRET_ANNOTATION = "keeper-manifest.keepersecurity.com/target-secret"  # nosec B105 -- Kubernetes annotation key name, not a secret  # pragma: allowlist secret
 _OWNERSHIP_ANNOTATIONS = (
     OWNERSHIP_MANAGED_BY_ANNOTATION,
     OWNERSHIP_MANIFEST_IDENTITY_ANNOTATION,
     OWNERSHIP_UID_REF_ANNOTATION,
+    OWNERSHIP_TARGET_SECRET_ANNOTATION,
 )
 
 
 def _kubectl_command_and_env(*args: str) -> tuple[list[str], dict[str, str]]:
     """Build ``kubectl`` argv and env honoring ``KEEPER_MANIFEST_KUBECONFIG``.
 
-    Scrubs ``KEEPER_*`` secret environment variables from the child process
-    (keeping ``KUBECONFIG`` and non-Keeper auth-plugin variables). When
+    Resolves ``kubectl`` via :func:`resolve_safe_keeper_executable` and scrubs
+    ``KEEPER_*`` and ``KSM_*`` secret environment variables from the child
+    process (keeping ``KUBECONFIG`` and non-Keeper auth-plugin variables). When
     ``KEEPER_MANIFEST_KUBECONFIG`` is set in the environment, fail closed if it
     is empty, starts with ``-``, is a symlink/junction, or does not point to an
     existing regular file, and pass both ``--kubeconfig <path>`` and
     ``KUBECONFIG=<path>`` so ``kubectl`` cannot fall back to an ambient cluster
     configuration.
     """
+    try:
+        kubectl_bin = resolve_safe_keeper_executable("kubectl")
+    except (FileNotFoundError, ValueError) as exc:
+        raise CapabilityError(
+            reason=f"kubectl not found or refused on PATH: {exc}",
+            next_action=(
+                "install kubectl in a trusted directory on PATH "
+                "(not a git checkout, temp dir, or venv)"
+            ),
+            resource_type="keeper-k8s-eso.v1",
+        ) from exc
     raw = os.environ.get(_KUBECONFIG_ENV)
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("KEEPER_")}
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("KEEPER_", "KSM_"))}
     if raw is None:
-        return ["kubectl", *args], env
+        return [kubectl_bin, *args], env
     cleaned = raw.strip()
     if not cleaned:
         raise CapabilityError(
@@ -92,7 +110,7 @@ def _kubectl_command_and_env(*args: str) -> tuple[list[str], dict[str, str]]:
         )
     resolved = str(kubeconfig_path)
     env["KUBECONFIG"] = resolved
-    return ["kubectl", "--kubeconfig", resolved, *args], env
+    return [kubectl_bin, "--kubeconfig", resolved, *args], env
 
 
 class K8sEsoProvider(Provider):
@@ -124,6 +142,12 @@ class K8sEsoProvider(Provider):
             order.append(uid_ref)
             before = live.get(key)
             if before is None:
+                if key[0] == "ExternalSecret":
+                    _assert_no_duplicate_target_external_secret(
+                        desired_resource,
+                        live,
+                        context="plan CREATE",
+                    )
                 changes.append(
                     Change(
                         kind=ChangeKind.CREATE,
@@ -136,11 +160,16 @@ class K8sEsoProvider(Provider):
                 )
                 continue
 
+            expected_target = (
+                _es_target_secret(desired_resource) if key[0] == "ExternalSecret" else None
+            )
             _assert_live_ownership(
                 before,
                 expected_manifest_identity=manifest_identity,
                 expected_uid_ref=uid_ref,
                 key=key,
+                expected_target_secret=expected_target,
+                allow_retarget=False,
             )
             live_uid, live_rv = _extract_live_binding(before)
             live_bindings[uid_ref] = (live_uid, live_rv)
@@ -179,12 +208,22 @@ class K8sEsoProvider(Provider):
         return plan
 
     def apply(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
-        """Apply only approved ``CREATE``/``UPDATE`` ESO resources via ``kubectl apply``.
+        """Apply only approved ``CREATE``/``UPDATE`` ESO resources via ``kubectl``.
 
-        For non-dry-run applies, live state is re-read immediately before
-        invoking ``kubectl apply`` to verify ownership, absence of ``CREATE``
-        collisions, and unchanged live ``uid`` / ``resourceVersion`` bindings
-        for every ``UPDATE``.
+        Each resource executes **singly** in ``plan.ordered()`` order (never
+        coalesced into multi-document ``kubectl`` batches, preventing a failed
+        ``ClusterSecretStore`` write from still creating/updating a dependent
+        ``ExternalSecret``; C329). ``CREATE`` runs with ``kubectl create
+        --save-config`` so a late collision returns ``409 AlreadyExists`` instead
+        of overwriting while preserving last-applied config. ``UPDATE`` runs
+        with ``kubectl apply`` bound to verified live ``uid`` /
+        ``resourceVersion``. Immediately after each store write and before each
+        dependent ``ExternalSecret`` write, the store's live UID and ownership
+        markers are re-read and verified.
+
+        Note (C315): target-Secret prechecks narrow the orphan-adoption race at
+        the provider level; full asynchronous race closure still requires
+        cluster RBAC and admission-policy enforcement.
         """
         manifest = getattr(plan, "_k8s_eso_manifest", None)
         if not isinstance(manifest, K8sEsoManifestV1):
@@ -220,6 +259,7 @@ class K8sEsoProvider(Provider):
                 )
 
         manifest_identity = _manifest_identity(manifest)
+        es_map = _es_by_ns_name(manifest)
         raw_bindings = getattr(plan, "_k8s_eso_live_bindings", None)
         live_bindings = raw_bindings if isinstance(raw_bindings, Mapping) else {}
 
@@ -238,69 +278,336 @@ class K8sEsoProvider(Provider):
                 current_live=current_live,
                 live_bindings=live_bindings,
                 manifest_identity=manifest_identity,
+                es_map=es_map,
+            )
+            _verify_target_secrets_safe(
+                manifest,
+                actionable,
+                desired_by_uid_ref=desired_by_uid_ref,
+                reader=self._read_live_secrets,
+                live_bindings=live_bindings,
             )
 
-        resources_to_apply: list[dict[str, Any]] = []
+        def _exec_kubectl(
+            subcommand: str,
+            docs: list[dict[str, Any]],
+            *,
+            extra_args: tuple[str, ...] = (),
+            label: str,
+        ) -> None:
+            kubectl_args = [subcommand, *extra_args]
+            if dry_run:
+                kubectl_args.append("--dry-run=client")
+            command, kubectl_env = _kubectl_command_and_env(*kubectl_args)
+            yaml_text = yaml.safe_dump_all(docs, sort_keys=False)
+            with km_fs.private_temp_root(prefix="km-k8s-eso-") as tmp_root:
+                tmp_path = km_fs.write_text_atomic(
+                    tmp_root,
+                    "resources.yaml",
+                    yaml_text,
+                    mode=0o600,
+                    label=label,
+                )
+                try:
+                    resolved = km_exec.UserCommandExec.resolve_and_audit(
+                        [*command, "-f", str(tmp_path)]
+                    )
+                    proc = km_exec.UserCommandExec.run(
+                        resolved,
+                        env=kubectl_env,
+                        timeout=_KUBECTL_TIMEOUT_SECONDS,
+                    )
+                    if proc.returncode != 0:
+                        raise CapabilityError(
+                            reason=f"kubectl {subcommand} failed with exit code {proc.returncode}",
+                            next_action="inspect kubectl stderr and cluster/ESO CRD availability",
+                            resource_type="keeper-k8s-eso.v1",
+                        )
+                except FileNotFoundError as exc:
+                    raise CapabilityError(
+                        reason="kubectl not found",
+                        next_action="install kubectl or use --dry-run",
+                        resource_type="keeper-k8s-eso.v1",
+                    ) from exc
+                except subprocess.CalledProcessError as exc:
+                    raise CapabilityError(
+                        reason=f"kubectl {subcommand} failed with exit code {exc.returncode}",
+                        next_action="inspect kubectl stderr and cluster/ESO CRD availability",
+                        resource_type="keeper-k8s-eso.v1",
+                    ) from exc
+                except subprocess.TimeoutExpired as exc:
+                    raise CapabilityError(
+                        reason=f"kubectl {subcommand} timed out after {_KUBECTL_TIMEOUT_SECONDS}s",
+                        next_action="inspect cluster/API server availability and retry",
+                        resource_type="keeper-k8s-eso.v1",
+                    ) from exc
+
+        def _verify_store_live(
+            store_name: str,
+            *,
+            expected_uid: str = "",
+            context: str,
+        ) -> str:
+            live_stores = self._read_live_cluster_secret_stores()
+            store_key = ("ClusterSecretStore", "", store_name)
+            store_uid_ref = f"ClusterSecretStore:{store_name}"
+            live_store = live_stores.get(store_key)
+            if live_store is None:
+                raise CapabilityError(
+                    reason=(
+                        f"{context} verification failed for {_resource_label(store_key)}: "
+                        "ClusterSecretStore not found (C329)"
+                    ),
+                    next_action="inspect kubectl output and cluster state before retrying",
+                    resource_type="keeper-k8s-eso.v1",
+                )
+            _assert_live_ownership(
+                live_store,
+                expected_manifest_identity=manifest_identity,
+                expected_uid_ref=store_uid_ref,
+                key=store_key,
+            )
+            live_store_uid, _live_store_rv = _extract_live_binding(live_store)
+            if not live_store_uid:
+                raise CapabilityError(
+                    reason=(
+                        f"{context} verification failed for {_resource_label(store_key)}: "
+                        "ClusterSecretStore is missing live uid (C329)"
+                    ),
+                    next_action="inspect cluster state and ensure the store carries metadata.uid",
+                    resource_type="keeper-k8s-eso.v1",
+                )
+            if expected_uid and live_store_uid != expected_uid:
+                raise CapabilityError(
+                    reason=(
+                        f"{context} verification failed for {_resource_label(store_key)}: "
+                        "ClusterSecretStore uid changed (C329)"
+                    ),
+                    next_action="re-run plan and inspect the ClusterSecretStore before retrying",
+                    resource_type="keeper-k8s-eso.v1",
+                )
+            return live_store_uid
+
+        verified_store_uids: dict[str, str] = {}
+        outcomes: list[ApplyOutcome] = []
         for change in actionable:
             uid_ref = change.uid_ref or ""
             doc = copy.deepcopy(desired_by_uid_ref[uid_ref])
-            if change.kind is ChangeKind.UPDATE:
+            doc_kind = str(doc.get("kind") or "")
+            doc_name = str((doc.get("metadata") or {}).get("name") or "")
+
+            if not dry_run and doc_kind == "ExternalSecret":
+                store_ref = str(
+                    ((doc.get("spec") or {}).get("secretStoreRef") or {}).get("name") or ""
+                )
+                if store_ref:
+                    store_uid_ref = f"ClusterSecretStore:{store_ref}"
+                    expected_store_uid = verified_store_uids.get(store_ref, "")
+                    if not expected_store_uid:
+                        store_binding = live_bindings.get(store_uid_ref)
+                        if _is_valid_binding_pair(store_binding):
+                            expected_store_uid = store_binding[0].strip()
+                    verified_store_uids[store_ref] = _verify_store_live(
+                        store_ref,
+                        expected_uid=expected_store_uid,
+                        context="pre-ExternalSecret",
+                    )
+
+            subcommand: str
+            extra_args: tuple[str, ...]
+            label: str
+            if change.kind is ChangeKind.CREATE:
+                doc["metadata"].pop("resourceVersion", None)
+                subcommand, extra_args, label = (
+                    "create",
+                    ("--save-config",),
+                    "k8s-eso create manifest",
+                )
+            else:
                 binding = live_bindings.get(uid_ref)
                 expected_rv = binding[1] if _is_valid_binding_pair(binding) else ""
                 if expected_rv:
                     doc["metadata"]["resourceVersion"] = expected_rv
-            resources_to_apply.append(doc)
+                subcommand, extra_args, label = ("apply", (), "k8s-eso apply manifest")
 
-        kubectl_args = ["apply"]
-        if dry_run:
-            kubectl_args.append("--dry-run=client")
-        command, kubectl_env = _kubectl_command_and_env(*kubectl_args)
-        with tempfile.NamedTemporaryFile(
-            "w", suffix=".yaml", delete=False, encoding="utf-8"
-        ) as tmp:
-            os.chmod(tmp.name, 0o600)
-            yaml.safe_dump_all(resources_to_apply, tmp, sort_keys=False)
-            tmp_path = Path(tmp.name)
-        os.chmod(tmp_path, 0o600)
-        try:
-            subprocess.run(
-                [*command, "-f", str(tmp_path)],
-                check=True,
-                text=True,
-                env=kubectl_env,
-                timeout=_KUBECTL_TIMEOUT_SECONDS,
+            # C329: apply each resource singly through the unified write-verification
+            # boundary so a store failure cannot mutate dependent ES docs.
+            try:
+                if dry_run:
+                    _exec_kubectl(subcommand, [doc], extra_args=extra_args, label=label)
+                    verified_uid = ""
+                else:
+                    expected_uid = ""
+                    if change.kind is ChangeKind.UPDATE:
+                        binding = live_bindings.get(uid_ref)
+                        if _is_valid_binding_pair(binding):
+                            expected_uid = binding[0].strip()
+
+                    if doc_kind == "ClusterSecretStore":
+
+                        def _readback_store(
+                            _tid: str,
+                            _out: Any,
+                            *,
+                            bypass_cache: bool = True,  # noqa: ARG001
+                            _name: str = doc_name,
+                            _exp_uid: str = expected_uid,
+                        ) -> str:
+                            return _verify_store_live(
+                                _name,
+                                expected_uid=_exp_uid,
+                                context="post-apply",
+                            )
+
+                        store_write_kwargs: dict[str, Any] = (
+                            {"expected_id": expected_uid, "require_native_id": True}
+                            if expected_uid
+                            else {
+                                "resolve_id_from_readback": lambda live_uid, _out: str(
+                                    live_uid or ""
+                                ).strip()
+                            }
+                        )
+
+                        def _write_store(
+                            _sc: str = subcommand,
+                            _d: dict[str, Any] = doc,
+                            _ea: tuple[str, ...] = extra_args,
+                            _lb: str = label,
+                        ) -> Any:
+                            return _exec_kubectl(_sc, [_d], extra_args=_ea, label=_lb)
+
+                        verified = execute_verified_write(
+                            _write_store,
+                            readback=_readback_store,
+                            verify_state=lambda live_uid, _tid: (
+                                str(live_uid).strip() if live_uid else False
+                            ),
+                            label=f"k8s-eso {subcommand} {uid_ref}",
+                            resource_type="keeper-k8s-eso.v1",
+                            next_action="inspect kubectl output and cluster state before retrying",
+                            **store_write_kwargs,
+                        )
+                        verified_uid = str(verified.target_id)
+                        verified_store_uids[doc_name] = verified_uid
+                    else:
+                        doc_ns = str((doc.get("metadata") or {}).get("namespace") or "default")
+                        es_key = (doc_kind, doc_ns, doc_name)
+
+                        def _readback_es(
+                            _tid: str,
+                            _out: Any,
+                            *,
+                            bypass_cache: bool = True,  # noqa: ARG001
+                            _ns: str = doc_ns,
+                            _key: tuple[str, str, str] = es_key,
+                            _uref: str = uid_ref,
+                            _exp_uid: str = expected_uid,
+                        ) -> dict[str, Any]:
+                            live_es = self._read_live_external_secrets(_ns).get(_key)
+                            if live_es is None:
+                                raise CapabilityError(
+                                    reason=(
+                                        f"post-apply verification failed for {_resource_label(_key)}: "
+                                        "ExternalSecret not found (C329)"
+                                    ),
+                                    next_action="inspect kubectl output and cluster state before retrying",
+                                    resource_type="keeper-k8s-eso.v1",
+                                )
+                            _assert_live_ownership(
+                                live_es,
+                                expected_manifest_identity=manifest_identity,
+                                expected_uid_ref=_uref,
+                                key=_key,
+                            )
+                            live_es_uid, _live_es_rv = _extract_live_binding(live_es)
+                            if not live_es_uid:
+                                raise CapabilityError(
+                                    reason=(
+                                        f"post-apply verification failed for {_resource_label(_key)}: "
+                                        "ExternalSecret is missing live uid (C329)"
+                                    ),
+                                    next_action="inspect cluster state and ensure the resource carries metadata.uid",
+                                    resource_type="keeper-k8s-eso.v1",
+                                )
+                            if _exp_uid and live_es_uid != _exp_uid:
+                                raise CapabilityError(
+                                    reason=(
+                                        f"post-apply verification failed for {_resource_label(_key)}: "
+                                        "ExternalSecret uid changed (C329)"
+                                    ),
+                                    next_action="re-run plan and inspect the ExternalSecret before retrying",
+                                    resource_type="keeper-k8s-eso.v1",
+                                )
+                            return live_es
+
+                        es_write_kwargs: dict[str, Any] = (
+                            {"expected_id": expected_uid, "require_native_id": True}
+                            if expected_uid
+                            else {
+                                "resolve_id_from_readback": lambda live_es, _out: (
+                                    _extract_live_binding(dict(live_es))[0]
+                                    if isinstance(live_es, Mapping)
+                                    else ""
+                                )
+                            }
+                        )
+                        if subcommand == "create":
+                            _assert_no_duplicate_target_external_secret(
+                                doc,
+                                self._read_live_external_secrets(doc_ns),
+                                context="pre-kubectl-create",
+                            )
+
+                        def _write_es(
+                            _sc: str = subcommand,
+                            _d: dict[str, Any] = doc,
+                            _ea: tuple[str, ...] = extra_args,
+                            _lb: str = label,
+                        ) -> Any:
+                            return _exec_kubectl(_sc, [_d], extra_args=_ea, label=_lb)
+
+                        verified = execute_verified_write(
+                            _write_es,
+                            readback=_readback_es,
+                            verify_state=lambda live_es, _tid: (
+                                _extract_live_binding(dict(live_es))[0]
+                                if isinstance(live_es, Mapping)
+                                else False
+                            ),
+                            label=f"k8s-eso {subcommand} {uid_ref}",
+                            resource_type="keeper-k8s-eso.v1",
+                            next_action="inspect kubectl output and cluster state before retrying",
+                            **es_write_kwargs,
+                        )
+                        verified_uid = str(verified.target_id)
+            except CapabilityError as exc:
+                if outcomes:
+                    applied_refs = [o.uid_ref for o in outcomes]
+                    raise CapabilityError(
+                        reason=(
+                            f"{exc.reason}; partial apply stopped after writing "
+                            f"{len(applied_refs)} resource(s): {applied_refs} (C329)"
+                        ),
+                        next_action=exc.next_action,
+                        resource_type=exc.resource_type,
+                        context={
+                            "partial_success": True,
+                            "applied_uid_refs": applied_refs,
+                            "failed_uid_ref": uid_ref,
+                        },
+                    ) from exc
+                raise
+
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=uid_ref,
+                    keeper_uid=verified_uid or change.keeper_uid or "",
+                    action=change.kind.value,
+                    details={"dry_run": dry_run, "tool": "kubectl"},
+                )
             )
-
-        except FileNotFoundError as exc:
-            raise CapabilityError(
-                reason="kubectl not found",
-                next_action="install kubectl or use --dry-run",
-                resource_type="keeper-k8s-eso.v1",
-            ) from exc
-        except subprocess.CalledProcessError as exc:
-            raise CapabilityError(
-                reason=f"kubectl apply failed with exit code {exc.returncode}",
-                next_action="inspect kubectl stderr and cluster/ESO CRD availability",
-                resource_type="keeper-k8s-eso.v1",
-            ) from exc
-        except subprocess.TimeoutExpired as exc:
-            raise CapabilityError(
-                reason=f"kubectl apply timed out after {_KUBECTL_TIMEOUT_SECONDS}s",
-                next_action="inspect cluster/API server availability and retry",
-                resource_type="keeper-k8s-eso.v1",
-            ) from exc
-        finally:
-            tmp_path.unlink(missing_ok=True)
-
-        return [
-            ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=change.keeper_uid or "",
-                action=change.kind.value,
-                details={"dry_run": dry_run, "tool": "kubectl"},
-            )
-            for change in actionable
-        ]
+        return outcomes
 
     def apply_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Provider protocol alias for :meth:`apply`."""
@@ -346,30 +653,46 @@ class K8sEsoProvider(Provider):
             live.update(self._read_live_external_secrets(namespace))
         return live
 
-    def _read_live_cluster_secret_stores(self) -> dict[tuple[str, str, str], dict[str, Any]]:
-        command, kubectl_env = _kubectl_command_and_env("get", "clustersecretstore", "-o", "json")
+    def _run_kubectl_json(
+        self, command: list[str], *, env: dict[str, str], label: str
+    ) -> dict[tuple[str, str, str], dict[str, Any]]:
         try:
-            result = subprocess.run(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-                env=kubectl_env,
-                timeout=_KUBECTL_TIMEOUT_SECONDS,
-            )
+            resolved = km_exec.UserCommandExec.resolve_and_audit(command)
+            with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+                result = km_exec.UserCommandExec.run(
+                    resolved,
+                    env=env,
+                    stdout=out_file.fileno(),
+                    stderr=err_file.fileno(),
+                    timeout=_KUBECTL_TIMEOUT_SECONDS,
+                )
+                out_file.seek(0)
+                stdout_bytes = out_file.read()
         except subprocess.TimeoutExpired as exc:
             raise CapabilityError(
-                reason=f"kubectl get clustersecretstore timed out after {_KUBECTL_TIMEOUT_SECONDS}s",
+                reason=f"{label} timed out after {_KUBECTL_TIMEOUT_SECONDS}s",
                 next_action="inspect cluster/API server availability and retry",
                 resource_type="keeper-k8s-eso.v1",
             ) from exc
         if result.returncode != 0:
             raise CapabilityError(
-                reason=f"kubectl get clustersecretstore failed with exit code {result.returncode}",
+                reason=f"{label} failed with exit code {result.returncode}",
                 next_action="inspect kubectl stderr and cluster/ESO CRD availability",
                 resource_type="keeper-k8s-eso.v1",
             )
-        return _items_by_key(json.loads(result.stdout or "{}"))
+        if isinstance(result.stdout, str):
+            raw_stdout = result.stdout
+        elif isinstance(result.stdout, bytes):
+            raw_stdout = result.stdout.decode("utf-8", errors="replace")
+        else:
+            raw_stdout = stdout_bytes.decode("utf-8", errors="replace")
+        return _items_by_key(json.loads(raw_stdout or "{}"))
+
+    def _read_live_cluster_secret_stores(self) -> dict[tuple[str, str, str], dict[str, Any]]:
+        command, kubectl_env = _kubectl_command_and_env("get", "clustersecretstore", "-o", "json")
+        return self._run_kubectl_json(
+            command, env=kubectl_env, label="kubectl get clustersecretstore"
+        )
 
     def _read_live_external_secrets(
         self,
@@ -378,34 +701,20 @@ class K8sEsoProvider(Provider):
         command, kubectl_env = _kubectl_command_and_env(
             "get", "externalsecret", "-n", namespace, "-o", "json"
         )
-        try:
-            result = subprocess.run(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-                env=kubectl_env,
-                timeout=_KUBECTL_TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise CapabilityError(
-                reason=(
-                    f"kubectl get externalsecret -n {namespace} timed out "
-                    f"after {_KUBECTL_TIMEOUT_SECONDS}s"
-                ),
-                next_action="inspect cluster/API server availability and retry",
-                resource_type="keeper-k8s-eso.v1",
-            ) from exc
-        if result.returncode != 0:
-            raise CapabilityError(
-                reason=(
-                    f"kubectl get externalsecret -n {namespace} failed "
-                    f"with exit code {result.returncode}"
-                ),
-                next_action="inspect kubectl stderr and cluster/ESO CRD availability",
-                resource_type="keeper-k8s-eso.v1",
-            )
-        return _items_by_key(json.loads(result.stdout or "{}"))
+        return self._run_kubectl_json(
+            command, env=kubectl_env, label=f"kubectl get externalsecret -n {namespace}"
+        )
+
+    def _read_live_secrets(
+        self,
+        namespace: str,
+    ) -> dict[tuple[str, str, str], dict[str, Any]]:
+        command, kubectl_env = _kubectl_command_and_env(
+            "get", "secret", "-n", namespace, "-o", "json"
+        )
+        return self._run_kubectl_json(
+            command, env=kubectl_env, label=f"kubectl get secret -n {namespace}"
+        )
 
 
 def k8s_eso_apply_order(manifest: K8sEsoManifestV1) -> list[str]:
@@ -421,6 +730,20 @@ def _manifest_identity(manifest: K8sEsoManifestV1) -> str:
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return f"sha256:{hashlib.sha256(encoded).hexdigest()[:24]}"
+
+
+def _es_target_secret(resource: Mapping[str, Any]) -> str:
+    return str(((resource.get("spec") or {}).get("target") or {}).get("name") or "")
+
+
+def _es_by_ns_name(manifest: K8sEsoManifestV1) -> dict[tuple[str, str], ExternalSecret]:
+    stores_by_name = {store.name: store for store in manifest.eso_stores}
+    out: dict[tuple[str, str], ExternalSecret] = {}
+    for es in manifest.external_secrets:
+        store = stores_by_name.get(es.store_ref)
+        ns = es.namespace or (store.namespace if store else "")
+        out[(ns, es.name)] = es
+    return out
 
 
 def _stamp_ownership(
@@ -443,6 +766,10 @@ def _stamp_ownership(
     annotations[OWNERSHIP_MANAGED_BY_ANNOTATION] = OWNERSHIP_MANAGED_BY_VALUE
     annotations[OWNERSHIP_MANIFEST_IDENTITY_ANNOTATION] = manifest_identity
     annotations[OWNERSHIP_UID_REF_ANNOTATION] = uid_ref
+    if stamped.get("kind") == "ExternalSecret":
+        target_name = _es_target_secret(stamped)
+        if target_name:
+            annotations[OWNERSHIP_TARGET_SECRET_ANNOTATION] = target_name
     metadata["labels"] = labels
     metadata["annotations"] = annotations
     stamped["metadata"] = metadata
@@ -467,16 +794,42 @@ def _external_secret_with_namespace(
     secret: ExternalSecret,
     manifest: K8sEsoManifestV1,
 ) -> dict[str, Any]:
+    from keeper_manifest.core.boundaries.identity import select_unique_by_key  # noqa: PLC0415
+
     rendered = generate_external_secret(secret)
-    store = next(store for store in manifest.eso_stores if store.name == secret.store_ref)
+    store = select_unique_by_key(
+        manifest.eso_stores,
+        key=lambda item: str(item.name),
+        target=str(secret.store_ref),
+        entity_label="ESO store",
+        hint="ensure ESO store names are unique within the manifest",
+    )
+    if store is None:
+        raise ValueError(f"ESO store {secret.store_ref!r} not found for secret {secret.name!r}")
+    resolved_namespace = secret.namespace or store.namespace
+    if not store.allow_cluster_wide and (
+        not store.allowed_namespaces or resolved_namespace not in store.allowed_namespaces
+    ):
+        raise ValueError(
+            f"external_secret {secret.name!r} resolves to namespace "
+            f"{resolved_namespace!r}, which is not permitted by store "
+            f"{store.name!r} allowed_namespaces {store.allowed_namespaces!r}"
+        )
     metadata = dict(rendered.get("metadata") or {})
-    metadata["namespace"] = secret.namespace or store.namespace
+    metadata["namespace"] = resolved_namespace
     rendered["metadata"] = metadata
     return rendered
 
 
 def _external_secret_namespaces(manifest: K8sEsoManifestV1) -> list[str]:
-    stores_by_name = {store.name: store for store in manifest.eso_stores}
+    from keeper_manifest.core.boundaries.identity import index_unique_by_key  # noqa: PLC0415
+
+    stores_by_name = index_unique_by_key(
+        manifest.eso_stores,
+        key=lambda store: str(store.name),
+        entity_label="ESO store",
+        hint="ensure ESO store names are unique within the manifest",
+    )
     namespaces = {
         secret.namespace or stores_by_name[secret.store_ref].namespace
         for secret in manifest.external_secrets
@@ -495,12 +848,112 @@ def _items_by_key(payload: dict[str, Any]) -> dict[tuple[str, str, str], dict[st
     return out
 
 
+def _verify_target_secrets_safe(
+    manifest: K8sEsoManifestV1,
+    actionable: list[Change],
+    *,
+    desired_by_uid_ref: dict[str, dict[str, Any]],
+    reader: Any,
+    live_bindings: Mapping[str, Any],
+) -> None:
+    """Refuse applying an ExternalSecret over an unowned/orphan target Secret (C315).
+
+    NOTE: This mitigates C315 at the provider precheck level, not fully closing
+    it. An asynchronous Secret insert or controller reconciliation race after the
+    precheck still requires cluster RBAC and admission-policy enforcement.
+
+    Rules:
+    - If ``adopt_existing_secret: true`` is set explicitly, allow.
+    - On ``CREATE`` (no live ExternalSecret UID exists yet), refuse every
+      pre-existing target Secret; labels and annotations are never trusted.
+    - On ``UPDATE``, allow an existing target Secret only when its
+      ``metadata.ownerReferences`` includes an entry matching
+      ``kind == "ExternalSecret"``, ``name == es_name``, and ``uid == live_es_uid``
+      from ``live_bindings``. Labels/annotations and stale/unrelated owner UIDs
+      are rejected.
+    """
+    es_by_key = _es_by_ns_name(manifest)
+
+    secrets_cache: dict[str, dict[tuple[str, str, str], dict[str, Any]]] = {}
+    for change in actionable:
+        uid_ref = change.uid_ref or ""
+        desired_resource = desired_by_uid_ref[uid_ref]
+        if desired_resource.get("kind") != "ExternalSecret":
+            continue
+        metadata = desired_resource.get("metadata") or {}
+        ns = str(metadata.get("namespace") or "")
+        es_name = str(metadata.get("name") or "")
+        es_obj = es_by_key.get((ns, es_name))
+        if es_obj is not None and es_obj.adopt_existing_secret:
+            continue
+        target_name = str(
+            ((desired_resource.get("spec") or {}).get("target") or {}).get("name") or ""
+        )
+        if not target_name:
+            continue
+        if ns not in secrets_cache:
+            try:
+                secrets_cache[ns] = reader(ns)
+            except FileNotFoundError:
+                secrets_cache[ns] = {}
+        existing = secrets_cache[ns].get(("Secret", ns, target_name))
+        if existing is None:
+            continue
+        if change.kind is ChangeKind.CREATE:
+            raise CapabilityError(
+                reason=(
+                    f"refusing to CREATE ExternalSecret {ns}/{es_name}: target Secret "
+                    f"{ns}/{target_name} already exists (no live ExternalSecret UID exists yet; "
+                    "labels/annotations are not accepted as ownership proof) (C315)"
+                ),
+                next_action=(
+                    "rename target_k8s_secret, remove the existing orphan Secret, or set "
+                    "adopt_existing_secret: true explicitly (pair with ESO RBAC/admission policy)"
+                ),
+                resource_type="keeper-k8s-eso.v1",
+            )
+        binding = live_bindings.get(uid_ref)
+        live_es_uid = (
+            binding[0].strip() if _is_valid_binding_pair(binding) and binding[0].strip() else ""
+        )
+        ex_meta = existing.get("metadata") or {}
+        owner_refs = ex_meta.get("ownerReferences") or []
+        owned_by_this_es = bool(live_es_uid) and any(
+            isinstance(ref, Mapping)
+            and ref.get("kind") == "ExternalSecret"
+            and ref.get("name") == es_name
+            and ref.get("uid") == live_es_uid
+            for ref in owner_refs
+        )
+        if not owned_by_this_es:
+            raise CapabilityError(
+                reason=(
+                    f"refusing to UPDATE ExternalSecret {ns}/{es_name}: target Secret "
+                    f"{ns}/{target_name} already exists without matching ownerReferences UID "
+                    f"for live ExternalSecret (C315)"
+                ),
+                next_action=(
+                    "rename target_k8s_secret, remove the existing orphan Secret, or set "
+                    "adopt_existing_secret: true explicitly (pair with ESO RBAC/admission policy)"
+                ),
+                resource_type="keeper-k8s-eso.v1",
+            )
+
+
 def _retain_live_resource(resource: dict[str, Any]) -> dict[str, Any]:
     """Retain fields needed for ownership checks and optimistic concurrency."""
     raw_metadata = resource.get("metadata")
     retained_metadata: dict[str, Any] = {}
     if isinstance(raw_metadata, Mapping):
-        for field_name in ("name", "namespace", "uid", "resourceVersion", "labels", "annotations"):
+        for field_name in (
+            "name",
+            "namespace",
+            "uid",
+            "resourceVersion",
+            "labels",
+            "annotations",
+            "ownerReferences",
+        ):
             if field_name in raw_metadata and raw_metadata[field_name] is not None:
                 retained_metadata[field_name] = copy.deepcopy(raw_metadata[field_name])
     return {
@@ -573,6 +1026,8 @@ def _assert_live_ownership(
     expected_manifest_identity: str,
     expected_uid_ref: str,
     key: tuple[str, str, str],
+    expected_target_secret: str | None = None,
+    allow_retarget: bool = False,
 ) -> None:
     """Fail closed unless a live resource carries matching Keeper Manifest ownership markers."""
     label = _resource_label(key)
@@ -625,6 +1080,86 @@ def _assert_live_ownership(
                 resource_type="keeper-k8s-eso.v1",
             )
 
+    # C331: refuse silently retargeting an existing ExternalSecret to a different Secret name.
+    if key[0] == "ExternalSecret" and expected_target_secret and not allow_retarget:
+        annotated_target = annotations.get(OWNERSHIP_TARGET_SECRET_ANNOTATION)
+        live_spec_target = _es_target_secret(live_resource)
+        if annotated_target is not None and annotated_target != expected_target_secret:
+            raise CapabilityError(
+                reason=(
+                    f"refusing to manage {label}: target secret mismatch on annotation "
+                    f"{OWNERSHIP_TARGET_SECRET_ANNOTATION} "
+                    f"(live={annotated_target!r}, desired={expected_target_secret!r}) (C331)"
+                ),
+                next_action=(
+                    "use a distinct ExternalSecret name or remove and recreate the "
+                    "ExternalSecret via an explicit migration (adopt_existing_secret only "
+                    "authorizes adopting a pre-existing target Secret, not retargeting)"
+                ),
+                resource_type="keeper-k8s-eso.v1",
+            )
+        if live_spec_target and live_spec_target != expected_target_secret:
+            raise CapabilityError(
+                reason=(
+                    f"refusing to manage {label}: live spec.target.name {live_spec_target!r} "
+                    f"does not match desired target {expected_target_secret!r} (C331)"
+                ),
+                next_action=(
+                    "use a distinct ExternalSecret name or remove and recreate the "
+                    "ExternalSecret via an explicit migration (adopt_existing_secret only "
+                    "authorizes adopting a pre-existing target Secret, not retargeting)"
+                ),
+                resource_type="keeper-k8s-eso.v1",
+            )
+
+
+def _effective_es_target_secret(resource: Mapping[str, Any]) -> str:
+    """Return the effective target Secret name for an ExternalSecret (defaults to metadata.name)."""
+    spec = resource.get("spec")
+    target = spec.get("target") if isinstance(spec, Mapping) else None
+    name = str(target.get("name") or "").strip() if isinstance(target, Mapping) else ""
+    if name:
+        return name
+    metadata = resource.get("metadata")
+    return str(metadata.get("name") or "").strip() if isinstance(metadata, Mapping) else ""
+
+
+def _assert_no_duplicate_target_external_secret(
+    desired_resource: Mapping[str, Any],
+    live_resources: Mapping[tuple[str, str, str], dict[str, Any]],
+    *,
+    context: str,
+) -> None:
+    """Fail closed if another live ExternalSecret already targets the same Secret (398)."""
+    if desired_resource.get("kind") != "ExternalSecret":
+        return
+    desired_meta = desired_resource.get("metadata") or {}
+    desired_ns = str(desired_meta.get("namespace") or "")
+    desired_name = str(desired_meta.get("name") or "")
+    desired_target = _effective_es_target_secret(desired_resource)
+    if not desired_target:
+        return
+    for (kind, live_ns, live_name), live_res in live_resources.items():
+        if kind != "ExternalSecret" or live_ns != desired_ns or live_name == desired_name:
+            continue
+        if _effective_es_target_secret(live_res) != desired_target:
+            continue
+        live_uid, _live_rv = _extract_live_binding(live_res)
+        uid_label = live_uid or "unknown"
+        raise CapabilityError(
+            reason=(
+                f"{context} refused for ExternalSecret {desired_ns}/{desired_name}: "
+                f"another live ExternalSecret {live_ns}/{live_name} (uid={uid_label}) "
+                f"already targets Secret {desired_ns}/{desired_target} (398)"
+            ),
+            next_action=(
+                "pin legacy external_secrets[].name in the manifest to match the existing "
+                "ExternalSecret, or perform an explicit reviewed migration (never auto-deleted "
+                "or auto-adopted); pair with cluster RBAC/admission policy for concurrent writers"
+            ),
+            resource_type="keeper-k8s-eso.v1",
+        )
+
 
 def _verify_pre_apply_state(
     actionable: list[Change],
@@ -633,6 +1168,7 @@ def _verify_pre_apply_state(
     current_live: dict[tuple[str, str, str], dict[str, Any]],
     live_bindings: Mapping[str, Any],
     manifest_identity: str,
+    es_map: Mapping[tuple[str, str], ExternalSecret] | None = None,
 ) -> None:
     """Re-verify ownership, absence of CREATE collisions, and live bindings before apply."""
     for change in actionable:
@@ -652,6 +1188,12 @@ def _verify_pre_apply_state(
                     next_action="re-run plan and inspect the existing Kubernetes resource",
                     resource_type="keeper-k8s-eso.v1",
                 )
+            if key[0] == "ExternalSecret":
+                _assert_no_duplicate_target_external_secret(
+                    desired_resource,
+                    current_live,
+                    context="pre-apply verification",
+                )
             continue
 
         if current is None:
@@ -664,11 +1206,17 @@ def _verify_pre_apply_state(
                 resource_type="keeper-k8s-eso.v1",
             )
 
+        _ = es_map
+        expected_target = (
+            _es_target_secret(desired_resource) if key[0] == "ExternalSecret" else None
+        )
         _assert_live_ownership(
             current,
             expected_manifest_identity=manifest_identity,
             expected_uid_ref=uid_ref,
             key=key,
+            expected_target_secret=expected_target,
+            allow_retarget=False,
         )
         binding = live_bindings.get(uid_ref)
         if not _is_valid_binding_pair(binding):

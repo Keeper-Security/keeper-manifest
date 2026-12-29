@@ -62,7 +62,7 @@ runs:
           version=${name#*/}
           environment=${version%-*}
           region=${version##*-}
-          [[ $product =~ $ID_RE && $version =~ $ID_RE ]] || fail "Product and version must be plain tokens: $name"
+          [[ $product =~ $ID_RE && $product != "." && $product != ".." && $product != *..* && $version =~ $ID_RE && $version != "." && $version != ".." && $version != *..* ]] || fail "Product and version must be plain tokens: $name"
 
           json=$(curl -sS --fail --max-time 60 -H "@$HEADERS" -G "$API/search" \
             --data-urlencode "search_for=$product" --data-urlencode "grouped=true" --data-urlencode "limit=1000") \

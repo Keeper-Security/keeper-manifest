@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 import os
 import sys
@@ -16,7 +14,7 @@ from keeper_manifest.cli._report import runner as keeper_runner
 from keeper_manifest.cli._report.common import _SECRET_ASSIGNMENT_RE
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.redact import redact
-from keeper_manifest.core.safe_text import safe_csv_cell, safe_text
+from keeper_manifest.core.safe_text import safe_text
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -173,16 +171,22 @@ def staleness_report_cmd(overdue_days: int, output_format: str, as_json: bool = 
             overdue_days=overdue_days,
         )
     except CapabilityError as exc:
-        click.echo(f"provider error: {_scrub_staleness_error(str(exc))}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"provider error: {_scrub_staleness_error(str(exc))}")
         sys.exit(EXIT_GENERIC)
     except Exception as exc:  # noqa: BLE001
-        click.echo(f"error: {_scrub_staleness_error(str(exc))}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"error: {_scrub_staleness_error(str(exc))}")
         sys.exit(EXIT_GENERIC)
 
+    from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
     if output_format == "json":
-        click.echo(json.dumps({"rows": rows}, indent=2))
+        km_output.emit_terminal_raw(json.dumps({"rows": rows}, indent=2))
     elif output_format == "csv":
-        click.echo(_render_csv(rows), nl=False)
+        km_output.emit_terminal_raw(_render_csv(rows), nl=False)
     else:
         _render_text(rows)
     sys.exit(EXIT_OK)
@@ -192,9 +196,11 @@ def _render_text(rows: list[dict[str, Any]]) -> None:
     if not rows:
         click.echo("No rotation events found.")
         return
+    from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
     click.echo("resource_uid | resource_name | resource_type | last_rotated | age_days | status")
     for row in rows:
-        click.echo(
+        km_output.emit_terminal(
             f"{safe_text(row['resource_uid'], mode='plain')} | "
             f"{safe_text(row['resource_name'], mode='plain')} | "
             f"{safe_text(row['resource_type'], mode='plain')} | "
@@ -205,6 +211,8 @@ def _render_text(rows: list[dict[str, Any]]) -> None:
 
 
 def _render_csv(rows: list[dict[str, Any]]) -> str:
+    from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
     fields = [
         "resource_uid",
         "resource_name",
@@ -213,12 +221,8 @@ def _render_csv(rows: list[dict[str, Any]]) -> str:
         "age_days",
         "status",
     ]
-    buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=fields, lineterminator="\n")
-    writer.writeheader()
-    for row in rows:
-        writer.writerow({field: safe_csv_cell(row.get(field, "")) for field in fields})
-    return buffer.getvalue()
+    data_rows = [[row.get(field, "") for field in fields] for row in rows]
+    return km_output.render_csv_rows(fields, data_rows).replace("\r\n", "\n")
 
 
 def _status(age_days: int, overdue_days: int) -> str:

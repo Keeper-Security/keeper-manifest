@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.pam.models_privileged_access import PrivilegedAccessManifestV1
 from keeper_manifest.core.errors import CapabilityError
@@ -117,8 +118,8 @@ def compute_privileged_access_diff(
         title = membership.uid_ref
 
         # Resolve user principal from the users list.
-        user_leaf = membership.user_uid_ref.rsplit(":", 1)[-1]
-        group_leaf = membership.group_uid_ref.rsplit(":", 1)[-1]
+        user_leaf = canonical_ref_key(membership.user_uid_ref)
+        group_leaf = canonical_ref_key(membership.group_uid_ref)
         resolved_user = user_by_uid.get(user_leaf)
         resolved_group = group_by_uid.get(group_leaf)
         if resolved_user is not None:

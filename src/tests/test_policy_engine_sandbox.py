@@ -26,24 +26,39 @@ def test_c_opa_child_gets_no_credentials_and_restricted_capabilities(tmp_path, m
 
     log = tmp_path / "log"
     caps = json.dumps({"builtins": [{"name": n} for n in ("http.send", "opa.runtime", "count")]})
-    (tmp_path / "bin").mkdir()
+    ext_bin = tmp_path / "ext-bin"
+    work_dir = tmp_path / "workspace"
+    ext_bin.mkdir()
+    work_dir.mkdir()
     _script(
-        tmp_path / "bin" / "opa",
+        ext_bin / "opa",
         f"if [ \"$1\" = capabilities ]; then echo '{caps}'; exit 0; fi\n"
         f'{{ echo "secret=$KEEPER_PASSWORD"; echo "cwd=$PWD"; echo "args=$*"; }} > "{log}"\n'
         'while [ $# -gt 0 ]; do [ "$1" = --capabilities ] && cat "$2" >> '
         f'"{log}"; shift; done\n'
         'echo \'{"result":[{"expressions":[{"value":[]}]}]}\'\n',
     )
-    policy = tmp_path / "p.rego"
+    policy = work_dir / "p.rego"
     policy.write_text("package keeper.pam\n")
-    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    monkeypatch.setenv("PATH", f"{ext_bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
     monkeypatch.setenv("KEEPER_PASSWORD", "canary")
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("keeper_manifest.core.safe_subprocess._collect_temp_roots", lambda: ())
+    from keeper_manifest.core import safe_subprocess
+
+    allowed_opa = os.path.realpath(str(ext_bin / "opa"))
+    real_writable = safe_subprocess._check_writable_untrusted_parent
+
+    def _allow_opa_stub(name: str, resolved: str) -> None:
+        if os.path.realpath(resolved) == allowed_opa:
+            return
+        real_writable(name, resolved)
+
+    monkeypatch.setattr(safe_subprocess, "_check_writable_untrusted_parent", _allow_opa_stub)
+    monkeypatch.chdir(work_dir)
     assert validate_with_opa({"schema": "keeper-vault.v1"}, str(policy)).decision == "allowed"
     seen = log.read_text()
     assert "canary" not in seen
-    assert f"cwd={tmp_path}\n" not in seen
+    assert f"cwd={work_dir}\n" not in seen
     assert "--capabilities" in seen and "count" in seen
     assert "http.send" not in seen and "opa.runtime" not in seen
 
@@ -87,11 +102,19 @@ def test_opa_stdout_json_error_is_extracted_and_scrubbed(tmp_path, monkeypatch) 
     )
 
     def _fake_run(cmd: list[str], *_a: object, **_k: object) -> MagicMock:
-        if cmd[:2] == ["opa", "capabilities"]:
+        if Path(cmd[0]).name == "opa" and cmd[1] == "capabilities":
             return caps_proc
         return eval_proc
 
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _fake_run)
+    monkeypatch.setattr(
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: f"/usr/bin/{name}",
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", _fake_run)
     result = validate_with_opa({"schema": "keeper-vault.v1"}, str(policy))
     assert result.decision == "error"
     assert result.passed is False
@@ -111,9 +134,17 @@ def test_opa_stdout_empty_error_falls_back_to_exit_code(tmp_path, monkeypatch) -
     eval_proc = MagicMock(returncode=2, stderr="   ", stdout="")
 
     def _fake_run(cmd: list[str], *_a: object, **_k: object) -> MagicMock:
-        return caps_proc if cmd[:2] == ["opa", "capabilities"] else eval_proc
+        return caps_proc if Path(cmd[0]).name == "opa" and cmd[1] == "capabilities" else eval_proc
 
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _fake_run)
+    monkeypatch.setattr(
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: f"/usr/bin/{name}",
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", _fake_run)
     result = validate_with_opa({"schema": "keeper-vault.v1"}, str(policy))
     assert result.decision == "error"
     assert result.error == "OPA error: exit code 2"
@@ -129,9 +160,17 @@ def test_opa_stdout_plain_text_error_is_preserved_and_scrubbed(tmp_path, monkeyp
     eval_proc = MagicMock(returncode=1, stderr="", stdout=f"eval failed api_token={canary}")
 
     def _fake_run(cmd: list[str], *_a: object, **_k: object) -> MagicMock:
-        return caps_proc if cmd[:2] == ["opa", "capabilities"] else eval_proc
+        return caps_proc if Path(cmd[0]).name == "opa" and cmd[1] == "capabilities" else eval_proc
 
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _fake_run)
+    monkeypatch.setattr(
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: f"/usr/bin/{name}",
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", _fake_run)
     result = validate_with_opa({"schema": "keeper-vault.v1"}, str(policy))
     assert result.decision == "error"
     assert result.error is not None
@@ -167,14 +206,22 @@ def test_opa_fails_closed_when_capabilities_cannot_be_restricted(
             raise caps_behavior
         return caps_behavior
 
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _fake_run)
+    monkeypatch.setattr(
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: f"/usr/bin/{name}",
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", _fake_run)
     result = validate_with_opa({"schema": "keeper-vault.v1"}, str(policy))
     assert result.decision == "error"
     assert result.passed is False
     assert result.evaluated is False
     assert result.error
     assert len(calls) == 1
-    assert calls[0][:2] == ["opa", "capabilities"]
+    assert Path(calls[0][0]).name == "opa" and calls[0][1] == "capabilities"
 
 
 def test_opa_capabilities_missing_binary_returns_unavailable(tmp_path, monkeypatch) -> None:
@@ -186,7 +233,7 @@ def test_opa_capabilities_missing_binary_returns_unavailable(tmp_path, monkeypat
     def _missing(cmd: list[str], *_a: object, **_k: object) -> object:
         raise FileNotFoundError("opa not found")
 
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _missing)
+    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", _missing)
     result = validate_with_opa({"schema": "keeper-vault.v1"}, str(policy))
     assert result.decision == "unavailable"
     assert result.passed is False
@@ -210,7 +257,15 @@ def test_cedar_child_gets_minimal_env_and_private_cwd(tmp_path, monkeypatch) -> 
         captured["cwd"] = kwargs.get("cwd")
         return MagicMock(returncode=0, stderr="", stdout='{"decision": "ALLOW"}')
 
-    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", _fake_run)
+    monkeypatch.setattr(
+        "keeper_manifest.policy.engine._resolve_policy_executable",
+        lambda name: f"/usr/bin/{name}",
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+        lambda name, **_k: name,
+    )
+    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", _fake_run)
     result = validate_with_cedar({"schema": "keeper-vault.v1"}, str(policy))
     assert result.decision == "allowed"
     env = captured["env"]

@@ -14,7 +14,9 @@ from typing import Any
 import click
 import yaml
 
+from keeper_manifest.core.boundaries.output import emit_terminal
 from keeper_manifest.core.errors import ManifestError
+from keeper_manifest.core.field_names import canonical_collision_key
 from keeper_manifest.core.resource_limits import ResourceLimitError, json_loads_limited
 from keeper_manifest.core.schema import validate_manifest
 from keeper_manifest.migrate.output import (
@@ -154,7 +156,7 @@ def from_1password_cmd(
         write_1password_migration(items, output_dir, allow_plaintext=allow_plaintext_output)
     except (ValueError, ManifestError, OSError) as exc:
         raise click.ClickException(scrub_migration_text(str(exc))) from exc
-    click.echo(f"wrote {output_dir}")
+    emit_terminal(f"wrote {output_dir}")
 
 
 def _load_1pux_json(path: Path) -> dict[str, Any]:
@@ -182,7 +184,7 @@ def _load_1pux_json(path: Path) -> dict[str, Any]:
         if member.file_size == 0:
             raise click.ClickException(".1pux export.data must not be empty")
         try:
-            with archive.open(member) as handle:
+            with zipfile.ZipFile.open(archive, member) as handle:
                 payload = json_loads_limited(
                     handle.read(_MAX_ARCHIVE_MEMBER_BYTES + 1),
                     max_bytes=_MAX_ARCHIVE_MEMBER_BYTES,
@@ -231,15 +233,16 @@ def _dedupe_field_labels(rows: list[dict[str, Any]]) -> None:
         label = field.get("label")
         if not isinstance(label, str) or not label:
             continue
-        if label not in seen:
-            seen.add(label)
+        key = canonical_collision_key(label) or label
+        if key not in seen:
+            seen.add(key)
             continue
         idx = 2
-        while f"{label}_{idx}" in seen:
+        while (canonical_collision_key(f"{label}_{idx}") or f"{label}_{idx}") in seen:
             idx += 1
         unique_label = f"{label}_{idx}"
         field["label"] = unique_label
-        seen.add(unique_label)
+        seen.add(canonical_collision_key(unique_label) or unique_label)
 
 
 def _record_for_item(item: OnePasswordItem, *, uid_ref: str | None = None) -> dict[str, Any]:

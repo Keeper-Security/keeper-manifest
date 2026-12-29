@@ -10,7 +10,7 @@ Pick a review path below, run the mock loop first (no vault login, no Keeper Com
 
 ## What this is
 
-Keeper Manifest is a declarative control plane for Keeper tenants. Operators write YAML describing the desired state of their vault records, PAM environments, KSM apps, enterprise structure, MSP topology, and the other registered manifest families - **58** total (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). The tool validates, diffs, and applies those declarations through the pinned Keeper Commander release (see `pyproject.toml`, pinned to **18.2.1**) - with every change starting as a human-readable plan. Post-tag `upstream/release` surfaces (tree JSON share ACLs, etc.) are probe-gated; see `docs/capabilities/COMPATIBILITY.md` and `docs/capabilities/COMMANDER_18.2.1_DELTA.md`.
+Keeper Manifest is a declarative control plane for Keeper tenants. Operators write YAML describing the desired state of their vault records, PAM environments, KSM apps, enterprise structure, MSP topology, and the other registered manifest families - **58** total (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). The tool validates, diffs, and applies those declarations through the pinned Keeper Commander release (see `pyproject.toml`, pinned to **18.2.2**) - with every change starting as a human-readable plan. Post-tag `upstream/release` surfaces (tree JSON share ACLs, etc.) are probe-gated; see `docs/capabilities/COMPATIBILITY.md` and `docs/capabilities/COMMANDER_18.2.2_DELTA.md`.
 
 ```
 YAML manifest  →  validate  →  plan (diff)  →  apply (via Commander)
@@ -32,10 +32,21 @@ keeper-manifest validate examples/use-cases/pam-administrator/acme-pam-baseline.
 # Preview changes (mock provider - no network required)
 keeper-manifest plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml --provider mock
 
-# Apply against live tenant
-keeper-manifest apply manifests/pam-baseline.yaml --provider commander --folder-uid <UID>
+# Apply against live tenant (saved-plan flow with pinned folder UID)
+keeper-manifest --provider commander --folder-uid <UID> plan --json --out plan.json manifests/pam-baseline.yaml
+keeper-manifest --provider commander --folder-uid <UID> apply --plan plan.json --expected-plan-sha256 <plan_sha256> manifests/pam-baseline.yaml
 
 ```
+
+> **Running against a live Keeper tenant (`--provider commander`):**
+>
+> - Pin your 22-char owned folder UID via `KEEPER_DECLARATIVE_FOLDER` or `--folder-uid` (accepted before or after `validate`, `plan`, `diff`, and `apply`).
+> - Commander autodiscovers `~/.keeper/config.json` when `KEEPER_CONFIG` is unset. To point elsewhere:
+>   - POSIX: `export KEEPER_CONFIG="/abs/path/to/config.json"`
+>   - Windows `cmd.exe`: `set "KEEPER_CONFIG=D:\path\to\config.json"`
+>   - Windows PowerShell: `$env:KEEPER_CONFIG = "D:\path\to\config.json"`
+> - Always use the saved-plan flow for non-mock unattended applies: `apply --plan plan.json --expected-plan-sha256 <plan_sha256>`.
+> - `--provider` is accepted after `validate`, `plan`, `apply`, `diff`, `audit` / `audit nhi`, and `report`, but **must precede `keeper-run`**. `drift-watch` runs live without `--provider`.
 
 Health check:
 ```bash
@@ -73,7 +84,7 @@ Captured from the `chore/initial-drop` release snapshot. Run `git log` for exact
 | Tests | **4,441 non-live tests passing** |
 | Live tests | Opt-in lab PAM smoke: **7/7** scenarios (create/verify/NOOP re-plan/destroy) |
 | Manifest families | Current registry; see the canonical capability matrix for per-family behavior |
-| Commander pin | `keepercommander==18.2.1` (see `pyproject.toml`; verify runtime with `keeper-manifest doctor`) |
+| Commander pin | `keepercommander==18.2.2` (see `pyproject.toml`; verify runtime with `keeper-manifest doctor`) |
 | Dogfood | `bash scripts/dogfood/run_dogfood.sh` (offline + alignment probes) |
 | CLI commands | **28** |
 | New capabilities | **24** (W17-W21 - none require Keeper platform changes) |
@@ -112,25 +123,28 @@ keeper-manifest apply "$MANIFEST" --provider mock --dry-run
 ### Path 2 - Developer workflow (5 min)
 
 ```bash
-keeper-manifest fmt examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-keeper-manifest lint examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-keeper-manifest ci-check examples/use-cases/pam-administrator/
+keeper-manifest validate examples/use-cases/pam-administrator/acme-pam-baseline.yaml
+keeper-manifest ci-check --provider mock examples/use-cases/pam-administrator/acme-pam-baseline.yaml
 keeper-manifest generate-workflow --platform github \
   --manifest examples/use-cases/pam-administrator/acme-pam-baseline.yaml \
   --output /tmp/keeper-manifest-ci.yml
 keeper-manifest plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml --provider mock --explain
 ```
 
-Covers: `fmt`, `lint`, `ci-check`, `generate-workflow`, and `plan --explain`.
+(`ci-check` exits `2` when pending creates/updates are detected against the mock tenant.)
+
+Covers: `validate`, `ci-check`, `generate-workflow`, and `plan --explain`.
 
 ### Path 3 - Secret lifecycle (5 min)
 
 ```bash
-keeper-manifest staleness-report examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-keeper-manifest orphan-detect examples/use-cases/pam-administrator/acme-pam-baseline.yaml --provider mock
 keeper-manifest audit-refs examples/use-cases/
-keeper-manifest rotation-coverage examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-keeper-manifest snapshot examples/use-cases/pam-administrator/acme-pam-baseline.yaml --format spdx
+keeper-manifest snapshot --format spdx
+
+# Live Commander queries (requires an authenticated Commander session):
+keeper-manifest staleness-report
+keeper-manifest orphan-detect --manifest-dir examples/use-cases/pam-administrator/
+keeper-manifest rotation-coverage
 ```
 
 Covers: staleness, orphan detection, ref audit, rotation coverage, and SBOM export.
@@ -231,7 +245,7 @@ Security posture is summarized in [`SECURITY.md`](https://github.com/Keeper-Secu
 |----------|---------|-----|
 | CRITICAL | LangChain ApplyTool defaulted to `--auto-approve` unconditionally | `dry_run=True` default; `_validate_manifest_path()` |
 | HIGH | `MIN_SECRET_LENGTH=16` - short OTP tokens leaked through redaction | Lowered to 4; double-redaction guard |
-| HIGH | SSRF via IMDS - all URL validators accepted `169.254.169.254` | `src/keeper_manifest/core/url_guard.py` blocks link-local/IMDS hosts |
+| HIGH | SSRF via IMDS - all URL validators accepted `169.254.169.254` | `src/keeper_manifest/core/boundaries/net.py` blocks link-local/IMDS hosts |
 | HIGH | OPA `policy_path` passed to `opa eval` without validation | `_validate_policy_path()`: extension + existence check |
 | MEDIUM | `_consteq` timing oracle via early-exit on length mismatch | `hmac.compare_digest` |
 
@@ -296,7 +310,7 @@ Use [CAPABILITY_STATUS.md](capabilities/CAPABILITY_STATUS.md) and the generated 
 
 ## Open questions for the review
 
-1. **Commander API timeline.** Sixteen upstream-gap families unlock when Commander APIs land. Each is a prepared wave of ~2h work. What is the ship target for those surfaces?
+1. **Commander API timeline.** Sixteen upstream-gap families unlock when Commander APIs land. Each can be implemented once the upstream Commander API ships. What is the ship target for those surfaces?
 
 2. **Support scope.** These Keeper-published tools use the Community OSS model described in [SUPPORT.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/SUPPORT.md).
 

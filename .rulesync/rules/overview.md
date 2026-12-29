@@ -42,7 +42,7 @@ Everything is deterministic, dry-runnable, and speaks integer exit codes.
 
 ```bash
 uv sync --extra dev     # contributor install (this repo)
-uv tool install keeper-manifest # once published to PyPI
+uv tool install --with-executables-from keepercommander keeper-manifest # once published to PyPI
 ```
 
 ## Monorepo layout
@@ -68,9 +68,9 @@ Sibling entry points:
 | `plan` | Compute the diff between manifest desired-state and tenant actual-state. | 0 no changes / 2 changes pending / 4 conflict |
 | `apply` | Execute the planned changes. Idempotent; writes ownership markers. | 0 ok / 5 provider error |
 | `diff` | Side-by-side field-level diff with redaction for human review. | 0 / 2 |
-| `import` | Adopt **unmanaged live records matching the manifest** and write ownership markers (PAM family; enterprise/MSP adopt under mock). Mutating; shows the adoption plan first. | 0 / 5 |
+| `import` | Record ownership of **existing live objects that match a manifest**, or every manifest in a folder. Covers vault, PAM, sharing, KSM, enterprise, and MSP (ownership-only; Python-only for this RC); changes nothing else. Shows the adoption plan first. | 0 / 4 conflict / 5 |
 | `adopt` | Adopt records emitted by the external tenant-migration tool (`keeper_tenant_migrate`) - consumes its `OUTPUT_CONTRACT` run-dir. | 0 / 5 |
-| `export` | **Reverse-engineer** a manifest from a Commander-shaped PAM project JSON (credentials redacted to `generate: true`; `--split-sealed` for a one-time seed). | 0 / 5 |
+| `export` | `--tenant` writes manifests for the **whole live tenant**, read-only and without secret values (Python-only for this RC). With a file, **reverse-engineers** a manifest from a Commander-shaped PAM project JSON (credentials redacted to `generate: true`; `--split-sealed` for a one-time seed). | 0 / 5 |
 | `discover` | Emit an **unmanaged-PAM adoption skeleton** from Commander PAM JSON, offline (skips rows already bearing ownership markers). Read-only. | 0 / 5 |
 | `migrate` | In-repo **secrets-in-files** subsystem: `scan`/`plan`/`apply`/`inject-sdk` (+`from-*` store bridges) lift hardcoded secrets in `.env`/yaml/etc into KSM via `keeper-vault.v1` import skeletons and rewrite source files. Distinct from `adopt`'s external tenant-migration tool. | 0 / 1 / 2 |
 | `report` | Built-in reports (vault-health, personal-shared-candidates, etc). | 0 / 5 |

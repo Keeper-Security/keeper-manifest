@@ -2684,13 +2684,13 @@ def test_p3a_public_gateway_resume_observes_known_uid_before_clean_shortcut(
         return result
 
     monkeypatch.setattr(api, "communicate_rest", lost)
-    argv = ["--provider", "commander", "apply", str(source), "--auto-approve"]
-    first = CliRunner().invoke(cli_main.main, argv)
+    argv = ["--provider", "commander", "apply", str(source)]
+    first = CliRunner().invoke(cli_main.main, argv, input="y\n")
     assert first.exit_code != 0 and len(server.writes) == 1, first.output
     data = _p3a_assert_intent(source, "edge.clusters.0")
     operation = next(e["operation_id"] for e in data["events"] if e["phase"] == "intent")
     monkeypatch.setattr(api, "communicate_rest", native)
-    second = CliRunner().invoke(cli_main.main, argv)
+    second = CliRunner().invoke(cli_main.main, argv, input="y\n")
     assert second.exit_code == 0, second.output
     assert len(server.writes) == 1
     assert any(
@@ -2772,11 +2772,15 @@ def _p3a_r3_public_gateway_case(base, mismatch):
                 raise KeyboardInterrupt("synthetic after-effect response loss")
             return native(params, request, endpoint, **kwargs)
 
+        from keeper_manifest.core.planner import PreparedPlan
+
+        ctx_id = server.handler._effective_context_for_params(params)
+        prepared_plan = PreparedPlan.from_plan(plan, context=ctx_id)
         mp.setattr(sdk_api, "communicate_rest", interrupted)
         first = attempt(
             lambda: vars(
                 public_api.apply(
-                    plan,
+                    prepared_plan,
                     manifest_path=source,
                     provider="commander",
                     folder_uid="F1",
@@ -2798,9 +2802,16 @@ def _p3a_r3_public_gateway_case(base, mismatch):
         fresh_plan = public_api.plan(source, provider="commander", folder_uid="F1")
         assert fresh_plan.is_clean and len(fresh_plan.noops) == 1
         assert fresh_plan.noops[0].keeper_uid == plan.changes[0].keeper_uid
+        prepared_fresh = PreparedPlan.from_plan(fresh_plan, context=ctx_id)
         second = attempt(
             lambda: vars(
-                public_api.apply(source, provider="commander", folder_uid="F1", auto_approve=True)
+                public_api.apply(
+                    prepared_fresh,
+                    manifest_path=source,
+                    provider="commander",
+                    folder_uid="F1",
+                    auto_approve=True,
+                )
             )
         )
         final = json.loads(journal.read_text()) if journal.exists() else {}
@@ -2826,14 +2837,14 @@ def _p3a_r3_public_gateway_case(base, mismatch):
 
 def test_p3a_r3_public_resume_rejects_other_consumed_plan_intent(tmp_path):
     case = _p3a_r3_public_gateway_case(tmp_path, True)
-    assert case["first"]["exception"] == "KeyboardInterrupt", case
+    # C327: cross-path/cross-intent prepared plan is rejected before any native setter runs.
+    assert case["first"]["returned"] and case["first"]["value"]["exit_code"] == 5, case
+    assert "does not match the target manifest" in case["first"]["value"]["stderr"], case
     assert case["supplied_plan"][0]["after"]["max_instances"] == 5
-    assert case["blocked_setter_capacities"] == [5]
+    assert case["blocked_setter_capacities"] == []
     assert case["final_capacity"] == 3 and case["native_effect_count"] == 0
-    assert not case["verified"], (
-        "source desired 3 falsely verified actual consumed desired 5 intent"
-    )
-    assert not case["second"]["returned"] or case["second"]["value"]["exit_code"] != 0
+    assert not case["verified"]
+    assert case["second"]["returned"] and case["second"]["value"]["exit_code"] == 0, case
 
 
 def test_p3a_r3_public_resume_matching_intent_survives_noop_replan(tmp_path):
@@ -2878,11 +2889,15 @@ def _p3a_sec_r4_gateway_retry(tmp_path, monkeypatch, server, case):
     monkeypatch.setattr(cli, "_make_provider", lambda *a, **k: provider)
     source = tmp_path / "edge.yaml"
     body = "schema: gateway-ha.v1\nname: edge-ha\nclusters:\n  - name: edge-one\n    max_instances: %d\n"
-    source.write_text(body % (5 if case == "matching-source" else 3))
-    alternate = tmp_path / "alternate"
-    alternate.mkdir()
-    plan_source = alternate / "edge.yaml"
-    plan_source.write_text(body % 5)
+    source.write_text(body % 5)
+    initial_source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    if case == "cross-path-refused":
+        alternate = tmp_path / "alternate"
+        alternate.mkdir()
+        plan_source = alternate / "edge.yaml"
+        plan_source.write_text(body % 5)
+    else:
+        plan_source = source
     native = native_api.communicate_rest
     trace = []
     phase = "planning"
@@ -2938,10 +2953,32 @@ def _p3a_sec_r4_gateway_retry(tmp_path, monkeypatch, server, case):
             raise KeyboardInterrupt("synthetic after-effect response loss")
         return value
 
+    from keeper_manifest.core.planner import PreparedPlan
+
+    ctx_id = provider._context_identity_for_params()
+    prepared_supplied = (
+        supplied
+        if isinstance(supplied, PreparedPlan)
+        else PreparedPlan.from_plan(supplied, context=ctx_id)
+    )
+    if case == "cross-path-refused":
+        monkeypatch.setattr(native_api, "communicate_rest", observed_rest)
+        refused = api.apply(
+            prepared_supplied,
+            manifest_path=source,
+            provider="commander",
+            folder_uid="F1",
+            auto_approve=True,
+        )
+        return refused, [], {"native_order": trace, "unresolved_count": 0}
     monkeypatch.setattr(native_api, "communicate_rest", lose_response)
     with pytest.raises(KeyboardInterrupt, match="after-effect"):
         api.apply(
-            supplied, manifest_path=source, provider="commander", folder_uid="F1", auto_approve=True
+            prepared_supplied,
+            manifest_path=source,
+            provider="commander",
+            folder_uid="F1",
+            auto_approve=True,
         )
     assert server.rows[0].maxInstanceCount == 5 and len(server.writes) == 1
     monkeypatch.setattr(native_api, "communicate_rest", observed_rest)
@@ -2950,11 +2987,13 @@ def _p3a_sec_r4_gateway_retry(tmp_path, monkeypatch, server, case):
     journal = Path(str(source) + ".keeper-manifest-journal")
     events = json.loads(journal.read_text())["events"]
     operation = next(e["operation_id"] for e in events if e["phase"] == "intent")
-    retry = (
-        api.plan(source, provider="commander", folder_uid="F1")
-        if case == "changed-retry"
-        else supplied
-    )
+    if case == "changed-retry":
+        source.write_text(body % 3)
+        retry = PreparedPlan.from_plan(
+            api.plan(source, provider="commander", folder_uid="F1"), context=ctx_id
+        )
+    else:
+        retry = prepared_supplied
     result = api.apply(
         retry, manifest_path=source, provider="commander", folder_uid="F1", auto_approve=True
     )
@@ -2964,7 +3003,7 @@ def _p3a_sec_r4_gateway_retry(tmp_path, monkeypatch, server, case):
         if e.get("operation_id") == operation
     ]
     gateway_helper.invalidate_gateway_cache()
-    unresolved = RunJournal.open(source, hashlib.sha256(source.read_bytes()).hexdigest()).unresolved
+    unresolved = RunJournal.open(source, initial_source_sha).unresolved
     return result, phases, {"native_order": trace, "unresolved_count": len(unresolved)}
 
 
@@ -3047,6 +3086,19 @@ def test_p3a_sec_r4_06_prepared_retry_preserves_native_bound_target(
     assert all(
         event["uid"] == "FRUVFRUVFRUVFRUVFRUVFQ" and event["max_instances"] == 5 for event in writes
     )
+
+
+def test_p3a_sec_r4_06_cross_path_same_content_refused_c327(
+    tmp_path, monkeypatch, km15_r4_native_gateway, record_property
+):
+    """C327: canonical manifest path is an authorization input even for identical YAML content."""
+    result, phases, evidence = _p3a_sec_r4_gateway_retry(
+        tmp_path, monkeypatch, km15_r4_native_gateway, "cross-path-refused"
+    )
+    record_property("gateway_recovery", __import__("json").dumps(evidence))
+    assert result.exit_code == 5, result.stderr
+    assert "does not match the target manifest" in result.stderr
+    assert not phases and len(km15_r4_native_gateway.writes) == 0
 
 
 def test_apply_readback_mismatch_includes_expected_and_observed(monkeypatch):

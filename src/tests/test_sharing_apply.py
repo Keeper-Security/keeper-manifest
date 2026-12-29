@@ -235,12 +235,26 @@ def _p3a_r3_sharing(rows, effects, **overrides):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
+    from keepercommander.subfolder import UserFolderNode
+
     from keeper_manifest.core.interfaces import LiveRecord
     from keeper_manifest.providers._commander_handlers.sharing import SharingHandler
     from tests.sharing_native_fixtures import add_owned_folder, native_params
     from tests.test_checkpoint import _p3a_r3_unavailable as unavailable
 
     params = native_params()
+    pin_folder = overrides.get("get_folder_uid", lambda: "FOLDER")()
+    if pin_folder:
+        pin_node = UserFolderNode()
+        pin_node.uid, pin_node.name, pin_node.parent_uid, pin_node.subfolders = (
+            pin_folder,
+            pin_folder,
+            "",
+            [],
+        )
+        params.folder_cache[pin_folder] = pin_node
+        params.root_folder.subfolders.append(pin_folder)
+        params.subfolder_record_cache.setdefault(pin_folder, set())
     for row in rows:
         if row.resource_type in {"sharing_folder", "sharing_shared_folder"}:
             add_owned_folder(
@@ -249,6 +263,12 @@ def _p3a_r3_sharing(rows, effects, **overrides):
                 row.payload.get("path", row.title),
                 shared=row.resource_type == "sharing_shared_folder",
             )
+            if pin_folder and row.keeper_uid in params.folder_cache:
+                params.folder_cache[row.keeper_uid].parent_uid = pin_folder
+                if row.keeper_uid in params.root_folder.subfolders:
+                    params.root_folder.subfolders.remove(row.keeper_uid)
+                if row.keeper_uid not in params.folder_cache[pin_folder].subfolders:
+                    params.folder_cache[pin_folder].subfolders.append(row.keeper_uid)
             params.subfolder_record_cache.setdefault(row.keeper_uid, set())
 
     # Real sidecar discovery enriches these identity fields from the marker.
@@ -303,7 +323,12 @@ def _p3a_r3_sharing(rows, effects, **overrides):
         params.folder_cache.pop(uid, None)
         params.shared_folder_cache.pop(uid, None)
         params.subfolder_record_cache.pop(uid, None)
-        params.root_folder.subfolders.remove(uid)
+        if uid in params.root_folder.subfolders:
+            params.root_folder.subfolders.remove(uid)
+        if pin_folder and pin_folder in params.folder_cache:
+            subs = params.folder_cache[pin_folder].subfolders
+            if uid in subs:
+                subs.remove(uid)
 
     params._sharing_test_native_delete = native_delete
     handler = SharingHandler(**kwargs)
@@ -326,23 +351,31 @@ def _p3a_r3_native_defaults_case(tmp_path, flag, requested, readback="complete",
     from keepercommander.commands.register import ShareFolderCommand
     from keepercommander.params import KeeperParams
     from keepercommander.proto import folder_pb2
-    from keepercommander.subfolder import RootFolderNode, SharedFolderNode
+    from keepercommander.subfolder import RootFolderNode, SharedFolderNode, UserFolderNode
 
     from tests.sharing_native_fixtures import own_shared_folder
 
     root = RootFolderNode()
+    pin_node = UserFolderNode()
+    pin_node.uid, pin_node.name, pin_node.parent_uid, pin_node.subfolders = (
+        "FOLDER",
+        "FOLDER",
+        "",
+        ["MTIzNDU2Nzg5MGFiY2RlZg"],
+    )
     existing = SharedFolderNode()
     existing.uid, existing.name = "MTIzNDU2Nzg5MGFiY2RlZg", "Engineering"
     params = KeeperParams()
     params.root_folder, params.current_folder = root, ""
-    root.subfolders = ["MTIzNDU2Nzg5MGFiY2RlZg"]
-    existing.parent_uid = ""
+    root.subfolders = ["FOLDER"]
+    existing.parent_uid = "FOLDER"
     params.user, params.enforcements, params.available_team_cache = (
         "offline@example.invalid",
         {},
         [],
     )
-    params.folder_cache = {"MTIzNDU2Nzg5MGFiY2RlZg": existing}
+    params.folder_cache = {"FOLDER": pin_node, "MTIzNDU2Nzg5MGFiY2RlZg": existing}
+    params.subfolder_record_cache = {"FOLDER": set(), "MTIzNDU2Nzg5MGFiY2RlZg": set()}
     params.shared_folder_cache = {
         "MTIzNDU2Nzg5MGFiY2RlZg": {
             "shared_folder_uid": "MTIzNDU2Nzg5MGFiY2RlZg",
@@ -361,6 +394,7 @@ def _p3a_r3_native_defaults_case(tmp_path, flag, requested, readback="complete",
         for key in ("can_share", "can_edit", "manage_users", "manage_records")
     }
     defaults[flag] = native_value
+    params.shared_folder_cache["MTIzNDU2Nzg5MGFiY2RlZg"].update(defaults)
     effects, commands, posts = [], [], []
     remote = {
         "folder_uid": "MTIzNDU2Nzg5MGFiY2RlZg",
@@ -458,7 +492,7 @@ def test_p3a_r3_existing_shared_folder_native_defaults_must_match(tmp_path, flag
     from tests.test_checkpoint import _p3a_r3_phases
 
     result, session, posts, effects = _p3a_r3_native_defaults_case(tmp_path, flag, False, readback)
-    assert not posts and effects == ["sidecar"], result
+    assert not posts and effects == [], result
     assert "verified" not in _p3a_r3_phases(session), (
         "sidecar false masked true or unavailable authoritative native default"
     )
@@ -1039,18 +1073,18 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
             p.available_team_cache = []
             p.enforcements = {}
             p.root_folder = RootFolderNode()
-            p.root_folder.subfolders = ["MTIzNDU2Nzg5MGFiY2RlZg", "META"]
+            p.root_folder.subfolders = ["META"]
             p.current_folder = ""
             f = SharedFolderNode() if shared else UserFolderNode()
             f.uid = "MTIzNDU2Nzg5MGFiY2RlZg"
             f.name = "Engineering"
-            f.parent_uid = ""
+            f.parent_uid = "META"
             f.subfolders = []
             m = UserFolderNode()
             m.uid = "META"
             m.name = "Metadata"
             m.parent_uid = ""
-            m.subfolders = []
+            m.subfolders = ["MTIzNDU2Nzg5MGFiY2RlZg"]
             p.folder_cache = {"MTIzNDU2Nzg5MGFiY2RlZg": f, "META": m}
             p.subfolder_record_cache = {"MTIzNDU2Nzg5MGFiY2RlZg": set(), "META": set()}
             if shared:
@@ -1144,6 +1178,7 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
             self.store[uid] = entry
             self.params.record_cache[uid] = entry
             self.params.record_owner_cache[uid] = RecordOwner(bool(owned), b"self")
+            self.params.subfolder_record_cache.setdefault("META", set()).add(uid)
 
         def add(self, after):
             from keepercommander.params import RecordOwner
@@ -1154,6 +1189,7 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
             self.store[uid] = entry
             self.params.record_cache[uid] = entry
             self.params.record_owner_cache[uid] = RecordOwner(True, b"self")
+            self.params.subfolder_record_cache.setdefault("META", set()).add(uid)
             self.effects.append("sidecar_add")
             return uid
 
@@ -1175,7 +1211,8 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
                 node.uid, node.name, node.parent_uid = uid, name, ""
                 node.subfolders = []
                 p.folder_cache[uid] = node
-                p.root_folder.subfolders.append(uid)
+                if uid not in p.root_folder.subfolders:
+                    p.root_folder.subfolders.append(uid)
                 p.subfolder_record_cache[uid] = set()
                 if folder_type == "shared_folder":
                     from tests.sharing_native_fixtures import own_shared_folder
@@ -1202,7 +1239,11 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
                 }
             if request["command"] == "delete":
                 p.folder_cache.pop("MTIzNDU2Nzg5MGFiY2RlZg", None)
-                p.root_folder.subfolders.remove("MTIzNDU2Nzg5MGFiY2RlZg")
+                if "MTIzNDU2Nzg5MGFiY2RlZg" in p.root_folder.subfolders:
+                    p.root_folder.subfolders.remove("MTIzNDU2Nzg5MGFiY2RlZg")
+                meta = p.folder_cache.get("META")
+                if meta is not None and "MTIzNDU2Nzg5MGFiY2RlZg" in meta.subfolders:
+                    meta.subfolders.remove("MTIzNDU2Nzg5MGFiY2RlZg")
                 self.effects.append("native_folder_delete")
                 return {"result": "success"}
             raise AssertionError("unmodeled native transport " + str(request["command"]))
@@ -1436,7 +1477,11 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
                 self.params.folder_cache.pop(uid, None)
                 self.params.shared_folder_cache.pop(uid, None)
                 self.params.subfolder_record_cache.pop(uid, None)
-                self.params.root_folder.subfolders.remove(uid)
+                if uid in self.params.root_folder.subfolders:
+                    self.params.root_folder.subfolders.remove(uid)
+                meta = self.params.folder_cache.get("META")
+                if meta is not None and uid in meta.subfolders:
+                    meta.subfolders.remove(uid)
                 self.params._test_server_owner_uids.pop(uid, None)
 
             def traced(h, *a, **kw):
@@ -1982,6 +2027,14 @@ def test_p3a_sec_08_sparse_create_then_partial_update_never_escalates_drifted_na
         for k in _P3A_SEC_08_KEYS
     )
 
+    # Link created shared folder under the pinned metadata folder before pinned UPDATE.
+    created_uid = "MTIzNDU2Nzg5MGFiY2RlZg"
+    case.params.folder_cache[created_uid].parent_uid = "META"
+    if created_uid in case.params.root_folder.subfolders:
+        case.params.root_folder.subfolders.remove(created_uid)
+    if created_uid not in case.params.folder_cache["META"].subfolders:
+        case.params.folder_cache["META"].subfolders.append(created_uid)
+
     # Simulate out-of-band native defaults tightening to False while owned sidecar still has True.
     case.set_native_defaults(
         {"manage_records": False, "manage_users": False, "can_edit": False, "can_share": True}
@@ -2212,6 +2265,7 @@ def _p3a_sec_04_stage_foreign_first(case, *, shared: bool):
     case.store["SIDE_OWNED"] = owned_entry
     case.params.record_cache["SIDE_OWNED"] = owned_entry
     case.params.record_owner_cache["SIDE_OWNED"] = RecordOwner(True, b"self")
+    case.params.subfolder_record_cache.setdefault("META", set()).add("SIDE_OWNED")
     case.provider._sharing_sidecars_cache = None
 
     orig_resolve = case.resolve
@@ -2472,8 +2526,8 @@ def test_p3a_sec_04_delete_readback_fails_to_uncertain_when_owned_sidecar_remain
 
     case.provider._run_cmd = skip_rm
     res = case.apply(plan)
-    assert not res["apply"]["returned"] and res["apply"]["exception"] == "CapabilityError"
-    assert res["phases"] == ["intent", "returned", "uncertain"]
+    assert not res["apply"]["returned"] and res["apply"]["exception"] == "UncertainWriteEffectError"
+    assert res["phases"] == ["intent", "uncertain"]
     assert "SIDE0" in case.store
 
 
@@ -2900,14 +2954,20 @@ def _r3_cli_sharing_vault(monkeypatch):
             manage_users: bool = True,
             can_edit: bool = True,
             can_share: bool = True,
+            parent_uid: str = "",
         ) -> str:
             from tests.sharing_native_fixtures import own_shared_folder
 
             own_shared_folder(self.params, uid)
+            if not parent_uid:
+                for candidate in ("META", "F1"):
+                    if candidate in self.params.folder_cache:
+                        parent_uid = candidate
+                        break
             node = SharedFolderNode()
             node.uid = uid
             node.name = name
-            node.parent_uid = ""
+            node.parent_uid = parent_uid
             node.subfolders = []
             self.params.folder_cache[uid] = node
             self.params.subfolder_record_cache.setdefault(uid, set())
@@ -2923,7 +2983,11 @@ def _r3_cli_sharing_vault(monkeypatch):
                 "teams": [],
                 "records": [],
             }
-            if uid not in self.params.root_folder.subfolders:
+            if parent_uid and parent_uid in self.params.folder_cache:
+                subs = self.params.folder_cache[parent_uid].subfolders
+                if uid not in subs:
+                    subs.append(uid)
+            elif uid not in self.params.root_folder.subfolders:
                 self.params.root_folder.subfolders.append(uid)
             return uid
 
@@ -2999,11 +3063,17 @@ def _r3_cli_sharing_vault(monkeypatch):
                     if uid in self.params.shared_folder_cache:
                         sf = self.params.shared_folder_cache[uid]
                         node = self.params.folder_cache[uid]
+                        parent = getattr(node, "parent_uid", "") or ""
+                        full_path = (
+                            f"{self.params.folder_cache[parent].name}/{node.name}"
+                            if parent and parent in self.params.folder_cache
+                            else node.name
+                        )
                         return json.dumps(
                             {
                                 "folder_uid": uid,
                                 "name": node.name,
-                                "path": node.name,
+                                "path": full_path,
                                 "manage_records": sf["default_manage_records"],
                                 "manage_users": sf["default_manage_users"],
                                 "can_edit": sf["default_can_edit"],
@@ -3015,7 +3085,13 @@ def _r3_cli_sharing_vault(monkeypatch):
                         )
                     if uid in self.params.folder_cache:
                         node = self.params.folder_cache[uid]
-                        return json.dumps({"folder_uid": uid, "name": node.name, "path": node.name})
+                        parent = getattr(node, "parent_uid", "") or ""
+                        full_path = (
+                            f"{self.params.folder_cache[parent].name}/{node.name}"
+                            if parent and parent in self.params.folder_cache
+                            else node.name
+                        )
+                        return json.dumps({"folder_uid": uid, "name": node.name, "path": full_path})
                     raise CapabilityError(reason="Cannot find any object with UID: " + uid)
                 if args[0] == "mkdir":
                     name = args[-1].strip("/")
@@ -3117,6 +3193,10 @@ def _r3_cli_sharing_vault(monkeypatch):
                     self.records_by_folder.pop(uid, None)
                     if uid in self.params.root_folder.subfolders:
                         self.params.root_folder.subfolders.remove(uid)
+                    for node in self.params.folder_cache.values():
+                        subs = getattr(node, "subfolders", None)
+                        if isinstance(subs, list) and uid in subs:
+                            subs.remove(uid)
                     return ""
                 raise AssertionError("unmodeled CLI vault command: " + repr(args))
 
@@ -3133,7 +3213,15 @@ def _r3_cli_sharing_vault(monkeypatch):
 
         def execute_owned_native_create(self, command, parsed):
             self.folder_serial += 1
-            name = parsed["folder"].strip("/")
+            raw_path = parsed["folder"].strip("/")
+            parent_name, sep, leaf = raw_path.rpartition("/")
+            parent_uid = ""
+            if sep:
+                for fuid, node in self.params.folder_cache.items():
+                    if getattr(node, "name", None) == parent_name:
+                        parent_uid = fuid
+                        break
+            name = leaf if sep else raw_path
             if parsed.get("shared_folder"):
                 uid = f"SF_{self.folder_serial}"
                 flags = {
@@ -3141,11 +3229,18 @@ def _r3_cli_sharing_vault(monkeypatch):
                     for key in ("manage_records", "manage_users", "can_edit", "can_share")
                 }
                 self.calls.append(["mkdir", "-sf", parsed["folder"]])
-                self.ensure_shared_folder(uid, name, **flags)
+                self.ensure_shared_folder(uid, name, parent_uid=parent_uid, **flags)
             else:
                 uid = f"UF_{self.folder_serial}"
                 self.calls.append(["mkdir", "-uf", parsed["folder"]])
                 self.ensure_user_folder(uid, name)
+                if parent_uid and parent_uid in self.params.folder_cache:
+                    self.params.folder_cache[uid].parent_uid = parent_uid
+                    if uid in self.params.root_folder.subfolders:
+                        self.params.root_folder.subfolders.remove(uid)
+                    subs = self.params.folder_cache[parent_uid].subfolders
+                    if uid not in subs:
+                        subs.append(uid)
             return uid
 
         def execute_owned_native_delete(self, command, parsed):
@@ -3153,10 +3248,25 @@ def _r3_cli_sharing_vault(monkeypatch):
             return self._test_run_cmd(["rmdir", "-f", uid])
 
     vault = OfflineSharingVault()
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(sharing_mixin, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.delenv("KEEPER_DECLARATIVE_FOLDER", raising=False)
+
+    def _fake_get_record_shares(params, uids):
+        for uid in uids:
+            src_rec = next(
+                (bucket[uid] for bucket in vault.records_by_folder.values() if uid in bucket),
+                None,
+            )
+            perms = list((src_rec or {}).get("user_permissions", []))
+            cached = params.record_cache.setdefault(uid, {"record_uid": uid})
+            cached["shares"] = {"user_permissions": perms}
+        return []
+
+    monkeypatch.setattr("keepercommander.api.get_record_shares", _fake_get_record_shares)
 
     def make_bound_commander(*args, **kwargs):
         real_provider = CommanderCliProvider(*args, **kwargs)
@@ -3164,6 +3274,44 @@ def _r3_cli_sharing_vault(monkeypatch):
 
     monkeypatch.setattr(plan_context, "CommanderCliProvider", make_bound_commander)
     return vault, _SHARING_PAYLOAD_FIELD_LABEL, MARKER_FIELD_LABEL
+
+
+def _invoke_verified_cli_apply(
+    runner, cli_group, tmp_path, prefix_args, manifest_path, suffix_args, *, expect_plan_ok=True
+):
+    import json as _json
+
+    from keeper_manifest.core.boundaries.untrusted_input import compute_canonical_sha256
+
+    plan_file = tmp_path / f"{manifest_path.stem}.plan.json"
+    plan_file.unlink(missing_ok=True)
+    plan_args = [*prefix_args, "plan", str(manifest_path), "--provider", "commander"]
+    if "--allow-delete" in suffix_args:
+        plan_args.append("--allow-delete")
+    plan_args.extend(["--out", str(plan_file)])
+    plan_res = runner.invoke(cli_group, plan_args)
+    if expect_plan_ok:
+        assert plan_res.exit_code in (0, 2), plan_res.output
+    if plan_file.is_file():
+        payload = _json.loads(plan_file.read_text(encoding="utf-8"))
+        plan_sha = compute_canonical_sha256(payload)
+        apply_args = [
+            *prefix_args,
+            "apply",
+            str(manifest_path),
+            "--provider",
+            "commander",
+            "--plan",
+            str(plan_file),
+            "--expected-plan-sha256",
+            plan_sha,
+            *suffix_args,
+        ]
+        return runner.invoke(cli_group, apply_args)
+    # Unscoped refusal check or update/delete without CAS revision: use interactive confirmation.
+    non_yes = [a for a in suffix_args if a not in ("--yes", "--auto-approve")]
+    apply_args = [*prefix_args, "apply", str(manifest_path), "--provider", "commander", *non_yes]
+    return runner.invoke(cli_group, apply_args, input="y\n")
 
 
 def test_r3_bug_r2_00_cli_non_default_filename_crud_and_unscoped_manifest_isolation(
@@ -3186,12 +3334,12 @@ def test_r3_bug_r2_00_cli_non_default_filename_crud_and_unscoped_manifest_isolat
     # Part A: Real CLI apply on non-`vault-sharing.yaml` filename (`prod_sharing.yaml`) across CREATE -> UPDATE -> DELETE.
     prod_yaml = tmp_path / "prod_sharing.yaml"
     prod_yaml.write_text(
-        "schema: keeper-vault-sharing.v1\nshared_folders:\n  - uid_ref: sf\n    path: Engineering\n"
+        "schema: keeper-vault-sharing.v1\n"
+        "shared_folders:\n  - uid_ref: sf\n    path: Metadata/Engineering\n"
     )
     runner = CliRunner()
-    res_create = runner.invoke(
-        cli_group,
-        ["--folder-uid", "META", "apply", str(prod_yaml), "--provider", "commander", "--yes"],
+    res_create = _invoke_verified_cli_apply(
+        runner, cli_group, tmp_path, ["--folder-uid", "META"], prod_yaml, ["--yes"]
     )
     assert res_create.exit_code == 0, res_create.output
     assert vault.providers[-1]._manifest_name is None
@@ -3203,19 +3351,24 @@ def test_r3_bug_r2_00_cli_non_default_filename_crud_and_unscoped_manifest_isolat
     sidecar_marker = json.loads(
         next(f["value"][0] for f in sidecar_doc["custom"] if f["label"] == marker_label)
     )
-    assert sidecar_marker["manifest"] == "vault-sharing"
+    assert sidecar_marker["manifest"] == "prod_sharing"
 
     prod_yaml.write_text(
         "schema: keeper-vault-sharing.v1\n"
         "shared_folders:\n"
         "  - uid_ref: sf\n"
-        "    path: Engineering\n"
+        "    path: Metadata/Engineering\n"
         "    defaults:\n"
         "      can_share: false\n"
     )
-    res_update = runner.invoke(
+    res_update = _invoke_verified_cli_apply(
+        runner,
         cli_group,
-        ["--folder-uid", "META", "apply", str(prod_yaml), "--provider", "commander", "--yes"],
+        tmp_path,
+        ["--folder-uid", "META"],
+        prod_yaml,
+        ["--yes"],
+        expect_plan_ok=False,
     )
     assert res_update.exit_code == 0, res_update.output
     assert vault.params.shared_folder_cache[created_sf_uid]["default_can_share"] is False
@@ -3223,18 +3376,14 @@ def test_r3_bug_r2_00_cli_non_default_filename_crud_and_unscoped_manifest_isolat
     assert journal_update["events"][-1]["phase"] == "verified"
 
     prod_yaml.write_text("schema: keeper-vault-sharing.v1\nshared_folders: []\n")
-    res_delete = runner.invoke(
+    res_delete = _invoke_verified_cli_apply(
+        runner,
         cli_group,
-        [
-            "--folder-uid",
-            "META",
-            "apply",
-            str(prod_yaml),
-            "--provider",
-            "commander",
-            "--allow-delete",
-            "--yes",
-        ],
+        tmp_path,
+        ["--folder-uid", "META"],
+        prod_yaml,
+        ["--allow-delete", "--allow-empty-delete", "--yes"],
+        expect_plan_ok=False,
     )
     assert res_delete.exit_code == 0, res_delete.output
     assert created_sf_uid not in vault.params.folder_cache
@@ -3661,9 +3810,8 @@ def test_r3_bug_r2_01_unscoped_folder_uid_none_create_and_readonly_discover_idem
         "schema: keeper-vault-sharing.v1\nshared_folders:\n  - uid_ref: sf\n    path: Engineering\n"
     )
     runner = CliRunner()
-    res_create = runner.invoke(
-        cli_group,
-        ["apply", str(manifest_yaml), "--provider", "commander", "--yes"],
+    res_create = _invoke_verified_cli_apply(
+        runner, cli_group, tmp_path, [], manifest_yaml, ["--yes"], expect_plan_ok=False
     )
     assert res_create.exit_code != 0, res_create.output
     assert "KEEPER_DECLARATIVE_FOLDER" in res_create.output
@@ -3877,18 +4025,14 @@ def test_r4_c1_f2_cli_and_session_oob_acl_delete_and_adopt_update(tmp_path, monk
         "schema: keeper-vault-sharing.v1\nshared_folders:\n  - uid_ref: sf\n    path: Engineering\n"
     )
     runner = CliRunner()
-    res_scoped = runner.invoke(
+    res_scoped = _invoke_verified_cli_apply(
+        runner,
         cli_group,
-        [
-            "--folder-uid",
-            "META",
-            "apply",
-            str(yaml_path),
-            "--provider",
-            "commander",
-            "--allow-delete",
-            "--yes",
-        ],
+        tmp_path,
+        ["--folder-uid", "META"],
+        yaml_path,
+        ["--allow-delete", "--allow-empty-delete", "--yes"],
+        expect_plan_ok=False,
     )
     assert res_scoped.exit_code == 0, res_scoped.output
     assert vault.params.shared_folder_cache[owned_uid]["users"] == []
@@ -3901,9 +4045,14 @@ def test_r4_c1_f2_cli_and_session_oob_acl_delete_and_adopt_update(tmp_path, monk
     vault.params.shared_folder_cache[owned_uid]["users"] = [
         {"username": "carol@example.invalid", "manage_records": True, "manage_users": False}
     ]
-    res_unscoped = runner.invoke(
+    res_unscoped = _invoke_verified_cli_apply(
+        runner,
         cli_group,
-        ["apply", str(yaml_path), "--provider", "commander", "--allow-delete", "--yes"],
+        tmp_path,
+        [],
+        yaml_path,
+        ["--allow-delete", "--allow-empty-delete", "--yes"],
+        expect_plan_ok=False,
     )
     # A live apply with no pinned folder refuses to pick one by name, so the grant stays.
     assert res_unscoped.exit_code != 0, res_unscoped.output
@@ -4742,8 +4891,8 @@ def test_r4_bug_r4_01_symbolic_keeper_uid_collision_cli_apply_and_delete_reconci
     #    `"keeper-vault-sharing:shared_folders:sf:acl_a"` and `"keeper-vault:records:rec1:alice@example.invalid"`.
     foreign_doc = {
         "schema": "keeper-vault-sharing.v1",
-        "folders": [{"uid_ref": "f_new", "path": "ForeignProjects"}],
-        "shared_folders": [{"uid_ref": "sf", "path": "ForeignEng"}],
+        "folders": [{"uid_ref": "f_new", "path": "MetadataF1/ForeignProjects"}],
+        "shared_folders": [{"uid_ref": "sf", "path": "MetadataF1/ForeignEng"}],
         "share_folders": [
             {
                 "kind": "grantee",
@@ -4783,16 +4932,16 @@ def test_r4_bug_r4_01_symbolic_keeper_uid_collision_cli_apply_and_delete_reconci
     assert foreign_by_ref["rs1"].keeper_uid == "keeper-vault:records:rec1:alice@example.invalid"
     foreign_sf_uid = foreign_by_ref["sf"].keeper_uid
 
-    # 2. Active owner (`prod_sharing.yaml` -> `"vault-sharing"`) runs full CLI `apply` CREATE -> UPDATE -> DELETE.
+    # 2. Active owner (`prod_sharing.yaml` -> `"prod_sharing"`) runs full CLI `apply` CREATE -> UPDATE -> DELETE.
     prod_yaml = tmp_path / "prod_sharing.yaml"
     prod_yaml.write_text(
         "schema: keeper-vault-sharing.v1\n"
         "folders:\n"
         "  - uid_ref: f_new\n"
-        "    path: OwnerProjects\n"
+        "    path: MetadataF1/OwnerProjects\n"
         "shared_folders:\n"
         "  - uid_ref: sf\n"
-        "    path: OwnerEng\n"
+        "    path: MetadataF1/OwnerEng\n"
         "share_folders:\n"
         "  - kind: grantee\n"
         "    uid_ref: acl_a\n"
@@ -4812,9 +4961,8 @@ def test_r4_bug_r4_01_symbolic_keeper_uid_collision_cli_apply_and_delete_reconci
         "      can_share: false\n"
     )
     runner = CliRunner()
-    res_create = runner.invoke(
-        cli_group,
-        ["--folder-uid", "F1", "apply", str(prod_yaml), "--provider", "commander", "--yes"],
+    res_create = _invoke_verified_cli_apply(
+        runner, cli_group, tmp_path, ["--folder-uid", "F1"], prod_yaml, ["--yes"]
     )
     assert res_create.exit_code == 0, res_create.output
     journal_path = Path(str(prod_yaml.resolve()) + ".keeper-manifest-journal")
@@ -4827,7 +4975,7 @@ def test_r4_bug_r4_01_symbolic_keeper_uid_collision_cli_apply_and_delete_reconci
     owner_by_ref = {
         (r.marker or {}).get("uid_ref"): r
         for r in sidecars_after_create
-        if (r.marker or {}).get("manifest") == "vault-sharing"
+        if (r.marker or {}).get("manifest") == "prod_sharing"
     }
     owned_sf_uid = owner_by_ref["sf"].keeper_uid
     assert owned_sf_uid != foreign_sf_uid
@@ -4843,10 +4991,10 @@ def test_r4_bug_r4_01_symbolic_keeper_uid_collision_cli_apply_and_delete_reconci
         "schema: keeper-vault-sharing.v1\n"
         "folders:\n"
         "  - uid_ref: f_new\n"
-        "    path: OwnerProjects\n"
+        "    path: MetadataF1/OwnerProjects\n"
         "shared_folders:\n"
         "  - uid_ref: sf\n"
-        "    path: OwnerEng\n"
+        "    path: MetadataF1/OwnerEng\n"
         "share_folders:\n"
         "  - kind: grantee\n"
         "    uid_ref: acl_a\n"
@@ -4865,9 +5013,14 @@ def test_r4_bug_r4_01_symbolic_keeper_uid_collision_cli_apply_and_delete_reconci
         "      can_edit: true\n"
         "      can_share: true\n"
     )
-    res_update = runner.invoke(
+    res_update = _invoke_verified_cli_apply(
+        runner,
         cli_group,
-        ["--folder-uid", "F1", "apply", str(prod_yaml), "--provider", "commander", "--yes"],
+        tmp_path,
+        ["--folder-uid", "F1"],
+        prod_yaml,
+        ["--yes"],
+        expect_plan_ok=False,
     )
     assert res_update.exit_code == 0, res_update.output
     assert vault.params.shared_folder_cache[owned_sf_uid]["users"] == [
@@ -4885,10 +5038,10 @@ def test_r4_bug_r4_01_symbolic_keeper_uid_collision_cli_apply_and_delete_reconci
         "schema: keeper-vault-sharing.v1\n"
         "folders:\n"
         "  - uid_ref: f_new\n"
-        "    path: OwnerProjects\n"
+        "    path: MetadataF1/OwnerProjects\n"
         "shared_folders:\n"
         "  - uid_ref: sf\n"
-        "    path: OwnerEng\n"
+        "    path: MetadataF1/OwnerEng\n"
         "share_folders: []\n"
         "share_records:\n"
         "  - uid_ref: rs_owner\n"
@@ -4898,18 +5051,14 @@ def test_r4_bug_r4_01_symbolic_keeper_uid_collision_cli_apply_and_delete_reconci
         "      can_edit: true\n"
         "      can_share: true\n"
     )
-    res_delete = runner.invoke(
+    res_delete = _invoke_verified_cli_apply(
+        runner,
         cli_group,
-        [
-            "--folder-uid",
-            "F1",
-            "apply",
-            str(prod_yaml),
-            "--provider",
-            "commander",
-            "--allow-delete",
-            "--yes",
-        ],
+        tmp_path,
+        ["--folder-uid", "F1"],
+        prod_yaml,
+        ["--allow-delete", "--allow-empty-delete", "--yes"],
+        expect_plan_ok=False,
     )
     assert res_delete.exit_code == 0, res_delete.output
     assert vault.params.shared_folder_cache[owned_sf_uid]["users"] == []
@@ -5007,7 +5156,7 @@ def test_r4_bug_r4_01_symbolic_keeper_uid_collision_cli_apply_and_delete_reconci
             "can_edit": True,
             "can_share": True,
         },
-        manifest_name="vault-sharing",
+        manifest_name="prod_sharing",
     )
     tamper_handler = tamper_prov._sharing_handler()
     tamper_handler._journal_preobserve(rs_upd_change)

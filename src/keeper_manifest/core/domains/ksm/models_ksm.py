@@ -7,6 +7,7 @@ and config outputs remain offline-only.
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Annotated, Any, Literal, TypeAlias
 
 from pydantic import (
@@ -31,15 +32,16 @@ AppRef: TypeAlias = Annotated[
     str,
     StringConstraints(pattern=r"^keeper-ksm:apps:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"),
 ]
+# A reference may end in a raw Keeper UID, and those can start with - or _.
 RecordRef: TypeAlias = Annotated[
     str,
-    StringConstraints(pattern=r"^keeper-vault:records:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"),
+    StringConstraints(pattern=r"^keeper-vault:records:[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$"),
 ]
 SharedFolderRef: TypeAlias = Annotated[
     str,
     StringConstraints(
         pattern=r"^(keeper-vault-sharing:shared_folders|keeper-vault:shared[-_]folders):"
-        r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        r"[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$"
     ),
 ]
 SecretRef: TypeAlias = RecordRef | SharedFolderRef
@@ -148,6 +150,13 @@ class KsmManifestV1(_KsmModel):
         dup_app_names = _duplicates([app.name.casefold() for app in self.apps])
         if dup_app_names:
             raise ValueError(f"duplicate application name values: {sorted(set(dup_app_names))}")
+
+        client_keys = [
+            (client.app_uid_ref, client.name.casefold()) for client in self.clients if client.name
+        ]
+        dup_clients = sorted(key for key, count in Counter(client_keys).items() if count > 1)
+        if dup_clients:
+            raise ValueError(f"duplicate client (app_uid_ref, name) values: {dup_clients}")
 
         share_keys = [share_key(share) for share in self.record_shares]
         dup_shares = _duplicates(share_keys)

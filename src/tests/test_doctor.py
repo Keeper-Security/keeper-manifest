@@ -146,20 +146,20 @@ def test_km14_doctor_separates_binary_diagnostic_and_enforces_sdk_version_window
 def test_c2b_cap02_doctor_reports_unimportable_sdk_when_metadata_exists_but_import_fails(
     monkeypatch,
 ) -> None:
-    """C2B-CAP-02: When dist metadata exists (18.2.1) but keepercommander import fails, doctor must not claim healthy SDK."""
+    """C2B-CAP-02: When dist metadata exists (18.2.2) but keepercommander import fails, doctor must not claim healthy SDK."""
     from importlib import metadata
 
     from keeper_manifest.providers import commander_version
 
-    assert metadata.version("keepercommander") == "18.2.1"
-    real_import = commander_version.import_module
+    assert metadata.version("keepercommander") == "18.2.2"
+    real_import = commander_version.import_commander_module
 
     def _broken_import(name: str):
         if name == "keepercommander" or name.startswith("keepercommander."):
             raise ImportError("broken C extension")
         return real_import(name)
 
-    monkeypatch.setattr(commander_version, "import_module", _broken_import)
+    monkeypatch.setattr(commander_version, "import_commander_module", _broken_import)
     broken_profile = commander_version.build_commander_capability_profile("commander")
     assert "sdk_installed" not in broken_profile.sdk_capabilities
     assert broken_profile.supports_family("keeper-vault.v1", "plan") is False
@@ -183,4 +183,27 @@ def test_c2b_cap02_doctor_reports_unimportable_sdk_when_metadata_exists_but_impo
     stripped_env["KEEPER_TOTP_SECRET"] = ""
     ok_res = _run(env=stripped_env)
     assert ok_res.exit_code == EXIT_OK
-    assert "18.2.1 (in-process SDK)" in ok_res.output
+    assert "18.2.2 (in-process SDK)" in ok_res.output
+
+
+def test_doctor_survives_cp1252_stdout_encoding() -> None:
+    """`keeper-manifest doctor` must emit ASCII status fallbacks instead of crashing on cp1252."""
+    import subprocess
+    import sys
+
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "keeper_manifest.cli.main", "doctor"],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="cp1252",
+        check=False,
+        timeout=30,
+    )
+    assert proc.returncode == EXIT_OK, f"stderr={proc.stderr!r}\nstdout={proc.stdout!r}"
+    assert "UnicodeEncodeError" not in proc.stderr
+    assert "[OK]" in proc.stdout
+    assert "✓" not in proc.stdout
+    assert "✗" not in proc.stdout
+    assert "○" not in proc.stdout

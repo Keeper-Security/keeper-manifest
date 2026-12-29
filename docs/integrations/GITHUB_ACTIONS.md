@@ -60,7 +60,7 @@ Point `uses:` at your fork or pinned SHA instead of `@main` when you need determ
 
 Two passwordless patterns work with GitHub Actions (`permissions: id-token: write`, audience `https://<keeper host>`, and a federated KSM client created with `secrets-manager client add --federated --oidc-issuer https://token.actions.githubusercontent.com --oidc-subject repo:<org>/<repo>:environment:<env>`):
 
-1. `Keeper-Security/ksm-action@v2` (no local KSM SDK changes needed): pass `KSM_OIDC_CONFIG` (`authType: oauth`) and fetch Commander credentials and/or selected manifests stored in a shared Keeper folder (`<uid>/custom_field/manifest_yaml > file:$RUNNER_TEMP/...`) for the job.
+1. `Keeper-Security/ksm-action@<40-char-commit-sha>` (pin to a reviewed full commit SHA, not the mutable `@v2` tag; no local KSM SDK changes needed): pass `KSM_OIDC_CONFIG` (`authType: oauth`) and fetch Commander credentials and/or selected manifests stored in a shared Keeper folder (`<uid>/custom_field/manifest_yaml > file:$RUNNER_TEMP/...`) for the job.
 2. **Direct `KsmLoginHelper` / `KsmSecretStore` federated config**: set `KSM_CONFIG` (or `KEEPER_MANIFEST_KSM_CONFIG`) to a federated `"authType": "oauth"` JSON file and set `KSM_OIDC_TOKEN_FILE` (preferred, re-read on every request) or `KSM_OIDC_TOKEN`. Until `keeper-secrets-manager-core` ships native `oidc_token` support, Keeper Manifest uses a temporary internal shim (`keeper_manifest.secrets._ksm_oidc_shim`) that sends `Authorization: EncryptedBearer` encrypted with the request transmission key and automatically delegates to the native SDK once `SecretsManager.__init__` accepts `oidc_token`.
 
 ## What's still upstream

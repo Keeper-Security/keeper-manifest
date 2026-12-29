@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,7 @@ def step(name: str, title: str) -> dict[str, Any]:
 def run_script(tmp_path: Path, script: str, **values: str) -> subprocess.CompletedProcess[str]:
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
     env.update(
-        PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+        PATH=os.pathsep.join([str(tmp_path), str(Path(sys.executable).parent), os.environ["PATH"]]),
         RUNNER_TEMP=str(tmp_path),
         GITHUB_OUTPUT=str(tmp_path / "output"),
         GITHUB_ENV=str(tmp_path / "github_env"),
@@ -91,6 +92,17 @@ def test_installs_are_locked_and_precede_materialization(name: str) -> None:
         assert steps.index(install) < steps.index(step(name, "Materialize scoped KSM config"))
 
 
+def _stub_drift_venv(tmp_path: Path, body: str) -> Path:
+    venv_dir = tmp_path / "drift-venv"
+    bin_dir = venv_dir / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for exe in ("keeper-manifest", "keeper"):
+        script = bin_dir / exe
+        script.write_text("#!/usr/bin/env bash\n" + body)
+        script.chmod(0o755)
+    return venv_dir
+
+
 @pytest.mark.parametrize("name", ["plan", "drift"])
 @pytest.mark.parametrize(
     "raw",
@@ -106,8 +118,16 @@ def test_installs_are_locked_and_precede_materialization(name: str) -> None:
     ],
 )
 def test_plan_output_malformed_fails_closed(tmp_path: Path, name: str, raw: str) -> None:
-    stub(tmp_path, "keeper-manifest", 'printf "%s" "$FAKE_JSON"; echo SECRET_MARKER >&2; exit 0\n')
-    result = run_script(tmp_path, step(name, "Run keeper-manifest plan")["run"], FAKE_JSON=raw)
+    body = 'printf "%s" "$FAKE_JSON"; echo SECRET_MARKER >&2; exit 0\n'
+    stub(tmp_path, "keeper-manifest", body)
+    extra: dict[str, str] = {"FAKE_JSON": raw}
+    if name == "plan":
+        (tmp_path / "manifest-SECRET_MARKER.yaml").write_text(
+            "schema: keeper-vault.v1\nrecords: []\n", encoding="utf-8"
+        )
+    if name == "drift":
+        extra["KM_DRIFT_VENV"] = str(_stub_drift_venv(tmp_path, body))
+    result = run_script(tmp_path, step(name, "Run keeper-manifest plan")["run"], **extra)
     assert result.returncode != 0
     assert "SECRET_MARKER" not in result.stdout + result.stderr
     assert not (tmp_path / "output").exists()
@@ -115,7 +135,8 @@ def test_plan_output_malformed_fails_closed(tmp_path: Path, name: str, raw: str)
 
 @pytest.mark.parametrize("name", ["plan", "drift"])
 def test_only_numeric_counts_reach_report(tmp_path: Path, name: str) -> None:
-    stub(tmp_path, "keeper-manifest", 'printf "%s" "$FAKE_JSON"; echo SECRET_MARKER >&2; exit 2\n')
+    body = 'printf "%s" "$FAKE_JSON"; echo SECRET_MARKER >&2; exit 2\n'
+    stub(tmp_path, "keeper-manifest", body)
     raw = json.dumps(
         {
             "summary": {"create": 1, "update": 2, "delete": 0, "conflict": 0},
@@ -124,7 +145,14 @@ def test_only_numeric_counts_reach_report(tmp_path: Path, name: str) -> None:
             ],
         }
     )
-    result = run_script(tmp_path, step(name, "Run keeper-manifest plan")["run"], FAKE_JSON=raw)
+    extra: dict[str, str] = {"FAKE_JSON": raw}
+    if name == "plan":
+        (tmp_path / "manifest-SECRET_MARKER.yaml").write_text(
+            "schema: keeper-vault.v1\nrecords: []\n", encoding="utf-8"
+        )
+    if name == "drift":
+        extra["KM_DRIFT_VENV"] = str(_stub_drift_venv(tmp_path, body))
+    result = run_script(tmp_path, step(name, "Run keeper-manifest plan")["run"], **extra)
     assert result.returncode == 0, result.stderr
     output = (tmp_path / "output").read_text()
     report_path = next(
@@ -139,15 +167,13 @@ def test_only_numeric_counts_reach_report(tmp_path: Path, name: str) -> None:
 def test_drift_issue_identity_is_stable_per_manifest_without_revealing_path(
     tmp_path: Path,
 ) -> None:
-    stub(
-        tmp_path,
-        "keeper-manifest",
-        'echo \'{"summary":{"create":1,"update":0,"delete":0,"conflict":0}}\'\nexit 2\n',
-    )
+    body = 'echo \'{"summary":{"create":1,"update":0,"delete":0,"conflict":0}}\'\nexit 2\n'
+    stub(tmp_path, "keeper-manifest", body)
+    venv_dir = _stub_drift_venv(tmp_path, body)
     run = step("drift", "Run keeper-manifest plan")["run"]
     keys = []
     for path in ("manifest-a.yaml", "manifest-b.yaml"):
-        result = run_script(tmp_path, run, INPUT_MANIFEST_PATH=path)
+        result = run_script(tmp_path, run, INPUT_MANIFEST_PATH=path, KM_DRIFT_VENV=str(venv_dir))
         assert result.returncode == 0
         output = (tmp_path / "output").read_text()
         key = next(
@@ -199,16 +225,20 @@ def test_drift_requires_canonical_scoped_uid_and_folder(tmp_path: Path) -> None:
 @pytest.mark.parametrize("name", ["plan", "drift"])
 @pytest.mark.parametrize("exit_code", [0, 2, 4, 1, 7])
 def test_plan_status_and_no_command_output_leaks(tmp_path: Path, name: str, exit_code: int) -> None:
-    stub(
-        tmp_path,
-        "keeper-manifest",
+    body = (
         'printf "%s\\n" "$@" > "$RUNNER_TEMP/argv"\n'
         'echo \'{"summary":{"create":0,"update":0,"delete":0,"conflict":0}}\'\n'
-        'echo SECRET_MARKER >&2\nexit "$FAKE_EXIT"\n',
+        'echo SECRET_MARKER >&2\nexit "$FAKE_EXIT"\n'
     )
-    result = run_script(
-        tmp_path, step(name, "Run keeper-manifest plan")["run"], FAKE_EXIT=str(exit_code)
-    )
+    stub(tmp_path, "keeper-manifest", body)
+    extra: dict[str, str] = {"FAKE_EXIT": str(exit_code)}
+    if name == "plan":
+        (tmp_path / "manifest-SECRET_MARKER.yaml").write_text(
+            "schema: keeper-vault.v1\nrecords: []\n", encoding="utf-8"
+        )
+    if name == "drift":
+        extra["KM_DRIFT_VENV"] = str(_stub_drift_venv(tmp_path, body))
+    result = run_script(tmp_path, step(name, "Run keeper-manifest plan")["run"], **extra)
     assert (result.returncode == 0) == (exit_code in {0, 2, 4})
     assert "SECRET_MARKER" not in result.stdout + result.stderr
     argv = (tmp_path / "argv").read_text().splitlines()
@@ -242,6 +272,11 @@ def test_install_hashes_and_scrubbed_secret_env(tmp_path: Path, name: str) -> No
     stub(
         tmp_path,
         "python",
+        'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "venv" ]; then\n'
+        '  mkdir -p "$3/bin"\n'
+        f'  ln -sf "{tmp_path}/python" "$3/bin/python"\n'
+        "  exit 0\n"
+        "fi\n"
         f'printf "%s\\n" "$@" > "{tmp_path}/args"\n'
         f'printf "%s" "${{KSM_CONFIG-unset}}" > "{tmp_path}/installer-env"\n'
         "echo SECRET_MARKER; echo SECRET_MARKER >&2\n",

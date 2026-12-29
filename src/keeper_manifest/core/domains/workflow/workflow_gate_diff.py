@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.workflow.models_workflow_gate import WorkflowGateManifestV1
 
@@ -60,7 +61,7 @@ def compute_workflow_gate_diff(
 
 
 def _ref_leaf(ref: Any) -> str:
-    return str(ref).rsplit(":", 1)[-1]
+    return canonical_ref_key(str(ref))
 
 
 def _workflow_gate_record_uid(payload: Mapping[str, Any]) -> str | None:

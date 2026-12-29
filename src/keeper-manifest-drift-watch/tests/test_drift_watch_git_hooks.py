@@ -104,7 +104,7 @@ def _git_subcommand(argv: list[str]) -> str:
 
 
 def _assert_safe_git_prefix(argv: list[str]) -> None:
-    assert argv[0] == "git"
+    assert os.path.isabs(argv[0]) and Path(argv[0]).name == "git"
     assert argv[1] == "--no-pager"
     assert argv[2] == "-c"
     assert argv[3].startswith("core.hooksPath=")
@@ -201,8 +201,8 @@ def test_drift_watch_git_disables_hooks_fsmonitor_and_scopes_tokens(
     )
     assert head_branch.stdout.strip() == "main"
 
-    # Expected 1 (standalone validate) + 6 (_create_and_push_branch) + 2 (status checks) = 9 calls.
-    assert len(captured) == 9
+    # Expected 1 (standalone validate) + 7 (_create_and_push_branch) + 2 (status checks) = 10 calls.
+    assert len(captured) == 10
     seen_subcommands: list[str] = []
     for argv, env_map in captured:
         _assert_safe_git_prefix(argv)
@@ -223,6 +223,7 @@ def test_drift_watch_git_disables_hooks_fsmonitor_and_scopes_tokens(
         "check-ref-format",
         "check-ref-format",
         "check-ref-format",
+        "diff",
         "checkout",
         "commit",
         "push",
@@ -232,10 +233,61 @@ def test_drift_watch_git_disables_hooks_fsmonitor_and_scopes_tokens(
     ]
 
 
+def test_create_and_push_branch_refuses_staged_secret_even_without_clean_git_flag(
+    tmp_path: Path,
+) -> None:
+    repo_dir, remote_dir = _init_local_repo_with_remote(tmp_path)
+    secret_file = repo_dir / "wip_secret.env"
+    secret_file.write_text("TOKEN=synthetic-staged-value\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_dir), "add", "wip_secret.env"], check=True)
+
+    cfg = drift_watch.WatchConfig(
+        manifest_paths=[str(repo_dir / "manifest.yaml")],
+        repo_dir=str(repo_dir),
+        require_clean_git=False,
+    )
+    assert cfg.require_clean_git is False
+
+    branch_name = "drift/must-refuse-staged"
+    ok = _create_and_push_branch(
+        branch_name,
+        str(repo_dir / "manifest.yaml"),
+        {},
+        "main",
+        repo_dir=str(repo_dir),
+    )
+    assert ok is False
+
+    # Branch must not exist locally or on the remote, and HEAD must stay on main.
+    local_ref = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "--verify", f"refs/heads/{branch_name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert local_ref.returncode != 0
+    remote_ref = subprocess.run(
+        ["git", "-C", str(remote_dir), "rev-parse", "--verify", f"refs/heads/{branch_name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert remote_ref.returncode != 0
+    head_branch = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert head_branch.stdout.strip() == "main"
+
+
 def test_open_github_pr_scopes_tokens_to_push_and_gh_only(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    fake_gh_resolver: Path,
 ) -> None:
+    del fake_gh_resolver
     repo_dir, _remote_dir = _init_local_repo_with_remote(tmp_path)
     hook_marker = tmp_path / "hook-canary.log"
     _install_hook_scripts(repo_dir / ".git" / "hooks", hook_marker, prefix="dotgit")
@@ -250,7 +302,7 @@ def test_open_github_pr_scopes_tokens_to_push_and_gh_only(
         env_raw = kwargs.get("env")
         env_copy = dict(env_raw) if isinstance(env_raw, dict) else None
         captured.append((argv, env_copy))
-        if argv[0] == "gh":
+        if Path(argv[0]).name == "gh":
             return subprocess.CompletedProcess(
                 argv, 0, stdout="https://github.com/org/repo/pull/1\n", stderr=""
             )
@@ -275,12 +327,12 @@ def test_open_github_pr_scopes_tokens_to_push_and_gh_only(
 
     assert pr_url == "https://github.com/org/repo/pull/1"
     assert not hook_marker.exists()
-    assert len(captured) == 7
+    assert len(captured) == 8
 
     for argv, env_map in captured:
         assert env_map is not None
-        if argv[0] == "gh":
-            assert argv[:3] == ["gh", "pr", "create"]
+        if Path(argv[0]).name == "gh":
+            assert os.path.isabs(argv[0]) and argv[1:3] == ["pr", "create"]
             assert env_map.get("GITHUB_TOKEN") == _TOKEN_CANARY
             assert env_map.get("GH_TOKEN") == _GH_CANARY
             continue
@@ -295,3 +347,152 @@ def test_open_github_pr_scopes_tokens_to_push_and_gh_only(
                 assert "--no-verify" in argv
             assert "GITHUB_TOKEN" not in env_map
             assert "GH_TOKEN" not in env_map
+
+
+def test_create_and_push_branch_refuses_staged_gitlink_with_ignore_submodules_all(
+    tmp_path: Path,
+) -> None:
+    repo_dir, remote_dir = _init_local_repo_with_remote(tmp_path)
+    sub_dir = tmp_path / "sub"
+    subprocess.run(["git", "init", "-b", "main", str(sub_dir)], check=True)
+    subprocess.run(["git", "-C", str(sub_dir), "config", "user.name", "Test User"], check=True)
+    subprocess.run(
+        ["git", "-C", str(sub_dir), "config", "user.email", "test@example.invalid"],
+        check=True,
+    )
+    (sub_dir / "README.md").write_text("sub\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(sub_dir), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(sub_dir), "commit", "-m", "sub init"], check=True)
+    sub_sha = subprocess.run(
+        ["git", "-C", str(sub_dir), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "config", "diff.ignoreSubmodules", "all"],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_dir),
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            sub_sha,
+            "nested-sub",
+        ],
+        check=True,
+    )
+
+    branch_name = "drift/must-refuse-gitlink"
+    ok = _create_and_push_branch(
+        branch_name,
+        str(repo_dir / "manifest.yaml"),
+        {},
+        "main",
+        repo_dir=str(repo_dir),
+    )
+    assert ok is False
+
+    local_ref = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "--verify", f"refs/heads/{branch_name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert local_ref.returncode != 0
+    remote_ref = subprocess.run(
+        ["git", "-C", str(remote_dir), "rev-parse", "--verify", f"refs/heads/{branch_name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert remote_ref.returncode != 0
+    head_branch = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert head_branch.stdout.strip() == "main"
+
+
+def test_exec_and_capture_bounds_fallback_stdout_and_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limit = drift_watch._MAX_PLAN_STDOUT_BYTES
+    oversized_b = b"x" * (limit + 500)
+    oversized_s = "y" * (limit + 500)
+
+    def _fake_bytes(*_a: Any, **_kw: Any) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(["git"], 0, stdout=oversized_b, stderr=oversized_b)
+
+    monkeypatch.setattr(
+        drift_watch.km_exec.UserCommandExec, "resolve_and_audit", lambda c, cwd=None: c
+    )
+    monkeypatch.setattr(drift_watch.km_exec.UserCommandExec, "run", _fake_bytes)
+    res_b = drift_watch._exec_and_capture(["git", "status"], cwd=None, env={}, timeout=5)
+    assert len(res_b.stdout) == limit + 1
+    assert len(res_b.stderr) == limit + 1
+
+    def _fake_str(*_a: Any, **_kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["git"], 0, stdout=oversized_s, stderr=oversized_s)
+
+    monkeypatch.setattr(drift_watch.km_exec.UserCommandExec, "run", _fake_str)
+    res_s = drift_watch._exec_and_capture(["git", "status"], cwd=None, env={}, timeout=5)
+    assert len(res_s.stdout) == limit + 1
+    assert len(res_s.stderr) == limit + 1
+
+
+def test_git_working_tree_is_clean_detects_dirty_ignored_submodule(tmp_path: Path) -> None:
+    repo_dir, _remote_dir = _init_local_repo_with_remote(tmp_path)
+    sub_dir = tmp_path / "nested-origin"
+    subprocess.run(["git", "init", "-b", "main", str(sub_dir)], check=True)
+    subprocess.run(["git", "-C", str(sub_dir), "config", "user.name", "Test User"], check=True)
+    subprocess.run(
+        ["git", "-C", str(sub_dir), "config", "user.email", "test@example.invalid"],
+        check=True,
+    )
+    (sub_dir / "README.md").write_text("nested\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(sub_dir), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(sub_dir), "commit", "-m", "nested init"], check=True)
+
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_dir),
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            str(sub_dir),
+            "nested",
+        ],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "config", "submodule.nested.ignore", "all"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "commit", "-m", "add nested submodule"],
+        check=True,
+    )
+    assert drift_watch._git_working_tree_is_clean(cwd=str(repo_dir)) is True
+
+    (repo_dir / "nested" / "dirty.txt").write_text("untracked\n", encoding="utf-8")
+    # Default git status hides the dirty submodule when submodule.nested.ignore=all.
+    default_status = subprocess.run(
+        ["git", "-C", str(repo_dir), "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert default_status.stdout.strip() == ""
+    assert drift_watch._git_working_tree_is_clean(cwd=str(repo_dir)) is False

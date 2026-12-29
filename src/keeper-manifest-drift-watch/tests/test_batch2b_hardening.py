@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import os
+import re
+import stat
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from keeper_manifest_drift_watch.drift_watch import (
     DriftResult,
@@ -15,18 +22,108 @@ from keeper_manifest_drift_watch.drift_watch import (
 )
 
 
-def test_format_pr_body_keeps_cli_path_readable_and_fence_safe() -> None:
+def _extract_bash_command(body: str) -> str:
+    match = re.search(r"(?m)^(`{3,})bash\n(.*?)\n\1$", body, re.DOTALL)
+    assert match is not None, f"expected balanced bash fence in PR body:\n{body}"
+    return match.group(2)
+
+
+def _run_pr_apply_command(
+    tmp_path: Path, cmd: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    stub = bin_dir / "keeper-manifest"
+    stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "print('STUB_ARGV=' + json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+    proc = subprocess.run(
+        ["/bin/sh", "-c", cmd],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=tmp_path,
+        env=env,
+    )
+    lines = proc.stdout.strip().splitlines()
+    assert len(lines) == 2 and all(line.startswith("STUB_ARGV=") for line in lines), (
+        proc.stdout,
+        proc.stderr,
+    )
+    return proc, [json.loads(line.removeprefix("STUB_ARGV=")) for line in lines]
+
+
+@pytest.mark.parametrize(
+    ("manifest_path", "expected_arg"),
+    [
+        ("envs/prod.yaml", "envs/prod.yaml"),
+        ("target[decoy].yaml", "target[decoy].yaml"),
+        ("envs/prod|eu`tick`.yaml", "envs/prod|eu`tick`.yaml"),
+        ("envs/<prod>.yaml", "envs/<prod>.yaml"),
+        ("envs/a```b.yaml", "envs/a```b.yaml"),
+        ("envs/with space $(id).yaml", "envs/with space $(id).yaml"),
+        ("-leading-dash.yaml", "./-leading-dash.yaml"),
+    ],
+)
+def test_format_pr_body_preserves_exact_manifest_target_in_sh(
+    tmp_path: Path, manifest_path: str, expected_arg: str
+) -> None:
+    if manifest_path == "target[decoy].yaml":
+        (tmp_path / "target[decoy].yaml").write_text("schema: keeper-vault.v1\n", encoding="utf-8")
+        (tmp_path / "targetdecoy.yaml").write_text("schema: keeper-vault.v1\n", encoding="utf-8")
+
     drift = DriftResult(
-        manifest_path="envs/prod|eu`tick`.yaml",
+        manifest_path=manifest_path,
         has_drift=True,
-        plan_summary={"create": 1},
+        plan_summary={"update": 1},
     )
     body = _format_pr_body(drift)
-    bash_block = body.split("```bash\n", 1)[1].split("\n```", 1)[0]
-    assert "&#96;" not in bash_block
-    assert "\\|" not in bash_block
-    assert "`" not in bash_block
-    assert "prod|eutick.yaml" in bash_block
+    bash_cmd = _extract_bash_command(body)
+    assert "&#96;" not in bash_cmd
+    assert "\\|" not in bash_cmd
+    proc, argvs = _run_pr_apply_command(tmp_path, bash_cmd)
+    assert proc.returncode == 0
+    assert argvs == [
+        ["plan", expected_arg, "--out", "plan.json", "--json"],
+        [
+            "apply",
+            expected_arg,
+            "--plan",
+            "plan.json",
+            "--expected-plan-sha256",
+            "<plan_sha256>",
+            "--auto-approve",
+        ],
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "envs/bad\nprintf INJECTED;.yaml",
+        "envs/esc\x1b[31m.yaml",
+        "envs/bidi\u202e.yaml",
+    ],
+)
+def test_format_pr_body_omits_apply_command_for_control_chars(bad_path: str) -> None:
+    drift = DriftResult(
+        manifest_path=bad_path,
+        has_drift=True,
+        plan_summary={"update": 1},
+    )
+    body = _format_pr_body(drift)
+    assert "```bash" not in body
+    assert "command omitted because the path contains characters" in body
+    assert "keeper-manifest apply '" not in body
+    assert "keeper-manifest apply envs/" not in body
+    assert "\nbad" not in body
+    assert "\nprintf INJECTED" not in body
 
 
 def test_minimal_git_gh_env_strips_keeper_and_servicenow_secrets(monkeypatch) -> None:
@@ -64,7 +161,10 @@ def test_open_github_pr_rejects_leading_dash_repo() -> None:
         mock_run.assert_not_called()
 
 
-def test_open_github_pr_env_excludes_keeper_secrets(monkeypatch) -> None:
+def test_open_github_pr_env_excludes_keeper_secrets(
+    monkeypatch: pytest.MonkeyPatch, fake_gh_resolver: Path
+) -> None:
+    del fake_gh_resolver
     monkeypatch.setenv("KEEPER_PASSWORD", "leak-me-not")  # pragma: allowlist secret
     captured_envs: list[dict[str, str]] = []
 

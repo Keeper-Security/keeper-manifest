@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind, DiffStrategy
 from keeper_manifest.core.errors import CollisionError, OwnershipError
-from keeper_manifest.core.interfaces import LiveRecord
+from keeper_manifest.core.interfaces import LiveRecord, TrashObservation
 from keeper_manifest.core.metadata import (
     MANAGER_NAME as _DEFAULT_MANAGER_NAME,
 )
@@ -63,6 +63,104 @@ def _index_live(
     return by_uid_ref, by_title
 
 
+def _trashed_row_uid(row: Mapping[str, Any]) -> str:
+    return str(
+        row.get("keeper_uid")
+        or row.get("record_uid")
+        or row.get("Record UID")
+        or row.get("uid")
+        or ""
+    ).strip()
+
+
+def _trashed_row_title(row: Mapping[str, Any]) -> str:
+    return str(row.get("title") or row.get("Name") or row.get("name") or "")
+
+
+def _trashed_row_type(row: Mapping[str, Any]) -> str:
+    return str(row.get("record_type") or row.get("Record Type") or row.get("type") or "").strip()
+
+
+def _index_trashed_by_uid_ref(
+    trashed_records: Sequence[Mapping[str, Any]] | None,
+) -> dict[str, dict[str, Any]]:
+    """Index trashed records carrying a ``uid_ref`` marker for Trash-conflict checks."""
+    out: dict[str, dict[str, Any]] = {}
+    if not trashed_records:
+        return out
+    for row in trashed_records:
+        if not isinstance(row, Mapping):
+            continue
+        marker_raw = row.get("marker")
+        marker = dict(marker_raw) if isinstance(marker_raw, Mapping) else {}
+        uid_ref = str(marker.get("uid_ref") or row.get("uid_ref") or "").strip()
+        keeper_uid = _trashed_row_uid(row)
+        if uid_ref and keeper_uid:
+            out.setdefault(uid_ref, {"keeper_uid": keeper_uid, "marker": marker})
+    return out
+
+
+def _index_trashed_lookup(
+    trashed_records: Sequence[Mapping[str, Any]] | None,
+) -> tuple[
+    dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[tuple[str, str], dict[str, Any]]
+]:
+    """Index trashed records by marker ``uid_ref``, ``keeper_uid``, and unchecked ``(type, title)``."""
+    from keeper_manifest.core.vault_models import normalize_vault_record_type
+
+    by_uid_ref = _index_trashed_by_uid_ref(trashed_records)
+    by_uid: dict[str, dict[str, Any]] = {}
+    by_type_title: dict[tuple[str, str], dict[str, Any]] = {}
+    if not trashed_records:
+        return by_uid_ref, by_uid, by_type_title
+    for row in trashed_records:
+        if not isinstance(row, Mapping):
+            continue
+        keeper_uid = _trashed_row_uid(row)
+        if not keeper_uid:
+            continue
+        marker_raw = row.get("marker")
+        marker = dict(marker_raw) if isinstance(marker_raw, Mapping) else {}
+        by_uid.setdefault(keeper_uid, {"keeper_uid": keeper_uid, "marker": marker})
+        if marker or row.get("marker_checked"):
+            continue
+        title = _trashed_row_title(row)
+        raw_type = _trashed_row_type(row)
+        if title:
+            norm_type = normalize_vault_record_type(raw_type) if raw_type else ""
+            by_type_title.setdefault(
+                (norm_type, title),
+                {"keeper_uid": keeper_uid, "marker": marker},
+            )
+    return by_uid_ref, by_uid, by_type_title
+
+
+def _match_trashed_record(
+    *,
+    uid_ref: str,
+    resource_type: str,
+    title: str,
+    payload: Mapping[str, Any],
+    trashed_by_uid_ref: Mapping[str, dict[str, Any]],
+    trashed_by_uid: Mapping[str, dict[str, Any]],
+    trashed_by_type_title: Mapping[tuple[str, str], dict[str, Any]],
+) -> dict[str, Any] | None:
+    if uid_ref and uid_ref in trashed_by_uid_ref:
+        return trashed_by_uid_ref[uid_ref]
+    explicit_uid = str(payload.get("keeper_uid") or "").strip()
+    if explicit_uid and explicit_uid in trashed_by_uid:
+        return trashed_by_uid[explicit_uid]
+    if title:
+        from keeper_manifest.core.vault_models import normalize_vault_record_type
+
+        norm_type = normalize_vault_record_type(resource_type)
+        hit = trashed_by_type_title.get((norm_type, title))
+        if hit is not None:
+            return hit
+        return trashed_by_type_title.get(("", title))
+    return None
+
+
 def _classify_desired_records(
     desired: list[tuple[str, str, str, dict[str, Any]]],
     live_records: list[LiveRecord],
@@ -71,6 +169,8 @@ def _classify_desired_records(
     adopt: bool,
     vault_login_diff: bool = False,
     pre_marker_uid_refs: frozenset[str] | set[str] | None = None,
+    trashed_records: Sequence[Mapping[str, Any]] | None = None,
+    trash_observation: TrashObservation | None = None,
 ) -> tuple[list[Change], set[str]]:
     """Match the whole desired set before classifying, with one live UID per row.
 
@@ -84,7 +184,7 @@ def _classify_desired_records(
     conflicts: dict[int, str] = {}
     protected: set[str] = set()
     claims: dict[str, list[int]] = {}
-    for index, (uid_ref, resource_type, title, _payload) in enumerate(desired):
+    for index, (uid_ref, resource_type, title, payload) in enumerate(desired):
         live = by_uid_ref.get(uid_ref)
         if live is None:
             candidates = [
@@ -96,6 +196,10 @@ def _classify_desired_records(
                     and candidate_ref in desired_refs
                 )
             ]
+            if len(candidates) > 1 and payload.get("keeper_uid"):
+                # Two live records share this title; the manifest names one exactly.
+                exact = [c for c in candidates if c.keeper_uid == payload["keeper_uid"]]
+                candidates = exact or candidates
             if len(candidates) > 1:
                 uids = sorted(candidate.keeper_uid for candidate in candidates)
                 conflicts[index] = f"ambiguous title match for '{title}': {', '.join(uids)}"
@@ -119,9 +223,35 @@ def _classify_desired_records(
     uid_ref_to_keeper_uid = {
         ref: rec.keeper_uid for ref, rec in by_uid_ref.items() if ref and rec.keeper_uid
     }
+    effective_trashed: Sequence[Mapping[str, Any]] | None = trashed_records
+    trash_unavailable_reason: str | None = None
+    if trash_observation is not None:
+        if trash_observation.verified:
+            effective_trashed = trash_observation.records
+        else:
+            effective_trashed = None
+            trash_unavailable_reason = (
+                str(trash_observation.error or "").strip() or "Trash discovery unavailable"
+            )
+    trashed_by_uid_ref, trashed_by_uid, trashed_by_type_title = _index_trashed_lookup(
+        effective_trashed
+    )
     changes: list[Change] = []
     for index, (uid_ref, resource_type, title, payload) in enumerate(desired):
         live = matches[index]
+        trashed_hit = (
+            _match_trashed_record(
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                title=title,
+                payload=payload,
+                trashed_by_uid_ref=trashed_by_uid_ref,
+                trashed_by_uid=trashed_by_uid,
+                trashed_by_type_title=trashed_by_type_title,
+            )
+            if live is None and index not in conflicts
+            else None
+        )
         if index in conflicts:
             change = Change(
                 kind=ChangeKind.CONFLICT,
@@ -130,6 +260,21 @@ def _classify_desired_records(
                 title=title,
                 keeper_uid=live.keeper_uid if live is not None else None,
                 reason=conflicts[index],
+            )
+        elif trashed_hit is not None:
+            trashed_uid = trashed_hit["keeper_uid"]
+            change = Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=uid_ref or None,
+                resource_type=resource_type,
+                title=title,
+                keeper_uid=trashed_uid,
+                reason=(
+                    f"managed record '{uid_ref}' ({trashed_uid}) is in Keeper Trash; "
+                    f"run `keeper trash restore {trashed_uid}` to restore it, or restore and "
+                    "permanently delete it (note: `keeper trash purge` empties the entire Trash "
+                    "bin) before recreating"
+                ),
             )
         else:
             change = _classify_desired(
@@ -145,6 +290,20 @@ def _classify_desired_records(
                 pre_marker_uid_refs=pre_marker_uid_refs,
                 uid_ref_to_keeper_uid=uid_ref_to_keeper_uid,
             )
+            if change.kind is ChangeKind.CREATE and trash_unavailable_reason is not None:
+                from keeper_manifest.core.redact import redact
+
+                safe_reason = str(redact(trash_unavailable_reason))
+                change = Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    title=change.title,
+                    reason=(
+                        "cannot verify record is absent from Keeper Trash; "
+                        f"refusing to CREATE without verified Trash observation ({safe_reason})"
+                    ),
+                )
         changes.append(change)
         if live is not None:
             protected.add(live.keeper_uid)
@@ -209,6 +368,16 @@ def _raise_unsupported_marker_version(
         )
 
 
+def _extract_row_revision(row: Mapping[str, Any]) -> int | str | None:
+    """Return a valid provider revision from a raw live row mapping, or ``None``."""
+    rev = row.get("revision")
+    if isinstance(rev, str) and rev.strip():
+        return rev
+    if isinstance(rev, int) and not isinstance(rev, bool):
+        return rev
+    return None
+
+
 def _classify_adoption_or_title_conflict(
     *,
     uid_ref: str,
@@ -234,6 +403,7 @@ def _classify_adoption_or_title_conflict(
                 before=live.payload,
                 after=payload,
                 reason="retry: attach missing ownership marker from incomplete apply",
+                revision=live.revision,
             )
         if not adopt:
             return Change(
@@ -253,6 +423,7 @@ def _classify_adoption_or_title_conflict(
             before=live.payload,
             after=payload,
             reason="adoption: write ownership marker",
+            revision=live.revision,
         )
     return None
 
@@ -488,6 +659,7 @@ def _classify_desired(
         keeper_uid=live.keeper_uid,
         before=before,
         after=after,
+        revision=live.revision,
     )
 
 
@@ -588,8 +760,14 @@ def _classify_orphans(
     return out
 
 
-def _raise_live_record_collisions(live_records: list[LiveRecord]) -> None:
-    """Reject ambiguous live-record matches before diffing desired state."""
+def _raise_live_record_collisions(
+    live_records: list[LiveRecord], *, named_uids: frozenset[str] = frozenset()
+) -> None:
+    """Reject ambiguous live-record matches before diffing desired state.
+
+    ``named_uids`` are records the manifest names by ``keeper_uid``. Those are
+    exact, so a shared title is only a problem when some record is not named.
+    """
     marker_matches: dict[tuple[str | None, str], list[LiveRecord]] = {}
     title_matches: dict[tuple[str, str], list[LiveRecord]] = {}
 
@@ -627,6 +805,8 @@ def _raise_live_record_collisions(live_records: list[LiveRecord]) -> None:
             continue
         marker_uids = [(live.marker or {}).get("uid_ref") for live in matches]
         if all(uid for uid in marker_uids) and len(set(marker_uids)) == len(marker_uids):
+            continue
+        if all(uid or live.keeper_uid in named_uids for uid, live in zip(marker_uids, matches)):
             continue
         reason = f"duplicate titles found for '{title}' - cannot safely resolve; rename one"
         if not any(marker_uids):
@@ -736,6 +916,7 @@ def owned_artifact_orphan_changes(
                 reason=None
                 if allow_delete
                 else "owned policy artifact absent from desired state; allow-delete required",
+                revision=_extract_row_revision(row) if allow_delete else None,
             )
         )
     return result
@@ -801,4 +982,5 @@ def classify_live_item_change(
         before=dict(live_row),
         after=payload,
         manifest_name=manifest_name,
+        revision=_extract_row_revision(live_row),
     )

@@ -22,19 +22,20 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries.identity import select_unique_by_key
 from keeper_manifest.core.diff import Change
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.domains.vault.vault_diff import (
+    _KEEPER_FILL_RESOURCE_TYPE,
+    _KEEPER_FILL_SETTING_RESOURCE_TYPE,
+    _KEEPER_FILL_UID_REF,
+)
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     positive_int_env,
     read_bytes_limited,
-)
-from keeper_manifest.core.vault_diff import (
-    _KEEPER_FILL_RESOURCE_TYPE,
-    _KEEPER_FILL_SETTING_RESOURCE_TYPE,
-    _KEEPER_FILL_UID_REF,
 )
 from keeper_manifest.providers._commander.msp import (
     _msp_file_plan_slug,
@@ -230,18 +231,28 @@ def _resolve_nested_pam_user_live(
     user: Mapping[str, Any],
     live_records: list[LiveRecord],
 ) -> LiveRecord | None:
-    live_by_title: dict[tuple[str, str], LiveRecord] = {
-        (r.resource_type, str((r.marker or {}).get("title") or "")): r for r in live_records
-    }
     user_uid_ref = _non_empty_str(user.get("uid_ref")) or ""
     user_title = str(user.get("title") or "").strip()
+    pam_users = [record for record in live_records if record.resource_type == "pamUser"]
     if user_uid_ref:
-        for record in live_records:
-            if record.resource_type != "pamUser":
-                continue
-            if (record.marker or {}).get("uid_ref") == user_uid_ref:
-                return record
-    return live_by_title.get(("pamUser", user_title))
+        uid_match = select_unique_by_key(
+            pam_users,
+            key=lambda record: str((record.marker or {}).get("uid_ref") or ""),
+            target=user_uid_ref,
+            entity_label="pamUser uid_ref",
+            hint="deduplicate live ownership markers before retrying",
+            error_factory=lambda msg: OwnershipError(reason=msg),
+        )
+        if uid_match is not None:
+            return uid_match
+    return select_unique_by_key(
+        pam_users,
+        key=lambda record: str((record.marker or {}).get("title") or ""),
+        target=user_title,
+        entity_label="pamUser title",
+        hint="pin an explicit uid_ref to disambiguate duplicate titles",
+        error_factory=lambda msg: OwnershipError(reason=msg),
+    )
 
 
 def _manifest_parent_resource_for_nested_user(
@@ -417,9 +428,13 @@ def _is_retryable_keeper_session_text(stdout: str | None, stderr: str | None) ->
 def _ensure_pam_workflow_config_commands_available() -> None:
     """Fail fast when ``pam workflow`` in-process commands are not packaged."""
     try:
-        from keepercommander.commands.workflow.config_commands import (  # noqa: F401
-            WorkflowCreateCommand,
-            WorkflowUpdateCommand,
+        from keeper_manifest.providers._commander_facade import import_commander_attr
+
+        import_commander_attr(
+            "keepercommander.commands.workflow.config_commands", "WorkflowCreateCommand"
+        )
+        import_commander_attr(
+            "keepercommander.commands.workflow.config_commands", "WorkflowUpdateCommand"
         )
     except (ImportError, AttributeError) as exc:
         raise CapabilityError(

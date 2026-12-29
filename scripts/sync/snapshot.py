@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.path_guard import atomic_write_text
 from scripts.sync.baseline import run_local_baseline_audit
 from scripts.sync.extractor import build_snapshot
 from scripts.sync.formatter import render_markdown
@@ -139,11 +140,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.internal_dir.mkdir(parents=True, exist_ok=True)
     matrix_path.parent.mkdir(parents=True, exist_ok=True)
     if args.format in ("json", "both"):
-        snapshot_path.write_text(
-            json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        atomic_write_text(
+            snapshot_path,
+            json.dumps(snapshot, indent=2, sort_keys=True) + "\n",
+            mode=0o644,
         )
     if args.format in ("markdown", "both"):
-        matrix_path.write_text(render_markdown(snapshot, warnings), encoding="utf-8")
+        atomic_write_text(matrix_path, render_markdown(snapshot, warnings), mode=0o644)
 
     if warnings:
         for w in warnings:

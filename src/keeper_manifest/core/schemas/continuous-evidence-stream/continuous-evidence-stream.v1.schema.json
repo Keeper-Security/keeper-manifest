@@ -10,8 +10,11 @@
     "notes": "Commander has no scheduler or streaming apply verb. Use cron, CI, drift-watch, or another scheduler to run exports."
   },
   "type": "object",
-  "required": ["schema", "name"],
-  "additionalProperties": true,
+  "required": [
+    "schema",
+    "name"
+  ],
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
@@ -37,36 +40,58 @@
       "default": []
     },
     "schedule": {
-      "enum": ["hourly", "daily", "weekly", "cron"],
+      "enum": [
+        "hourly",
+        "daily",
+        "weekly",
+        "cron"
+      ],
       "default": "daily"
     },
     "cron": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "storage": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "backend": {
-          "enum": ["s3", "gcs", "azure_blob", "local"],
+          "enum": [
+            "s3",
+            "gcs",
+            "azure_blob",
+            "local"
+          ],
           "default": "local"
         },
         "bucket": {
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "prefix": {
           "type": "string",
           "default": "keeper-manifest-evidence/"
         },
         "region": {
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "credential_env_var": {
           "type": "string",
           "default": "CLOUD_STORAGE_CREDENTIALS"
         },
         "local_path": {
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "retention_days": {
           "type": "integer",
@@ -80,8 +105,13 @@
       "default": [],
       "items": {
         "type": "object",
-        "required": ["control_id", "description", "report", "evidence_file_prefix"],
-        "additionalProperties": true,
+        "required": [
+          "control_id",
+          "description",
+          "report",
+          "evidence_file_prefix"
+        ],
+        "additionalProperties": false,
         "properties": {
           "control_id": {
             "type": "string"
@@ -109,7 +139,10 @@
             "type": "string"
           },
           "attestation_record_uid_ref": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

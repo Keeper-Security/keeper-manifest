@@ -90,3 +90,153 @@ def test_create_folder_syncs_down_after_returning_uid(monkeypatch: Any) -> None:
     uid = harness._create_folder(object(), "keeper-manifest", shared=True)
     assert uid == "SF_NEW_UID"
     assert sync_calls == ["sync", "make", "sync"]
+
+
+def test_run_live_checks_uses_two_step_saved_plan_contract(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """Assert forged-marker and generate checks use plan --json --out + verified SHA-256 apply."""
+    import json
+    import subprocess
+
+    from keeper_manifest.core.boundaries.untrusted_input import compute_canonical_sha256
+
+    harness = _load_harness()
+    ksm_cfg = tmp_path / "ksm.json"
+    ksm_cfg.write_text("{}", encoding="utf-8")
+    ksm_cfg.chmod(0o600)
+
+    monkeypatch.setenv("KEEPER_LIVE_VICTIM_KSM_RECORD_UID", "VICTIM_KSM_REC_UID_01")
+    monkeypatch.setenv("KEEPER_LIVE_ATTACKER_KSM_RECORD_UID", "ATTACKER_KSM_REC_UID1")
+    monkeypatch.setenv("KEEPER_MANIFEST_KSM_CONFIG", str(ksm_cfg))
+
+    monkeypatch.setattr(
+        harness, "_login_account", lambda **_kw: (object(), "synthetic@example.invalid")
+    )
+    monkeypatch.setattr(harness, "_sync_down", lambda _p: None)
+    monkeypatch.setattr(harness, "_share_folder_to_email", lambda *_a, **_kw: None)
+    monkeypatch.setattr(harness, "_cleanup_all", lambda **_kw: [])
+
+    folder_counter = {"n": 0}
+
+    def _fake_create_folder(_params: Any, _name: str, *, shared: bool) -> str:
+        folder_counter["n"] += 1
+        return "SF_SHARED_UID_00000001" if shared else "UF_VICTIM_UID_00000001"
+
+    created_titles: dict[str, str] = {}
+
+    def _fake_forged(_params: Any, *, title: str, **_kw: Any) -> str:
+        created_titles["forged"] = title
+        return "REC_FORGED_UID_0000001"
+
+    monkeypatch.setattr(harness, "_create_folder", _fake_create_folder)
+    monkeypatch.setattr(harness, "_create_forged_marker_record", _fake_forged)
+    monkeypatch.setattr(
+        harness,
+        "_find_records_in_folder",
+        lambda _params, folder_uid: (
+            ["REC_GEN_UID_0000000001"] if folder_uid == "UF_VICTIM_UID_00000001" else []
+        ),
+    )
+    monkeypatch.setattr(
+        harness,
+        "_extract_record_title_and_password_len",
+        lambda _params, record_uid: (
+            (created_titles["forged"], 0)
+            if record_uid == "REC_FORGED_UID_0000001"
+            else ("gen-title", 24)
+        ),
+    )
+
+    cli_calls: list[list[str]] = []
+    plan_paths_seen: list[Path] = []
+    plan_shas_by_file: dict[str, str] = {}
+
+    def _fake_run_cli(args: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        cli_calls.append(list(args))
+        if args[0] == "plan" and "--out" in args:
+            out_path = Path(args[args.index("--out") + 1])
+            plan_paths_seen.append(out_path)
+            is_forged = "forged-vault.yaml" in args[-1]
+            payload = {"kind": "forged" if is_forged else "generate", "ops": []}
+            digest = compute_canonical_sha256(payload)
+            plan_shas_by_file[out_path.name] = digest
+            out_path.write_text(json.dumps(payload), encoding="utf-8")
+            out_path.chmod(0o600)
+            rc = 4 if is_forged else 2
+            return subprocess.CompletedProcess(
+                args=args, returncode=rc, stdout=json.dumps({"plan_sha256": digest}), stderr=""
+            )
+        if args[0] == "plan":
+            return subprocess.CompletedProcess(args=args, returncode=5, stdout="", stderr="")
+        if args[0] == "apply":
+            assert "--yes" in args
+            assert "--plan" in args
+            assert "--expected-plan-sha256" in args
+            plan_file = Path(args[args.index("--plan") + 1])
+            expected_sha = args[args.index("--expected-plan-sha256") + 1]
+            assert expected_sha == plan_shas_by_file[plan_file.name]
+            assert plan_file.is_file()
+            is_forged = "forged-vault.yaml" in args[-1]
+            return subprocess.CompletedProcess(
+                args=args, returncode=4 if is_forged else 0, stdout="", stderr=""
+            )
+        raise AssertionError(f"Unexpected CLI args: {args}")
+
+    monkeypatch.setattr(harness, "_run_cli", _fake_run_cli)
+
+    results, cleanup_errors = harness._run_live_checks(server="keepersecurity.com")
+    assert cleanup_errors == []
+    by_name = {item.name: item for item in results}
+    assert by_name["colliding_shared_folder_refusal"].passed is True
+    assert by_name["forged_marker_shared_record_refusal"].passed is True
+    assert by_name["forged_marker_shared_record_refusal"].metrics["plan_exit_code"] == 4
+    assert by_name["forged_marker_shared_record_refusal"].metrics["apply_exit_code"] == 4
+    assert by_name["forged_marker_shared_record_refusal"].metrics["plan_sha256_verified"] is True
+    assert by_name["generate_password_readback"].passed is True
+    assert by_name["generate_password_readback"].metrics["plan_exit_code"] == 2
+    assert by_name["generate_password_readback"].metrics["apply_exit_code"] == 0
+    assert by_name["generate_password_readback"].metrics["plan_sha256_verified"] is True
+
+    apply_calls = [call for call in cli_calls if call[0] == "apply"]
+    assert len(apply_calls) == 2
+    for call in apply_calls:
+        assert "--plan" in call
+        assert "--expected-plan-sha256" in call
+    # Saved plan artifacts must be cleaned up after execution.
+    assert len(plan_paths_seen) == 2
+    assert all(not p.exists() for p in plan_paths_seen)
+
+
+def test_read_verified_plan_sha256_fails_closed_on_tamper_and_mode(
+    tmp_path: Path,
+) -> None:
+    """Reject world-readable plan files, symlinks, and stdout digest mismatches."""
+    import json
+
+    import pytest
+
+    from keeper_manifest.core.boundaries.untrusted_input import compute_canonical_sha256
+
+    harness = _load_harness()
+    plan_file = tmp_path / "plan.json"
+    payload = {"ops": [], "manifest_name": "demo"}
+    digest = compute_canonical_sha256(payload)
+    plan_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    plan_file.chmod(0o644)
+    with pytest.raises(harness.AdversarialSmokeError, match="permissions too broad"):
+        harness._read_verified_plan_sha256(plan_file, json.dumps({"plan_sha256": digest}))
+
+    plan_file.chmod(0o600)
+    with pytest.raises(harness.AdversarialSmokeError, match="mismatch"):
+        harness._read_verified_plan_sha256(plan_file, json.dumps({"plan_sha256": "0" * 64}))
+
+    link = tmp_path / "link.json"
+    link.symlink_to(plan_file)
+    with pytest.raises((harness.AdversarialSmokeError, OSError, ValueError)):
+        harness._read_verified_plan_sha256(link, json.dumps({"plan_sha256": digest}))
+
+    assert harness._read_verified_plan_sha256(plan_file, json.dumps({"plan_sha256": digest})) == (
+        digest
+    )

@@ -85,9 +85,10 @@ def test_rotation_scripts_no_warning_v18(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_rotation_scripts_warning_v17(monkeypatch: pytest.MonkeyPatch) -> None:
+    """compute_diff stays focused on record fields; sidecar rows are planned by providers."""
     output = _rotation_plan_output(monkeypatch, v18=False)
 
-    assert "rotation_scripts readback" in output
+    assert "rotation_scripts readback" not in output
 
 
 def test_project_export_native_path_v18(monkeypatch: pytest.MonkeyPatch) -> None:

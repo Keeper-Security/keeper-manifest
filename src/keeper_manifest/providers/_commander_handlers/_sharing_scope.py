@@ -36,6 +36,9 @@ from keeper_manifest.providers._commander_pace import (
     commander_pace_scope,
     sharing_pace_sec,
 )
+from keeper_manifest.providers._gateway.sharing_effects import (
+    read_sharing_object_json as _gw_read_sharing_object_json,
+)
 from keeper_manifest.providers.commander_cli import (
     LOGGER,
     _checkpoint_uid,
@@ -866,7 +869,7 @@ class _SharingScopeMixin:
                 reason="authoritative shared-folder defaults unavailable; refusing before effects"
             )
         remote = _load_json(
-            self._run_cmd(["get", keeper_uid, "--format", "json"]),
+            _gw_read_sharing_object_json(self._run_cmd, keeper_uid),
             command="get --format json",
         )
         if (

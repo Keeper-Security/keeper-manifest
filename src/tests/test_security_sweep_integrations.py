@@ -20,6 +20,7 @@ from keeper_manifest.core.models_k8s_eso import (
     K8sEsoManifestV1,
     load_k8s_eso_manifest,
 )
+from keeper_manifest.core.safe_subprocess import trusted_system_path
 from keeper_manifest.integrations.k8s.eso import generate_cluster_secret_store
 from keeper_manifest.providers import k8s_eso_provider
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
@@ -168,6 +169,15 @@ def test_k8s_eso_provider_honors_keeper_manifest_kubeconfig_for_read_and_apply(
         stdout = '{"items": []}' if "get" in cmd else "ok"
         return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
 
+    monkeypatch.setattr(k8s_eso_provider, "resolve_safe_keeper_executable", lambda _name: "kubectl")
+    monkeypatch.setattr(
+        k8s_eso_provider.km_exec.UserCommandExec,
+        "resolve_and_audit",
+        lambda argv, **_k: argv,
+    )
+    monkeypatch.setattr(
+        k8s_eso_provider.km_exec.UserCommandExec, "run", lambda argv, **kw: fake_run(argv, **kw)
+    )
     monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
 
     manifest = K8sEsoManifestV1.model_validate(
@@ -186,7 +196,7 @@ def test_k8s_eso_provider_honors_keeper_manifest_kubeconfig_for_read_and_apply(
                     "name": "db-secret",
                     "store_ref": "keeper-prod",
                     "target_k8s_secret": "db-secret",  # pragma: allowlist secret
-                    "data": [{"keeper_uid_ref": "UID1", "remote_key": "pw"}],
+                    "data": [{"keeper_uid_ref": "ESO_TestRecUid0000000Q", "remote_key": "pw"}],
                 }
             ],
         }
@@ -195,7 +205,7 @@ def test_k8s_eso_provider_honors_keeper_manifest_kubeconfig_for_read_and_apply(
     plan = provider.plan(manifest)
     provider.apply(plan, dry_run=True)
 
-    assert len(recorded) == 3
+    assert len(recorded) == 4
     for cmd, env_kubeconfig in recorded:
         assert cmd[:3] == ["kubectl", "--kubeconfig", str(kubeconfig)]
         assert env_kubeconfig == str(kubeconfig)
@@ -214,6 +224,15 @@ def test_k8s_eso_provider_fails_closed_on_invalid_keeper_manifest_kubeconfig(
         called = True
         raise AssertionError("kubectl must not run with invalid KEEPER_MANIFEST_KUBECONFIG")
 
+    monkeypatch.setattr(k8s_eso_provider, "resolve_safe_keeper_executable", lambda _name: "kubectl")
+    monkeypatch.setattr(
+        k8s_eso_provider.km_exec.UserCommandExec,
+        "resolve_and_audit",
+        lambda argv, **_k: argv,
+    )
+    monkeypatch.setattr(
+        k8s_eso_provider.km_exec.UserCommandExec, "run", lambda argv, **kw: fake_run(argv, **kw)
+    )
     monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
 
     provider = K8sEsoProvider()
@@ -286,8 +305,8 @@ def test_operator_build_env_isolates_bound_credentials_and_keeps_operator_tuning
             "KSM_CONFIG": "   ",
         },
     )
-    assert env["PATH"] == "/usr/bin"
-    assert env["KEEPER_MANIFEST_OPERATOR_MAX_STDOUT_BYTES"] == "1024"
+    assert env["PATH"] == trusted_system_path()
+    assert "KEEPER_MANIFEST_OPERATOR_MAX_STDOUT_BYTES" not in env
     assert "KEEPER_MANIFEST_CI" not in env
     assert "KEEPER_MANIFEST_COVERAGE" not in env
     assert "KEEPER_MANIFEST_LOGIN_HELPER" not in env
@@ -365,6 +384,27 @@ def test_ksm_login_helper_rejects_email_and_password_env_conflicts(
 # ── #18: Terraform bridge never exports raw child stderr ─────────────────────
 
 
+def _run_tf_bridge_with_stub(
+    query: dict[str, str],
+    stub: Path,
+) -> subprocess.CompletedProcess[str]:
+    runner = (
+        "import importlib.util\n"
+        f"spec = importlib.util.spec_from_file_location('tf_bridge', {str(_TF_BRIDGE)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        f"mod._resolve_safe_km_bin = lambda _name: {str(stub)!r}\n"
+        "mod.main()\n"
+    )
+    return subprocess.run(
+        [sys.executable, "-I", "-c", runner],
+        input=json.dumps(query),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 @pytest.mark.parametrize("exit_code", [0, 1, 2])
 def test_tf_bridge_suppresses_raw_child_stderr_canary(tmp_path: Path, exit_code: int) -> None:
     canary = "SUPER_SECRET_CANARY_987654321"  # pragma: allowlist secret
@@ -394,18 +434,12 @@ def test_tf_bridge_suppresses_raw_child_stderr_canary(tmp_path: Path, exit_code:
             f"sys.exit({exit_code})\n"
         ),
     )
-    proc = subprocess.run(
-        [sys.executable, "-I", str(_TF_BRIDGE)],
-        input=json.dumps(
-            {
-                "manifest_path": str(tmp_path / "m.yaml"),
-                "provider": "mock",
-                "keeper_manifest_bin": str(stub),
-            }
-        ),
-        capture_output=True,
-        text=True,
-        check=False,
+    proc = _run_tf_bridge_with_stub(
+        {
+            "manifest_path": str(tmp_path / "m.yaml"),
+            "provider": "mock",
+        },
+        stub,
     )
     assert canary not in proc.stdout
     assert canary not in proc.stderr
@@ -457,8 +491,8 @@ def test_tf_bridge_and_module_reject_nonempty_target_mc(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("query_override", "expected_error"),
     [
-        ({"keeper_manifest_bin": "/bin/sh"}, "not allowed"),
-        ({"keeper_manifest_bin": "/tmp/evil-binary"}, "not allowed"),
+        ({"keeper_manifest_bin": "/bin/sh"}, "path separators|not allowed"),
+        ({"keeper_manifest_bin": "/tmp/evil-binary"}, "path separators|not allowed"),
         ({"manifest_path": "--help"}, "must not start with '-'|does not start with '-'"),
         ({"extra_args": "--allow-delete"}, "not allowed"),
         ({"extra_args": "--provider commander"}, "not allowed"),
@@ -480,16 +514,18 @@ def test_tf_bridge_rejects_unsafe_bin_manifest_path_or_extra_args(
     query: dict[str, str] = {
         "manifest_path": str(tmp_path / "m.yaml"),
         "provider": "mock",
-        "keeper_manifest_bin": str(stub),
         **query_override,
     }
-    proc = subprocess.run(
-        [sys.executable, "-I", str(_TF_BRIDGE)],
-        input=json.dumps(query),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    if "keeper_manifest_bin" in query_override:
+        proc = subprocess.run(
+            [sys.executable, "-I", str(_TF_BRIDGE)],
+            input=json.dumps(query),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    else:
+        proc = _run_tf_bridge_with_stub(query, stub)
     assert proc.returncode == 1
     payload = json.loads(proc.stdout)
     err = payload["json_parse_error"]
@@ -514,19 +550,14 @@ def test_tf_bridge_allows_safe_extra_args_and_keeper_manifest_rs(tmp_path: Path)
     stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{py_script}" "$@"\n', encoding="utf-8")
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    proc = subprocess.run(
-        [sys.executable, "-I", str(_TF_BRIDGE)],
-        input=json.dumps(
-            {
-                "manifest_path": str(tmp_path / "m.yaml"),
-                "provider": "mock",
-                "keeper_manifest_bin": str(stub),
-                "extra_args": "--quiet --plan-ignore-fields enforcements",
-            }
-        ),
-        capture_output=True,
-        text=True,
-        check=False,
+    proc = _run_tf_bridge_with_stub(
+        {
+            "manifest_path": str(tmp_path / "m.yaml"),
+            "provider": "mock",
+            "keeper_manifest_bin": "keeper-manifest-rs",
+            "extra_args": "--quiet --plan-ignore-fields enforcements",
+        },
+        stub,
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["manifest_name"] == "rs-ok"

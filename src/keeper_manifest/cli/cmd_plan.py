@@ -3,15 +3,24 @@
 # ruff: noqa: F403,F405
 from __future__ import annotations
 
+import hashlib
 import importlib
+import json
+import os
+import sys
+from pathlib import Path
 from typing import Any
+
+import click
 
 from keeper_manifest.cli.apply_envelope import parse_context_overrides
 from keeper_manifest.cli.main import *  # noqa: F403
+from keeper_manifest.cli.main import EXIT_GENERIC, EXIT_OK, EXIT_SCHEMA
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.errors import CapabilityError, ManifestError, SchemaError
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
-_ENTERPRISE_IMPORT_UNSUPPORTED_REASON = cli_main._ENTERPRISE_IMPORT_UNSUPPORTED_REASON
-_MSP_COMMANDER_UNSUPPORTED_REASON = cli_main._MSP_COMMANDER_UNSUPPORTED_REASON
 _warn_credential_leakage = cli_main._warn_credential_leakage
 _prepare_manifest_source = cli_main._prepare_manifest_source
 
@@ -67,6 +76,26 @@ def _execute_native_import(ctx: click.Context, command_class: str, kwargs: dict[
 
 # ---------------------------------------------------------------------------
 # plan / diff
+
+
+def _compute_plan_source_digest(paths: tuple[Path, ...]) -> str:
+    """Compute the raw source SHA-256 matching ``cli._apply.flow._capture_apply_source``."""
+    inputs: list[dict[str, str]] = []
+    for path in paths:
+        canonical = path.expanduser().resolve()
+        with km_fs.WorkspaceRoot(canonical.parent, label="manifest") as root:
+            raw = km_fs.read_bytes(root, canonical.name, label="manifest")
+        inputs.append(
+            {
+                "path": str(canonical),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+            }
+        )
+    if len(inputs) == 1:
+        return inputs[0]["sha256"]
+    return hashlib.sha256(
+        json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 @click.command()
@@ -140,6 +169,22 @@ def _execute_native_import(ctx: click.Context, command_class: str, kwargs: dict[
         "Use only for trusted workspaces."
     ),
 )
+@click.option(
+    "--out",
+    "plan_out",
+    type=click.Path(path_type=Path),
+    default=None,
+    help=(
+        "Write a PreparedPlan JSON artifact (0600) and emit its external SHA-256 digest "
+        "for apply --plan --expected-plan-sha256."
+    ),
+)
+@click.option(
+    "--folder-uid",
+    "folder_uid_override",
+    default=None,
+    help="Keeper folder UID scope (for commander provider)",
+)
 @click.pass_context
 def plan(
     ctx: click.Context,
@@ -155,12 +200,19 @@ def plan(
     notify_webhook: str | None,
     dry_run: bool,
     allow_terraform_execution: bool,
+    plan_out: Path | None,
+    folder_uid_override: str | None = None,
 ) -> None:
     """Compute an execution plan against the configured provider.
 
     Exits 0 when the plan is clean, 2 when changes are present, 4 when conflicts exist.
     """
     ctx.ensure_object(dict)
+    if folder_uid_override is not None:
+        ctx.obj["folder_uid"] = folder_uid_override
+    source_paths = (
+        tuple(include_paths) if include_paths else ((manifest_path,) if manifest_path else ())
+    )
     try:
         manifest_path, _manifest_workdir, _temp_path = _prepare_manifest_source(
             ctx,
@@ -168,16 +220,42 @@ def plan(
             include_paths,
         )
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        if as_json or (output_format and output_format.lower() == "json"):
+            km_output.emit_json(
+                {
+                    "ok": False,
+                    "valid": False,
+                    "error_kind": "schema_error",
+                    "error": str(exc),
+                    "exit_code": EXIT_SCHEMA,
+                },
+                indent=2,
+            )
+        else:
+            km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     except ManifestError as exc:
-        click.echo(f"manifest error: {exc}", err=True)
+        km_output.emit_err(f"manifest error: {exc}")
         sys.exit(EXIT_GENERIC)
     ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
     ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
+    if plan_out is not None:
+        digest_paths = source_paths or (manifest_path,)
+        try:
+            ctx.obj["_plan_source_digest"] = _compute_plan_source_digest(digest_paths)
+        except (OSError, ValueError) as exc:
+            km_output.emit_err(f"manifest error: {exc}")
+            sys.exit(EXIT_GENERIC)
+        ctx.obj["_plan_out_path"] = plan_out
+    else:
+        ctx.obj.pop("_plan_source_digest", None)
+        ctx.obj.pop("_plan_out_path", None)
     for warning_path in include_paths or (manifest_path,):
         _warn_credential_leakage(warning_path, quiet=bool(as_json or output_format))
     ctx.obj["_explain_plan"] = explain
+    ctx.obj["_plan_json_output"] = bool(
+        as_json or (output_format and output_format.lower() == "json")
+    )
     _dispatch_plan(
         ctx,
         manifest_path,
@@ -367,17 +445,15 @@ def import_(
         execute = auto_approve and not dry_run
         if execute:
             _execute_native_import(ctx, command_class, cloud_kwargs)
-        click.echo(
-            json.dumps(
-                {
-                    "executed": execute,
-                    "mode": "native_execution" if execute else "metadata_only_preview",
-                    "delegated_command": delegated_cmd,
-                    "command_class": command_class,
-                    "kwargs": cloud_kwargs,
-                },
-                indent=2,
-            )
+        km_output.emit_json(
+            {
+                "executed": execute,
+                "mode": "native_execution" if execute else "metadata_only_preview",
+                "delegated_command": delegated_cmd,
+                "command_class": command_class,
+                "kwargs": cloud_kwargs,
+            },
+            indent=2,
         )
         sys.exit(EXIT_OK)
 
@@ -433,11 +509,10 @@ def import_(
             if output_path is not None:
                 from keeper_manifest.migrate.output import write_private_text
 
-                output_path.parent.mkdir(parents=True, exist_ok=True)
                 write_private_text(output_path, rendered)
-                click.echo(f"wrote CyberArk PAM manifest to {output_path}")
+                km_output.emit_terminal(f"wrote CyberArk PAM manifest to {output_path}")
             else:
-                click.echo(rendered, nl=False)
+                km_output.emit_terminal_raw(rendered, nl=False)
             sys.exit(EXIT_OK)
 
         if pvwa_host is not None:
@@ -457,18 +532,16 @@ def import_(
                 )
             from keeper_manifest.core.redact import redact
 
-            click.echo(
-                json.dumps(
-                    {
-                        "executed": execute,
-                        "mode": "native_execution" if execute else "metadata_only_preview",
-                        "execution_supported": False,
-                        "execution_limitation": "native CyberArk cannot honor Vault folder scope; use migrate from-cyberark --config",
-                        "delegated_command": "pam project cyberark-import",
-                        "kwargs": redact(kwargs),
-                    },
-                    indent=2,
-                )
+            km_output.emit_json(
+                {
+                    "executed": execute,
+                    "mode": "native_execution" if execute else "metadata_only_preview",
+                    "execution_supported": False,
+                    "execution_limitation": "native CyberArk cannot honor Vault folder scope; use migrate from-cyberark --config",
+                    "delegated_command": "pam project cyberark-import",
+                    "kwargs": redact(kwargs),
+                },
+                indent=2,
             )
             sys.exit(EXIT_OK)
 
@@ -478,152 +551,13 @@ def import_(
 
     if manifest_path is None:
         raise click.UsageError("Missing argument 'MANIFEST_PATH' (or pass --from-cyberark).")
-    try:
-        document = read_manifest_document(manifest_path)
-        fam = validate_manifest(document)
-    except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
-        sys.exit(EXIT_SCHEMA)
-    except UnsupportedFamilyError as exc:
-        click.echo(f"capability error: {redact(str(exc))}", err=True)
-        sys.exit(EXIT_CAPABILITY)
-    except ManifestError as exc:
-        click.echo(f"manifest error: {exc}", err=True)
-        sys.exit(EXIT_GENERIC)
-    if fam != PAM_FAMILY:
-        if fam == ENTERPRISE_FAMILY:
-            if ctx.obj.get("provider") != "mock":
-                click.echo(f"provider error: {_ENTERPRISE_IMPORT_UNSUPPORTED_REASON}", err=True)
-                sys.exit(EXIT_CAPABILITY)
-            try:
-                enterprise_manifest = load_enterprise_manifest(document)
-                build_enterprise_graph(enterprise_manifest)
-                order = enterprise_apply_order(enterprise_manifest)
-            except SchemaError as exc:
-                click.echo(f"validation failed: {exc}", err=True)
-                sys.exit(EXIT_SCHEMA)
-            except RefError as exc:
-                click.echo(f"reference error: {exc}", err=True)
-                sys.exit(EXIT_REF)
+    from keeper_manifest.cli.family_import import run_import  # noqa: PLC0415
 
-            provider = _make_provider(ctx, manifest_path, enterprise=enterprise_manifest)
-            try:
-                live_enterprise = provider.discover_enterprise()
-            except CapabilityError as exc:
-                click.echo(f"discovery failed: {redact(str(exc))}", err=True)
-                sys.exit(EXIT_CAPABILITY)
-
-            changes = compute_enterprise_diff(
-                enterprise_manifest,
-                live_enterprise,
-                manifest_name=manifest_path.stem,
-                adopt=True,
-            )
-            import_changes = [
-                change
-                for change in changes
-                if (change.kind is ChangeKind.UPDATE and "adoption" in (change.reason or ""))
-                or change.kind is ChangeKind.CONFLICT
-            ]
-            plan_obj = core_build_plan(manifest_path.stem, import_changes, order)
-
-            click.echo(ctx.obj["renderer"].render_plan(plan_obj))
-            for change in plan_obj.updates:
-                if change.reason:
-                    click.echo(f"adoption: {change.uid_ref or change.title}: {change.reason}")
-            if plan_obj.conflicts:
-                for conflict in plan_obj.conflicts:
-                    click.echo(
-                        f"conflict: {conflict.uid_ref or conflict.title}: "
-                        f"{conflict.reason or 'blocked'}",
-                        err=True,
-                    )
-                sys.exit(EXIT_CONFLICT)
-            if plan_obj.is_clean:
-                click.echo("no records to adopt.")
-                sys.exit(EXIT_OK)
-            if dry_run:
-                sys.exit(EXIT_OK)
-            if not auto_approve:
-                click.confirm("Proceed?", abort=True)
-
-            try:
-                outcomes = provider.adopt_enterprise_plan(plan_obj)
-            except CapabilityError as exc:
-                click.echo(f"provider error: {redact(str(exc))}", err=True)
-                sys.exit(EXIT_CAPABILITY)
-
-            click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
-            sys.exit(EXIT_OK)
-        if fam == MSP_FAMILY:
-            if ctx.obj.get("provider") == "commander":
-                click.echo(f"provider error: {_MSP_COMMANDER_UNSUPPORTED_REASON}", err=True)
-                sys.exit(EXIT_CAPABILITY)
-            bundle = _load_plan_context(ctx, manifest_path)
-            msp_manifest = bundle.msp
-            assert msp_manifest is not None
-            changes = compute_msp_diff(msp_manifest, bundle.live_msp, adopt=True)
-            adopt_changes = [
-                change
-                for change in changes
-                if change.kind is ChangeKind.UPDATE and "adoption" in (change.reason or "")
-            ]
-            plan_obj = core_build_plan(bundle.manifest_name, adopt_changes, bundle.order)
-
-            click.echo(ctx.obj["renderer"].render_plan(plan_obj))
-            if plan_obj.is_clean:
-                click.echo("no records to adopt.")
-                sys.exit(EXIT_OK)
-            if dry_run:
-                sys.exit(EXIT_OK)
-            if not auto_approve:
-                click.confirm("Proceed?", abort=True)
-
-            try:
-                outcomes = bundle.provider.adopt_managed_companies(plan_obj)
-            except CapabilityError as exc:
-                click.echo(f"provider error: {redact(str(exc))}", err=True)
-                sys.exit(EXIT_CAPABILITY)
-
-            click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
-            sys.exit(EXIT_OK)
-        click.echo(
-            "capability error: keeper-manifest import applies to pam-environment.v1 only.", err=True
-        )
-        sys.exit(EXIT_CAPABILITY)
-
-    bundle = _load_plan_context(ctx, manifest_path)
-    pam_manifest = bundle.pam
-    assert pam_manifest is not None
-    order, live = bundle.order, bundle.live
-    try:
-        changes = compute_diff(pam_manifest, live, adopt=True)
-    except OwnershipError as exc:
-        click.echo(f"ownership error: {exc}", err=True)
-        sys.exit(EXIT_CAPABILITY)
-
-    adopt_changes = [
-        change
-        for change in changes
-        if change.kind is ChangeKind.UPDATE and "adoption" in (change.reason or "")
-    ]
-    plan_obj = core_build_plan(pam_manifest.name, adopt_changes, order)
-
-    click.echo(ctx.obj["renderer"].render_plan(plan_obj))
-    if plan_obj.is_clean:
-        click.echo("no records to adopt.")
-        sys.exit(EXIT_OK)
-    if dry_run:
-        sys.exit(EXIT_OK)
-    if not auto_approve:
-        click.confirm("Proceed?", abort=True)
-
-    provider = bundle.provider
-    try:
-        outcomes = provider.apply_plan(plan_obj, dry_run=False)
-    except CapabilityError as exc:
-        click.echo(f"provider error: {redact(str(exc))}", err=True)
-        sys.exit(EXIT_CAPABILITY)
-
-    click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
-    sys.exit(EXIT_OK)
+    run_import(
+        ctx,
+        manifest_path,
+        auto_approve=auto_approve,
+        dry_run=dry_run,
+        load_plan_context=_load_plan_context,
+        dispatch_plan_changes=cli_main._dispatch_plan_changes,
+    )

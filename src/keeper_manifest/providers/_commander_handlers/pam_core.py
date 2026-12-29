@@ -213,12 +213,18 @@ class PamCoreHandler(
         to_pam_import_json: ToPamImportJson,
         supports_pam_project_export: BoolGate,
         supports_rotation_info_json: BoolGate,
+        refresh_tokenless_keeper_params: GetKeeperParams | None = None,
     ) -> None:
         self._run_cmd = run_cmd
         self._run_enterprise_info_cmd = run_enterprise_info_cmd
         self._run_pam_gateway_in_process = run_pam_gateway_in_process
         self._get_keeper_params = get_keeper_params
         self._get_cached_keeper_params = get_cached_keeper_params
+        self._refresh_tokenless_keeper_params = (
+            refresh_tokenless_keeper_params
+            if refresh_tokenless_keeper_params is not None
+            else get_keeper_params
+        )
         self._invalidate_keeper_params = invalidate_keeper_params
         self._with_keeper_session_refresh = with_keeper_session_refresh
         self._with_mc_context = with_mc_context

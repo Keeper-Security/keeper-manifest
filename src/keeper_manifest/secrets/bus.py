@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.field_names import field_name_matches
+from keeper_manifest.core.field_names import strict_field_name_matches
 
 if TYPE_CHECKING:
     from keeper_manifest.secrets.ksm import KsmSecretStore
@@ -44,30 +44,13 @@ _NOT_IMPLEMENTED_REASON = "KSM inter-agent bus is not implemented for this clien
 _NOT_IMPLEMENTED_NEXT_ACTION = (
     "construct KsmBus/BusClient with a KsmSecretStore and a configured bus record UID."
 )
-_NOT_IMPLEMENTED_MESSAGE = (
-    "KSM inter-agent bus is not implemented for this client. "
-    f"next_action: {_NOT_IMPLEMENTED_NEXT_ACTION}"
-)
-
-
-class _KsmBusNotImplementedError(NotImplementedError, CapabilityError):
-    """NotImplementedError with legacy CapabilityError compatibility."""
-
-    def __init__(self) -> None:
-        NotImplementedError.__init__(self, _NOT_IMPLEMENTED_MESSAGE)
-        self.reason = _NOT_IMPLEMENTED_REASON
-        self.uid_ref = None
-        self.resource_type = None
-        self.live_identifier = None
-        self.next_action = _NOT_IMPLEMENTED_NEXT_ACTION
-        self.context: dict[str, Any] = {}
-
-    def __str__(self) -> str:
-        return _NOT_IMPLEMENTED_MESSAGE
 
 
 def _raise_not_implemented() -> NoReturn:
-    raise _KsmBusNotImplementedError()
+    raise CapabilityError(
+        reason=_NOT_IMPLEMENTED_REASON,
+        next_action=_NOT_IMPLEMENTED_NEXT_ACTION,
+    )
 
 
 class VersionConflict(RuntimeError):
@@ -105,7 +88,7 @@ class BusValue(tuple[Any, int]):
 
 def _matching_custom_field(record: Any, key: str) -> dict[str, Any] | None:
     for entry in record.dict.get("custom", []) or []:
-        if isinstance(entry, dict) and field_name_matches(entry.get("label"), key):
+        if isinstance(entry, dict) and strict_field_name_matches(entry.get("label"), key):
             return entry
     return None
 
@@ -139,7 +122,7 @@ def _remove_custom_fields(record: Any, labels: set[str] | frozenset[str]) -> boo
         for entry in custom
         if not (
             isinstance(entry, dict)
-            and any(field_name_matches(entry.get("label"), label) for label in labels)
+            and any(strict_field_name_matches(entry.get("label"), label) for label in labels)
         )
     ]
     if len(kept) == len(custom):
@@ -736,7 +719,7 @@ class KsmBus:
         kept = [
             entry
             for entry in custom
-            if not (isinstance(entry, dict) and field_name_matches(entry.get("label"), key))
+            if not (isinstance(entry, dict) and strict_field_name_matches(entry.get("label"), key))
         ]
         if len(kept) == len(custom):
             return

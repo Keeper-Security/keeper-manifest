@@ -66,7 +66,11 @@ def build_vault_graph(manifest: VaultManifestV1) -> nx.DiGraph:
                     f"(L1); got {folder_ref!r}"
                 ),
                 uid_ref=rec.uid_ref,
-                next_action="fix folder_ref or omit it until sharing scope lands",
+                next_action=(
+                    "fix folder_ref or omit it until sharing scope lands; for a raw 22-char "
+                    "Keeper folder UID, omit folder_ref and pass --folder-uid <uid> or set "
+                    "KEEPER_DECLARATIVE_FOLDER=<uid>"
+                ),
             )
         fid = _folder_graph_id(folder_ref)
         if fid not in graph:

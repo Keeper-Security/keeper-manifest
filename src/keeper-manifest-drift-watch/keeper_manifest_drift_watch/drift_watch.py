@@ -16,7 +16,6 @@ import logging
 import math
 import os
 import re
-import shlex
 import stat
 import subprocess
 import tempfile
@@ -26,11 +25,68 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any
 
-from keeper_manifest.core.safe_text import safe_text
+from keeper_manifest.core.boundaries import exec as km_exec
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries.exec import resolve_safe_keeper_executable
+from keeper_manifest.core.git_config import repo_git_config_overrides
+from keeper_manifest.core.safe_text import (
+    markdown_code_fence,
+    safe_shell_command_hint,
+    safe_text,
+)
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _GitResult:
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+def _exec_and_capture(
+    cmd: list[str],
+    *,
+    cwd: str | None,
+    env: dict[str, str],
+    timeout: float,
+) -> _GitResult:
+    """Execute *cmd* via ``core.boundaries.exec.UserCommandExec`` and capture text output."""
+    resolved = km_exec.UserCommandExec.resolve_and_audit(cmd, cwd=cwd)
+    with tempfile.TemporaryFile(mode="w+b") as out_f, tempfile.TemporaryFile(mode="w+b") as err_f:
+        proc = km_exec.UserCommandExec.run(
+            resolved,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out_f.fileno(),
+            stderr=err_f.fileno(),
+            timeout=timeout,
+        )
+        if proc.stdout is not None or proc.stderr is not None:
+            raw_out = proc.stdout
+            raw_err = proc.stderr
+            out_s = (
+                raw_out[: _MAX_PLAN_STDOUT_BYTES + 1].decode("utf-8", errors="replace")
+                if isinstance(raw_out, bytes)
+                else str(raw_out or "")[: _MAX_PLAN_STDOUT_BYTES + 1]
+            )
+            err_s = (
+                raw_err[: _MAX_PLAN_STDOUT_BYTES + 1].decode("utf-8", errors="replace")
+                if isinstance(raw_err, bytes)
+                else str(raw_err or "")[: _MAX_PLAN_STDOUT_BYTES + 1]
+            )
+            return _GitResult(returncode=proc.returncode, stdout=out_s, stderr=err_s)
+        out_f.seek(0)
+        err_f.seek(0)
+        return _GitResult(
+            returncode=proc.returncode,
+            stdout=out_f.read(_MAX_PLAN_STDOUT_BYTES + 1).decode("utf-8", errors="replace"),
+            stderr=err_f.read(_MAX_PLAN_STDOUT_BYTES + 1).decode("utf-8", errors="replace"),
+        )
+
 
 PLAN_RESULT_SCHEMA = "keeper-plan-result.v1"
 DRIFT_WATCH_STATE_SCHEMA = "keeper-drift-watch-state.v1"
@@ -97,14 +153,6 @@ def _sanitize_git_slug(raw: str) -> str:
     return slug or "manifest"
 
 
-class _RunKwargs(TypedDict, total=False):
-    capture_output: bool
-    text: Literal[True]
-    env: dict[str, str]
-    timeout: float
-    cwd: str
-
-
 @dataclass
 class DriftResult:
     manifest_path: str
@@ -146,7 +194,7 @@ class WatchConfig:
     repo_dir: str | None = None
     git_poll: bool = False
     auto_apply: bool = False
-    require_clean_git: bool = False
+    require_clean_git: bool = True
     state_file: str | None = None
     dedup_ttl_seconds: int = _DEFAULT_DEDUP_TTL_SECONDS
 
@@ -167,7 +215,7 @@ class WatchConfig:
         repo_dir: str | None = None,
         git_poll: bool = False,
         auto_apply: bool = False,
-        require_clean_git: bool = False,
+        require_clean_git: bool = True,
         state_file: str | None = None,
         dedup_ttl_seconds: int | None = None,
         **_: object,
@@ -424,13 +472,39 @@ def _validate_plan_envelope(
 
 
 def _validate_manifest_path_arg(manifest_path: str) -> str:
-    """Reject empty, control-char, or flag-like manifest paths before CLI invocation."""
+    """Reject empty, control/invisible-char, or dash-like manifest paths before CLI invocation."""
+    import unicodedata
+
     if not isinstance(manifest_path, str) or not manifest_path.strip():
         raise ValueError("manifest_path must be a non-empty string")
-    if manifest_path.startswith("-"):
-        raise ValueError(f"manifest_path must not start with '-': {manifest_path!r}")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in manifest_path):
+    if any(
+        ord(ch) < 32
+        or ord(ch) == 127
+        or unicodedata.category(ch) == "Cf"
+        or (unicodedata.category(ch).startswith("Z") and ch != " ")
+        for ch in manifest_path
+    ):
         raise ValueError("manifest_path contains invalid control characters")
+    stripped = manifest_path.lstrip()
+    folded = unicodedata.normalize("NFKC", stripped)
+    unicode_dashes = {
+        "\u2010",
+        "\u2011",
+        "\u2012",
+        "\u2013",
+        "\u2014",
+        "\u2015",
+        "\u2212",
+        "\ufe58",
+        "\ufe63",
+        "\uff0d",
+    }
+    if (
+        stripped.startswith("-")
+        or stripped[0] in unicode_dashes
+        or (folded and (folded[0] == "-" or folded[0] in unicode_dashes))
+    ):
+        raise ValueError(f"manifest_path must not start with '-': {manifest_path!r}")
     return manifest_path
 
 
@@ -471,6 +545,16 @@ _GIT_GH_ALLOWED_ENV_VARS: frozenset[str] = frozenset(
 )
 
 
+def _repo_git_config_overrides(cwd: str | None = None) -> list[str]:
+    """Return ``-c`` overrides neutralizing repo-local fsmonitor, filter, diff, and remote hooks."""
+    return repo_git_config_overrides(
+        cwd,
+        include_diffs=True,
+        include_remotes=True,
+        include_git_dir_env=False,
+    )
+
+
 def _minimal_git_gh_env(
     env: dict[str, str] | None = None, *, allow_tokens: bool = False
 ) -> dict[str, str]:
@@ -481,28 +565,26 @@ def _minimal_git_gh_env(
         if allow_tokens
         else _GIT_GH_ALLOWED_ENV_VARS
     )
-    return {k: v for k, v in source.items() if k in allowed or k.upper() in allowed}
-
-
-def _strip_git_credential_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """Return a minimal env without GitHub credential variables."""
-    return _minimal_git_gh_env(env, allow_tokens=False)
+    filtered = {k: v for k, v in source.items() if k in allowed or k.upper() in allowed}
+    filtered["GIT_CONFIG_NOSYSTEM"] = "1"
+    filtered["GIT_CONFIG_GLOBAL"] = os.devnull
+    return filtered
 
 
 @contextmanager
 def _safe_git_hooks_dir() -> Iterator[str]:
     """Yield an empty ``0700`` directory suitable for ``-c core.hooksPath=...``."""
-    with tempfile.TemporaryDirectory(prefix="km-git-hooks-") as hooks_dir:
-        os.chmod(hooks_dir, 0o700)
-        yield hooks_dir
+    with km_fs.private_temp_root(prefix="km-git-hooks-") as hooks_root:
+        yield str(hooks_root.path)
 
 
 def _safe_git_argv(
     git_args: list[str] | tuple[str, ...],
     *,
     empty_hooks_dir: str,
+    cwd: str | None = None,
 ) -> list[str]:
-    """Prepend pager, hooks, and fsmonitor safety flags to a git command."""
+    """Prepend pager, hooks, fsmonitor, SSH, and repo-local config safety flags to git."""
     return [
         "git",
         "--no-pager",
@@ -514,6 +596,17 @@ def _safe_git_argv(
         "protocol.ext.allow=never",
         "-c",
         "credential.helper=",
+        "-c",
+        "core.sshCommand=ssh",
+        "-c",
+        "core.pager=cat",
+        "-c",
+        "diff.external=",
+        "-c",
+        "core.editor=false",
+        *_repo_git_config_overrides(cwd),
+        "-c",
+        "diff.ignoreSubmodules=none",
         *git_args,
     ]
 
@@ -526,22 +619,12 @@ def _run_safe_git(
     env: dict[str, str] | None = None,
     allow_tokens: bool = False,
     timeout: float = _GIT_STEP_TIMEOUT_SECONDS,
-) -> subprocess.CompletedProcess[str]:
+) -> _GitResult:
     """Run ``git`` with hooks and fsmonitor disabled and scoped credential env."""
     child_env = _minimal_git_gh_env(env, allow_tokens=allow_tokens)
-    run_kwargs: _RunKwargs = {
-        "capture_output": True,
-        "text": True,
-        "env": child_env,
-        "timeout": timeout,
-    }
-    if cwd:
-        run_kwargs["cwd"] = cwd
-    return subprocess.run(
-        _safe_git_argv(git_args, empty_hooks_dir=empty_hooks_dir),
-        **run_kwargs,
-        check=False,
-    )
+    git_bin = resolve_safe_keeper_executable("git", cwd=cwd)
+    cmd = [git_bin, *_safe_git_argv(git_args, empty_hooks_dir=empty_hooks_dir, cwd=cwd)[1:]]
+    return _exec_and_capture(cmd, cwd=cwd, env=child_env, timeout=timeout)
 
 
 def _validate_git_branch_name(
@@ -567,7 +650,7 @@ def _validate_git_branch_name(
                 allow_tokens=False,
             )
         return result.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         return False
 
 
@@ -621,13 +704,13 @@ def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
     try:
         with _safe_git_hooks_dir() as hooks_dir:
             result = _run_safe_git(
-                ["status", "--porcelain"],
+                ["status", "--porcelain", "--ignore-submodules=none"],
                 empty_hooks_dir=hooks_dir,
                 cwd=cwd,
                 allow_tokens=False,
             )
         return result.returncode == 0 and result.stdout.strip() == ""
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         return False
 
 
@@ -635,37 +718,33 @@ def _run_keeper_manifest_plan(manifest_path: str, *, repo_dir: str | None = None
     """Run keeper-manifest plan --json and return structured result."""
     try:
         safe_manifest_path = _validate_manifest_path_arg(manifest_path)
-        run_kwargs: _RunKwargs = {
-            "capture_output": True,
-            "text": True,
-            "env": _plan_subprocess_env(),
-            "timeout": _KEEPER_MANIFEST_PLAN_TIMEOUT_SECONDS,
-        }
-        if repo_dir:
-            run_kwargs["cwd"] = repo_dir
-        result = subprocess.run(
-            ["keeper-manifest", "plan", safe_manifest_path, "--json"],
-            **run_kwargs,
-            check=False,
+        km_bin = resolve_safe_keeper_executable("keeper-manifest", cwd=repo_dir)
+        cmd = [km_bin, "plan", safe_manifest_path, "--json"]
+        proc = _exec_and_capture(
+            cmd,
+            cwd=repo_dir,
+            env=_plan_subprocess_env(),
+            timeout=_KEEPER_MANIFEST_PLAN_TIMEOUT_SECONDS,
         )
-        if result.returncode not in (0, 2):
-            safe_err = _scrub_drift_text((result.stderr or "")[:200])
+        stdout_raw = proc.stdout
+        stderr_raw = proc.stderr
+        if proc.returncode not in (0, 2):
+            safe_err = _scrub_drift_text(stderr_raw[:200])
             return DriftResult(
                 manifest_path=manifest_path,
                 has_drift=False,
-                error=f"keeper-manifest plan failed (exit {result.returncode}): {safe_err}",
+                error=f"keeper-manifest plan failed (exit {proc.returncode}): {safe_err}",
             )
-        stdout_raw = result.stdout or ""
         if len(stdout_raw.encode("utf-8")) > _MAX_PLAN_STDOUT_BYTES:
             raise ValueError("keeper-manifest plan output exceeded maximum byte limit")
         data = json.loads(stdout_raw)
         summary, plan_fp = _validate_plan_envelope(
             data,
-            returncode=result.returncode,
+            returncode=proc.returncode,
             manifest_path=manifest_path,
             repo_dir=repo_dir,
         )
-        has_drift = result.returncode == 2
+        has_drift = proc.returncode == 2
         return DriftResult(
             manifest_path=manifest_path,
             has_drift=has_drift,
@@ -678,7 +757,7 @@ def _run_keeper_manifest_plan(manifest_path: str, *, repo_dir: str | None = None
             has_drift=False,
             error=f"keeper-manifest plan timed out after {_KEEPER_MANIFEST_PLAN_TIMEOUT_SECONDS}s",
         )
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
         return DriftResult(
             manifest_path=manifest_path,
             has_drift=False,
@@ -690,13 +769,42 @@ def _format_pr_body(drift: DriftResult) -> str:
     """Format a GitHub PR body for a drift fix proposal."""
     summary = drift.plan_summary
     safe_manifest_md = safe_text(drift.manifest_path, mode="markdown")
-    safe_manifest_cli = (
-        safe_text(drift.manifest_path, mode="plain")
-        .replace("`", "")
-        .replace("<", "")
-        .replace(">", "")
-        .replace("[", "")
-        .replace("]", "")
+    plan_cmd = safe_shell_command_hint(
+        [
+            "keeper-manifest",
+            "plan",
+            drift.manifest_path,
+            "--out",
+            "plan.json",
+            "--json",
+        ],
+        surface="plain",
+        path_indices=frozenset({2}),
+    )
+    apply_cmd = safe_shell_command_hint(
+        [
+            "keeper-manifest",
+            "apply",
+            drift.manifest_path,
+            "--plan",
+            "plan.json",
+            "--expected-plan-sha256",
+            "<plan_sha256>",
+            "--auto-approve",
+        ],
+        surface="plain",
+        path_indices=frozenset({2}),
+    )
+    local_apply_lines = (
+        ["Or locally:", markdown_code_fence(f"{plan_cmd}\n{apply_cmd}", lang="bash")]
+        if plan_cmd is not None and apply_cmd is not None
+        else [
+            "Or locally: run `keeper-manifest plan <manifest> --out plan.json --json` and then "
+            "`keeper-manifest apply <manifest> --plan plan.json --expected-plan-sha256 "
+            "<plan_sha256> --auto-approve` manually against the "
+            "manifest path above (command omitted because the path contains characters that "
+            "cannot be quoted safely for a single-line shell command)."
+        ]
     )
     lines = [
         "## 🔄 Keeper Manifest Drift Detected - Auto-generated Fix Proposal",
@@ -721,12 +829,9 @@ def _format_pr_body(drift: DriftResult) -> str:
         "",
         "### To apply",
         "",
-        "Merge this PR - the `keeper-manifest-apply-on-merge` workflow will run `keeper-manifest apply --auto-approve`.",
+        "Merge this PR - the `keeper-manifest-apply-on-merge` workflow will run `keeper-manifest plan --out plan.json --json` followed by `keeper-manifest apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve`.",
         "",
-        "Or locally:",
-        "```bash",
-        f"keeper-manifest apply {shlex.quote(safe_manifest_cli)} --auto-approve",
-        "```",
+        *local_apply_lines,
         "",
         "_Generated by Keeper Manifest drift-watch daemon. Do not modify this PR directly._",
     ]
@@ -734,21 +839,28 @@ def _format_pr_body(drift: DriftResult) -> str:
 
 
 _ALLOWED_HTTP_SCHEMES: frozenset[str] = frozenset({"https"})
+_LOCALHOST_WEBHOOK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _is_loopback_webhook_host(host: str) -> bool:
+    return host.lower() in _LOCALHOST_WEBHOOK_HOSTS
 
 
 def _require_http_url(url: str, *, label: str) -> str:
-    """Reject non-http(s) URLs to prevent file:// / gopher:// SSRF abuse."""
+    """Validate an outbound webhook URL via ``core.boundaries.net.require_safe_url``."""
     import urllib.parse as _up
 
-    parsed = _up.urlparse(url)
-    scheme = parsed.scheme.lower()
-    hostname = (parsed.hostname or "").lower()
-    allow_http = scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"}
-    if (scheme not in _ALLOWED_HTTP_SCHEMES and not allow_http) or not parsed.netloc:
-        raise ValueError(
-            f"{label} must be an https:// URL with a host; http:// is only allowed for localhost; got {url!r}"
-        )
-    return url
+    from keeper_manifest.core.boundaries.net import _is_localhost, require_safe_url
+
+    host = _up.urlsplit(url).hostname or ""
+    is_localhost = _is_localhost(host) and _is_loopback_webhook_host(host)
+    return require_safe_url(
+        url,
+        allow_http=is_localhost,
+        allow_localhost=is_localhost,
+        allow_private_targets=False,
+        context=label,
+    )
 
 
 def _notify_slack(drift: DriftResult, config: WatchConfig) -> bool:
@@ -763,12 +875,15 @@ def _notify_slack(drift: DriftResult, config: WatchConfig) -> bool:
     try:
         webhook = _require_http_url(slack_url, label="slack_webhook_url")
     except ValueError as exc:
-        logger.warning("Slack notification skipped: %s", _scrub_drift_text(exc))
+        logger.warning(
+            "Slack notification skipped: %s",
+            _scrub_drift_text(exc, extra_secrets=(slack_url,)),
+        )
         return False
     parsed_webhook = _up.urlparse(webhook)
-    is_local_http = parsed_webhook.scheme.lower() == "http" and (
+    is_local_http = parsed_webhook.scheme.lower() == "http" and _is_loopback_webhook_host(
         parsed_webhook.hostname or ""
-    ).lower() in {"localhost", "127.0.0.1", "::1"}
+    )
     summary = drift.plan_summary
     safe_manifest = safe_text(drift.manifest_path, mode="markdown")
     text = (
@@ -784,7 +899,7 @@ def _notify_slack(drift: DriftResult, config: WatchConfig) -> bool:
     if slack_chan:
         payload["channel"] = slack_chan
     try:
-        from keeper_manifest.core.url_guard import safe_urlopen
+        from keeper_manifest.core.boundaries.net import safe_urlopen
 
         req = urllib.request.Request(
             webhook,
@@ -796,12 +911,15 @@ def _notify_slack(drift: DriftResult, config: WatchConfig) -> bool:
         # or typo'd webhook host could steer this POST at an internal address
         # (including IMDS) from a daemon whose environment holds KEEPER_* and
         # GITHUB_TOKEN. `safe_urlopen` refuses redirects and re-checks the target.
-        with safe_urlopen(req, timeout=10, allow_localhost=is_local_http):
+        with safe_urlopen(req, timeout=10, allow_http=is_local_http, allow_localhost=is_local_http):
             pass
         logger.info("Slack drift alert sent for %s", safe_manifest)
         return True
     except Exception as exc:
-        logger.warning("Slack notification failed: %s", _scrub_drift_text(exc))
+        logger.warning(
+            "Slack notification failed: %s",
+            _scrub_drift_text(exc, extra_secrets=(slack_url,)),
+        )
         return False
 
 
@@ -872,9 +990,9 @@ def _notify_servicenow(drift: DriftResult, config: WatchConfig) -> str | None:
             },
             method="POST",
         )
-        from keeper_manifest.core.url_guard import safe_urlopen
+        from keeper_manifest.core.boundaries.net import safe_urlopen
 
-        with safe_urlopen(req, timeout=15) as resp:
+        with safe_urlopen(req, timeout=15, max_response_bytes=_MAX_HTTP_RESPONSE_BYTES + 1) as resp:
             raw = resp.read(_MAX_HTTP_RESPONSE_BYTES + 1)
             if len(raw) > _MAX_HTTP_RESPONSE_BYTES:
                 raise ValueError("ServiceNow response exceeded 1048576 bytes")
@@ -903,7 +1021,7 @@ def _create_and_push_branch(
     repo_dir: str | None = None,
 ) -> bool:
     """Create local branch, empty drift-marker commit, push to origin, then restore base branch."""
-    manifest_stem = Path(manifest_path).stem
+    manifest_stem = safe_text(Path(manifest_path).stem, mode="plain", allow_newlines=False)
     commit_msg = f"chore(drift-watch): drift detected in {manifest_stem}"
     merged_env = _minimal_git_gh_env(allow_tokens=True)
     merged_env.update(
@@ -939,6 +1057,29 @@ def _create_and_push_branch(
             ):
                 logger.error(
                     "git step refused: invalid base_branch %r", _scrub_drift_text(base_branch)
+                )
+                return False
+            staged = _run_safe_git(
+                ["diff", "--cached", "--ignore-submodules=none", "--name-only"],
+                empty_hooks_dir=hooks_dir,
+                cwd=repo_dir,
+                env=merged_env,
+                allow_tokens=False,
+            )
+            if staged.returncode != 0:
+                detail = _scrub_drift_text(
+                    (staged.stderr or staged.stdout or "").strip(),
+                    extra_secrets=extra_git_secrets,
+                )
+                logger.error(
+                    "git step failed (%s): %s",
+                    ["git", "diff", "--cached", "--ignore-submodules=none", "--name-only"],
+                    safe_text(detail[:500], mode="log"),
+                )
+                return False
+            if staged.stdout:
+                logger.error(
+                    "git step refused: staged index files present; refusing to commit or push"
                 )
                 return False
             try:
@@ -984,7 +1125,7 @@ def _create_and_push_branch(
                             )
                             return False
                 return True
-            except (OSError, subprocess.TimeoutExpired) as exc:
+            except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
                 logger.error(
                     "git step failed: %s",
                     _scrub_drift_text(exc, extra_secrets=extra_git_secrets),
@@ -1062,49 +1203,41 @@ def _open_github_pr(
         return None
 
     try:
-        gh_kwargs: _RunKwargs = {
-            "capture_output": True,
-            "text": True,
-            "env": env,
-            "timeout": _GH_PR_TIMEOUT_SECONDS,
-        }
-        if repo_dir:
-            gh_kwargs["cwd"] = repo_dir
-        result = subprocess.run(
-            [
-                "gh",
-                "pr",
-                "create",
-                "--repo",
-                github_repo,
-                "--base",
-                pr_base_branch,
-                "--head",
-                branch_name,
-                "--title",
-                f"fix(drift): PAM drift detected in {manifest_name}",
-                "--body",
-                pr_body,
-                "--label",
-                "drift-remediation",
-            ],
-            **gh_kwargs,
-            check=False,
-        )
+        gh_bin = resolve_safe_keeper_executable("gh", cwd=repo_dir)
+        gh_cmd = [
+            gh_bin,
+            "pr",
+            "create",
+            "--repo",
+            github_repo,
+            "--base",
+            pr_base_branch,
+            "--head",
+            branch_name,
+            "--title",
+            f"fix(drift): PAM drift detected in {manifest_name}",
+            "--body",
+            pr_body,
+            "--label",
+            "drift-remediation",
+        ]
+        proc = _exec_and_capture(gh_cmd, cwd=repo_dir, env=env, timeout=_GH_PR_TIMEOUT_SECONDS)
+        pr_stdout = proc.stdout
+        pr_stderr = proc.stderr
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.error(
             "Failed to open PR: %s",
             _scrub_drift_text(exc, extra_secrets=(github_token,)),
         )
         return None
-    if result.returncode == 0:
-        pr_url = result.stdout.strip()
+    if proc.returncode == 0:
+        pr_url = pr_stdout.strip()
         logger.info("Opened drift PR: %s", safe_text(pr_url, mode="log"))
         return pr_url
     logger.error(
         "Failed to open PR: %s",
         safe_text(
-            _scrub_drift_text((result.stderr or "")[:200], extra_secrets=(github_token,)),
+            _scrub_drift_text(pr_stderr[:200], extra_secrets=(github_token,)),
             mode="log",
         ),
     )
@@ -1201,50 +1334,39 @@ def _load_watch_state(
             reason=reason, can_overwrite=False
         )
 
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd: int | None = None
+    if lst.st_nlink != 1:
+        reason = "refusing non-regular or hardlinked drift-watch state file"
+        logger.error(reason)
+        return _empty_watch_state(healthy=False, error=reason), _StateLoadError(
+            reason=reason, can_overwrite=False
+        )
+    if lst.st_size > _MAX_STATE_BYTES:
+        reason = f"drift-watch state file exceeds {_MAX_STATE_BYTES} bytes"
+        logger.error(reason)
+        return _empty_watch_state(healthy=False, error=reason), _StateLoadError(
+            reason=reason, can_overwrite=False
+        )
+
     try:
-        fd = os.open(str(state_path), flags)
-        fst = os.fstat(fd)
-        if not stat.S_ISREG(fst.st_mode) or fst.st_nlink != 1:
-            reason = "refusing non-regular or hardlinked drift-watch state file"
-            logger.error(reason)
-            return _empty_watch_state(healthy=False, error=reason), _StateLoadError(
-                reason=reason, can_overwrite=False
+        with km_fs.WorkspaceRoot(state_path.parent, label="drift-watch state") as ws:
+            raw_bytes = km_fs.read_bytes(
+                ws,
+                state_path.name,
+                max_bytes=_MAX_STATE_BYTES,
+                label="drift-watch state",
             )
-        if fst.st_size > _MAX_STATE_BYTES:
-            reason = f"drift-watch state file exceeds {_MAX_STATE_BYTES} bytes"
-            logger.error(reason)
-            return _empty_watch_state(healthy=False, error=reason), _StateLoadError(
-                reason=reason, can_overwrite=False
-            )
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            chunk = os.read(fd, 65_536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > _MAX_STATE_BYTES:
-                reason = f"drift-watch state file exceeds {_MAX_STATE_BYTES} bytes"
-                logger.error(reason)
-                return _empty_watch_state(healthy=False, error=reason), _StateLoadError(
-                    reason=reason, can_overwrite=False
-                )
-            chunks.append(chunk)
-        raw_bytes = b"".join(chunks)
-    except OSError as exc:
+    except km_fs.ResourceLimitError:
+        reason = f"drift-watch state file exceeds {_MAX_STATE_BYTES} bytes"
+        logger.error(reason)
+        return _empty_watch_state(healthy=False, error=reason), _StateLoadError(
+            reason=reason, can_overwrite=False
+        )
+    except (OSError, ValueError) as exc:
         reason = _scrub_drift_text(exc, extra_secrets=extra_secrets)[:500]
         logger.error("Failed to read drift-watch state file: %s", reason)
         return _empty_watch_state(healthy=False, error=reason), _StateLoadError(
             reason=reason, can_overwrite=False
         )
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
 
     try:
         parsed = json.loads(raw_bytes.decode("utf-8"))
@@ -1373,46 +1495,46 @@ def _save_watch_state(
         )
         return False
 
-    fd: int | None = None
-    tmp_name: str | None = None
     try:
-        state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=".drift-watch-state-",
-            suffix=".tmp",
-            dir=str(state_path.parent),
+        from keeper_manifest.core.path_guard import (  # noqa: PLC0415
+            _SUPPORTS_DIR_FD,
+            write_text_atomic_dirfd,
+            write_text_atomic_fallback,
         )
-        if hasattr(os, "fchmod"):  # absent on native Windows; mode is POSIX-only
-            os.fchmod(fd, 0o600)
-        view = memoryview(serialized)
-        written = 0
-        while written < len(view):
-            written += os.write(fd, view[written:])
-        os.fsync(fd)
-        os.close(fd)
-        fd = None
 
-        try:
-            pre_replace = os.lstat(state_path)
-            if stat.S_ISLNK(pre_replace.st_mode) or not stat.S_ISREG(pre_replace.st_mode):
-                os.unlink(tmp_name)
-                tmp_name = None
-                logger.error("Refusing atomic replace onto symlink/non-regular state file")
-                return False
-        except FileNotFoundError:
-            pass
-
-        assert tmp_name is not None
-        os.replace(tmp_name, state_path)
-        tmp_name = None
-        try:
-            dir_fd = os.open(str(state_path.parent), os.O_RDONLY)
+        if (
+            _SUPPORTS_DIR_FD
+            and bool(getattr(os, "O_DIRECTORY", 0))
+            and bool(getattr(os, "O_NOFOLLOW", 0))
+        ):
             try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
+                write_text_atomic_dirfd(
+                    state_path,
+                    serialized.decode("utf-8"),
+                    label="drift-watch state",
+                    mode=0o600,
+                )
+            except ValueError as exc:
+                logger.error(
+                    "Refusing drift-watch state write: %s",
+                    _scrub_drift_text(exc, extra_secrets=extra_secrets),
+                )
+                return False
+            return True
+
+        try:
+            write_text_atomic_fallback(
+                state_path,
+                serialized.decode("utf-8"),
+                mode=0o600,
+                label="drift-watch state",
+            )
+        except ValueError as exc:
+            logger.error(
+                "Refusing drift-watch state write: %s",
+                _scrub_drift_text(exc, extra_secrets=extra_secrets),
+            )
+            return False
         return True
     except OSError as exc:
         logger.error(
@@ -1420,17 +1542,6 @@ def _save_watch_state(
             _scrub_drift_text(exc, extra_secrets=extra_secrets),
         )
         return False
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if tmp_name is not None:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
 
 
 def _fallback_drift_fingerprint(manifest_scope: str, summary: dict[str, Any]) -> str:
@@ -1490,7 +1601,7 @@ def watch_loop(config: WatchConfig) -> None:
     repo_dir = getattr(config, "repo_dir", None)
     dedup_ttl = int(getattr(config, "dedup_ttl_seconds", _DEFAULT_DEDUP_TTL_SECONDS))
     extra_secrets = _config_secret_tuple(config)
-    require_clean_git = bool(getattr(config, "require_clean_git", False)) and not bool(
+    require_clean_git = bool(getattr(config, "require_clean_git", True)) and not bool(
         getattr(config, "dry_run", False)
     )
 
@@ -1574,6 +1685,10 @@ def watch_loop(config: WatchConfig) -> None:
                     now_epoch = time.time()
                     deliveries = mf_entry.setdefault("deliveries", {})
 
+                    if getattr(config, "dry_run", False):
+                        logger.info("dry_run=True - skipping Slack, ServiceNow, and PR creation")
+                        continue
+
                     if not _is_channel_delivered(
                         mf_entry, "slack", fp, now_epoch=now_epoch, ttl_seconds=dedup_ttl
                     ):
@@ -1596,9 +1711,7 @@ def watch_loop(config: WatchConfig) -> None:
                             }
                             _save_watch_state(state_path, state_doc, extra_secrets=extra_secrets)
 
-                    if not getattr(config, "dry_run", False) and getattr(
-                        config, "github_repo", None
-                    ):
+                    if getattr(config, "github_repo", None):
                         if not _is_channel_delivered(
                             mf_entry, "github_pr", fp, now_epoch=now_epoch, ttl_seconds=dedup_ttl
                         ):
@@ -1613,8 +1726,6 @@ def watch_loop(config: WatchConfig) -> None:
                                 _save_watch_state(
                                     state_path, state_doc, extra_secrets=extra_secrets
                                 )
-                    else:
-                        logger.info("dry_run=True - skipping PR creation")
                 except Exception as exc:
                     error_in_loop = True
                     safe_exc = _scrub_drift_text(exc, extra_secrets=extra_secrets)

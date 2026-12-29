@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.providers._commander_cli_helpers import _secret_str_unmask_default
 from keeper_manifest.providers._commander_handlers._pam_core_helpers import (
@@ -73,49 +73,62 @@ class _PamCoreExtendMixin:
                 )
             )
 
-        for idx, (label, chunk_payload) in enumerate(chunks, start=1):
-            chunk_path = Path(secure_dir) / f"extend-chunk-{idx}.json"
-            with chunk_path.open("w", encoding="utf-8") as handle:
-                os.chmod(chunk_path, 0o600)
-                json.dump(chunk_payload, handle, indent=2, default=_secret_str_unmask_default)
-            chunk_cmd = [*base_cmd, str(chunk_path), *trailing_args]
-            try:
-                attempt = 0
-                while True:
+        with km_fs.OperatorOutputRoot(Path(secure_dir)) as out_root:
+            for idx, (label, chunk_payload) in enumerate(chunks, start=1):
+                chunk_text = json.dumps(chunk_payload, indent=2, default=_secret_str_unmask_default)
+                chunk_path = km_fs.write_text_atomic(
+                    out_root,
+                    f"extend-chunk-{idx}.json",
+                    chunk_text,
+                    mode=0o600,
+                    label="pam project extend chunk",
+                )
+                chunk_cmd = [*base_cmd, str(chunk_path), *trailing_args]
+                try:
+                    attempt = 0
+                    while True:
+                        try:
+                            self._run_cmd(chunk_cmd)
+                            break
+                        except CapabilityError as exc:
+                            if attempt >= max_retries or not _is_throttle_error(exc):
+                                if idx > 1:
+                                    raise CapabilityError.from_command(
+                                        family="pam-environment.v1",
+                                        exc=exc,
+                                        reason=(
+                                            f"chunked pam project extend failed at chunk {idx}/{len(chunks)} "
+                                            f"({label}): {exc.reason}"
+                                        ),
+                                        next_action=(
+                                            exc.next_action
+                                            or "re-run apply with --adopt to attach markers to records created in earlier chunks"
+                                        ),
+                                        context={
+                                            **exc.context,
+                                            "partial_extend_chunks_completed": idx - 1,
+                                            "total_extend_chunks": len(chunks),
+                                        },
+                                    ) from exc
+                                raise
+                            delay = float(2 ** (attempt + 1))
+                            LOGGER.warning(
+                                "pam project extend chunk %d/%d (%s) throttled (%s); retrying in %.1fs",
+                                idx,
+                                len(chunks),
+                                label,
+                                exc.reason,
+                                delay,
+                            )
+                            _runtime_pam_core().time.sleep(delay)
+                            attempt += 1
+                finally:
                     try:
-                        self._run_cmd(chunk_cmd)
-                        break
-                    except CapabilityError as exc:
-                        if attempt >= max_retries or not _is_throttle_error(exc):
-                            if idx > 1:
-                                raise CapabilityError.from_command(
-                                    family="pam-environment.v1",
-                                    exc=exc,
-                                    reason=(
-                                        f"chunked pam project extend failed at chunk {idx}/{len(chunks)} "
-                                        f"({label}): {exc.reason}"
-                                    ),
-                                    next_action=(
-                                        exc.next_action
-                                        or "re-run apply with --adopt to attach markers to records created in earlier chunks"
-                                    ),
-                                    context={
-                                        **exc.context,
-                                        "partial_extend_chunks_completed": idx - 1,
-                                        "total_extend_chunks": len(chunks),
-                                    },
-                                ) from exc
-                            raise
-                        delay = float(2 ** (attempt + 1))
-                        LOGGER.warning(
-                            "pam project extend chunk %d/%d (%s) throttled (%s); retrying in %.1fs",
-                            idx,
-                            len(chunks),
-                            label,
-                            exc.reason,
-                            delay,
-                        )
-                        _runtime_pam_core().time.sleep(delay)
-                        attempt += 1
-            finally:
-                chunk_path.unlink(missing_ok=True)
+                        with km_fs.WorkspaceRoot(
+                            chunk_path.parent, label="pam chunk cleanup"
+                        ) as cleanup_root:
+                            km_fs.unlink_if_exists(
+                                cleanup_root, chunk_path.name, label="pam chunk payload"
+                            )
+                    except FileNotFoundError:
+                        pass

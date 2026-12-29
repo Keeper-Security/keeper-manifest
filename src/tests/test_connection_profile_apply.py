@@ -360,7 +360,9 @@ def test_a2_07_discover_connection_profile_without_folder_uid_hydrates_cold_reco
 
     import keeper_manifest.providers.commander_cli as commander_cli
 
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     provider = CommanderCliProvider(folder_uid=None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: cold_params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())

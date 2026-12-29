@@ -65,5 +65,10 @@ License: MPL-2.0
 Copyright holder: Trail of Bits (copyright holder not stated in package metadata; verify before release)
 Project URL: https://github.com/trailofbits/meteorjson
 
+Name: certifi
+License: MPL-2.0
+Copyright holder: Kenneth Reitz and Certifi contributors
+Project URL: https://github.com/certifi/python-certifi
+
 This notice is provided for attribution convenience and does not replace the
 license files distributed by the third-party projects.

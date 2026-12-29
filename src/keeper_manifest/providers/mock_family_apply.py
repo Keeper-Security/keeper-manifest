@@ -10,6 +10,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
@@ -19,7 +20,7 @@ StableUid = Callable[[str], str]
 
 
 def _ref_leaf(ref: Any) -> str:
-    return str(ref).rsplit(":", 1)[-1]
+    return canonical_ref_key(str(ref))
 
 
 def _change_uid(change: Change) -> str:

@@ -105,3 +105,31 @@ class TestRedactionPlaceholderInvariants:
             f"expected placeholder in equals-form redacted args {redacted!r}"
         )
         assert all("hunter2" not in arg for arg in redacted)
+
+
+@pytest.mark.parametrize(
+    ("input_args", "canaries"),
+    [
+        (("--GITHUB-TOKEN=CANARY_1", "--github-token=CANARY_2"), ("CANARY_1", "CANARY_2")),
+        (("--PASSWORD", "CANARY_PW"), ("CANARY_PW",)),
+        (("--totp", "CANARY_TOTP"), ("CANARY_TOTP",)),
+        (("--OTP=CANARY_OTP",), ("CANARY_OTP",)),
+        (("--bearer", "CANARY_BEARER"), ("CANARY_BEARER",)),
+        (("--credential=CANARY_CRED",), ("CANARY_CRED",)),
+        (("--credentials", "CANARY_CREDS"), ("CANARY_CREDS",)),
+        (("--AUTH=CANARY_AUTH",), ("CANARY_AUTH",)),
+        (("--CUSTOM-TOTP=CANARY_CT", "--app-credential", "CANARY_AC"), ("CANARY_CT", "CANARY_AC")),
+    ],
+)
+def test_redact_case_insensitive_and_auth_flags(
+    input_args: tuple[str, ...], canaries: tuple[str, ...]
+) -> None:
+    redacted = _redact_sensitive_args(("cmd", *input_args))
+    assert redacted[0] == "cmd"
+    joined = " ".join(redacted)
+    for canary in canaries:
+        assert canary not in joined
+    assert _REDACTION_PLACEHOLDER in joined
+    # Normal non-sensitive flags remain intact
+    normal = ("cmd", "--manifest", "/tmp/m.yml", "--provider=mock", "--output", "out.yml")
+    assert _redact_sensitive_args(normal) == normal

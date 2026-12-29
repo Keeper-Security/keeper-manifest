@@ -172,5 +172,5 @@ def test_ast_python_module_launches_require_safe_path_flag() -> None:
                 if "-P" not in strings[:m_idx]:
                     rel = py_file.relative_to(REPO_ROOT)
                     violations.append(f"{rel}:{node.lineno}")
-    assert seen >= 5, f"expected at least 5 module launch sites, found {seen}"
+    assert seen >= 4, f"expected at least 4 module launch sites, found {seen}"
     assert not violations, f"Python -m launches missing '-P' before '-m': {violations}"

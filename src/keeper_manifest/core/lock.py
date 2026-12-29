@@ -11,7 +11,6 @@ import errno
 import hashlib
 import json
 import os
-import shutil
 import socket
 import stat
 import subprocess
@@ -20,16 +19,19 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 
-from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
-from keeper_manifest.core.path_guard import is_symlink_or_junction
+from keeper_manifest.core.path_guard import is_symlink_or_junction, is_windows_unsafe_path_name
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     json_loads_limited,
     positive_int_env,
     read_bytes_limited,
 )
+from keeper_manifest.core.safe_subprocess import resolve_executable, trusted_system_path_dirs
+
+if TYPE_CHECKING:
+    from keeper_manifest.core.boundaries.fs import TypedRoot, WorkspaceRoot
 
 _LOCK_TIMEOUT_SECONDS = 300  # 5 minutes default
 _LOCK_POLL_INTERVAL = 5
@@ -39,7 +41,7 @@ _DEFAULT_LOCK_MANIFEST_MAX_BYTES = 20 * 1024 * 1024
 _PROCESS_START_TIMEOUT_SECONDS = 2
 
 _HELD_LOCKS_GUARD = threading.Lock()
-_HELD_LOCKS: set[Path] = set()
+_HELD_LOCKS: set[Path | tuple[int, int, str]] = set()
 
 
 def _lock_max_bytes() -> int:
@@ -112,28 +114,104 @@ class FileLock:
         self._timeout = timeout_seconds
         self._manifest_hash = _manifest_hash(manifest_path_str)
         self._fh: BinaryIO | None = None
-        self._lock_key: Path | None = None
+        self._lock_key: Path | tuple[int, int, str] | None = None
+        self._pinned_root: TypedRoot | None = None
+        self._lock_name: str | None = None
+
+    @classmethod
+    def in_root(
+        cls,
+        root: WorkspaceRoot,
+        manifest_filename: str,
+        timeout_seconds: int = _LOCK_TIMEOUT_SECONDS,
+    ) -> FileLock:
+        """Create a lock anchored to a cloned ``dir_fd`` inside *root*."""
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+        checked_root = km_fs._require_root(root)
+        safe_name = _validate_manifest_filename(manifest_filename)
+        lock_name = safe_name + ".keeper-manifest-lock"
+        pinned = checked_root.clone_pinned()
+        try:
+            manifest_hash = _manifest_hash_in_root(pinned, safe_name)
+            display = pinned.display_path(lock_name)
+        except BaseException:
+            pinned.close()
+            raise
+        instance = cls.__new__(cls)
+        instance._lock_path = display
+        instance._timeout = timeout_seconds
+        instance._manifest_hash = manifest_hash
+        instance._fh = None
+        instance._lock_key = None
+        instance._pinned_root = pinned
+        instance._lock_name = lock_name
+        return instance
+
+    def _close_pinned_root(self) -> None:
+        pinned = self._pinned_root
+        if pinned is not None:
+            self._pinned_root = None
+            pinned.close()
+
+    def close(self) -> None:
+        """Release any held file lock and close any owned pinned directory handle."""
+        try:
+            self.release()
+        finally:
+            self._close_pinned_root()
 
     def acquire(self) -> LockInfo:
         """Acquire the lock. Raises ApplyLockError if already held."""
+        pinned_root = self._pinned_root
+        lock_name = self._lock_name
         lock_path = Path(self._lock_path)
-        lock_key = _lock_key(lock_path)
-        _reserve_process_lock(lock_key, self._lock_path)
-
+        lock_key: Path | tuple[int, int, str] | None = None
         fh: BinaryIO | None = None
         locked = False
         try:
-            fh = _open_lock_file_rw(lock_path, self._lock_path)
+            if pinned_root is not None and lock_name is not None:
+                dir_st = pinned_root.root_stat()
+                lock_key = (dir_st.st_dev, dir_st.st_ino, lock_name)
+            else:
+                lock_key = _lock_key(lock_path)
+            _reserve_process_lock(lock_key, self._lock_path)
+
+            if pinned_root is not None and lock_name is not None:
+                fh = _open_lock_file_rw_in_root(pinned_root, lock_name, self._lock_path)
+            else:
+                fh = _open_lock_file_rw(lock_path, self._lock_path)
 
             if not _try_lock_handle(fh):
-                raise ApplyLockError(_lock_held_message(self._lock_path, lock_path))
+                raise ApplyLockError(
+                    _lock_held_message(
+                        self._lock_path,
+                        lock_path,
+                        pinned_root=pinned_root,
+                        lock_name=lock_name,
+                    )
+                )
             locked = True
 
-            _verify_locked_inode(fh, lock_path, self._lock_path)
+            _verify_locked_inode(
+                fh,
+                lock_path,
+                self._lock_path,
+                pinned_root=pinned_root,
+                lock_name=lock_name,
+            )
 
             existing = _read_lock_info_from_handle(fh)
             if existing is not None and not _lock_info_is_stale(existing):
-                raise ApplyLockError(_lock_held_message(self._lock_path, lock_path, existing))
+                raise ApplyLockError(
+                    _lock_held_message(
+                        self._lock_path,
+                        lock_path,
+                        existing,
+                        pinned_root=pinned_root,
+                        lock_name=lock_name,
+                    )
+                )
 
             now = time.time()
             pid = os.getpid()
@@ -156,12 +234,15 @@ class FileLock:
                         _unlock_handle(fh)
                 finally:
                     fh.close()
-            _release_process_lock(lock_key)
+            if lock_key is not None and self._fh is None:
+                _release_process_lock(lock_key)
+            self._close_pinned_root()
             raise
 
     def release(self) -> None:
         """Release the lock while preserving stable lock-file inode identity."""
         if self._fh is None:
+            self._close_pinned_root()
             return
 
         fh = self._fh
@@ -182,6 +263,7 @@ class FileLock:
                 fh.close()
                 if lock_key is not None:
                     _release_process_lock(lock_key)
+                self._close_pinned_root()
 
     def __enter__(self) -> LockInfo:
         return self.acquire()
@@ -190,11 +272,52 @@ class FileLock:
         self.release()
 
 
+def _validate_manifest_filename(manifest_filename: str) -> str:
+    if (
+        not isinstance(manifest_filename, str)
+        or not manifest_filename
+        or not manifest_filename.strip()
+    ):
+        raise ValueError("manifest_filename must be a non-empty single basename")
+    if "\x00" in manifest_filename:
+        raise ValueError("manifest_filename contains a NUL byte")
+    seps = {"/", "\\", os.sep}
+    if os.altsep:
+        seps.add(os.altsep)
+    if any(sep in manifest_filename for sep in seps):
+        raise ValueError(
+            f"manifest_filename must not contain path separators: {manifest_filename!r}"
+        )
+    if manifest_filename in {".", ".."} or Path(manifest_filename).name != manifest_filename:
+        raise ValueError(f"manifest_filename must be a single safe basename: {manifest_filename!r}")
+    unsafe = is_windows_unsafe_path_name(manifest_filename)
+    if unsafe is not None:
+        raise ValueError(f"manifest_filename rejected: {unsafe}")
+    return manifest_filename
+
+
 def _manifest_hash(manifest_path: str) -> str:
     """SHA256 of manifest content for lock identity."""
     try:
         data = read_bytes_limited(
             Path(manifest_path),
+            max_bytes=_lock_manifest_max_bytes(),
+            label="lock manifest",
+            limit_name="KEEPER_MANIFEST_LOCK_MAX_MANIFEST_BYTES",
+        )
+        return hashlib.sha256(data).hexdigest()[:12]
+    except ResourceLimitError:
+        return "unknown"
+
+
+def _manifest_hash_in_root(root: TypedRoot, manifest_filename: str) -> str:
+    """SHA256 of manifest content read strictly inside *root*."""
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+    try:
+        data, _fst = km_fs.read_bytes_with_stat(
+            root,
+            manifest_filename,
             max_bytes=_lock_manifest_max_bytes(),
             label="lock manifest",
             limit_name="KEEPER_MANIFEST_LOCK_MAX_MANIFEST_BYTES",
@@ -231,41 +354,84 @@ def _open_lock_file_rw(lock_path: Path, display: str) -> BinaryIO:
                 f"Refusing hardlinked apply lock path '{display}' (nlink={lst.st_nlink})."
             )
 
-    flags = (
-        os.O_RDWR
-        | os.O_CREAT
-        | getattr(os, "O_BINARY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
-    try:
-        fd = os.open(lock_path, flags, 0o600)
-    except OSError as exc:
-        raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
 
+    abs_lock = lock_path.expanduser()
+    if not abs_lock.is_absolute():
+        abs_lock = Path.cwd() / abs_lock
     try:
-        fst = os.fstat(fd)
-        if not stat.S_ISREG(fst.st_mode):
-            raise ApplyLockError(f"Refusing non-regular apply lock descriptor for '{display}'.")
-        if os.name != "nt" and fst.st_nlink != 1:
-            raise ApplyLockError(
-                f"Refusing hardlinked apply lock descriptor for '{display}' (nlink={fst.st_nlink})."
+        with km_fs.WorkspaceRoot(abs_lock.parent, label="apply lock") as lock_root:
+            return km_fs.open_regular_rw_no_follow(
+                lock_root,
+                abs_lock.name,
+                file_mode=0o600,
+                reject_hardlinks=(os.name != "nt"),
+                label="apply lock",
             )
-        if os.name != "nt" and hasattr(os, "fchmod") and stat.S_IMODE(fst.st_mode) != 0o600:
-            os.fchmod(fd, 0o600)
-        return os.fdopen(fd, "r+b")
-    except ApplyLockError:
-        os.close(fd)
-        raise
+    except ValueError as exc:
+        msg = str(exc).lower()
+        if "hardlink" in msg:
+            raise ApplyLockError(f"Refusing hardlinked apply lock path '{display}'.") from exc
+        if "symlink" in msg or "regular file" in msg:
+            raise ApplyLockError(f"Refusing non-regular apply lock path '{display}'.") from exc
+        raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
     except OSError as exc:
-        os.close(fd)
         raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
 
 
-def _verify_locked_inode(fh: BinaryIO, lock_path: Path, display: str) -> None:
+def _open_lock_file_rw_in_root(root: TypedRoot, lock_name: str, display: str) -> BinaryIO:
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+    try:
+        return km_fs.open_regular_rw_no_follow(
+            root,
+            lock_name,
+            file_mode=0o600,
+            reject_hardlinks=(os.name != "nt"),
+            label="apply lock",
+        )
+    except ValueError as exc:
+        msg = str(exc).lower()
+        if "hardlink" in msg:
+            raise ApplyLockError(f"Refusing hardlinked apply lock path '{display}'.") from exc
+        if "symlink" in msg or "regular file" in msg:
+            raise ApplyLockError(f"Refusing non-regular apply lock path '{display}'.") from exc
+        raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
+    except OSError as exc:
+        raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
+
+
+def _verify_locked_inode(
+    fh: BinaryIO,
+    lock_path: Path,
+    display: str,
+    *,
+    pinned_root: TypedRoot | None = None,
+    lock_name: str | None = None,
+) -> None:
     try:
         fst = os.fstat(fh.fileno())
-        lst = os.lstat(lock_path)
+        if (
+            pinned_root is not None
+            and lock_name is not None
+            and os.name != "nt"
+            and pinned_root.dir_fd is not None
+        ):
+            lst = os.stat(lock_name, dir_fd=pinned_root._pinned_fd(), follow_symlinks=False)
+        elif (
+            pinned_root is not None
+            and lock_name is not None
+            and pinned_root._win_handle is not None
+        ):
+            from keeper_manifest.core.boundaries import _win_ntfs  # noqa: PLC0415
+
+            lst, attrs = _win_ntfs.stat_child(
+                pinned_root._pinned_win_handle(), lock_name, label="apply lock"
+            )
+            if attrs & 0x0400:
+                raise ApplyLockError(f"Refusing non-regular apply lock path '{display}'.")
+        else:
+            lst = os.lstat(lock_path)
     except OSError as exc:
         raise ApplyLockError(
             f"Apply lock disappeared during acquisition for '{display}': {exc}"
@@ -279,14 +445,14 @@ def _verify_locked_inode(fh: BinaryIO, lock_path: Path, display: str) -> None:
         raise ApplyLockError(f"Refusing hardlinked apply lock path '{display}'.")
 
 
-def _reserve_process_lock(lock_key: Path, lock_path: str) -> None:
+def _reserve_process_lock(lock_key: Path | tuple[int, int, str], lock_path: str) -> None:
     with _HELD_LOCKS_GUARD:
         if lock_key in _HELD_LOCKS:
             raise ApplyLockError(f"Apply lock held by current process for '{lock_path}'.")
         _HELD_LOCKS.add(lock_key)
 
 
-def _release_process_lock(lock_key: Path) -> None:
+def _release_process_lock(lock_key: Path | tuple[int, int, str]) -> None:
     with _HELD_LOCKS_GUARD:
         _HELD_LOCKS.discard(lock_key)
 
@@ -399,8 +565,15 @@ def _lock_held_message(
     lock_path_display: str,
     lock_path: Path,
     existing: LockInfo | None = None,
+    *,
+    pinned_root: TypedRoot | None = None,
+    lock_name: str | None = None,
 ) -> str:
-    existing = existing or _read_lock_info_from_path(lock_path)
+    if existing is None:
+        if pinned_root is not None and lock_name is not None:
+            existing = _read_lock_info_from_root(pinned_root, lock_name)
+        else:
+            existing = _read_lock_info_from_path(lock_path)
     if existing is None:
         return (
             f"Apply lock already held for '{lock_path_display}'. "
@@ -415,6 +588,46 @@ def _lock_held_message(
     )
 
 
+def _read_lock_info_from_root(root: TypedRoot, lock_name: str) -> LockInfo | None:
+    from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+    max_bytes = _lock_max_bytes()
+    try:
+        raw, _fst = km_fs.read_bytes_with_stat(
+            root,
+            lock_name,
+            max_bytes=max_bytes,
+            reject_hardlinks=(os.name != "nt"),
+            nonblock=True,
+            label="apply lock",
+            limit_name="KEEPER_MANIFEST_LOCK_MAX_BYTES",
+        )
+    except (OSError, ValueError, ResourceLimitError):
+        return None
+    if not raw.strip():
+        return None
+    try:
+        data = json_loads_limited(
+            raw,
+            max_bytes=max_bytes,
+            max_depth=_lock_max_depth(),
+            label="apply lock",
+            byte_limit_name="KEEPER_MANIFEST_LOCK_MAX_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_LOCK_MAX_DEPTH",
+        )
+        if not isinstance(data, dict):
+            raise ValueError("apply lock must be a JSON object")
+        return LockInfo.from_dict({str(key): str(value) for key, value in data.items()})
+    except (
+        KeyError,
+        ValueError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        ResourceLimitError,
+    ):
+        return None
+
+
 def _read_lock_info_from_path(lock_path: Path) -> LockInfo | None:
     try:
         lst = os.lstat(lock_path)
@@ -422,33 +635,45 @@ def _read_lock_info_from_path(lock_path: Path) -> LockInfo | None:
             return None
         if os.name != "nt" and lst.st_nlink != 1:
             return None
-        flags = (
-            os.O_RDONLY
-            | getattr(os, "O_BINARY", 0)
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_CLOEXEC", 0)
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+        abs_lock = lock_path.expanduser()
+        if not abs_lock.is_absolute():
+            abs_lock = Path.cwd() / abs_lock
+        max_bytes = _lock_max_bytes()
+        with km_fs.WorkspaceRoot(abs_lock.parent, label="apply lock") as lock_root:
+            raw, _fst = km_fs.read_bytes_with_stat(
+                lock_root,
+                abs_lock.name,
+                max_bytes=max_bytes,
+                reject_hardlinks=(os.name != "nt"),
+                nonblock=True,
+                label="apply lock",
+                limit_name="KEEPER_MANIFEST_LOCK_MAX_BYTES",
+            )
+    except (OSError, ValueError, ResourceLimitError):
+        return None
+    if not raw.strip():
+        return None
+    try:
+        data = json_loads_limited(
+            raw,
+            max_bytes=max_bytes,
+            max_depth=_lock_max_depth(),
+            label="apply lock",
+            byte_limit_name="KEEPER_MANIFEST_LOCK_MAX_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_LOCK_MAX_DEPTH",
         )
-        fd = os.open(lock_path, flags)
-    except OSError:
-        return None
-
-    try:
-        fst = os.fstat(fd)
-        if not stat.S_ISREG(fst.st_mode) or (os.name != "nt" and fst.st_nlink != 1):
-            os.close(fd)
-            return None
-        fh = os.fdopen(fd, "rb")
-    except OSError:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        return None
-
-    try:
-        with fh:
-            return _read_lock_info_from_handle(fh)
-    except (OSError, ApplyLockError):
+        if not isinstance(data, dict):
+            raise ValueError("apply lock must be a JSON object")
+        return LockInfo.from_dict({str(key): str(value) for key, value in data.items()})
+    except (
+        KeyError,
+        ValueError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        ResourceLimitError,
+    ):
         return None
 
 
@@ -500,10 +725,12 @@ def _process_start_stamp(pid: int) -> str | None:
         return None
 
     if sys.platform.startswith("linux"):
-        proc_stat = Path(f"/proc/{pid}/stat")
         try:
-            raw = proc_stat.read_text(encoding="utf-8")
-        except OSError:
+            from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+            with km_fs.WorkspaceRoot(Path(f"/proc/{pid}"), label="proc") as proc_root:
+                raw = km_fs.read_text(proc_root, "stat", max_bytes=64 * 1024, label="proc stat")
+        except (OSError, ValueError):
             raw = ""
         if raw:
             try:
@@ -521,21 +748,20 @@ def _process_start_stamp(pid: int) -> str | None:
 def _posix_process_start_stamp(pid: int) -> str | None:
     ps_bin = next((p for p in ("/bin/ps", "/usr/bin/ps") if os.path.isfile(p)), None)
     if ps_bin is None:
-        ps_bin = shutil.which("ps")
+        try:
+            ps_bin = resolve_executable("ps")
+        except (FileNotFoundError, ValueError):
+            return None
     if not ps_bin:
         return None
     try:
-        with private_child_cwd() as child_cwd:
-            result = subprocess.run(
-                [ps_bin, "-o", "lstart=", "-p", str(pid)],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=_PROCESS_START_TIMEOUT_SECONDS,
-                cwd=child_cwd,
-                env=child_env_for_private_cwd(),
-            )
-    except (OSError, subprocess.TimeoutExpired):
+        from keeper_manifest.core.boundaries import exec as km_exec  # noqa: PLC0415
+
+        result = km_exec.TrustedToolExec(timeout=_PROCESS_START_TIMEOUT_SECONDS).run(
+            [ps_bin, "-o", "lstart=", "-p", str(pid)],
+            check=False,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
         return None
@@ -573,26 +799,23 @@ def _windows_process_start_stamp(pid: int) -> str | None:
     except Exception:  # noqa: BLE001 - fall back to WMIC when GetProcessTimes is unavailable
         pass
 
-    sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
     wmic_bin: str | None = None
-    if sys_root:
-        candidate = Path(sys_root) / "System32" / "wbem" / "WMIC.exe"
-        if candidate.is_file():
-            wmic_bin = str(candidate)
+    if os.name == "nt":
+        for sys_dir in trusted_system_path_dirs():
+            candidate = Path(sys_dir) / "wbem" / "WMIC.exe"
+            if candidate.is_file():
+                wmic_bin = str(candidate)
+                break
     if not wmic_bin:
         return None
     try:
-        with private_child_cwd() as child_cwd:
-            result = subprocess.run(
-                [wmic_bin, "process", "where", f"ProcessId={pid}", "get", "CreationDate", "/value"],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=_PROCESS_START_TIMEOUT_SECONDS,
-                cwd=child_cwd,
-                env=child_env_for_private_cwd(),
-            )
-    except (OSError, subprocess.TimeoutExpired):
+        from keeper_manifest.core.boundaries import exec as km_exec  # noqa: PLC0415
+
+        result = km_exec.TrustedToolExec(timeout=_PROCESS_START_TIMEOUT_SECONDS).run(
+            [wmic_bin, "process", "where", f"ProcessId={pid}", "get", "CreationDate", "/value"],
+            check=False,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
         return None

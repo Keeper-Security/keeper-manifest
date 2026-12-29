@@ -6,53 +6,63 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from keeper_manifest.core import compute_identity_diff, compute_siem_diff
-from keeper_manifest.core.agent_kit_diff import compute_agent_kit_diff
-from keeper_manifest.core.agent_memory_policy_diff import compute_agent_memory_policy_diff
-from keeper_manifest.core.agentic_skill_policy_diff import compute_agentic_skill_policy_diff
-from keeper_manifest.core.ai_act_diff import compute_ai_act_diff
-from keeper_manifest.core.ai_agent_diff import compute_ai_agent_diff
-from keeper_manifest.core.ai_policy_diff import compute_ai_policy_diff
-from keeper_manifest.core.ai_token_diff import compute_ai_token_diff
-from keeper_manifest.core.automator_diff import compute_automator_diff
 from keeper_manifest.core.capabilities import FAMILY_DESCRIPTORS, FamilyDescriptor
-from keeper_manifest.core.cloud_jit_diff import compute_cloud_jit_diff
-from keeper_manifest.core.cmmc_diff import compute_cmmc_diff
-from keeper_manifest.core.compliance_diff import compute_compliance_diff
-from keeper_manifest.core.connection_profile_diff import compute_connection_profile_diff
-from keeper_manifest.core.cspm_diff import compute_cspm_diff
-from keeper_manifest.core.db_access_diff import compute_db_access_diff
-from keeper_manifest.core.device_approval_diff import compute_device_approval_diff
-from keeper_manifest.core.dora_diff import compute_dora_diff
-from keeper_manifest.core.email_diff import compute_email_diff
-from keeper_manifest.core.enterprise_api_key_diff import compute_enterprise_api_key_diff
-from keeper_manifest.core.enterprise_diff import compute_enterprise_diff
-from keeper_manifest.core.epm_diff import compute_epm_policy_diff
-from keeper_manifest.core.evidence_stream_diff import compute_evidence_stream_diff
-from keeper_manifest.core.gateway_ha_diff import compute_gateway_ha_diff
-from keeper_manifest.core.integrations_events_diff import compute_events_diff
-from keeper_manifest.core.itsm_gate_diff import compute_itsm_gate_diff
-from keeper_manifest.core.keeper_drive_diff import compute_keeper_drive_diff
-from keeper_manifest.core.ksm_diff import compute_ksm_diff
-from keeper_manifest.core.mcp_allowlist_diff import compute_mcp_allowlist_diff
+from keeper_manifest.core.domains.ai.agent_kit_diff import compute_agent_kit_diff
+from keeper_manifest.core.domains.ai.agent_memory_policy_diff import (
+    compute_agent_memory_policy_diff,
+)
+from keeper_manifest.core.domains.ai.agentic_skill_policy_diff import (
+    compute_agentic_skill_policy_diff,
+)
+from keeper_manifest.core.domains.ai.ai_act_diff import compute_ai_act_diff
+from keeper_manifest.core.domains.ai.ai_agent_diff import compute_ai_agent_diff
+from keeper_manifest.core.domains.ai.ai_policy_diff import compute_ai_policy_diff
+from keeper_manifest.core.domains.ai.ai_token_diff import compute_ai_token_diff
+from keeper_manifest.core.domains.ai.nhi_diff import compute_nhi_diff
+from keeper_manifest.core.domains.automation.automator_diff import compute_automator_diff
+from keeper_manifest.core.domains.compliance.cmmc_diff import compute_cmmc_diff
+from keeper_manifest.core.domains.compliance.compliance_diff import compute_compliance_diff
+from keeper_manifest.core.domains.compliance.cspm_diff import compute_cspm_diff
+from keeper_manifest.core.domains.compliance.dora_diff import compute_dora_diff
+from keeper_manifest.core.domains.compliance.evidence_stream_diff import (
+    compute_evidence_stream_diff,
+)
+from keeper_manifest.core.domains.compliance.pqc_diff import compute_pqc_diff
+from keeper_manifest.core.domains.compliance.trust_chain_diff import compute_trust_chain_diff
+from keeper_manifest.core.domains.enterprise.device_approval_diff import (
+    compute_device_approval_diff,
+)
+from keeper_manifest.core.domains.enterprise.enterprise_api_key_diff import (
+    compute_enterprise_api_key_diff,
+)
+from keeper_manifest.core.domains.enterprise.enterprise_diff import compute_enterprise_diff
+from keeper_manifest.core.domains.enterprise.scim_diff import compute_scim_diff
+from keeper_manifest.core.domains.integrations.email_diff import compute_email_diff
+from keeper_manifest.core.domains.integrations.integrations_events_diff import compute_events_diff
+from keeper_manifest.core.domains.integrations.itsm_gate_diff import compute_itsm_gate_diff
+from keeper_manifest.core.domains.integrations.mcp_allowlist_diff import compute_mcp_allowlist_diff
+from keeper_manifest.core.domains.integrations.slack_gate_diff import compute_slack_gate_diff
+from keeper_manifest.core.domains.jit.cloud_jit_diff import compute_cloud_jit_diff
+from keeper_manifest.core.domains.ksm.ksm_diff import compute_ksm_diff
+from keeper_manifest.core.domains.pam.connection_profile_diff import compute_connection_profile_diff
+from keeper_manifest.core.domains.pam.db_access_diff import compute_db_access_diff
+from keeper_manifest.core.domains.pam.epm_diff import compute_epm_policy_diff
+from keeper_manifest.core.domains.pam.gateway_ha_diff import compute_gateway_ha_diff
+from keeper_manifest.core.domains.pam.pipeline_env_diff import compute_pipeline_env_diff
+from keeper_manifest.core.domains.pam.privileged_access_diff import compute_privileged_access_diff
+from keeper_manifest.core.domains.pam.saas_rotation_diff import compute_saas_rotation_diff
+from keeper_manifest.core.domains.pam.secret_scanner_diff import compute_secret_scanner_diff
+from keeper_manifest.core.domains.pam.secrets_sync_diff import compute_secrets_sync_diff
+from keeper_manifest.core.domains.pam.tunnel_diff import compute_tunnel_diff
+from keeper_manifest.core.domains.policy.models_policy import compute_policy_diff
+from keeper_manifest.core.domains.spiffe.spiffe_diff import compute_spiffe_diff
+from keeper_manifest.core.domains.vault.keeper_drive_diff import compute_keeper_drive_diff
+from keeper_manifest.core.domains.workflow.workflow_diff import compute_workflow_diff
+from keeper_manifest.core.domains.workflow.workflow_gate_diff import compute_workflow_gate_diff
 from keeper_manifest.core.mcp_diff import compute_mcp_diff
-from keeper_manifest.core.models_policy import compute_policy_diff
-from keeper_manifest.core.nhi_diff import compute_nhi_diff
-from keeper_manifest.core.pipeline_env_diff import compute_pipeline_env_diff
-from keeper_manifest.core.pqc_diff import compute_pqc_diff
-from keeper_manifest.core.privileged_access_diff import compute_privileged_access_diff
-from keeper_manifest.core.saas_rotation_diff import compute_saas_rotation_diff
-from keeper_manifest.core.scim_diff import compute_scim_diff
-from keeper_manifest.core.secret_scanner_diff import compute_secret_scanner_diff
-from keeper_manifest.core.secrets_sync_diff import compute_secrets_sync_diff
-from keeper_manifest.core.slack_gate_diff import compute_slack_gate_diff
-from keeper_manifest.core.spiffe_diff import compute_spiffe_diff
-from keeper_manifest.core.trust_chain_diff import compute_trust_chain_diff
-from keeper_manifest.core.tunnel_diff import compute_tunnel_diff
-from keeper_manifest.core.workflow_diff import compute_workflow_diff
-from keeper_manifest.core.workflow_gate_diff import compute_workflow_gate_diff
 
 try:
-    from keeper_manifest.core.pam_extended_diff import (
+    from keeper_manifest.core.domains.pam.pam_extended_diff import (
         compute_pam_extended_diff,  # stripped in public build
     )
 except ImportError:

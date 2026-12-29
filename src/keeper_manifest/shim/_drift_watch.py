@@ -11,7 +11,7 @@ from typing import Any
 
 import click
 
-from keeper_manifest.shim._runtime import _as_path, _capture_direct
+from keeper_manifest.shim._runtime import _as_path, _capture_direct, _validate_shim_arg
 from keeper_manifest.shim._types import ShimCommandResult
 
 DEFAULT_DRIFT_WATCH_INTERVAL_SECONDS = 300
@@ -75,18 +75,23 @@ def _install_watch_callback(
 
 
 def _build_watch_argv(options: _DriftWatchOptions) -> list[str]:
+    safe_manifests = [
+        _validate_shim_arg(path, label="drift-watch manifest_path")
+        for path in options.manifest_paths
+    ]
+    safe_pr_base = _validate_shim_arg(options.pr_base, label="drift-watch pr_base")
     args = [
         "drift-watch",
-        *options.manifest_paths,
+        *safe_manifests,
         "--interval",
         str(options.interval),
         "--pr-base",
-        options.pr_base,
+        safe_pr_base,
         "--dry-run" if options.dry_run else "--no-dry-run",
     ]
     for flag, value in _watch_option_pairs(options):
         if value is not None:
-            args.extend([flag, value])
+            args.extend([flag, _validate_shim_arg(value, label=f"drift-watch {flag}")])
     if options.verbose:
         args.append("--verbose")
     return args

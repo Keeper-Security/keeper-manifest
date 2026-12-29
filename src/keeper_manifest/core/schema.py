@@ -252,7 +252,14 @@ def _read_packaged_schema_bytes(family: str) -> str:
         ) from exc
     node = root.joinpath(rel)
     try:
-        return node.read_text(encoding="utf-8")
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+        with resources.as_file(node) as schema_path:
+            # Resolve only the parent so symlinked package ancestors (e.g. venv/lib64 -> lib)
+            # load cleanly while symlinked leaf schema files remain refused by km_fs.read_text.
+            schema_dir = schema_path.parent.resolve(strict=True)
+            with km_fs.WorkspaceRoot(schema_dir, label="packaged schema") as schema_root:
+                return km_fs.read_text(schema_root, schema_path.name, label=f"schema {rel}")
     except (FileNotFoundError, OSError) as exc:
         raise SchemaError(
             reason=f"packaged schema not found for {family} ({rel})",

@@ -141,11 +141,11 @@ $ keeper-manifest --provider mock plan examples/showcase/personas/msp-administra
 The full universe plans **+18 create** (one row per MC).
 
 **Honest caveats.** `msp-environment.v1` create/verify/surgical-teardown is
-live-proven, but **manifest-driven managed-company deletion is effectively
-disabled** against live tenants: Commander exposes no persisted per-MC ownership
-marker, so `plan --allow-delete` never selects a live MC as a deletion
-candidate. Use explicit Commander `msp-remove <id>` for live removal. A benign
-fresh-create UPDATE row can appear on re-plan.
+live-proven. Manifest-driven deletion applies only to companies you have run
+`import` on (Python-only in this release): remove one from the manifest and
+`apply --allow-delete` deletes the real company. That path has not been tested
+against a live tenant. Companies that were never imported are never deletion
+candidates. A benign fresh-create UPDATE row can appear on re-plan.
 
 **Live evidence - APPLY-PROVEN (live, RC=0):**
 raw transcript held internally for the 2026-06-05 showcase run.

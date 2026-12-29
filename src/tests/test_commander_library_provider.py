@@ -20,6 +20,7 @@ COMMON_PUBLIC_METHODS = {
     "apply_plan",
     "unsupported_capabilities",
     "check_tenant_bindings",
+    "plan_sidecar_reconciliations",
 }
 
 

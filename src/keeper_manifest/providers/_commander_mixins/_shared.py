@@ -38,7 +38,7 @@ def _record_obs_metric(
         metric_fn = getattr(_obs, "record_metric", None)
         if callable(metric_fn):
             metric_fn(name, amount, stage=stage, outcome=outcome)
-    except Exception:  # noqa: BLE001
+    except (ImportError, AttributeError, TypeError, ValueError):
         pass
 
 
@@ -104,12 +104,16 @@ def _resolve_sdk_identity(params: Any) -> str:
     if isinstance(override, str) and override:
         return override
     try:
-        import keepercommander  # noqa: PLC0415
+        from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+            import_commander_module,
+        )
+
+        keepercommander = import_commander_module("keepercommander")
 
         ver = getattr(keepercommander, "__version__", None)
         if ver:
             return str(ver)
-    except Exception:  # noqa: BLE001
+    except (ImportError, AttributeError, TypeError):
         pass
     return "unknown"
 
@@ -121,13 +125,17 @@ def _resolve_active_target_mc(params: Any, explicit_target_mc: str | None = None
     if mc_attr is not None and str(mc_attr).strip():
         return str(mc_attr).strip()
     try:
-        from keepercommander.commands import msp as _msp_mod  # noqa: PLC0415
+        from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+            import_commander_module,
+        )
+
+        _msp_mod = import_commander_module("keepercommander.commands.msp")
 
         current_mc = getattr(_msp_mod, "current_mc_id", None)
         mc_dict = getattr(_msp_mod, "mc_params_dict", None) or {}
         if current_mc is not None and mc_dict.get(current_mc) is params:
             return str(current_mc)
-    except Exception:  # noqa: BLE001
+    except (ImportError, AttributeError, TypeError):
         pass
     return ""
 
@@ -477,7 +485,9 @@ def _ensure_vault_session_synced(
                 return False
 
     _clear_vault_plane_before_refresh(params, state, eff_ctx)
-    from keepercommander import api  # noqa: PLC0415
+    from keeper_manifest.providers._commander_facade import keeper_api_module  # noqa: PLC0415
+
+    api = keeper_api_module()
 
     if hasattr(api, "sync_down"):
         api.sync_down(params)
@@ -570,7 +580,9 @@ def _ensure_enterprise_session_queried(
     had_preseeded_loader = getattr(params, "enterprise_loader", None) is not None
     if state is not None:
         state.enterprise_loader_owner = loader_owner
-    from keepercommander import api  # noqa: PLC0415
+    from keeper_manifest.providers._commander_facade import keeper_api_module  # noqa: PLC0415
+
+    api = keeper_api_module()
 
     try:
         queried_ok = _invoke_query_enterprise(api, params)
@@ -688,7 +700,9 @@ def _hydrate_enterprise_session(
     had_preseeded_loader = getattr(params, "enterprise_loader", None) is not None
     if state is not None:
         state.enterprise_loader_owner = loader_owner
-    from keepercommander import api  # noqa: PLC0415
+    from keeper_manifest.providers._commander_facade import keeper_api_module  # noqa: PLC0415
+
+    api = keeper_api_module()
 
     try:
         hydrated_ok = _invoke_query_enterprise(api, params)
@@ -781,9 +795,9 @@ def _coalesced_sync_down(
                 return False
     _clear_vault_plane_before_refresh(params, state, eff_ctx)
     if api_mod is None:
-        from keepercommander import api as _default_api_mod  # noqa: PLC0415
+        from keeper_manifest.providers._commander_facade import keeper_api_module  # noqa: PLC0415
 
-        api_mod = _default_api_mod
+        api_mod = keeper_api_module()
     if hasattr(api_mod, "sync_down"):
         api_mod.sync_down(params)
     synced_at = time.monotonic()

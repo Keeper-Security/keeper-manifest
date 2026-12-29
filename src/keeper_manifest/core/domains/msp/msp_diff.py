@@ -21,6 +21,7 @@ from keeper_manifest.core.domains.vault._diff_helpers import (
     _extract_live_marker,
     _owned_by_current_manifest,
 )
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.metadata import is_accepted_manager
 from keeper_manifest.core.msp_models import MspManifestV1
 
@@ -72,6 +73,14 @@ def compute_msp_diff(
     adopt: bool = False,
 ) -> list[Change]:
     """Classify desired managed-company state against raw live MSP rows."""
+    if manifest.policies:
+        raise CapabilityError(
+            reason=(
+                "msp-environment.v1 non-empty 'policies' is unsupported: "
+                "MSP policy planning/apply is not implemented"
+            ),
+            next_action="remove non-empty entries from policies: (or leave policies: {})",
+        )
     desired_by_key = _desired_managed_companies(manifest)
     live_by_key, duplicate_live, live_markers_by_key = _index_live_managed_companies(live_mcs)
     manifest_manager = _manifest_manager(manifest)
@@ -373,8 +382,22 @@ def _addons_drift(
     Strict (``allow_removal=True``) uses set equality:
         - live and desired must match exactly
     """
-    live_by_name = {str(addon["name"]).casefold(): addon for addon in live_addons}
-    desired_by_name = {str(addon["name"]).casefold(): addon for addon in desired_addons}
+    from keeper_manifest.core.boundaries.identity import index_unique_by_key  # noqa: PLC0415
+
+    live_by_name = index_unique_by_key(
+        live_addons,
+        key=lambda addon: str(addon["name"]),
+        entity_label="live MSP addon",
+        hint="deduplicate addon names in live MSP state",
+        casefold=True,
+    )
+    desired_by_name = index_unique_by_key(
+        desired_addons,
+        key=lambda addon: str(addon["name"]),
+        entity_label="desired MSP addon",
+        hint="deduplicate addon names in the manifest",
+        casefold=True,
+    )
 
     # Every desired addon must be in live with matching seats
     for key, desired_addon in desired_by_name.items():

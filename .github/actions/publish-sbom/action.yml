@@ -141,7 +141,7 @@ runs:
           sleep 5
         done
         [ -n "$asset" ] || die "no processed asset for $NAME after about 10 minutes"
-        [[ $asset =~ $ID_RE ]] || die "unexpected asset ID format"
+        [[ $asset =~ $ID_RE && $asset != "." && $asset != ".." && $asset != *..* ]] || die "unexpected asset ID format"
 
         supplier=$(jq -nc --arg a "$asset" '{assets: {($a): {"supplier.name": "Keeper Security"}}}')
         curl -sS --fail --max-time 60 -H "@$HEADERS" -H "Content-Type: application/json" -X POST "$API/assets/update" --data "$supplier" \

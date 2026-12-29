@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 from typing import Any
@@ -193,7 +194,13 @@ def verify_hmac(body: bytes, signature: str, secret: str) -> bool:
 
 
 def _severity_at_least(actual: str, minimum: str) -> bool:
-    return _SEVERITY_RANK.get(actual.lower(), 0) >= _SEVERITY_RANK.get(minimum.lower(), 0)
+    min_key = str(minimum).strip().lower()
+    act_key = str(actual).strip().lower()
+    if min_key not in _SEVERITY_RANK:
+        raise CspmBridgeError(f"Unknown min_severity threshold: {minimum!r}")
+    if act_key not in _SEVERITY_RANK:
+        return False
+    return _SEVERITY_RANK[act_key] >= _SEVERITY_RANK[min_key]
 
 
 def _matching_rule(
@@ -303,8 +310,13 @@ def handle_webhook(
 
 
 def _resource_uid_suffix(resource_id: str, max_len: int = 32) -> str:
-    slug = resource_id.lower().replace("/", "-").strip("-") or "unknown"
-    return slug[:max_len]
+    digest = hashlib.sha256(resource_id.encode("utf-8")).hexdigest()[:8]
+    slug = re.sub(r"[^a-z0-9._-]+", "-", resource_id.lower()).strip("-") or "unknown"
+    if max_len <= len(digest) + 1:
+        return digest[:max_len]
+    prefix_limit = max_len - len(digest) - 1
+    prefix = slug[:prefix_limit].rstrip(".-_") or "unknown"
+    return f"{prefix[:prefix_limit]}-{digest}"
 
 
 def generate_remediation_stub(finding: CspmFinding, action: str) -> dict[str, Any]:

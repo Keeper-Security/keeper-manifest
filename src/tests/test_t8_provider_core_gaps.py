@@ -311,6 +311,22 @@ def test_sharing_record_share_only_applies_without_sidecar_folder(
     )
     monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
     monkeypatch.setattr(
+        "keepercommander.api.get_record_shares",
+        lambda p, uids: p.record_cache[rec_uid].__setitem__(
+            "shares",
+            {
+                "user_permissions": [
+                    {
+                        "username": "user@example.com",
+                        "editable": True,
+                        "shareable": False,
+                        "owner": False,
+                    }
+                ]
+            },
+        ),
+    )
+    monkeypatch.setattr(
         provider,
         "_ensure_operator_project_folder",
         lambda **_kw: (_ for _ in ()).throw(CapabilityError("folder unavailable")),
@@ -368,38 +384,102 @@ def test_sharing_sidecar_delete_and_ksm_share_error_filter(
             )
         ],
     )
+    from base64 import urlsafe_b64encode
+
+    from keepercommander import api
+    from keepercommander.proto import SyncDown_pb2
+    from keepercommander.subfolder import RootFolderNode, SharedFolderNode
+
+    folder_raw = b"shared-folder-01"
+    folder_uid = urlsafe_b64encode(folder_raw).rstrip(b"=").decode("ascii")
+    app_uid = urlsafe_b64encode(b"ksm-app-dummy-01").rstrip(b"=").decode("ascii")
+    acct_raw = b"native-account01"
+    acct_uid = urlsafe_b64encode(acct_raw).rstrip(b"=").decode("ascii")
+    root_folder = RootFolderNode()
+    root_folder.subfolders = [folder_uid]
+    sf = SharedFolderNode()
+    sf.uid, sf.name, sf.parent_uid = folder_uid, "PAM", ""
+    snapshot = SyncDown_pb2.SyncDownResponse(cacheStatus=SyncDown_pb2.CLEAR)
+    snapshot.sharedFolders.add(sharedFolderUid=folder_raw, ownerAccountUid=acct_raw)
+    monkeypatch.setattr(api, "sync_down", lambda _p: None)
+    monkeypatch.setattr(api, "communicate_rest", lambda *_a, **_kw: snapshot)
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_facade.keeper_api_module",
-        lambda: types.SimpleNamespace(sync_down=lambda _p: None),
-    )
-    monkeypatch.setattr(
-        provider,
-        "_get_keeper_params",
         lambda: types.SimpleNamespace(
-            record_cache={"SIDE_UID": {"record_uid": "SIDE_UID"}},
-            record_owner_cache={"SIDE_UID": types.SimpleNamespace(owner=True)},
+            sync_down=lambda _p: None,
+            communicate_rest=lambda *_a, **_kw: snapshot,
         ),
     )
+    sidecar_params = types.SimpleNamespace(
+        account_uid_bytes=acct_raw,
+        root_folder=root_folder,
+        folder_cache={folder_uid: sf},
+        subfolder_record_cache={"FOLDER": {"SIDE_UID"}},
+        shared_folder_cache={
+            folder_uid: {"shared_folder_uid": folder_uid, "owner_account_uid": acct_uid}
+        },
+        record_cache={
+            "SIDE_UID": {"record_uid": "SIDE_UID"},
+            app_uid: {"record_uid": app_uid},
+        },
+        record_owner_cache={
+            "SIDE_UID": types.SimpleNamespace(owner=True),
+            app_uid: types.SimpleNamespace(owner=True),
+        },
+    )
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: sidecar_params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
+
+    def _run_rm_sidecar(args: list[str]) -> str:
+        calls.append(args)
+        if args and args[0] == "rm":
+            sidecar_params.record_cache.pop(args[-1], None)
+        return ""
+
+    monkeypatch.setattr(provider, "_run_cmd", _run_rm_sidecar)
 
     provider._sharing_delete_sidecar("sf.main", "sharing_shared_folder")
     provider._sharing_delete_sidecar(None, "sharing_shared_folder")
 
     assert calls == [["rm", "--force", "SIDE_UID"]]
 
+    from keepercommander.commands.ksm import KSMCommand
+
+    monkeypatch.setattr(
+        KSMCommand,
+        "get_app_info",
+        staticmethod(
+            lambda _p, _app: [
+                types.SimpleNamespace(
+                    appRecordUid=b"ksm-app-dummy-01",
+                    shares=[types.SimpleNamespace(secretUid=folder_raw, editable=True)],
+                )
+            ]
+        ),
+    )
+
     def benign(args: list[str]) -> str:
+        calls.append(args)
+        raise CapabilityError("share failed", context={"stderr": "Already shared"})
+
+    provider._folder_uid = folder_uid
+    monkeypatch.setattr(provider, "_run_cmd", benign)
+    provider._share_folder_to_ksm_app(folder_uid=folder_uid, app_uid=app_uid)
+
+    def not_found(args: list[str]) -> str:
         calls.append(args)
         raise CapabilityError("share failed", context={"stderr": "App not found"})
 
-    monkeypatch.setattr(provider, "_run_cmd", benign)
-    provider._share_folder_to_ksm_app(folder_uid="FOLDER_UID", app_uid="APP_UID")
+    monkeypatch.setattr(provider, "_run_cmd", not_found)
+    with pytest.raises(CapabilityError, match="share failed"):
+        provider._share_folder_to_ksm_app(folder_uid=folder_uid, app_uid=app_uid)
 
     def fatal(_args: list[str]) -> str:
         raise CapabilityError("share failed", context={"stderr": "permission denied"})
 
     monkeypatch.setattr(provider, "_run_cmd", fatal)
     with pytest.raises(CapabilityError, match="share failed"):
-        provider._share_folder_to_ksm_app(folder_uid="FOLDER_UID", app_uid="APP_UID")
+        provider._share_folder_to_ksm_app(folder_uid=folder_uid, app_uid=app_uid)
 
 
 def test_sharing_create_succeeds_but_unproven_update_delete_and_acl_refuse(
@@ -612,10 +692,6 @@ def test_main_mock_adopt_managed_companies_update_conflict_noop_and_offender() -
                 [],
             ),
         )
-
-    commander = CommanderCliProvider.__new__(CommanderCliProvider)
-    with pytest.raises(CapabilityError, match="MSP import and adoption are not implemented"):
-        cli_main._commander_adopt_managed_companies(commander, build_plan("msp-main", [], []))
 
 
 def test_sealed_repr_and_otp_ref_edge_paths() -> None:

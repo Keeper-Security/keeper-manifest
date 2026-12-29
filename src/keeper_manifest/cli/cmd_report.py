@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import importlib
-import json
 import os
-import stat
 import sys
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import click
 
-from keeper_manifest.core.path_guard import is_symlink_or_junction, is_windows_unsafe_path_name
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.path_guard import atomic_write_text
 from keeper_manifest.core.safe_text import safe_text
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
@@ -97,16 +95,19 @@ def _emit_report_json(payload: dict[str, Any]) -> None:
     )
 
     try:
-        click.echo(serialize_report_payload(payload))
+        # serialize_report_payload already ran secret_leak_check and preserves
+        # report schema fields (e.g. integer weak_password counts, team_filter UIDs).
+        km_output.emit_json_text(serialize_report_payload(payload), redact_secrets=False)
     except ReportOutputLeakError as exc:
-        click.echo(f"report refused: output failed leak check: {exc.warnings!r}", err=True)
+        km_output.emit_err(f"report refused: output failed leak check: {exc.warnings!r}")
         sys.exit(EXIT_GENERIC)
     sys.exit(EXIT_OK)
 
 
 def _emit_report_error(exc: BaseException) -> None:
     """Print report errors without exposing secret-bearing exception text."""
-    click.echo(f"report error: {redact(str(exc))}", err=True)
+
+    km_output.emit_err(f"report error: {redact(str(exc))}")
 
 
 def _run_commander_report(
@@ -220,7 +221,7 @@ def report_compliance_report(
         keeper_bin=keeper_bin,
     )
     if payload.get("warning") == "cache_empty":
-        click.echo(COMPLIANCE_CACHE_EMPTY_WARNING, err=True)
+        km_output.emit_err(COMPLIANCE_CACHE_EMPTY_WARNING)
     _emit_report_json(payload)
 
 
@@ -431,13 +432,13 @@ def report_ksm_usage(
         sys.exit(EXIT_CAPABILITY)
     except Exception as exc:  # noqa: BLE001 - intentional broad catch: report CLI error boundary
         source = "Commander" if ctx.obj.get("provider") == "commander" else "KSM usage"
-        click.echo(f"report error: unexpected {source} error: {redact(str(exc))}", err=True)
+        km_output.emit_err(f"report error: unexpected {source} error: {redact(str(exc))}")
         sys.exit(EXIT_GENERIC)
 
     if as_json:
         _emit_report_json(payload)
     if not quiet:
-        click.echo(render_ksm_usage_table(payload))
+        km_output.emit_terminal_raw(render_ksm_usage_table(payload))
     sys.exit(EXIT_OK)
 
 
@@ -551,10 +552,10 @@ def report_personal_shared_candidates(
         else:
             text = enforce_report_output_safety(render_table(rows, min_score=min_score))
     except ReportOutputLeakError as exc:
-        click.echo(f"report refused: output failed leak check: {exc.warnings!r}", err=True)
+        km_output.emit_err(f"report refused: output failed leak check: {exc.warnings!r}")
         sys.exit(EXIT_GENERIC)
     except CapabilityError as exc:
-        click.echo(f"report refused: {redact(str(exc))}", err=True)
+        km_output.emit_err(f"report refused: {redact(str(exc))}")
         sys.exit(EXIT_CAPABILITY)
 
     _write_or_echo(text, output_path)
@@ -649,10 +650,9 @@ def report_external_roles(
     """
     provider = cli_main._make_provider_from_ctx(ctx)
     if not hasattr(provider, "discover_enterprise_for_target_mc"):
-        click.echo(
+        km_output.emit_err(
             f"provider {ctx.obj.get('provider', 'mock')!r} has no "
-            "discover_enterprise_for_target_mc support; use --provider commander",
-            err=True,
+            "discover_enterprise_for_target_mc support; use --provider commander"
         )
         sys.exit(EXIT_CAPABILITY)
     try:
@@ -662,10 +662,10 @@ def report_external_roles(
         sys.exit(EXIT_CAPABILITY)
     roles = tree.get("roles", []) if isinstance(tree, dict) else []
     if output_format == "table":
-        click.echo(_render_external_roles_table(target_mc, roles))
+        km_output.emit_terminal_raw(_render_external_roles_table(target_mc, roles))
         return
     result = {"target_mc": target_mc, "roles": roles, "count": len(roles)}
-    click.echo(json.dumps(result, indent=2))
+    km_output.emit_json(result, indent=2)
 
 
 @report_cli.command("nhi-audit")
@@ -754,9 +754,9 @@ def report_nhi_audit(
         try:
             text = enforce_report_output_safety(render_nhi_audit_table(payload))
         except ReportOutputLeakError as exc:
-            click.echo(f"report refused: output failed leak check: {exc.warnings!r}", err=True)
+            km_output.emit_err(f"report refused: output failed leak check: {exc.warnings!r}")
             sys.exit(EXIT_GENERIC)
-        click.echo(text)
+        km_output.emit_terminal_raw(text)
         sys.exit(EXIT_OK)
 
     _emit_report_json(payload)
@@ -811,47 +811,17 @@ def report_msp_license(
 
 
 def _write_or_echo(text: str, output_path: str | None) -> None:
-    """Write *text* atomically with 0600 permissions to *output_path*, refusing symlinks/non-regular files."""
+    """Write *text* atomically with private permissions (``dir_fd`` on POSIX, NTFS handle on Windows)."""
     if not output_path:
-        click.echo(text, nl=False)
+        if text.lstrip().startswith(("{", "[")):
+            # Caller already ran serialize_report_payload leak check on JSON reports.
+            km_output.emit_json_text(text, nl=text.endswith("\n"), redact_secrets=False)
+        else:
+            km_output.emit_terminal_raw(text, nl=False)
         return
-    out_path = Path(output_path)
-    if os.name == "nt":
-        unsafe_reason = is_windows_unsafe_path_name(out_path)
-        if unsafe_reason is not None:
-            raise click.ClickException(f"refusing to write report output: {unsafe_reason}")
-    if is_symlink_or_junction(out_path):
-        raise click.ClickException(
-            f"refusing to write report output to symlink or junction: {safe_text(out_path, mode='plain')}"
-        )
     try:
-        st = os.lstat(out_path)
-    except FileNotFoundError:
-        st = None
-    except OSError as exc:
+        atomic_write_text(output_path, text, mode=0o600, label="report output")
+    except (ValueError, OSError) as exc:
         raise click.ClickException(
-            f"report output path inaccessible: {safe_text(out_path, mode='plain')}: {exc}"
+            f"refusing to write report output {safe_text(output_path, mode='plain')}: {exc}"
         ) from exc
-    if st is not None and (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)):
-        raise click.ClickException(
-            f"refusing to write report output to non-regular path: {safe_text(out_path, mode='plain')}"
-        )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}.", suffix=".tmp", dir=out_path.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        if hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)  # codeql[py/clear-text-storage-sensitive-data]
-            handle.flush()
-            os.fsync(handle.fileno())
-        if not hasattr(os, "fchmod"):
-            os.chmod(tmp_path, 0o600)
-        if is_symlink_or_junction(out_path):
-            raise click.ClickException(
-                f"refusing to write report output to symlink or junction: {safe_text(out_path, mode='plain')}"
-            )
-        os.replace(tmp_path, out_path)
-    finally:
-        tmp_path.unlink(missing_ok=True)

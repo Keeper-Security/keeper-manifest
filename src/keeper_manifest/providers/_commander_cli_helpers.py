@@ -25,8 +25,12 @@ from keeper_manifest.core.diff import _DIFF_IGNORED_FIELDS, ChangeKind
 from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.field_names import field_name_matches, norm_field_name
 from keeper_manifest.core.interfaces import LiveRecord
-from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, decode_marker
-from keeper_manifest.core.normalize import normalize_rbi_connection_dict_inplace
+from keeper_manifest.core.metadata import decode_marker, is_primary_marker_label
+from keeper_manifest.core.normalize import (
+    PAM_MULTICONFIG_NEXT_ACTION,
+    normalize_rbi_connection_dict_inplace,
+    pam_multiconfiguration_gap_reason,
+)
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     positive_int_env,
@@ -251,6 +255,12 @@ def _pam_configuration_uid_ref(manifest: dict[str, Any]) -> str | None:
     configs = manifest.get("pam_configurations")
     if not isinstance(configs, list) or not configs:
         return None
+    if (multi_cfg_gap := pam_multiconfiguration_gap_reason(manifest)) is not None:
+        raise CapabilityError(
+            reason=multi_cfg_gap,
+            resource_type="pam_configuration",
+            next_action=PAM_MULTICONFIG_NEXT_ACTION,
+        )
     first = configs[0]
     if not isinstance(first, dict):
         return None
@@ -956,7 +966,7 @@ def _extract_marker_field(item: dict[str, Any]) -> str | dict[str, Any] | None:
         block = item.get(key)
         if isinstance(block, dict):
             for field_key, value in block.items():
-                if field_name_matches(field_key, MARKER_FIELD_LABEL):
+                if is_primary_marker_label(field_key):
                     if isinstance(value, list):
                         return value[0] if value else None
                     return value
@@ -964,8 +974,8 @@ def _extract_marker_field(item: dict[str, Any]) -> str | dict[str, Any] | None:
             for entry in block:
                 if not isinstance(entry, dict):
                     continue
-                if field_name_matches(entry.get("label"), MARKER_FIELD_LABEL) or field_name_matches(
-                    entry.get("name"), MARKER_FIELD_LABEL
+                if is_primary_marker_label(entry.get("label")) or is_primary_marker_label(
+                    entry.get("name")
                 ):
                     value = entry.get("value")
                     if isinstance(value, list):

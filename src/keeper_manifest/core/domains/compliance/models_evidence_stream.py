@@ -26,6 +26,8 @@ class EvidenceSamplingSchedule(StrEnum):
 
 
 class EvidenceStorageConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     backend: EvidenceStorageBackend = EvidenceStorageBackend.local
     bucket: str | None = Field(
         None,
@@ -55,6 +57,8 @@ class EvidenceStorageConfig(BaseModel):
 
 
 class EvidenceStreamEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     control_id: str
     description: str
     report: str = Field(
@@ -78,7 +82,7 @@ class EvidenceStreamEntry(BaseModel):
 class ContinuousEvidenceStreamManifestV1(BaseModel):
     """Root model for a continuous-evidence-stream.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("continuous-evidence-stream.v1", alias="schema")
     name: str

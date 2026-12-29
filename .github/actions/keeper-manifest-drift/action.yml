@@ -60,12 +60,18 @@ runs:
         umask 077
         install_log="$(mktemp)"
         trap 'rm -f "$install_log"' EXIT
+        mkdir -p -m 0700 "$HOME/.local"
+        drift_venv="$(mktemp -d "$HOME/.local/km-drift-venv.XXXXXX")"
+        echo "KM_DRIFT_VENV=$drift_venv" >> "$GITHUB_ENV"
         if [ -f "$REQUIREMENTS_LOCK_PATH" ]; then
-          if ! env -i PATH="$PATH" HOME="$HOME" PIP_CONFIG_FILE=/dev/null python -m pip install --isolated --require-hashes --only-binary=:all: -r "$REQUIREMENTS_LOCK_PATH" > "$install_log" 2>&1; then
+          if ! env -i PATH="$PATH" HOME="$HOME" PIP_CONFIG_FILE=/dev/null python -m venv "$drift_venv" > "$install_log" 2>&1 || \
+             ! env -i PATH="$PATH" HOME="$HOME" PIP_CONFIG_FILE=/dev/null "$drift_venv/bin/python" -m pip install --isolated --require-hashes --only-binary=:all: -r "$REQUIREMENTS_LOCK_PATH" >> "$install_log" 2>&1; then
+            rm -rf -- "$drift_venv"
             echo "::error::Reviewed hash-locked dependency installation failed"
             exit 1
           fi
         else
+          rm -rf -- "$drift_venv"
           echo "::error::Reviewed hash-locked requirements required for credentialed drift"
           exit 1
         fi
@@ -82,12 +88,14 @@ runs:
           esac
         done
         [ "${KEEPER_MANIFEST_PROVIDER:-commander}" = commander ] && [ "${KEEPER_MANIFEST_LOGIN_HELPER:-ksm}" = ksm ] || { echo "::error::Scoped KSM Commander authentication required"; exit 1; }
-        if ! python3 - <<'PYCONFIG'
+        if ! python3 -I -P - <<'PYCONFIG'
         import base64
         import json
         import os
+        import stat
         from pathlib import Path
         import sys
+        MAX_KSM_CONFIG_BYTES = 1_048_576
         try:
             for name in ("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID", "KEEPER_DECLARATIVE_FOLDER"):
                 value = os.environ.get(name, "")
@@ -99,13 +107,39 @@ runs:
             if primary and alias and primary != alias:
                 raise ValueError()
             value = primary or alias
-            config = json.loads(value) if value.lstrip().startswith("{") else json.loads(Path(value).read_text())
+            if value.lstrip().startswith("{"):
+                raw_cfg = value
+            else:
+                src_path = Path(value)
+                if src_path.is_symlink():
+                    raise ValueError()
+                src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                src_fd = os.open(src_path, src_flags)
+                try:
+                    src_st = os.fstat(src_fd)
+                    if not stat.S_ISREG(src_st.st_mode) or src_st.st_size > MAX_KSM_CONFIG_BYTES:
+                        raise ValueError()
+                    with os.fdopen(src_fd, "r", encoding="utf-8", closefd=False) as src_stream:
+                        raw_cfg = src_stream.read(MAX_KSM_CONFIG_BYTES + 1)
+                finally:
+                    os.close(src_fd)
+                if len(raw_cfg.encode("utf-8")) > MAX_KSM_CONFIG_BYTES:
+                    raise ValueError()
+            config = json.loads(raw_cfg)
             if not isinstance(config, dict) or not config:
                 raise ValueError()
             target = Path(os.environ["RUNNER_TEMP"]) / "keeper-manifest-drift-ksm.json"
-            with target.open("w", encoding="utf-8") as stream:
-                json.dump(config, stream)
-            target.chmod(0o600)
+            if target.is_symlink():
+                raise ValueError()
+            dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            dst_fd = os.open(target, dst_flags, 0o600)
+            try:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(dst_fd, 0o600)
+                with os.fdopen(dst_fd, "w", encoding="utf-8", closefd=False) as stream:
+                    json.dump(config, stream)
+            finally:
+                os.close(dst_fd)
         except (OSError, ValueError, TypeError):
             sys.exit(1)
         PYCONFIG
@@ -129,7 +163,7 @@ runs:
         plan_json="$(mktemp)"
         plan_stderr="$(mktemp)"
         trap 'rm -f "$plan_json" "$plan_stderr"' EXIT
-        plan_cmd=(keeper-manifest --provider commander plan "$INPUT_MANIFEST_PATH" --json)
+        plan_cmd=(env KEEPER_BIN="$KM_DRIFT_VENV/bin/keeper" "$KM_DRIFT_VENV/bin/keeper-manifest" --provider commander plan "$INPUT_MANIFEST_PATH" --json)
         set +e
         "${plan_cmd[@]}" > "$plan_json" 2> "$plan_stderr"
         plan_exit=$?
@@ -139,7 +173,7 @@ runs:
           *) echo "::error::Plan failed; details suppressed"; exit 1 ;;
         esac
 
-        counts="$(python3 - "$plan_json" "$INPUT_MANIFEST_PATH" <<'PYCOUNTS'
+        counts="$(python3 -I -P - "$plan_json" "$INPUT_MANIFEST_PATH" <<'PYCOUNTS'
         import hashlib
         import json
         import sys
@@ -230,3 +264,6 @@ runs:
       shell: bash
       run: |
         rm -f -- "$RUNNER_TEMP/keeper-manifest-drift.md" "$RUNNER_TEMP/keeper-manifest-drift-ksm.json"
+        if [ -n "${KM_DRIFT_VENV:-}" ] && [[ "$KM_DRIFT_VENV" == "$HOME/.local/km-drift-venv."* ]]; then
+          rm -rf -- "$KM_DRIFT_VENV"
+        fi

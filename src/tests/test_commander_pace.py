@@ -64,7 +64,9 @@ def test_km22_sync_down_coalesced_isolates_all_seven_context_dimensions(
     from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
     monkeypatch.setenv("KEEPER_MANIFEST_SHARING_SYNC_COALESCE_SEC", "60")
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _b: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
 
     prov_a = CommanderCliProvider(folder_uid="FOLDER_A")
@@ -235,7 +237,9 @@ def test_km21_km22_local_cached_read_skips_pacing_while_remote_writes_and_shares
 
     telemetry_scope = getattr(obs, "telemetry_scope")
 
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _b: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
 
     sleeps: list[float] = []
@@ -356,7 +360,9 @@ def test_km21_km22_real_record_get_paces_unhydrated_teams_and_shares_then_skips_
     import keeper_manifest.providers.commander_cli as commander_cli
     from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _b: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _b: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
 
     sleeps: list[float] = []

@@ -4,11 +4,65 @@
 from __future__ import annotations
 
 import importlib
+import os
+import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+import click
+
 from keeper_manifest.cli.main import *  # noqa: F403
+from keeper_manifest.cli.main import (
+    EXIT_CAPABILITY,
+    EXIT_GENERIC,
+    EXIT_REF,
+    EXIT_SCHEMA,
+)
+from keeper_manifest.core import (
+    MSP_FAMILY,
+    VAULT_MANIFEST_FAMILY,
+    Manifest,
+    build_graph,
+    build_vault_graph,
+    compute_diff,
+    dump_manifest,
+    load_msp_manifest,
+    msp_apply_order,
+    redact,
+)
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.domains.enterprise.enterprise_diff import compute_enterprise_diff
+from keeper_manifest.core.domains.enterprise.models_enterprise import (
+    ENTERPRISE_FAMILY,
+    load_enterprise_manifest,
+)
+from keeper_manifest.core.domains.jit.models_jit import load_jit_manifest
+from keeper_manifest.core.domains.msp.msp_diff import compute_msp_diff
+from keeper_manifest.core.domains.pam.models_rotation import RotationPolicyManifestV1
+from keeper_manifest.core.domains.vault.vault_diff import compute_vault_diff
+from keeper_manifest.core.enterprise_graph import build_enterprise_graph, enterprise_apply_order
+from keeper_manifest.core.errors import (
+    CapabilityError,
+    ManifestError,
+    OwnershipError,
+    RefError,
+    SchemaError,
+    UnsupportedFamilyError,
+)
+from keeper_manifest.core.interfaces import LiveRecord
+from keeper_manifest.core.manifest import read_manifest_document
+from keeper_manifest.core.preview import assert_preview_keys_allowed
+from keeper_manifest.core.schema import (
+    JIT_ACCESS_FAMILY,
+    PAM_FAMILY,
+    ROTATION_POLICY_FAMILY,
+    SHARING_FAMILY,
+    validate_manifest,
+)
+from keeper_manifest.core.sharing_graph import sharing_apply_order
+from keeper_manifest.core.sharing_models import load_sharing_manifest
 
 
 def _cmd_validate_mod() -> Any:
@@ -77,7 +131,7 @@ def _emit_canonical_text(
     as_json: bool,
 ) -> None:
     if emit_canonical and not as_json:
-        click.echo(_canonical_yaml_dump(document))
+        km_output.emit_terminal_raw(_canonical_yaml_dump(document))
 
 
 def _attach_canonical_yaml(payload: dict[str, Any], document: dict[str, Any]) -> None:
@@ -106,21 +160,19 @@ def _exit_if_online_binding_stages_failed(*, stage4_failed: bool, stage5_failed:
 
 def _emit_validate_error(kind: str, message: str, exit_code: int, *, as_json: bool = False) -> None:
     if as_json:
-        click.echo(
-            json.dumps(
-                {
-                    "valid": False,
-                    "ok": False,
-                    "error_kind": kind,
-                    "error": message,
-                    "errors": [message],
-                    "exit_code": exit_code,
-                },
-                indent=2,
-            )
+        km_output.emit_json(
+            {
+                "valid": False,
+                "ok": False,
+                "error_kind": kind,
+                "error": message,
+                "errors": [message],
+                "exit_code": exit_code,
+            },
+            indent=2,
         )
     else:
-        click.echo(f"{kind}: {message}", err=True)
+        km_output.emit_err(f"{kind}: {message}")
     sys.exit(exit_code)
 
 
@@ -235,7 +287,7 @@ def _pam_stage4_gateway_check(
         if gateway.name in live_gateway_names:
             continue
         if not as_json and not direct_online_call:
-            click.echo(f"stage 4: gateway '{gateway.name}' not found in tenant", err=True)
+            km_output.emit_err(f"stage 4: gateway '{gateway.name}' not found in tenant")
         missing_gateways.append(gateway.name)
         stage4_failed = True
     if direct_online_call:
@@ -256,7 +308,7 @@ def _run_pam_online_validation(
     try:
         pam_live = provider.discover()
     except CapabilityError as exc:
-        click.echo(f"discovery failed: {redact(str(exc))}", err=True)
+        km_output.emit_err(f"discovery failed: {redact(str(exc))}")
         sys.exit(EXIT_CAPABILITY)
 
     pam_gaps: list[str] = getattr(provider, "unsupported_capabilities", lambda _m: [])(manifest)
@@ -265,7 +317,7 @@ def _run_pam_online_validation(
         if not inputs.as_json:
             click.echo("capability gaps (will appear as plan conflicts):", err=True)
             for reason in pam_gaps:
-                click.echo(f"  - {reason}", err=True)
+                km_output.emit_err(f"  - {reason}")
         stage4_failed = True
 
     stage4_failed = stage4_failed or _pam_stage4_gateway_check(
@@ -277,12 +329,12 @@ def _run_pam_online_validation(
     try:
         changes = compute_diff(manifest, pam_live, adopt=False)
     except OwnershipError as exc:
-        click.echo(f"ownership error: {exc}", err=True)
+        km_output.emit_err(f"ownership error: {exc}")
         sys.exit(EXIT_CAPABILITY)
 
     create_count, update_count, delete_count, conflict_count = _diff_counts_basic(changes)
     if not inputs.as_json:
-        click.echo(
+        km_output.emit_terminal(
             "stage 5: "
             f"{create_count} create, "
             f"{update_count} update, "
@@ -297,7 +349,7 @@ def _run_pam_online_validation(
     if pam_binding_issues and not inputs.as_json:
         click.echo("stage 5: tenant binding failures:", err=True)
         for issue in pam_binding_issues:
-            click.echo(f"  - {issue}", err=True)
+            km_output.emit_err(f"  - {issue}")
 
     _exit_if_online_binding_stages_failed(
         stage4_failed=stage4_failed,
@@ -336,7 +388,7 @@ def _run_vault_online_validation(
     try:
         live = provider.discover()
     except CapabilityError as exc:
-        click.echo(f"discovery failed: {redact(str(exc))}", err=True)
+        km_output.emit_err(f"discovery failed: {redact(str(exc))}")
         sys.exit(EXIT_CAPABILITY)
 
     stage4_failed = False
@@ -346,24 +398,28 @@ def _run_vault_online_validation(
         if not inputs.as_json:
             click.echo("capability gaps (will appear as plan conflicts):", err=True)
             for reason in gaps:
-                click.echo(f"  - {reason}", err=True)
+                km_output.emit_err(f"  - {reason}")
 
     try:
+        from keeper_manifest.cli._dispatch.plan_runner import observe_vault_trash
+
         live_records, live_record_type_defs = _cmd_validate_mod()._vault_live_inputs(live)
+        trash_observation = observe_vault_trash(provider, is_mock=False)
         changes = compute_vault_diff(
             vm,
             live_records,
             manifest_name=inputs.manifest_path.stem,
             adopt=False,
             live_record_type_defs=live_record_type_defs,
+            trash_observation=trash_observation,
         )
     except OwnershipError as exc:
-        click.echo(f"ownership error: {exc}", err=True)
+        km_output.emit_err(f"ownership error: {exc}")
         sys.exit(EXIT_CAPABILITY)
 
     create_count, update_count, delete_count, conflict_count = _diff_counts_basic(changes)
     if not inputs.as_json:
-        click.echo(
+        km_output.emit_terminal(
             "stage 5: "
             f"{create_count} create, "
             f"{update_count} update, "
@@ -376,7 +432,7 @@ def _run_vault_online_validation(
     if binding_issues and not inputs.as_json:
         click.echo("stage 5: tenant binding failures:", err=True)
         for issue in binding_issues:
-            click.echo(f"  - {issue}", err=True)
+            km_output.emit_err(f"  - {issue}")
 
     _exit_if_online_binding_stages_failed(
         stage4_failed=stage4_failed,
@@ -400,7 +456,7 @@ def _validate_vault_family(inputs: _ValidateInputs) -> None:
     try:
         build_vault_graph(vm)
     except RefError as exc:
-        click.echo(f"reference error: {exc}", err=True)
+        km_output.emit_err(f"reference error: {exc}")
         sys.exit(EXIT_REF)
     uid_n = len(vm.iter_uid_refs())
 
@@ -450,12 +506,12 @@ def _validate_vault_family(inputs: _ValidateInputs) -> None:
             }
         if inputs.emit_canonical:
             _attach_canonical_yaml(vpayload, document)
-        click.echo(json.dumps(vpayload, indent=2))
+        km_output.emit_json(vpayload, indent=2)
     else:
         msg = f"ok: vault ({uid_n} uid_refs)"
         if online_suffix:
             msg += online_suffix
-        click.echo(msg)
+        km_output.emit_terminal(msg)
 
 
 def _validate_enterprise_family(inputs: _ValidateInputs) -> None:
@@ -465,10 +521,10 @@ def _validate_enterprise_family(inputs: _ValidateInputs) -> None:
         build_enterprise_graph(enterprise_manifest)
         order = enterprise_apply_order(enterprise_manifest)
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     except RefError as exc:
-        click.echo(f"reference error: {exc}", err=True)
+        km_output.emit_err(f"reference error: {exc}")
         sys.exit(EXIT_REF)
 
     live_enterprise: dict[str, Any] | None = None
@@ -488,7 +544,7 @@ def _validate_enterprise_family(inputs: _ValidateInputs) -> None:
         try:
             live_enterprise = provider.discover_enterprise()
         except CapabilityError as exc:
-            click.echo(f"discovery failed: {redact(str(exc))}", err=True)
+            km_output.emit_err(f"discovery failed: {redact(str(exc))}")
             sys.exit(EXIT_CAPABILITY)
 
         changes = compute_enterprise_diff(
@@ -505,7 +561,7 @@ def _validate_enterprise_family(inputs: _ValidateInputs) -> None:
             skip_count,
         ) = _diff_counts_extended(changes)
         if not inputs.as_json:
-            click.echo(
+            km_output.emit_terminal(
                 "stage 5: "
                 f"{create_count} create, "
                 f"{update_count} update, "
@@ -552,9 +608,9 @@ def _validate_enterprise_family(inputs: _ValidateInputs) -> None:
             }
         if inputs.emit_canonical:
             _attach_canonical_yaml(epayload, document)
-        click.echo(json.dumps(epayload, indent=2))
+        km_output.emit_json(epayload, indent=2)
     else:
-        click.echo(f"ok: {ENTERPRISE_FAMILY} ({len(order)} uid_refs){online_suffix}")
+        km_output.emit_terminal(f"ok: {ENTERPRISE_FAMILY} ({len(order)} uid_refs){online_suffix}")
 
 
 def _validate_msp_family(inputs: _ValidateInputs) -> None:
@@ -563,10 +619,10 @@ def _validate_msp_family(inputs: _ValidateInputs) -> None:
         msp_manifest = load_msp_manifest(document)
         order = msp_apply_order(msp_manifest)
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     except RefError as exc:
-        click.echo(f"reference error: {exc}", err=True)
+        km_output.emit_err(f"reference error: {exc}")
         sys.exit(EXIT_REF)
 
     live_msp: list[dict[str, Any]] | None = None
@@ -579,7 +635,7 @@ def _validate_msp_family(inputs: _ValidateInputs) -> None:
         try:
             live_msp = provider.discover_managed_companies()
         except CapabilityError as exc:
-            click.echo(f"discovery failed: {redact(str(exc))}", err=True)
+            km_output.emit_err(f"discovery failed: {redact(str(exc))}")
             sys.exit(EXIT_CAPABILITY)
 
         changes = compute_msp_diff(msp_manifest, live_msp)
@@ -592,7 +648,7 @@ def _validate_msp_family(inputs: _ValidateInputs) -> None:
             skip_count,
         ) = _diff_counts_extended(changes)
         if not inputs.as_json:
-            click.echo(
+            km_output.emit_terminal(
                 "stage 5: "
                 f"{create_count} create, "
                 f"{update_count} update, "
@@ -637,9 +693,9 @@ def _validate_msp_family(inputs: _ValidateInputs) -> None:
             }
         if inputs.emit_canonical:
             _attach_canonical_yaml(mpayload, document)
-        click.echo(json.dumps(mpayload, indent=2))
+        km_output.emit_json(mpayload, indent=2)
     else:
-        click.echo(f"ok: {MSP_FAMILY} ({len(order)} managed_companies){online_suffix}")
+        km_output.emit_terminal(f"ok: {MSP_FAMILY} ({len(order)} managed_companies){online_suffix}")
 
 
 def _validate_sharing_family(inputs: _ValidateInputs) -> None:
@@ -648,10 +704,10 @@ def _validate_sharing_family(inputs: _ValidateInputs) -> None:
         sharing_manifest = load_sharing_manifest(document)
         order = sharing_apply_order(sharing_manifest)
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     except RefError as exc:
-        click.echo(f"reference error: {exc}", err=True)
+        km_output.emit_err(f"reference error: {exc}")
         sys.exit(EXIT_REF)
     uid_n = len(order)
     _emit_canonical_text(
@@ -676,9 +732,9 @@ def _validate_sharing_family(inputs: _ValidateInputs) -> None:
         }
         if inputs.emit_canonical:
             _attach_canonical_yaml(spayload, document)
-        click.echo(json.dumps(spayload, indent=2))
+        km_output.emit_json(spayload, indent=2)
     else:
-        click.echo(f"ok: {SHARING_FAMILY} ({uid_n} uid_refs); online stages skipped.")
+        km_output.emit_terminal(f"ok: {SHARING_FAMILY} ({uid_n} uid_refs); online stages skipped.")
 
 
 def _validate_rotation_policy_family(inputs: _ValidateInputs) -> None:
@@ -686,7 +742,7 @@ def _validate_rotation_policy_family(inputs: _ValidateInputs) -> None:
     try:
         rotation_manifest = RotationPolicyManifestV1.model_validate(document)
     except (ValueError, TypeError) as exc:
-        click.echo(f"validation failed: typed validation failed: {exc}", err=True)
+        km_output.emit_err(f"validation failed: typed validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
 
     order = _cmd_validate_mod()._rotation_policy_apply_order(rotation_manifest)
@@ -705,7 +761,7 @@ def _validate_rotation_policy_family(inputs: _ValidateInputs) -> None:
         try:
             live_rotation = provider.discover()
         except CapabilityError as exc:
-            click.echo(f"discovery failed: {redact(str(exc))}", err=True)
+            km_output.emit_err(f"discovery failed: {redact(str(exc))}")
             sys.exit(EXIT_CAPABILITY)
         missing_targets = _cmd_validate_mod()._rotation_policy_missing_targets(
             rotation_manifest, live_rotation
@@ -713,7 +769,7 @@ def _validate_rotation_policy_family(inputs: _ValidateInputs) -> None:
         if missing_targets and not inputs.as_json:
             click.echo("stage 5: rotation target binding failures:", err=True)
             for target in missing_targets:
-                click.echo(f"  - target '{target}' not found in tenant records", err=True)
+                km_output.emit_err(f"  - target '{target}' not found in tenant records")
         online_suffix = f"; online: {len(live_rotation)} live records"
         if missing_targets:
             sys.exit(EXIT_CAPABILITY)
@@ -743,9 +799,11 @@ def _validate_rotation_policy_family(inputs: _ValidateInputs) -> None:
             }
         if inputs.emit_canonical:
             _attach_canonical_yaml(rpayload, document)
-        click.echo(json.dumps(rpayload, indent=2))
+        km_output.emit_json(rpayload, indent=2)
     else:
-        click.echo(f"ok: {ROTATION_POLICY_FAMILY} ({len(order)} targets){online_suffix}")
+        km_output.emit_terminal(
+            f"ok: {ROTATION_POLICY_FAMILY} ({len(order)} targets){online_suffix}"
+        )
 
 
 def _validate_jit_access_family(inputs: _ValidateInputs) -> None:
@@ -753,7 +811,7 @@ def _validate_jit_access_family(inputs: _ValidateInputs) -> None:
     try:
         jit_manifest = load_jit_manifest(document)
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     order = _cmd_validate_mod()._jit_apply_order(jit_manifest)
     _emit_canonical_text(
@@ -779,9 +837,9 @@ def _validate_jit_access_family(inputs: _ValidateInputs) -> None:
         }
         if inputs.emit_canonical:
             _attach_canonical_yaml(jpayload, document)
-        click.echo(json.dumps(jpayload, indent=2))
+        km_output.emit_json(jpayload, indent=2)
     else:
-        click.echo(f"ok: {JIT_ACCESS_FAMILY} ({len(order)} targets)")
+        km_output.emit_terminal(f"ok: {JIT_ACCESS_FAMILY} ({len(order)} targets)")
 
 
 def _validate_schema_only_family(inputs: _ValidateInputs) -> None:
@@ -792,7 +850,7 @@ def _validate_schema_only_family(inputs: _ValidateInputs) -> None:
     try:
         load_declarative_manifest_document(document)
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     _emit_canonical_text(
         document,
@@ -809,9 +867,9 @@ def _validate_schema_only_family(inputs: _ValidateInputs) -> None:
         }
         if inputs.emit_canonical:
             _attach_canonical_yaml(payload, document)
-        click.echo(json.dumps(payload, indent=2))
+        km_output.emit_json(payload, indent=2)
     else:
-        click.echo(
+        km_output.emit_terminal(
             f"ok: schema-valid ({family}); uid_ref graph + online stages skipped "
             f"(PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land)."
         )
@@ -823,13 +881,13 @@ def _validate_pam_family(inputs: _ValidateInputs) -> None:
         assert_preview_keys_allowed(document)
         manifest = Manifest.model_validate(document)
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
 
     try:
         build_graph(manifest)
     except RefError as exc:
-        click.echo(f"reference error: {exc}", err=True)
+        km_output.emit_err(f"reference error: {exc}")
         sys.exit(EXIT_REF)
 
     online_suffix = ""
@@ -871,11 +929,11 @@ def _validate_pam_family(inputs: _ValidateInputs) -> None:
             payload["online"] = False
         if inputs.emit_canonical:
             payload["canonical_yaml"] = dump_manifest(manifest, fmt="yaml")
-        click.echo(json.dumps(payload, indent=2))
+        km_output.emit_json(payload, indent=2)
     else:
-        click.echo(f"ok: {manifest.name} ({uid_n} uid_refs){online_suffix}")
+        km_output.emit_terminal(f"ok: {manifest.name} ({uid_n} uid_refs){online_suffix}")
         if inputs.emit_canonical:
-            click.echo(dump_manifest(manifest, fmt="yaml"))
+            km_output.emit_terminal_raw(dump_manifest(manifest, fmt="yaml"))
 
 
 _VALIDATE_NON_PAM_HANDLERS: dict[str, Callable[[_ValidateInputs], None]] = {

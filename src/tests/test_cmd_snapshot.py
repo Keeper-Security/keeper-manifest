@@ -227,3 +227,43 @@ def test_run_discover_preserves_discovery_failure(monkeypatch) -> None:
     monkeypatch.setattr("keeper_manifest.cli.cmd_snapshot._snapshot_rows", fail)
     with pytest.raises(CapabilityError, match="folder discovery unavailable"):
         _run_discover("machine")
+
+
+def test_snapshot_cmd_output_mode_owner_only_under_open_umask_rt32(monkeypatch, tmp_path) -> None:
+    """Regression test for RT-32: snapshot output must be 0o600 even under umask(0o000)."""
+    import os
+    import stat
+
+    monkeypatch.setattr(
+        "keeper_manifest.cli.cmd_snapshot._collect_unmanaged",
+        lambda _types: _fake_unmanaged(),
+    )
+    out = tmp_path / "snapshot-rt32.json"
+    old_umask = os.umask(0o000)
+    try:
+        result = CliRunner().invoke(
+            main,
+            ["snapshot", "--format", "json", "--output", str(out)],
+            catch_exceptions=False,
+        )
+    finally:
+        os.umask(old_umask)
+    assert result.exit_code == 2
+    assert out.exists()
+    if os.name == "posix":
+        mode = stat.S_IMODE(out.stat().st_mode)
+        assert (mode & 0o077) == 0, f"expected owner-only mode, got {oct(mode)}"
+        assert mode == 0o600
+
+        # Symlinked --output must be refused without modifying target.
+        target = tmp_path / "target.json"
+        target.write_text("keep\n", encoding="utf-8")
+        sym = tmp_path / "sym-snapshot.json"
+        sym.symlink_to(target)
+        res_sym = CliRunner().invoke(
+            main,
+            ["snapshot", "--format", "json", "--output", str(sym)],
+            catch_exceptions=False,
+        )
+        assert res_sym.exit_code == 1
+        assert target.read_text(encoding="utf-8") == "keep\n"

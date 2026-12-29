@@ -468,6 +468,10 @@ def test_cyberark_import_delegation_and_cli(
     monkeypatch.setitem(
         sys.modules, "keepercommander.commands.pam_import.cyberark_import", fake_ca_mod
     )
+    monkeypatch.setattr(
+        "socket.getaddrinfo",
+        lambda host, port, *a, **kw: [(2, 1, 6, "", ("10.20.30.40", 443))],
+    )
 
     kwargs = build_cyberark_import_kwargs(
         server="pvwa.acme.internal",

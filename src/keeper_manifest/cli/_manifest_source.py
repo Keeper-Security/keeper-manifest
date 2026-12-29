@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import atexit
 import json
-import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -14,6 +13,7 @@ from typing import Any
 import click
 import yaml
 
+from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.manifest_loader import manifest_input_operation
 
 
@@ -32,22 +32,34 @@ def clear_merged_manifest_context(ctx: click.Context) -> None:
 
 def write_manifest_document_tmp(document: Mapping[str, Any], *, suffix: str) -> Path:
     suffix = suffix if suffix in {".yaml", ".yml", ".json"} else ".yaml"
-    fd, tmp_path = tempfile.mkstemp(
-        prefix=".km-merged-",
-        suffix=suffix,
-        dir=tempfile.gettempdir(),
-    )
-    tmp = Path(tmp_path)
-    os.chmod(tmp, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    tmp_dir = Path(tempfile.mkdtemp(prefix="km-merged-"))
+    name = f"manifest{suffix}"
+    try:
         if suffix == ".json":
-            json.dump(dict(document), handle, indent=2)
+            content = json.dumps(dict(document), indent=2)
         else:
-            yaml.safe_dump(dict(document), handle, sort_keys=False, allow_unicode=True)
-    atexit.register(tmp.unlink, missing_ok=True)
+            content = yaml.safe_dump(dict(document), sort_keys=False, allow_unicode=True)
+        with km_fs.OperatorOutputRoot(tmp_dir, label="merged-manifest-tmp") as root:
+            tmp = km_fs.write_text_atomic(root, name, content, mode=0o600, label="merged manifest")
+    except BaseException:
+        km_fs.rmtree_no_follow(tmp_dir, ignore_errors=True)
+        raise
+
+    def _cleanup(dir_path: Path = tmp_dir, file_path: Path = tmp) -> None:
+        try:
+            with km_fs.WorkspaceRoot(dir_path, label="merged-manifest-tmp") as cleanup_root:
+                km_fs.unlink_if_exists(cleanup_root, file_path.name, label="merged manifest")
+        except (FileNotFoundError, ValueError):
+            pass
+        try:
+            km_fs.rmdir_if_empty_no_follow(dir_path, label="merged-manifest-tmp")
+        except (OSError, ValueError):
+            pass
+
+    atexit.register(_cleanup)
     ctx = click.get_current_context(silent=True)
     if ctx is not None:
-        ctx.call_on_close(lambda path=tmp: path.unlink(missing_ok=True))
+        ctx.call_on_close(_cleanup)
     return tmp
 
 
@@ -85,6 +97,7 @@ def prepare_manifest_source(
             raw_document,
             suffix=base_path.suffix or ".yaml",
         )
+        ctx.obj["_merged_manifest_base_path"] = base_path
         return temp_path, base_path.parent, temp_path
 
     ctx.obj["_merged_manifest_base_path"] = base_path

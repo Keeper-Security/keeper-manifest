@@ -163,7 +163,7 @@ def test_auto_apply_still_blocked_without_preview(
 
 def test_git_working_tree_is_clean_returns_true_on_clean(monkeypatch) -> None:
     def fake_run(cmd, **kwargs):
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert _git_working_tree_is_clean() is True
@@ -171,7 +171,9 @@ def test_git_working_tree_is_clean_returns_true_on_clean(monkeypatch) -> None:
 
 def test_git_working_tree_is_clean_returns_false_on_dirty(monkeypatch) -> None:
     def fake_run(cmd, **kwargs):
-        return subprocess.CompletedProcess(cmd, 0, stdout=" M keeper_manifest/foo.py\n", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=b" M keeper_manifest/foo.py\n", stderr=b""
+        )
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert _git_working_tree_is_clean() is False
@@ -209,6 +211,30 @@ def test_watch_config_kwargs_includes_auto_apply_fields() -> None:
     assert kwargs["require_clean_git"] is True
 
 
+def test_require_clean_git_defaults_true_and_help_is_accurate() -> None:
+    from keeper_manifest.cli.cmd_drift_watch import drift_watch_cmd
+
+    defaults = _watch_config_kwargs(
+        manifest_paths=("pam.yaml",),
+        interval=60,
+        github_repo=None,
+        github_token=None,
+        pr_base="main",
+        dry_run=False,
+        slack_webhook=None,
+        slack_channel=None,
+        servicenow_instance=None,
+        servicenow_api_key=None,
+    )
+    assert defaults["require_clean_git"] is True
+
+    param = next(p for p in drift_watch_cmd.params if p.name == "require_clean_git")
+    assert param.default is True
+    assert param.help is not None
+    assert "--dry-run" in param.help
+    assert "Has no effect unless --auto-apply" not in param.help
+
+
 # ---------------------------------------------------------------------------
 # KM-27 Stage 1 RED: persisted/tampered state never grants apply or bypasses 3A lock
 # ---------------------------------------------------------------------------
@@ -221,9 +247,8 @@ def test_tampered_or_corrupt_persisted_state_never_authorizes_auto_apply_or_bypa
     from unittest.mock import patch
 
     pytest.importorskip("keeper_manifest_drift_watch")
-    from keeper_manifest_drift_watch.drift_watch import DriftResult, WatchConfig, watch_loop
-
     from keeper_manifest.core.lock import FileLock
+    from keeper_manifest_drift_watch.drift_watch import DriftResult, WatchConfig, watch_loop
 
     mf = tmp_path / "vault.yaml"
     mf.write_text(

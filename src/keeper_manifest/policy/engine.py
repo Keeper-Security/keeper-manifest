@@ -11,19 +11,26 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
+from keeper_manifest.core.boundaries import exec as km_exec
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.path_guard import (
+    is_canonical_os_root_alias,
+    is_symlink_or_junction,
+)
 from keeper_manifest.core.redact import (
     extract_structured_secrets,
     redact_command_output,
 )
+from keeper_manifest.core.resource_limits import ResourceLimitError, read_bytes_limited
+
+_POLICY_FILE_MAX_BYTES = 10 * 1024 * 1024
 
 POLICY_EVAL_TIMEOUT_SECONDS = 30
 
@@ -128,8 +135,14 @@ def _compute_file_sha256(path: Path | None) -> str | None:
     if path is None:
         return None
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
+        raw = read_bytes_limited(
+            path,
+            max_bytes=_POLICY_FILE_MAX_BYTES,
+            label=str(path),
+            limit_name="POLICY_FILE_MAX_BYTES",
+        )
+        return hashlib.sha256(raw).hexdigest()
+    except (OSError, ResourceLimitError):
         return None
 
 
@@ -186,11 +199,14 @@ _OPA_POLICY_EXTENSIONS = frozenset({".rego", ".json"})
 _CEDAR_POLICY_EXTENSIONS = frozenset({".cedar"})
 
 
-def _is_symlink_or_junction(path: Path) -> bool:
-    if path.is_symlink():
-        return True
-    is_junction = getattr(path, "is_junction", None)
-    return bool(is_junction()) if callable(is_junction) else False
+def _reject_symlink_ancestors_absolute(candidate: Path, *, label: str) -> None:
+    """Reject symlink/junction ancestors of *candidate* before calling ``.resolve()``."""
+    expanded = candidate.expanduser()
+    probe = expanded if expanded.is_absolute() else (Path.cwd() / expanded)
+    probe = Path(os.path.normpath(probe)) if ".." in probe.parts else probe
+    for parent in probe.parents:
+        if is_symlink_or_junction(parent) and not is_canonical_os_root_alias(parent):
+            raise ValueError(f"{label} must not traverse a symlink or junction: {parent}")
 
 
 def _validate_regular_non_symlink(raw_path: str, *, label: str, extensions: frozenset[str]) -> Path:
@@ -198,7 +214,8 @@ def _validate_regular_non_symlink(raw_path: str, *, label: str, extensions: froz
     if not raw_path or not raw_path.strip():
         raise ValueError(f"{label} must be a non-empty string")
     candidate = Path(raw_path)
-    if _is_symlink_or_junction(candidate):
+    _reject_symlink_ancestors_absolute(candidate, label=label)
+    if is_symlink_or_junction(candidate):
         raise ValueError(f"{label} must not be a symlink or junction: {candidate}")
     try:
         st = os.lstat(candidate)
@@ -216,6 +233,17 @@ def _validate_regular_non_symlink(raw_path: str, *, label: str, extensions: froz
             "Passing arbitrary file paths to policy engines is blocked (path-disclosure guard)."
         )
     return resolved
+
+
+def _read_policy_bytes(path: Path, *, label: str) -> tuple[bytes, str]:
+    """Read a policy or entities file once under byte limits and return ``(bytes, sha256)``."""
+    raw = read_bytes_limited(
+        path,
+        max_bytes=_POLICY_FILE_MAX_BYTES,
+        label=label,
+        limit_name="POLICY_FILE_MAX_BYTES",
+    )
+    return raw, hashlib.sha256(raw).hexdigest()
 
 
 def _strip_none_for_cedar(value: Any) -> Any:
@@ -274,6 +302,8 @@ def _parse_opa_output(
     results = output["result"]
     if not isinstance(results, list):
         raise ValueError("OPA output 'result' must be a list")
+    if not results:
+        raise ValueError("OPA output 'result' is empty (missing or mismatched package/deny rule)")
 
     violations: list[PolicyViolation] = []
     for entry in results:
@@ -287,7 +317,7 @@ def _parse_opa_output(
                 raise ValueError("OPA expression entry missing 'value'")
             val = expr["value"]
             if val is None:
-                continue
+                raise ValueError("OPA expression 'value' must not be null")
             if isinstance(val, bool):
                 if val:
                     violations.append(
@@ -316,7 +346,46 @@ def _parse_opa_output(
 _POLICY_SAFE_ENV = frozenset(
     {"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "SYSTEMROOT", "WINDIR", "PATHEXT"}
 )
-_OPA_BLOCKED_BUILTINS = frozenset({"http.send", "opa.runtime", "net.lookup_ip_addr"})
+_OPA_BLOCKED_BUILTINS = frozenset(
+    {
+        "http.send",
+        "opa.runtime",
+        "net.lookup_ip_addr",
+        "net.lookup_cname",
+        "net.lookup_txt",
+        "net.lookup_srv",
+        "net.lookup_mx",
+        "net.lookup_ns",
+        "net.lookup_ptr",
+    }
+)
+
+
+def _resolve_policy_executable(name: str) -> str:
+    """Resolve a policy engine binary via the shared safe executable resolver."""
+    from keeper_manifest.core.boundaries.exec import resolve_safe_keeper_executable  # noqa: PLC0415
+
+    suffixes = (
+        tuple(ext for ext in os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(";") if ext)
+        if os.name == "nt"
+        else ("",)
+    )
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            base = Path(entry or ".")
+            for suffix in suffixes:
+                candidate = base / f"{name}{suffix}"
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    raise ValueError(
+                        f"refusing to execute {name!r} from relative PATH entry: {entry!r}"
+                    )
+    try:
+        return resolve_safe_keeper_executable(name)
+    except FileNotFoundError as exc:
+        msg = str(exc)
+        if "not found in safe PATH" in msg or "not found or not executable" in msg:
+            raise FileNotFoundError(f"{name} binary not found on PATH") from exc
+        raise ValueError(f"refusing to execute {name!r}: {msg}") from exc
 
 
 def _policy_child_env() -> dict[str, str]:
@@ -324,16 +393,18 @@ def _policy_child_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.upper() in _POLICY_SAFE_ENV}
 
 
-def _write_opa_capabilities(work_dir: str, env: dict[str, str]) -> str:
+def _write_opa_capabilities(
+    work_dir: str,
+    env: dict[str, str],
+    *,
+    opa_exe: str | None = None,
+) -> str:
     """Write the installed OPA capabilities profile without network or runtime builtins."""
-    result = subprocess.run(
-        ["opa", "capabilities", "--current"],
-        capture_output=True,
-        text=True,
-        timeout=POLICY_EVAL_TIMEOUT_SECONDS,
+    del env  # TrustedToolExec enforces a scrubbed minimal env and private temp cwd.
+    resolved_opa = opa_exe if opa_exe is not None else _resolve_policy_executable("opa")
+    result = km_exec.TrustedToolExec(timeout=POLICY_EVAL_TIMEOUT_SECONDS).run(
+        [resolved_opa, "capabilities", "--current"],
         check=True,
-        env=env,
-        cwd=work_dir,
     )
     caps = json.loads(result.stdout)
     if not isinstance(caps, dict):
@@ -345,14 +416,16 @@ def _write_opa_capabilities(work_dir: str, env: dict[str, str]) -> str:
     for entry in builtins:
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
             raise ValueError("OPA capabilities builtin entry must have a string 'name'")
-        if entry["name"] not in _OPA_BLOCKED_BUILTINS:
+        builtin_name = entry["name"]
+        if builtin_name not in _OPA_BLOCKED_BUILTINS and not builtin_name.startswith("net.lookup_"):
             filtered_builtins.append(entry)
     caps["builtins"] = filtered_builtins
     caps["allow_net"] = []
-    path = os.path.join(work_dir, "capabilities.json")
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(caps, handle)
-    return path
+    with km_fs.OperatorOutputRoot(Path(work_dir), label="opa-capabilities") as work_root:
+        path = km_fs.write_text_atomic(
+            work_root, "capabilities.json", json.dumps(caps), mode=0o600, label="opa-capabilities"
+        )
+    return str(path)
 
 
 def _format_opa_error(
@@ -433,130 +506,152 @@ def validate_with_opa(
             provenance=_build_provenance(PolicyEngine.OPA, input_sha256=input_sha),
         )
 
-    policy_sha = _compute_file_sha256(safe_policy)
-    input_data = _manifest_to_opa_input(manifest_data)
-    input_file: str | None = None
-    work_dir = tempfile.mkdtemp(prefix=".km-policy-")
-    os.chmod(work_dir, 0o700)
     try:
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, dir=work_dir) as f:
-            input_file = f.name
-            json.dump(input_data, f)
-
-        child_env = _policy_child_env()
+        policy_bytes, policy_sha = _read_policy_bytes(safe_policy, label="OPA policy_path")
+    except (OSError, ResourceLimitError) as exc:
+        return PolicyResult(
+            passed=False,
+            evaluated=False,
+            decision="error",
+            engine=PolicyEngine.OPA,
+            error=_scrub_text(f"OPA policy_path unreadable: {exc}", extra_secrets),
+            provenance=_build_provenance(PolicyEngine.OPA, input_sha256=input_sha),
+        )
+    input_data = _manifest_to_opa_input(manifest_data)
+    with km_fs.private_temp_root(prefix=".km-policy-") as work_root:
+        work_dir = str(work_root.path)
         try:
-            capabilities_file = _write_opa_capabilities(work_dir, child_env)
-        except FileNotFoundError:
-            raise
-        except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, OSError) as exc:
+            staged_policy_file = str(
+                km_fs.write_bytes_atomic(
+                    work_root,
+                    f"policy{safe_policy.suffix.lower()}",
+                    policy_bytes,
+                    mode=0o600,
+                    label="OPA policy",
+                )
+            )
+            input_file = str(
+                km_fs.write_text_atomic(
+                    work_root,
+                    "input.json",
+                    json.dumps(input_data),
+                    mode=0o600,
+                    label="OPA input",
+                )
+            )
+
+            child_env = _policy_child_env()
+            opa_exe = _resolve_policy_executable("opa")
+            try:
+                capabilities_file = _write_opa_capabilities(work_dir, child_env, opa_exe=opa_exe)
+            except FileNotFoundError:
+                raise
+            except (
+                subprocess.CalledProcessError,
+                ValueError,
+                KeyError,
+                TypeError,
+                OSError,
+            ) as exc:
+                return PolicyResult(
+                    passed=False,
+                    evaluated=False,
+                    decision="error",
+                    engine=PolicyEngine.OPA,
+                    error=f"OPA capabilities could not be restricted: {type(exc).__name__}",
+                    provenance=_build_provenance(
+                        PolicyEngine.OPA,
+                        policy_sha256=policy_sha,
+                        input_sha256=input_sha,
+                    ),
+                )
+            result = km_exec.TrustedToolExec(timeout=POLICY_EVAL_TIMEOUT_SECONDS).run(
+                [
+                    opa_exe,
+                    "eval",
+                    "--capabilities",
+                    capabilities_file,
+                    "--data",
+                    staged_policy_file,
+                    "--input",
+                    input_file,
+                    "--format",
+                    "json",
+                    "data.keeper.pam.deny",
+                ],
+                check=False,
+            )
+            if result.returncode != 0:
+                err_detail = _format_opa_error(
+                    result.stdout, result.stderr, result.returncode, extra_secrets
+                )
+                return PolicyResult(
+                    passed=False,
+                    evaluated=False,
+                    decision="error",
+                    engine=PolicyEngine.OPA,
+                    error=f"OPA error: {err_detail}",
+                    provenance=_build_provenance(
+                        PolicyEngine.OPA,
+                        policy_sha256=policy_sha,
+                        input_sha256=input_sha,
+                    ),
+                )
+            violations, engine_version = _parse_opa_output(result.stdout, extra_secrets)
+            decision: PolicyDecision = "allowed" if len(violations) == 0 else "refused"
+            return PolicyResult(
+                passed=decision == "allowed",
+                evaluated=True,
+                decision=decision,
+                violations=violations,
+                engine=PolicyEngine.OPA,
+                provenance=_build_provenance(
+                    PolicyEngine.OPA,
+                    policy_sha256=policy_sha,
+                    input_sha256=input_sha,
+                    engine_version=engine_version,
+                ),
+            )
+        except subprocess.TimeoutExpired:
             return PolicyResult(
                 passed=False,
                 evaluated=False,
                 decision="error",
                 engine=PolicyEngine.OPA,
-                error=f"OPA capabilities could not be restricted: {type(exc).__name__}",
+                error=f"OPA evaluation timed out after {POLICY_EVAL_TIMEOUT_SECONDS}s",
                 provenance=_build_provenance(
                     PolicyEngine.OPA,
                     policy_sha256=policy_sha,
                     input_sha256=input_sha,
                 ),
             )
-        result = subprocess.run(
-            [
-                "opa",
-                "eval",
-                "--capabilities",
-                capabilities_file,
-                "--data",
-                str(safe_policy),
-                "--input",
-                input_file,
-                "--format",
-                "json",
-                "data.keeper.pam.deny",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=POLICY_EVAL_TIMEOUT_SECONDS,
-            check=False,
-            env=child_env,
-            cwd=work_dir,
-        )
-        if result.returncode != 0:
-            err_detail = _format_opa_error(
-                result.stdout, result.stderr, result.returncode, extra_secrets
+        except FileNotFoundError as exc:
+            return PolicyResult(
+                passed=False,
+                evaluated=False,
+                decision="unavailable",
+                engine=PolicyEngine.OPA,
+                error=_scrub_text(str(exc), extra_secrets),
+                provenance=_build_provenance(
+                    PolicyEngine.OPA,
+                    policy_sha256=policy_sha,
+                    input_sha256=input_sha,
+                    engine_version=None,
+                ),
             )
+        except (json.JSONDecodeError, ValueError) as exc:
             return PolicyResult(
                 passed=False,
                 evaluated=False,
                 decision="error",
                 engine=PolicyEngine.OPA,
-                error=f"OPA error: {err_detail}",
+                error=_scrub_text(str(exc), extra_secrets),
                 provenance=_build_provenance(
                     PolicyEngine.OPA,
                     policy_sha256=policy_sha,
                     input_sha256=input_sha,
                 ),
             )
-        violations, engine_version = _parse_opa_output(result.stdout, extra_secrets)
-        decision: PolicyDecision = "allowed" if len(violations) == 0 else "refused"
-        return PolicyResult(
-            passed=decision == "allowed",
-            evaluated=True,
-            decision=decision,
-            violations=violations,
-            engine=PolicyEngine.OPA,
-            provenance=_build_provenance(
-                PolicyEngine.OPA,
-                policy_sha256=policy_sha,
-                input_sha256=input_sha,
-                engine_version=engine_version,
-            ),
-        )
-    except subprocess.TimeoutExpired:
-        return PolicyResult(
-            passed=False,
-            evaluated=False,
-            decision="error",
-            engine=PolicyEngine.OPA,
-            error=f"OPA evaluation timed out after {POLICY_EVAL_TIMEOUT_SECONDS}s",
-            provenance=_build_provenance(
-                PolicyEngine.OPA,
-                policy_sha256=policy_sha,
-                input_sha256=input_sha,
-            ),
-        )
-    except FileNotFoundError as exc:
-        return PolicyResult(
-            passed=False,
-            evaluated=False,
-            decision="unavailable",
-            engine=PolicyEngine.OPA,
-            error=_scrub_text(str(exc), extra_secrets),
-            provenance=_build_provenance(
-                PolicyEngine.OPA,
-                policy_sha256=policy_sha,
-                input_sha256=input_sha,
-                engine_version=None,
-            ),
-        )
-    except (json.JSONDecodeError, ValueError) as exc:
-        return PolicyResult(
-            passed=False,
-            evaluated=False,
-            decision="error",
-            engine=PolicyEngine.OPA,
-            error=_scrub_text(str(exc), extra_secrets),
-            provenance=_build_provenance(
-                PolicyEngine.OPA,
-                policy_sha256=policy_sha,
-                input_sha256=input_sha,
-            ),
-        )
-    finally:
-        if input_file is not None:
-            Path(input_file).unlink(missing_ok=True)
-        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def validate_with_cedar(
@@ -585,12 +680,26 @@ def validate_with_cedar(
             provenance=_build_provenance(PolicyEngine.CEDAR, input_sha256=input_sha),
         )
 
-    policy_sha = _compute_file_sha256(safe_policy)
+    try:
+        policy_bytes, policy_sha = _read_policy_bytes(safe_policy, label="Cedar policy_path")
+    except (OSError, ResourceLimitError) as exc:
+        return PolicyResult(
+            passed=False,
+            evaluated=False,
+            decision="error",
+            engine=PolicyEngine.CEDAR,
+            error=_scrub_text(f"Cedar policy_path unreadable: {exc}", extra_secrets),
+            provenance=_build_provenance(PolicyEngine.CEDAR, input_sha256=input_sha),
+        )
     safe_entities_override: Path | None = None
+    override_entities_bytes: bytes | None = None
     if entities_path is not None:
         try:
             safe_entities_override = _validate_cedar_entities_path(entities_path)
-        except (ValueError, FileNotFoundError) as exc:
+            override_entities_bytes, _ = _read_policy_bytes(
+                safe_entities_override, label="Cedar entities_path"
+            )
+        except (ValueError, FileNotFoundError, OSError, ResourceLimitError) as exc:
             return PolicyResult(
                 passed=False,
                 evaluated=False,
@@ -616,153 +725,166 @@ def validate_with_cedar(
         "context": {},
     }
 
-    entities_file: str | None = None
-    request_file: str | None = None
-    work_dir = tempfile.mkdtemp(prefix=".km-policy-")
-    os.chmod(work_dir, 0o700)
-    try:
-        if safe_entities_override is None:
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".json", delete=False, dir=work_dir
-            ) as f:
-                entities_file = f.name
-                json.dump([manifest_entity], f)
-            entities_arg = entities_file
-        else:
-            entities_arg = str(safe_entities_override)
+    with km_fs.private_temp_root(prefix=".km-policy-") as work_root:
+        try:
+            staged_policy_file = str(
+                km_fs.write_bytes_atomic(
+                    work_root,
+                    f"policy{safe_policy.suffix.lower()}",
+                    policy_bytes,
+                    mode=0o600,
+                    label="Cedar policy",
+                )
+            )
+            if override_entities_bytes is None:
+                entities_arg = str(
+                    km_fs.write_text_atomic(
+                        work_root,
+                        "entities.json",
+                        json.dumps([manifest_entity]),
+                        mode=0o600,
+                        label="Cedar entities",
+                    )
+                )
+            else:
+                entities_arg = str(
+                    km_fs.write_bytes_atomic(
+                        work_root,
+                        "entities.json",
+                        override_entities_bytes,
+                        mode=0o600,
+                        label="Cedar entities",
+                    )
+                )
 
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, dir=work_dir) as f:
-            request_file = f.name
-            json.dump(request, f)
+            request_file = str(
+                km_fs.write_text_atomic(
+                    work_root,
+                    "request.json",
+                    json.dumps(request),
+                    mode=0o600,
+                    label="Cedar request",
+                )
+            )
 
-        result = subprocess.run(
-            [
-                "cedar",
-                "authorize",
-                "--policies",
-                str(safe_policy),
-                "--entities",
-                entities_arg,
-                "--request-json",
-                request_file,
-                "--error-format",
-                "json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=POLICY_EVAL_TIMEOUT_SECONDS,
-            check=False,
-            env=_policy_child_env(),
-            cwd=work_dir,
-        )
-        # Cedar CLI 4.x exits 0 for ALLOW, 2 for DENY, and other non-zero codes on error.
-        if result.returncode not in (0, 2):
-            raw_error = (result.stderr or "").strip() or (result.stdout or "").strip()
-            scrubbed_stderr = _scrub_text(raw_error, extra_secrets)[:200]
+            cedar_exe = _resolve_policy_executable("cedar")
+            result = km_exec.TrustedToolExec(timeout=POLICY_EVAL_TIMEOUT_SECONDS).run(
+                [
+                    cedar_exe,
+                    "authorize",
+                    "--policies",
+                    staged_policy_file,
+                    "--entities",
+                    entities_arg,
+                    "--request-json",
+                    request_file,
+                    "--error-format",
+                    "json",
+                ],
+                check=False,
+            )
+            # Cedar CLI 4.x exits 0 for ALLOW, 2 for DENY, and other non-zero codes on error.
+            if result.returncode not in (0, 2):
+                raw_error = (result.stderr or "").strip() or (result.stdout or "").strip()
+                scrubbed_stderr = _scrub_text(raw_error, extra_secrets)[:200]
+                return PolicyResult(
+                    passed=False,
+                    evaluated=False,
+                    decision="error",
+                    engine=PolicyEngine.CEDAR,
+                    error=f"Cedar error: {scrubbed_stderr}",
+                    provenance=_build_provenance(
+                        PolicyEngine.CEDAR,
+                        policy_sha256=policy_sha,
+                        input_sha256=input_sha,
+                    ),
+                )
+            cedar_verdict, engine_version, deny_messages = _parse_cedar_output(
+                result.stdout, extra_secrets
+            )
+            if cedar_verdict is None or (result.returncode == 2 and cedar_verdict != "DENY"):
+                return PolicyResult(
+                    passed=False,
+                    evaluated=False,
+                    decision="error",
+                    engine=PolicyEngine.CEDAR,
+                    error="Cedar output parse failed (no valid decision found)",
+                    provenance=_build_provenance(
+                        PolicyEngine.CEDAR,
+                        policy_sha256=policy_sha,
+                        input_sha256=input_sha,
+                    ),
+                )
+            prov = _build_provenance(
+                PolicyEngine.CEDAR,
+                policy_sha256=policy_sha,
+                input_sha256=input_sha,
+                engine_version=engine_version,
+            )
+            if cedar_verdict == "ALLOW":
+                return PolicyResult(
+                    passed=True,
+                    evaluated=True,
+                    decision="allowed",
+                    engine=PolicyEngine.CEDAR,
+                    provenance=prov,
+                )
+            violations = [
+                PolicyViolation(
+                    resource_uid_ref="manifest",
+                    rule="deny",
+                    message=msg,
+                )
+                for msg in (deny_messages or ["Cedar policy denied the request"])
+            ]
             return PolicyResult(
                 passed=False,
-                evaluated=False,
-                decision="error",
-                engine=PolicyEngine.CEDAR,
-                error=f"Cedar error: {scrubbed_stderr}",
-                provenance=_build_provenance(
-                    PolicyEngine.CEDAR,
-                    policy_sha256=policy_sha,
-                    input_sha256=input_sha,
-                ),
-            )
-        cedar_verdict, engine_version, deny_messages = _parse_cedar_output(
-            result.stdout, extra_secrets
-        )
-        if cedar_verdict is None or (result.returncode == 2 and cedar_verdict != "DENY"):
-            return PolicyResult(
-                passed=False,
-                evaluated=False,
-                decision="error",
-                engine=PolicyEngine.CEDAR,
-                error="Cedar output parse failed (no valid decision found)",
-                provenance=_build_provenance(
-                    PolicyEngine.CEDAR,
-                    policy_sha256=policy_sha,
-                    input_sha256=input_sha,
-                ),
-            )
-        prov = _build_provenance(
-            PolicyEngine.CEDAR,
-            policy_sha256=policy_sha,
-            input_sha256=input_sha,
-            engine_version=engine_version,
-        )
-        if cedar_verdict == "ALLOW":
-            return PolicyResult(
-                passed=True,
                 evaluated=True,
-                decision="allowed",
+                decision="refused",
                 engine=PolicyEngine.CEDAR,
+                violations=violations,
                 provenance=prov,
             )
-        violations = [
-            PolicyViolation(
-                resource_uid_ref="manifest",
-                rule="deny",
-                message=msg,
+        except subprocess.TimeoutExpired:
+            return PolicyResult(
+                passed=False,
+                evaluated=False,
+                decision="error",
+                engine=PolicyEngine.CEDAR,
+                error=f"Cedar evaluation timed out after {POLICY_EVAL_TIMEOUT_SECONDS}s",
+                provenance=_build_provenance(
+                    PolicyEngine.CEDAR,
+                    policy_sha256=policy_sha,
+                    input_sha256=input_sha,
+                ),
             )
-            for msg in (deny_messages or ["Cedar policy denied the request"])
-        ]
-        return PolicyResult(
-            passed=False,
-            evaluated=True,
-            decision="refused",
-            engine=PolicyEngine.CEDAR,
-            violations=violations,
-            provenance=prov,
-        )
-    except subprocess.TimeoutExpired:
-        return PolicyResult(
-            passed=False,
-            evaluated=False,
-            decision="error",
-            engine=PolicyEngine.CEDAR,
-            error=f"Cedar evaluation timed out after {POLICY_EVAL_TIMEOUT_SECONDS}s",
-            provenance=_build_provenance(
-                PolicyEngine.CEDAR,
-                policy_sha256=policy_sha,
-                input_sha256=input_sha,
-            ),
-        )
-    except FileNotFoundError as exc:
-        return PolicyResult(
-            passed=False,
-            evaluated=False,
-            decision="unavailable",
-            engine=PolicyEngine.CEDAR,
-            error=_scrub_text(str(exc), extra_secrets),
-            provenance=_build_provenance(
-                PolicyEngine.CEDAR,
-                policy_sha256=policy_sha,
-                input_sha256=input_sha,
-                engine_version=None,
-            ),
-        )
-    except (json.JSONDecodeError, ValueError) as exc:
-        return PolicyResult(
-            passed=False,
-            evaluated=False,
-            decision="error",
-            engine=PolicyEngine.CEDAR,
-            error=_scrub_text(str(exc), extra_secrets),
-            provenance=_build_provenance(
-                PolicyEngine.CEDAR,
-                policy_sha256=policy_sha,
-                input_sha256=input_sha,
-            ),
-        )
-    finally:
-        if entities_file is not None:
-            Path(entities_file).unlink(missing_ok=True)
-        if request_file is not None:
-            Path(request_file).unlink(missing_ok=True)
-        shutil.rmtree(work_dir, ignore_errors=True)
+        except FileNotFoundError as exc:
+            return PolicyResult(
+                passed=False,
+                evaluated=False,
+                decision="unavailable",
+                engine=PolicyEngine.CEDAR,
+                error=_scrub_text(str(exc), extra_secrets),
+                provenance=_build_provenance(
+                    PolicyEngine.CEDAR,
+                    policy_sha256=policy_sha,
+                    input_sha256=input_sha,
+                    engine_version=None,
+                ),
+            )
+        except (json.JSONDecodeError, ValueError) as exc:
+            return PolicyResult(
+                passed=False,
+                evaluated=False,
+                decision="error",
+                engine=PolicyEngine.CEDAR,
+                error=_scrub_text(str(exc), extra_secrets),
+                provenance=_build_provenance(
+                    PolicyEngine.CEDAR,
+                    policy_sha256=policy_sha,
+                    input_sha256=input_sha,
+                ),
+            )
 
 
 def _cedar_decision(output: str) -> Literal["ALLOW", "DENY"] | None:
@@ -792,15 +914,22 @@ def _cedar_decision(output: str) -> Literal["ALLOW", "DENY"] | None:
         candidates.append(response.get("decision"))
         candidates.append(response.get("Decision"))
 
+    verdicts: set[Literal["ALLOW", "DENY"]] = set()
     for raw in candidates:
-        if isinstance(raw, str):
-            normalized = raw.strip().upper()
-            if normalized == "ALLOW":
-                return "ALLOW"
-            if normalized == "DENY":
-                return "DENY"
+        if raw is None:
+            continue
+        if not isinstance(raw, str):
             return None
-    return None
+        normalized = raw.strip().upper()
+        if normalized == "ALLOW":
+            verdicts.add("ALLOW")
+        elif normalized == "DENY":
+            verdicts.add("DENY")
+        else:
+            return None
+    if len(verdicts) != 1:
+        return None
+    return next(iter(verdicts))
 
 
 def _parse_cedar_output(

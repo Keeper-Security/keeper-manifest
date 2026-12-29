@@ -27,6 +27,7 @@ class SessionAction(StrEnum):
 
 
 class AnomalyRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
     description: str | None = None
     pattern: str = Field(
@@ -44,6 +45,7 @@ class AnomalyRule(BaseModel):
 
 
 class AiSessionPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
     description: str | None = None
     applies_to_pam_config_uid_refs: list[str] = Field(
@@ -66,7 +68,7 @@ class AiSessionPolicy(BaseModel):
 class AiPolicyManifestV1(BaseModel):
     """Root model for a keeper-ai-policy.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("keeper-ai-policy.v1", alias="schema")
     name: str

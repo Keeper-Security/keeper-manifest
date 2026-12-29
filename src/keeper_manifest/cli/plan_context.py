@@ -88,7 +88,6 @@ from keeper_manifest.cli._plan_context_helpers import (
 )
 from keeper_manifest.cli.family_plan_builders import _jit_apply_order, _rotation_policy_apply_order
 from keeper_manifest.cli.msp_adoption import (
-    _commander_adopt_managed_companies,
     _mock_adopt_managed_companies,
 )
 from keeper_manifest.cli.output import _echo_capability_error
@@ -119,75 +118,82 @@ from keeper_manifest.core.capabilities import (
     KNOWN_PROVIDERS,
     require_static_family_support,
 )
-from keeper_manifest.core.enterprise_graph import build_enterprise_graph, enterprise_apply_order
-from keeper_manifest.core.interfaces import LiveRecord
-from keeper_manifest.core.ksm_graph import ksm_apply_order
-from keeper_manifest.core.manifest import load_declarative_manifest_document, read_manifest_document
-from keeper_manifest.core.models_agent_kit import AgentKitManifestV1
-from keeper_manifest.core.models_agent_memory_policy import AgentMemoryPolicyManifest
-from keeper_manifest.core.models_agentic_skill_policy import AgenticSkillPolicyManifest
-from keeper_manifest.core.models_ai_act import AiActProfileManifestV1
-from keeper_manifest.core.models_ai_agent import AiAgentManifest
-from keeper_manifest.core.models_ai_policy import AiPolicyManifestV1
-from keeper_manifest.core.models_ai_token import AiTokenManifestV1
-from keeper_manifest.core.models_automator import AutomatorManifestV1
-from keeper_manifest.core.models_cloud_jit import CloudJitManifestV1
-from keeper_manifest.core.models_cmmc import CmmcProfileManifestV1
-from keeper_manifest.core.models_compliance import ComplianceBundleManifestV1
-from keeper_manifest.core.models_connection_profile import PamConnectionProfileManifestV1
-from keeper_manifest.core.models_cspm import CspmRemediationManifestV1
-from keeper_manifest.core.models_db_access import DbAccessPolicyManifestV1
-from keeper_manifest.core.models_device_approval import DeviceApprovalManifestV1
-from keeper_manifest.core.models_dora import DoraProfileManifestV1
-from keeper_manifest.core.models_email import EMAIL_FAMILY, OutboundEmailManifestV1
-from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
-from keeper_manifest.core.models_enterprise_api_key import (
+from keeper_manifest.core.domains.ai.models_agent_kit import AgentKitManifestV1
+from keeper_manifest.core.domains.ai.models_agent_memory_policy import AgentMemoryPolicyManifest
+from keeper_manifest.core.domains.ai.models_agentic_skill_policy import AgenticSkillPolicyManifest
+from keeper_manifest.core.domains.ai.models_ai_act import AiActProfileManifestV1
+from keeper_manifest.core.domains.ai.models_ai_agent import AiAgentManifest
+from keeper_manifest.core.domains.ai.models_ai_policy import AiPolicyManifestV1
+from keeper_manifest.core.domains.ai.models_ai_token import AiTokenManifestV1
+from keeper_manifest.core.domains.ai.models_nhi import NhiAgentManifest
+from keeper_manifest.core.domains.automation.models_automator import AutomatorManifestV1
+from keeper_manifest.core.domains.compliance.models_cmmc import CmmcProfileManifestV1
+from keeper_manifest.core.domains.compliance.models_compliance import ComplianceBundleManifestV1
+from keeper_manifest.core.domains.compliance.models_cspm import CspmRemediationManifestV1
+from keeper_manifest.core.domains.compliance.models_dora import DoraProfileManifestV1
+from keeper_manifest.core.domains.compliance.models_evidence_stream import (
+    ContinuousEvidenceStreamManifestV1,
+)
+from keeper_manifest.core.domains.compliance.models_pqc import PqcPolicyManifestV1
+from keeper_manifest.core.domains.compliance.models_trust_chain import TrustChainManifestV1
+from keeper_manifest.core.domains.enterprise.models_device_approval import DeviceApprovalManifestV1
+from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
+from keeper_manifest.core.domains.enterprise.models_enterprise_api_key import (
     ENTERPRISE_API_KEY_FAMILY,
     EnterpriseApiKeyManifestV1,
 )
-from keeper_manifest.core.models_epm import (
+from keeper_manifest.core.domains.enterprise.models_scim import ScimManifestV1
+from keeper_manifest.core.domains.enterprise.scim_diff import scim_apply_order
+from keeper_manifest.core.domains.integrations.models_email import (
+    EMAIL_FAMILY,
+    OutboundEmailManifestV1,
+)
+from keeper_manifest.core.domains.integrations.models_integrations_events import EventsManifestV1
+from keeper_manifest.core.domains.integrations.models_itsm_gate import ItsmApprovalGateManifestV1
+from keeper_manifest.core.domains.integrations.models_mcp import McpSecretsBindingManifestV1
+from keeper_manifest.core.domains.integrations.models_mcp_allowlist import McpAllowlistManifest
+from keeper_manifest.core.domains.integrations.models_siem import SiemManifestV1
+from keeper_manifest.core.domains.integrations.models_slack_gate import SlackApprovalGateManifestV1
+from keeper_manifest.core.domains.jit.models_cloud_jit import CloudJitManifestV1
+from keeper_manifest.core.domains.jit.models_jit import JitManifestV1
+from keeper_manifest.core.domains.ksm.models_ksm import KSM_FAMILY, KsmManifestV1
+from keeper_manifest.core.domains.msp.models_msp_target_admin_bootstrap import (
+    MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
+    MspTargetAdminBootstrapManifestV1,
+)
+from keeper_manifest.core.domains.pam.models_connection_profile import (
+    PamConnectionProfileManifestV1,
+)
+from keeper_manifest.core.domains.pam.models_db_access import DbAccessPolicyManifestV1
+from keeper_manifest.core.domains.pam.models_epm import (
     EPM_FAMILY,
     EPM_POLICY_FAMILY,
     EpmManifestV1,
     EpmPolicyManifestV1,
 )
-from keeper_manifest.core.models_evidence_stream import ContinuousEvidenceStreamManifestV1
-from keeper_manifest.core.models_gateway_ha import GatewayHaManifestV1
-from keeper_manifest.core.models_integrations_events import EventsManifestV1
-from keeper_manifest.core.models_itsm_gate import ItsmApprovalGateManifestV1
-from keeper_manifest.core.models_jit import JitManifestV1
-from keeper_manifest.core.models_keeper_drive import KeeperDriveManifestV1
-from keeper_manifest.core.models_keeper_manifest_spec import (
+from keeper_manifest.core.domains.pam.models_gateway_ha import GatewayHaManifestV1
+from keeper_manifest.core.domains.pam.models_pipeline_env import PipelineEphemeralManifestV1
+from keeper_manifest.core.domains.pam.models_privileged_access import PrivilegedAccessManifestV1
+from keeper_manifest.core.domains.pam.models_rotation import RotationPolicyManifestV1
+from keeper_manifest.core.domains.pam.models_saas_rotation import SaaSRotationManifestV1
+from keeper_manifest.core.domains.pam.models_secret_scanner import SecretScannerBridgeManifestV1
+from keeper_manifest.core.domains.pam.models_secrets_sync import SecretsSyncManifestV1
+from keeper_manifest.core.domains.pam.models_tunnel import TunnelManifestV1
+from keeper_manifest.core.domains.policy.models_policy import PolicyManifestV1, policy_apply_order
+from keeper_manifest.core.domains.spec.models_keeper_manifest_spec import (
     KEEPER_MANIFEST_SPEC_FAMILY,
     KeeperManifestSpecManifestV1,
 )
-from keeper_manifest.core.models_ksm import KSM_FAMILY, KsmManifestV1
-from keeper_manifest.core.models_mcp import McpSecretsBindingManifestV1
-from keeper_manifest.core.models_mcp_allowlist import McpAllowlistManifest
-from keeper_manifest.core.models_msp_target_admin_bootstrap import (
-    MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
-    MspTargetAdminBootstrapManifestV1,
-)
-from keeper_manifest.core.models_nhi import NhiAgentManifest
-from keeper_manifest.core.models_pipeline_env import PipelineEphemeralManifestV1
-from keeper_manifest.core.models_policy import PolicyManifestV1, policy_apply_order
-from keeper_manifest.core.models_pqc import PqcPolicyManifestV1
-from keeper_manifest.core.models_privileged_access import PrivilegedAccessManifestV1
-from keeper_manifest.core.models_rotation import RotationPolicyManifestV1
-from keeper_manifest.core.models_saas_rotation import SaaSRotationManifestV1
-from keeper_manifest.core.models_scim import ScimManifestV1
-from keeper_manifest.core.models_secret_scanner import SecretScannerBridgeManifestV1
-from keeper_manifest.core.models_secrets_sync import SecretsSyncManifestV1
-from keeper_manifest.core.models_siem import SiemManifestV1
-from keeper_manifest.core.models_slack_gate import SlackApprovalGateManifestV1
-from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1
+from keeper_manifest.core.domains.spiffe.models_spiffe import SpiffeBindingManifestV1
+from keeper_manifest.core.domains.vault.models_keeper_drive import KeeperDriveManifestV1
+from keeper_manifest.core.domains.workflow.models_workflow import WorkflowManifestV1
+from keeper_manifest.core.domains.workflow.models_workflow_gate import WorkflowGateManifestV1
+from keeper_manifest.core.enterprise_graph import build_enterprise_graph, enterprise_apply_order
+from keeper_manifest.core.interfaces import LiveRecord
+from keeper_manifest.core.ksm_graph import ksm_apply_order
+from keeper_manifest.core.manifest import load_declarative_manifest_document, read_manifest_document
 from keeper_manifest.core.models_terraform import TERRAFORM_FAMILY, TerraformIntegrationManifestV1
-from keeper_manifest.core.models_trust_chain import TrustChainManifestV1
-from keeper_manifest.core.models_tunnel import TunnelManifestV1
-from keeper_manifest.core.models_workflow import WorkflowManifestV1
-from keeper_manifest.core.models_workflow_gate import WorkflowGateManifestV1
 from keeper_manifest.core.schema import ROTATION_POLICY_FAMILY, validate_manifest
-from keeper_manifest.core.scim_diff import scim_apply_order
 from keeper_manifest.core.sharing_graph import sharing_apply_order
 from keeper_manifest.core.sharing_models import SharingManifestV1
 from keeper_manifest.core.vault_models import VaultManifestV1
@@ -207,7 +213,7 @@ EXIT_REF = 3
 EXIT_CAPABILITY = 5
 
 try:
-    from keeper_manifest.core.models_pam_extended import (
+    from keeper_manifest.core.domains.pam.models_pam_extended import (
         PAM_EXTENDED_FAMILY,
         PamExtendedManifestV1,
     )
@@ -220,8 +226,6 @@ except ImportError:
 
 if not hasattr(MockProvider, "adopt_managed_companies"):
     setattr(MockProvider, "adopt_managed_companies", _mock_adopt_managed_companies)
-if not hasattr(CommanderCliProvider, "adopt_managed_companies"):
-    setattr(CommanderCliProvider, "adopt_managed_companies", _commander_adopt_managed_companies)
 
 
 @dataclass
@@ -326,6 +330,17 @@ class PlanLoadBundle:
     live_gateway_ha_observation: Any = None
 
 
+def _same_manifest_path(candidate: Path, base: Path) -> bool:
+    """Compare manifest paths lexically before touching the filesystem."""
+    if candidate == base:
+        return True
+    cand_norm = os.path.normpath(os.path.abspath(os.fspath(candidate)))
+    base_norm = os.path.normpath(os.path.abspath(os.fspath(base)))
+    if cand_norm == base_norm:
+        return True
+    return candidate.resolve() == base.resolve()
+
+
 def _load_plan_context(
     ctx: click.Context,
     manifest_path: Path,
@@ -337,21 +352,30 @@ def _load_plan_context(
     use_merged_document = (
         isinstance(merged_document, dict)
         and isinstance(merged_base_path, Path)
-        and manifest_path.resolve() == merged_base_path.resolve()
+        and _same_manifest_path(manifest_path, merged_base_path)
     )
-    _read_plan_lock_intents(ctx, manifest_path, use_merged_document=use_merged_document)
+    snapshot_doc = _read_plan_lock_intents(
+        ctx, manifest_path, use_merged_document=use_merged_document
+    )
+    effective_doc = (
+        merged_document
+        if use_merged_document and isinstance(merged_document, dict)
+        else snapshot_doc
+    )
     typed = _load_plan_typed_manifest(
         ctx,
         manifest_path,
-        use_merged_document=use_merged_document,
-        merged_document=merged_document if isinstance(merged_document, dict) else None,
+        use_merged_document=use_merged_document or isinstance(effective_doc, dict),
+        merged_document=effective_doc if isinstance(effective_doc, dict) else None,
     )
     slots = _unpack_typed_manifest(typed)
     manifest_name = _resolve_plan_manifest_name(slots, manifest_path)
     try:
         order = _build_plan_execution_order(ctx, slots)
     except RefError as exc:
-        click.echo(f"reference error: {exc}", err=True)
+        from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+        km_output.emit_err(f"reference error: {exc}")
         sys.exit(EXIT_REF)
     except CapabilityError as exc:
         _echo_capability_error("capability error", exc)
@@ -499,6 +523,18 @@ def _load_plan_context(
     )
 
 
+def _first_manifest_target_mc(
+    candidates: tuple[tuple[str, Any, bool], ...],
+) -> str | None:
+    for _name, value, _as_dict in candidates:
+        if value is None:
+            continue
+        raw_target_mc = getattr(value, "target_mc", None)
+        if raw_target_mc not in (None, ""):
+            return str(raw_target_mc)
+    return None
+
+
 def _make_provider(
     ctx: click.Context,
     manifest_path: Path,
@@ -611,72 +647,104 @@ def _make_provider(
     # this dispatch in _serialise_first_manifest() prevents the historical
     # "two near-identical 30-elif blocks" pattern from drifting out of sync,
     # which was the silent root of the empty-manifest_source fallback bug.
+    candidates: tuple[tuple[str, Any, bool], ...] = (
+        ("pam", pam, False),
+        ("vault", vault, True),
+        ("sharing", sharing, True),
+        ("msp", msp, True),
+        ("identity", identity, True),
+        ("events", events, True),
+        ("ksm", ksm, True),
+        ("enterprise", enterprise, True),
+        ("enterprise_api_key", enterprise_api_key, True),
+        ("rotation", rotation, True),
+        ("jit", jit, True),
+        ("scim", scim, True),
+        ("privileged_access", privileged_access, True),
+        ("nhi", nhi, True),
+        ("ai_agent", ai_agent, True),
+        ("workflow", workflow, True),
+        ("saas_rotation", saas_rotation, True),
+        ("secrets_sync", secrets_sync, True),
+        ("email", email, True),
+        ("device_approval", device_approval, True),
+        ("automator", automator, True),
+        ("gateway_ha", gateway_ha, True),
+        ("tunnel_m", tunnel_m, True),
+        ("policy", policy, False),  # PolicyManifestV1.to_dict()
+        ("pam_extended", pam_extended, True),
+        ("epm", epm, True),
+        ("epm_policy", epm_policy, True),
+        ("siem", siem, True),
+        ("agentic_skill_policy", agentic_skill_policy, True),
+        ("agent_memory_policy", agent_memory_policy, True),
+        ("mcp_allowlist", mcp_allowlist, True),
+        ("ai_act", ai_act, True),
+        ("ai_policy", ai_policy, True),
+        ("ai_token", ai_token, True),
+        ("cmmc", cmmc, True),
+        ("dora", dora, True),
+        ("pqc", pqc, True),
+        ("itsm_gate", itsm_gate, True),
+        ("slack_gate", slack_gate, True),
+        ("mcp_binding", mcp_binding, True),
+        ("spiffe", spiffe, True),
+        ("workflow_gate", workflow_gate, True),
+        ("trust_chain", trust_chain, True),
+        ("connection_profile_m", connection_profile_m, True),
+        ("db_access", db_access, True),
+        ("pipeline_env", pipeline_env, True),
+        ("cloud_jit", cloud_jit, True),
+        ("compliance_m", compliance_m, True),
+        ("cspm", cspm, True),
+        ("evidence_stream", evidence_stream, True),
+        ("secret_scanner", secret_scanner, True),
+        ("keeper_drive_m", keeper_drive_m, True),
+        ("agent_kit_m", agent_kit_m, True),
+        ("admin_bootstrap", admin_bootstrap, True),
+        ("manifest_spec_m", manifest_spec_m, True),
+        ("terraform", terraform, True),
+        ("k8s_eso", k8s_eso, True),
+    )
     manifest_source = _serialise_first_manifest(
         manifest_path=manifest_path,
-        candidates=(
-            ("pam", pam, False),
-            ("vault", vault, True),
-            ("sharing", sharing, True),
-            ("msp", msp, True),
-            ("identity", identity, True),
-            ("events", events, True),
-            ("ksm", ksm, True),
-            ("enterprise", enterprise, True),
-            ("enterprise_api_key", enterprise_api_key, True),
-            ("rotation", rotation, True),
-            ("jit", jit, True),
-            ("scim", scim, True),
-            ("privileged_access", privileged_access, True),
-            ("nhi", nhi, True),
-            ("ai_agent", ai_agent, True),
-            ("workflow", workflow, True),
-            ("saas_rotation", saas_rotation, True),
-            ("secrets_sync", secrets_sync, True),
-            ("email", email, True),
-            ("device_approval", device_approval, True),
-            ("automator", automator, True),
-            ("gateway_ha", gateway_ha, True),
-            ("tunnel_m", tunnel_m, True),
-            ("policy", policy, False),  # PolicyManifestV1.to_dict()
-            ("pam_extended", pam_extended, True),
-            ("epm", epm, True),
-            ("epm_policy", epm_policy, True),
-            ("siem", siem, True),
-            ("agentic_skill_policy", agentic_skill_policy, True),
-            ("agent_memory_policy", agent_memory_policy, True),
-            ("mcp_allowlist", mcp_allowlist, True),
-            ("ai_act", ai_act, True),
-            ("ai_policy", ai_policy, True),
-            ("ai_token", ai_token, True),
-            ("cmmc", cmmc, True),
-            ("dora", dora, True),
-            ("pqc", pqc, True),
-            ("itsm_gate", itsm_gate, True),
-            ("slack_gate", slack_gate, True),
-            ("mcp_binding", mcp_binding, True),
-            ("spiffe", spiffe, True),
-            ("workflow_gate", workflow_gate, True),
-            ("trust_chain", trust_chain, True),
-            ("connection_profile_m", connection_profile_m, True),
-            ("db_access", db_access, True),
-            ("pipeline_env", pipeline_env, True),
-            ("cloud_jit", cloud_jit, True),
-            ("compliance_m", compliance_m, True),
-            ("cspm", cspm, True),
-            ("evidence_stream", evidence_stream, True),
-            ("secret_scanner", secret_scanner, True),
-            ("keeper_drive_m", keeper_drive_m, True),
-            ("agent_kit_m", agent_kit_m, True),
-            ("admin_bootstrap", admin_bootstrap, True),
-            ("manifest_spec_m", manifest_spec_m, True),
-            ("terraform", terraform, True),
-            ("k8s_eso", k8s_eso, True),
-        ),
+        candidates=candidates,
     )
 
+    effective_folder_uid = folder_uid or os.environ.get("KEEPER_DECLARATIVE_FOLDER")
     if provider_name == "commander":
+        effective_target_mc = _first_manifest_target_mc(candidates)
+        reusable = (
+            ctx.obj.get("_reusable_commander_provider") if isinstance(ctx.obj, Mapping) else None
+        )
+        if isinstance(reusable, tuple) and len(reusable) == 2:
+            cached_provider, binding = reusable
+            if (
+                cached_provider is not None
+                and isinstance(binding, Mapping)
+                and binding.get("provider_name") == "commander"
+                and binding.get("account_binding_verified") is True
+                and binding.get("manifest_path") == manifest_path
+                and binding.get("folder_uid") == effective_folder_uid
+                and binding.get("target_mc") == effective_target_mc
+                and getattr(cached_provider, "_folder_uid", effective_folder_uid)
+                == effective_folder_uid
+            ):
+                if hasattr(cached_provider, "_manifest_source"):
+                    cached_provider._manifest_source = manifest_source
+                if (
+                    enterprise is not None
+                    and manifest_name
+                    and hasattr(cached_provider, "_manifest_name")
+                    and not getattr(cached_provider, "_manifest_name", None)
+                ):
+                    try:
+                        cached_provider._manifest_name = manifest_name
+                    except Exception:  # noqa: BLE001 - read-only custom test provider stub
+                        pass
+                return cached_provider
         provider = CommanderCliProvider(
-            folder_uid=folder_uid or os.environ.get("KEEPER_DECLARATIVE_FOLDER"),
+            folder_uid=effective_folder_uid,
             manifest_source=manifest_source,
         )
         if (

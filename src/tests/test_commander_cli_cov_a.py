@@ -33,7 +33,8 @@ def _provider(
     manifest_source: dict[str, Any] | None = None,
 ) -> CommanderCliProvider:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     return CommanderCliProvider(folder_uid=folder_uid, manifest_source=manifest_source)
 
@@ -132,7 +133,10 @@ def test_manifest_source_is_vault_rejects_opaque_source() -> None:
 
 def test_provider_init_rejects_missing_keeper_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     """covers L205 (constructor raises when keeper CLI is unavailable)."""
-    monkeypatch.setattr("keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: None)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: (_ for _ in ()).throw(FileNotFoundError("not found")),
+    )
 
     with pytest.raises(CapabilityError) as exc_info:
         CommanderCliProvider(folder_uid="folder-uid")
@@ -199,16 +203,18 @@ def test_discover_rejects_non_object_get_json(monkeypatch: pytest.MonkeyPatch) -
 def test_discover_calls_enrichment_when_keeper_params_cached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """covers L274 (cached KeeperParams triggers RBI DAG enrichment hook)."""
+    """Empty discover result skips RBI DAG enrichment even with cached KeeperParams."""
     provider = _provider(monkeypatch)
-    provider._keeper_params = object()
+    provider._keeper_params = types.SimpleNamespace(
+        session_token="session-tok"
+    )  # pragma: allowlist secret
     seen: list[list[LiveRecord]] = []
 
     monkeypatch.setattr(provider, "_run_cmd", lambda _args: "[]")
     monkeypatch.setattr(provider, "_enrich_pam_remote_browser_dag_options", seen.append)
 
     assert provider.discover() == []
-    assert seen == [[]]
+    assert seen == []
 
 
 def test_resolve_pam_configuration_keeper_uid_all_branches(
@@ -372,7 +378,9 @@ def test_enrich_pam_remote_browser_dag_options_branches(
     provider._keeper_params = None
     provider._enrich_pam_remote_browser_dag_options(records)
 
-    provider._keeper_params = object()
+    provider._keeper_params = types.SimpleNamespace(
+        session_token="session-tok"  # pragma: allowlist secret
+    )
     provider._manifest_source = {
         "resources": [
             {"uid_ref": "res.off", "pam_configuration_uid_ref": "cfg.off"},
@@ -737,7 +745,13 @@ def test_apply_wraps_discover_failure_after_import(
     monkeypatch.setattr(provider, "_run_cmd", lambda _args: "")
     monkeypatch.setattr(provider, "_resolve_project_resources_folder", lambda _name: "folder-uid")
 
+    discover_calls = 0
+
     def fail_discover() -> list[LiveRecord]:
+        nonlocal discover_calls
+        discover_calls += 1
+        if discover_calls == 1:
+            return []
         raise CapabilityError(
             reason="discover boom",
             next_action="inspect tenant",
@@ -783,19 +797,19 @@ def test_apply_plan_removes_partial_tempfile_when_payload_dump_fails(
         lambda _manifest: {"password": object()},
     )
 
-    created: list[Path] = []
-    real_named_temporary_file = tempfile.NamedTemporaryFile
+    created_dirs: list[Path] = []
+    real_mkdtemp = tempfile.mkdtemp
 
-    def fake_named_temporary_file(*args: Any, **kwargs: Any):
+    def fake_mkdtemp(*args: Any, **kwargs: Any) -> str:
         kwargs["dir"] = tmp_path
-        handle = real_named_temporary_file(*args, **kwargs)
-        created.append(Path(handle.name))
-        return handle
+        path = real_mkdtemp(*args, **kwargs)
+        created_dirs.append(Path(path))
+        return path
 
-    monkeypatch.setattr(pam_core.tempfile, "NamedTemporaryFile", fake_named_temporary_file)
+    monkeypatch.setattr(pam_core.tempfile, "mkdtemp", fake_mkdtemp)
 
     with pytest.raises(TypeError, match="not JSON serializable"):
         provider.apply_plan(_create_plan(), dry_run=True)
 
-    assert created, "test did not create a temp file"
-    assert all(not path.exists() for path in created)
+    assert created_dirs, "test did not create a staging directory"
+    assert all(not path.exists() for path in created_dirs)

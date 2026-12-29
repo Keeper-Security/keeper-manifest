@@ -18,6 +18,8 @@ DEVICE_APPROVAL_FAMILY = "device-approval.v1"
 class DeviceApprovalEntry(BaseModel):
     """Single device-approval declaration for one user."""
 
+    model_config = ConfigDict(extra="forbid")
+
     uid_ref: str = Field(
         ...,
         description="Logical identifier for this approval entry",
@@ -42,7 +44,7 @@ class DeviceApprovalEntry(BaseModel):
 class DeviceApprovalManifestV1(BaseModel):
     """Root model for a device-approval.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field(DEVICE_APPROVAL_FAMILY, alias="schema")
     name: str

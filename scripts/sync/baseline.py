@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.path_guard import atomic_write_text
 from keeper_manifest.core.resource_limits import ResourceLimitError
 from scripts.sync.utils import (
     _ensure_sync_text_within_limit,
@@ -122,8 +123,10 @@ def run_local_baseline_audit(*, baseline_path: Path, update: bool = False) -> in
     """
     current = build_local_baseline()
     if not baseline_path.exists():
-        baseline_path.write_text(
-            json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        atomic_write_text(
+            baseline_path,
+            json.dumps(current, indent=2, sort_keys=True) + "\n",
+            mode=0o644,
         )
         new_commands: list[str] = []
         changed_apis: list[str] = []
@@ -138,8 +141,10 @@ def run_local_baseline_audit(*, baseline_path: Path, update: bool = False) -> in
             return 1
         new_commands, changed_apis = check_local_baseline(current, baseline)
         if update and (new_commands or changed_apis):
-            baseline_path.write_text(
-                json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            atomic_write_text(
+                baseline_path,
+                json.dumps(current, indent=2, sort_keys=True) + "\n",
+                mode=0o644,
             )
             new_commands = []
             changed_apis = []

@@ -22,7 +22,8 @@ def _provider(
     stdout: str = "",
 ) -> tuple[CommanderCliProvider, list[list[str]]]:
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     calls: list[list[str]] = []
 
@@ -38,9 +39,90 @@ def _provider(
     monkeypatch.setattr(
         CommanderCliProvider,
         "_resolve_folder_uid_by_path",
-        lambda self, path: f"uid:{path}",
+        lambda self, path: "UID_CREATED_FOLDER_001",
     )
     return CommanderCliProvider(folder_uid="folder-uid"), calls
+
+
+def _bind_shared_folder_create_target(
+    provider: CommanderCliProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    parent_uid: str = "UID_PARENT_001",
+    created_uid: str = "UID_CREATED_FOLDER_001",
+) -> Any:
+    from base64 import urlsafe_b64encode
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers import _commander_cli_helpers, _commander_facade
+    from keeper_manifest.providers._commander_handlers import _vault_folders
+
+    acct_bytes = b"owner-account-uid"
+    acct_uid = urlsafe_b64encode(acct_bytes).rstrip(b"=").decode()
+    parent_node = SimpleNamespace(
+        uid=parent_uid,
+        name="Customers",
+        type="user_folder",
+        parent_uid="",
+        subfolders=[],
+    )
+    params = SimpleNamespace(
+        account_uid_bytes=acct_bytes,
+        root_folder=SimpleNamespace(type="/", uid=None, subfolders=[parent_uid]),
+        folder_cache={parent_uid: parent_node},
+        subfolder_record_cache={},
+        shared_folder_cache={},
+    )
+    provider._folder_uid = parent_uid
+    provider._keeper_params = params
+    monkeypatch.setattr(
+        _vault_folders,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _params: None),
+    )
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _params: None),
+    )
+    monkeypatch.setattr(
+        _commander_cli_helpers,
+        "_pam_shared_folder_owner_uids",
+        lambda _params: {created_uid: acct_uid},
+    )
+    monkeypatch.setattr(
+        CommanderCliProvider,
+        "_resolve_folder_uid_by_path",
+        lambda self, path, **_kw: parent_uid if path == "/Customers" else created_uid,
+    )
+    orig_run = provider._run_cmd
+
+    def _run_mkdir(args: list[str]) -> str:
+        res = orig_run(args)
+        if args[:2] == ["mkdir", "-sf"]:
+            node = SimpleNamespace(
+                uid=created_uid,
+                name="Acme Shared",
+                type="shared_folder",
+                parent_uid=parent_uid,
+                subfolders=[],
+            )
+            params.folder_cache[created_uid] = node
+            parent_node.subfolders.append(created_uid)
+            params.shared_folder_cache[created_uid] = {
+                "shared_folder_uid": created_uid,
+                "default_manage_records": "--manage-records" in args,
+                "default_manage_users": "--manage-users" in args,
+                "default_can_edit": "--can-edit" in args,
+                "default_can_share": "--can-share" in args,
+                "users": [],
+                "teams": [],
+                "records": [],
+            }
+        return res
+
+    monkeypatch.setattr(provider, "_run_cmd", _run_mkdir)
+    return params
 
 
 def _acl_provider(
@@ -52,16 +134,92 @@ def _acl_provider(
 
     provider, calls = _provider(monkeypatch, stdout=stdout)
     _bind_owned_acl_target(provider, monkeypatch)
-    monkeypatch.setattr(
-        ShareFolderCommand,
-        "execute",
-        lambda _command, active, **parsed: calls.append(share_folder_args_from_parsed(parsed)),
-    )
+
+    def _apply_share_folder(_command: Any, active: Any, **parsed: Any) -> None:
+        calls.append(share_folder_args_from_parsed(parsed))
+        action = str(parsed.get("action") or "grant").lower()
+        for fuid in parsed.get("folder") or ():
+            sf = active.shared_folder_cache.setdefault(
+                fuid,
+                {
+                    "shared_folder_uid": fuid,
+                    "users": [],
+                    "teams": [],
+                    "records": [],
+                    "default_manage_records": False,
+                    "default_manage_users": False,
+                    "default_can_edit": False,
+                    "default_can_share": False,
+                },
+            )
+            users = sf.setdefault("users", [])
+            teams = sf.setdefault("teams", [])
+            recs = sf.setdefault("records", [])
+            mr = parsed.get("manage_records")
+            mu = parsed.get("manage_users")
+            ce = parsed.get("can_edit")
+            cs = parsed.get("can_share")
+            for u in parsed.get("user") or ():
+                if u == "*":
+                    if action == "grant":
+                        if mr is not None:
+                            sf["default_manage_records"] = mr == "on"
+                        if mu is not None:
+                            sf["default_manage_users"] = mu == "on"
+                    else:
+                        sf["default_manage_records"] = False
+                        sf["default_manage_users"] = False
+                elif "@" in u:
+                    users[:] = [
+                        x for x in users if str(x.get("username") or "").casefold() != u.casefold()
+                    ]
+                    if action == "grant":
+                        users.append(
+                            {
+                                "username": u,
+                                "manage_records": mr == "on",
+                                "manage_users": mu == "on",
+                            }
+                        )
+                else:
+                    teams[:] = [x for x in teams if str(x.get("team_uid") or "") != u]
+                    if action == "grant":
+                        teams.append(
+                            {
+                                "team_uid": u,
+                                "name": u,
+                                "manage_records": mr == "on",
+                                "manage_users": mu == "on",
+                            }
+                        )
+            for r in parsed.get("record") or ():
+                if r == "*":
+                    if action == "grant":
+                        if ce is not None:
+                            sf["default_can_edit"] = ce == "on"
+                        if cs is not None:
+                            sf["default_can_share"] = cs == "on"
+                    else:
+                        sf["default_can_edit"] = False
+                        sf["default_can_share"] = False
+                else:
+                    recs[:] = [x for x in recs if str(x.get("record_uid") or "") != r]
+                    if action == "grant":
+                        recs.append(
+                            {
+                                "record_uid": r,
+                                "can_edit": ce == "on",
+                                "can_share": cs == "on",
+                            }
+                        )
+
+    monkeypatch.setattr(ShareFolderCommand, "execute", _apply_share_folder)
     return provider, calls
 
 
 def test_create_user_folder_uses_mkdir_user_folder_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, calls = _provider(monkeypatch)
+    provider._folder_uid = ""
 
     provider._create_user_folder(path="/Customers/Acme")
 
@@ -70,6 +228,7 @@ def test_create_user_folder_uses_mkdir_user_folder_flag(monkeypatch: pytest.Monk
 
 def test_create_user_folder_includes_color(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, calls = _provider(monkeypatch)
+    provider._folder_uid = ""
 
     provider._create_user_folder(path="/Customers/Acme", parent_uid="ignored", color="green")
 
@@ -81,6 +240,7 @@ def test_create_user_folder_includes_color(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_create_user_folder_allows_root_level_path(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, calls = _provider(monkeypatch)
+    provider._folder_uid = ""
 
     provider._create_user_folder(path="/Customers")
 
@@ -91,6 +251,7 @@ def test_create_shared_folder_defaults_to_all_default_permissions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider, calls = _provider(monkeypatch)
+    _bind_shared_folder_create_target(provider, monkeypatch)
 
     provider._create_shared_folder(path="/Customers/Acme Shared")
 
@@ -108,6 +269,7 @@ def test_create_shared_folder_omits_false_permission_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider, calls = _provider(monkeypatch)
+    _bind_shared_folder_create_target(provider, monkeypatch)
 
     provider._create_shared_folder(
         path="/Customers/Acme Shared",
@@ -155,6 +317,7 @@ def test_delete_folder_uses_forced_rmdir(monkeypatch: pytest.MonkeyPatch) -> Non
     acct_bytes = b"owner-account-uid"
     acct_uid = urlsafe_b64encode(acct_bytes).rstrip(b"=").decode()
     provider, calls = _provider(monkeypatch)
+    provider._folder_uid = "FOLDER_UID"
     provider._keeper_params = SimpleNamespace(
         account_uid_bytes=acct_bytes,
         root_folder=SimpleNamespace(type="/", uid=None, subfolders=["FOLDER_UID"]),
@@ -174,6 +337,27 @@ def test_delete_folder_uses_forced_rmdir(monkeypatch: pytest.MonkeyPatch) -> Non
         "_pam_shared_folder_owner_uids",
         lambda _params: {"FOLDER_UID": acct_uid},
     )
+    from keeper_manifest.providers import _commander_facade
+    from keeper_manifest.providers._commander_handlers import _vault_folders
+
+    monkeypatch.setattr(
+        _vault_folders,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _params: None),
+    )
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _params: None),
+    )
+
+    def _run_rmdir(args: list[str]) -> str:
+        calls.append(args)
+        provider._keeper_params.folder_cache.pop(args[-1], None)
+        provider._keeper_params.shared_folder_cache.pop(args[-1], None)
+        return ""
+
+    monkeypatch.setattr(provider, "_run_cmd", _run_rmdir)
 
     provider._delete_folder(path_or_uid="FOLDER_UID")
 
@@ -185,11 +369,68 @@ def _bind_owned_record_target(
 ) -> None:
     from types import SimpleNamespace
 
+    perms_by_uid: dict[str, list[dict[str, Any]]] = {record_uid: []}
+
+    def _run_with_share_state(args: list[str]) -> str:
+        orig_calls.append(args)
+        if args and args[0] == "share-record":
+            action = args[args.index("-a") + 1] if "-a" in args else ""
+            email = args[args.index("-e") + 1] if "-e" in args else ""
+            if action == "grant":
+                entry: dict[str, Any] = {
+                    "username": email,
+                    "editable": "-w" in args,
+                    "shareable": "-s" in args,
+                    "owner": False,
+                }
+                if "--expire-at" in args:
+                    import datetime as _dt
+
+                    raw_exp = args[args.index("--expire-at") + 1]
+                    iso_norm = raw_exp[:-1] + "+00:00" if raw_exp.endswith("Z") else raw_exp
+                    entry["expiration"] = (
+                        int(_dt.datetime.fromisoformat(iso_norm).timestamp() * 1000) // 1000
+                    ) * 1000
+                perms_by_uid[record_uid] = [entry]
+            elif action == "revoke":
+                perms_by_uid[record_uid] = [
+                    p
+                    for p in perms_by_uid[record_uid]
+                    if str(p.get("username") or "").casefold() != email.casefold()
+                ]
+        return ""
+
+    orig_run = provider._run_cmd
+    orig_calls: list[list[str]] = []
+
+    def _wrapped_run(args: list[str]) -> str:
+        res = orig_run(args)
+        _run_with_share_state(args)
+        return res
+
+    monkeypatch.setattr(provider, "_run_cmd", _wrapped_run)
+    provider._folder_uid = "REC_PARENT_UID"
     provider._keeper_params = SimpleNamespace(
         record_cache={record_uid: {"record_uid": record_uid}},
         record_owner_cache={record_uid: SimpleNamespace(owner=True)},
+        subfolder_record_cache={"REC_PARENT_UID": {record_uid}},
     )
     monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
+    from keeper_manifest.providers import _commander_facade
+
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _p: None),
+    )
+
+    def _fake_get_shares(params: Any, uids: Any) -> list[dict[str, Any]]:
+        for uid in uids:
+            rec = params.record_cache.setdefault(uid, {"record_uid": uid})
+            rec["shares"] = {"user_permissions": list(perms_by_uid.get(uid, []))}
+        return []
+
+    monkeypatch.setattr("keepercommander.api.get_record_shares", _fake_get_shares)
 
 
 def test_share_record_to_user_grants_permissions_and_expiration(
@@ -862,5 +1103,6 @@ def _bind_owned_acl_target(provider, monkeypatch):
     params = native_params()
     add_owned_folder(params, "SF_UID", "Customers", shared=True)
     install_owner_reader(monkeypatch)
+    provider._folder_uid = "SF_UID"
     provider._get_keeper_params = lambda: params
     provider._with_keeper_session_refresh = lambda fn: fn()

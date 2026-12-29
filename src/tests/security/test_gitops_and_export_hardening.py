@@ -54,7 +54,12 @@ def _review(tmp_path: Path, base: str | None, head: str) -> dict[str, str]:
         '#!/bin/bash\necho \'{"summary":{"create":1,"update":0,"delete":0,"conflict":0}}\'\nexit 2\n'
     )
     stub.chmod(0o755)
-    (bin_dir / "python3").symlink_to(sys.executable)
+    py_shim = bin_dir / "python3"
+    py_shim.write_text(
+        f'#!/bin/bash\nexec {subprocess.list2cmdline([sys.executable])} "$@"\n',
+        encoding="utf-8",
+    )
+    py_shim.chmod(0o755)
     output = tmp_path / "out"
     result = subprocess.run(
         ["bash", "-c", _step("keeper-manifest-plan", "Run keeper-manifest plan")],
@@ -214,16 +219,24 @@ def _machine(**extra: Any) -> dict[str, Any]:
         {
             "project": "p",
             "pam_data": {
-                "resources": [],
-                "users": [
+                "resources": [
                     {
-                        "type": "pamUser",
-                        "title": "u",
-                        "login": "l",
-                        "password": CANARY,
-                        "scripts": [{"script_command": f"run --password {CANARY}"}],
+                        "type": "pamMachine",
+                        "title": "m",
+                        "host": "h",
+                        "port": "22",
+                        "users": [
+                            {
+                                "type": "pamUser",
+                                "title": "u",
+                                "login": "l",
+                                "password": CANARY,
+                                "scripts": [{"script_command": f"run --password {CANARY}"}],
+                            }
+                        ],
                     }
                 ],
+                "users": [],
             },
         },
     ],

@@ -401,7 +401,7 @@ keeper-manifest ksm-ref inject MANIFEST
 
 ## How `apply` resolves the refs
 
-When you run `keeper-manifest apply manifest.yaml` and the manifest contains any `*_ksm_ref` or `*_env_ref` keys:
+When you run `keeper-manifest --provider commander --folder-uid <UID> apply --plan plan.json --expected-plan-sha256 <plan_sha256> manifest.yaml` and the manifest contains any `*_ksm_ref` or `*_env_ref` keys:
 
 1. `resolve_credential_refs_in_memory()` walks the loaded document.
 2. For each ref it calls `CredentialResolver.resolve_ref(notation)` - either a KSM read or an env-var lookup.

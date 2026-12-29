@@ -263,7 +263,40 @@ class TestKeeperDriveShareDeleteAndDiffHardening:
         assert _share_result_success(None) is False
         assert _share_result_success({"success": False}) is False
         assert _share_result_success({"success": 1}) is False
-        assert _share_result_success({"success": True}) is True
+        assert _share_result_success({"success": True}) is False
+        assert _share_result_success({"success": True, "results": []}) is False
+        assert (
+            _share_result_success(
+                {
+                    "success": True,
+                    "results": [
+                        {
+                            "record_uid": "DriveRecordUid00000001",
+                            "status": "SUCCESS",
+                            "success": True,
+                        }
+                    ],
+                },
+                expected_record_uid="DriveRecordUid00000002",
+            )
+            is False
+        )
+        assert (
+            _share_result_success(
+                {
+                    "success": True,
+                    "results": [
+                        {
+                            "record_uid": "DriveRecordUid00000001",
+                            "status": "SUCCESS",
+                            "success": True,
+                        }
+                    ],
+                },
+                expected_record_uid="DriveRecordUid00000001",
+            )
+            is True
+        )
 
         _install_fake_kd(
             monkeypatch,
@@ -303,7 +336,9 @@ class TestKeeperDriveShareDeleteAndDiffHardening:
             remove_record_v3=lambda *_a, **_k: denied,
             remove_folder_v3=lambda *_a, **_k: empty_preview,
         )
-        handler = KeeperDriveHandler(get_keeper_params=lambda: _owned_params())
+        params = _owned_params()
+        params.nested_share_folder_records = {UID_FLD_1: {UID_REC_1}}
+        handler = KeeperDriveHandler(get_keeper_params=lambda: params)
         rec_plan = Plan(
             manifest_name="m",
             changes=[
@@ -387,9 +422,12 @@ class TestF4F2L2B4Hardening:
         shim = tmp_path / "ss"
         shim.write_text("#!/bin/sh\necho keeper sarif\n", encoding="utf-8")
         shim.chmod(0o755)
+        import os
+
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
         monkeypatch.setattr(
-            cmd_misc.shutil, "which", lambda name: str(shim) if name == "ss" else None
+            cmd_misc.shutil, "which", lambda name, path=None: str(shim) if name == "ss" else None
         )
         assert cmd_misc._find_keeper_ss_binary() is None
 
@@ -406,6 +444,20 @@ class TestF4F2L2B4Hardening:
         import subprocess
 
         monkeypatch.setattr(subprocess, "run", fake_run)
+
+        def _fake_resolve(name: str, **_kw: object) -> str:
+            if name in {"ss", str(shim)}:
+                return str(shim)
+            raise FileNotFoundError(name)
+
+        monkeypatch.setattr(
+            "keeper_manifest.core.safe_subprocess.resolve_executable",
+            _fake_resolve,
+        )
+        monkeypatch.setattr(
+            "keeper_manifest.core.safe_subprocess.resolve_safe_keeper_executable",
+            _fake_resolve,
+        )
         assert cmd_misc._find_keeper_ss_binary() == str(shim)
         assert captured["cwd"] is not None
         assert captured["cwd"] != str(outside)

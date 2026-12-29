@@ -15,18 +15,29 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
-from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.interfaces import ApplyOutcome
-from keeper_manifest.core.models_msp_target_admin_bootstrap import (
+from keeper_manifest.core.domains.msp.models_msp_target_admin_bootstrap import (
     MspTargetAdminBootstrapManifestV1,
 )
-from keeper_manifest.core.msp_target_admin_bootstrap_diff import RESOURCE_TYPE
+from keeper_manifest.core.domains.msp.msp_target_admin_bootstrap_diff import RESOURCE_TYPE
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
+from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import (
     outcome,
     resource_conflict_outcome,
     resource_noop_outcome,
 )
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._gateway.authority import IntentAuthorityIssuer
+from keeper_manifest.providers._gateway.executor import execute_sealed_operation
+from keeper_manifest.providers._gateway.operations import (
+    VaultRecordUpdateIntent,
+    VaultRecordUpdateReadbackSnapshot,
+)
+from keeper_manifest.providers._gateway.scope import startup_scope_from_params
+from keeper_manifest.providers._write_leases import (
+    acquire_write_lease,
+    require_verified_owner_flag,
+)
 
 LOGGER = logging.getLogger("keeper_manifest.providers.commander.msp_target_admin_bootstrap")
 
@@ -51,8 +62,11 @@ class _TotpWriteSkipped(RuntimeError):
 def _import_create_enterprise_user_command() -> type:
     """Lazy import - raise :class:`CapabilityError` on missing Commander."""
     try:
-        from keepercommander.commands.enterprise_create_user import (
-            CreateEnterpriseUserCommand,
+        from keeper_manifest.providers._commander_facade import import_commander_attr
+
+        return import_commander_attr(
+            "keepercommander.commands.enterprise_create_user",
+            "CreateEnterpriseUserCommand",
         )
     except (ImportError, AttributeError) as exc:
         raise CapabilityError.from_command(
@@ -69,52 +83,42 @@ def _import_create_enterprise_user_command() -> type:
                 "plan-only smoke."
             ),
         ) from exc
-    return CreateEnterpriseUserCommand
+
+
+def _import_commander_module_or_error(module_name: str) -> Any:
+    try:
+        from keeper_manifest.providers._commander_facade import import_commander_module
+
+        return import_commander_module(module_name)
+    except ImportError as exc:
+        raise CapabilityError(
+            reason=f"{module_name} unavailable: {exc}",
+            resource_type=RESOURCE_TYPE,
+            next_action="pip install 'keepercommander>=18.0.0,<19'",
+        ) from exc
 
 
 def _import_commander_api() -> Any:
     """Lazy import for ``keepercommander.api`` - same capability-error wrapping."""
-    try:
-        from keepercommander import api
-    except ImportError as exc:
-        raise CapabilityError(
-            reason=f"keepercommander.api unavailable: {exc}",
-            resource_type=RESOURCE_TYPE,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    return api
+    return _import_commander_module_or_error("keepercommander.api")
 
 
 def _import_commander_vault() -> Any:
     """Lazy import for ``keepercommander.vault`` (typed record / typed field)."""
-    try:
-        from keepercommander import vault
-    except ImportError as exc:
-        raise CapabilityError(
-            reason=f"keepercommander.vault unavailable: {exc}",
-            resource_type=RESOURCE_TYPE,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    return vault
+    return _import_commander_module_or_error("keepercommander.vault")
 
 
 def _import_commander_record_management() -> Any:
     """Lazy import for ``keepercommander.record_management``."""
-    try:
-        from keepercommander import record_management
-    except ImportError as exc:
-        raise CapabilityError(
-            reason=f"keepercommander.record_management unavailable: {exc}",
-            resource_type=RESOURCE_TYPE,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    return record_management
+    return _import_commander_module_or_error("keepercommander.record_management")
 
 
 def _import_enterprise_user_command() -> type:
     """Lazy import - Y₂.2 role-attach wire."""
     try:
-        from keepercommander.commands.enterprise import EnterpriseUserCommand
+        from keeper_manifest.providers._commander_facade import import_commander_attr
+
+        return import_commander_attr("keepercommander.commands.enterprise", "EnterpriseUserCommand")
     except (ImportError, AttributeError) as exc:
         raise CapabilityError.from_command(
             family="msp-target-admin-bootstrap.v1",
@@ -128,7 +132,6 @@ def _import_enterprise_user_command() -> type:
                 "admin: false on the row to skip role attach"
             ),
         ) from exc
-    return EnterpriseUserCommand
 
 
 def _import_authenticate_as_bootstrapped_user() -> Any:
@@ -142,15 +145,7 @@ def _import_authenticate_as_bootstrapped_user() -> Any:
 
 def _import_two_factor_pb2() -> Any:
     """Lazy import for ``keepercommander.proto.APIRequest_pb2``."""
-    try:
-        from keepercommander.proto import APIRequest_pb2
-    except ImportError as exc:
-        raise CapabilityError(
-            reason=f"keepercommander.proto.APIRequest_pb2 unavailable: {exc}",
-            resource_type=RESOURCE_TYPE,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    return APIRequest_pb2
+    return _import_commander_module_or_error("keepercommander.proto.APIRequest_pb2")
 
 
 # ── TOTP / MFA HELPERS ──────────────────────────────────────────────────────
@@ -553,29 +548,71 @@ class MspTargetAdminBootstrapHandler:
             stashed_record_uid=str(record_uid),
         )
 
-        # TOTP is enabled by default for bootstrap administrators. Never
-        # attach the privileged admin role or report a successful create when
-        # enrollment/seed stashing did not complete.
-        if (
-            bool(getattr(row, "admin", True))
-            and totp_state.get("totp_requested")
-            and (
-                totp_state.get("totp_enrolment_required")
-                or not totp_state.get("totp_stash_write_succeeded", False)
-            )
+        # Requested server-side TOTP enrollment is a success invariant for
+        # EVERY created bootstrap user, independent of row.admin. Never attach
+        # the privileged admin role or report action="create" success when
+        # server-side 2FA enrollment did not complete/verify or stash
+        # persistence failed. A locally written oneTimeCode stash field is not
+        # proof of Keeper-side enrollment.
+        if totp_state.get("totp_requested") and (
+            not totp_state.get("totp_enrolled_server_side", False)
+            or totp_state.get("totp_enrolment_required", False)
+            or not totp_state.get("totp_stash_write_succeeded", False)
         ):
+            is_admin = bool(getattr(row, "admin", True))
+            role_note = (
+                "admin role attachment was intentionally skipped"
+                if is_admin
+                else "non-admin user provisioning is incomplete and not login-ready"
+            )
+            server_enrolled = bool(totp_state.get("totp_enrolled_server_side", False))
+            if server_enrolled:
+                reason = (
+                    "bootstrap user created and server-side TOTP enrolled, but "
+                    f"stash record write failed; {role_note}"
+                )
+                next_action = (
+                    f"do not treat {row.email} as login-ready; user exists in Keeper "
+                    f"with server-side 2FA enrolled, but stash record {record_uid} is "
+                    f"incomplete. Recover stash record {record_uid} or clean up via "
+                    f"`enterprise-user --delete {row.email}` before retrying"
+                )
+            else:
+                reason = (
+                    "bootstrap user created but server-side TOTP enrollment did not "
+                    f"complete; {role_note} (a locally written oneTimeCode stash field "
+                    "is not proof of Keeper-side 2FA enrollment)"
+                )
+                next_action = (
+                    f"do not treat {row.email} as login-ready; user was created in "
+                    f"Keeper (stash record {record_uid}) without verified server-side "
+                    f"2FA. Complete server-side TOTP enrollment and verify both Keeper "
+                    f"2FA status and stash record {record_uid}, or clean up via "
+                    f"`enterprise-user --delete {row.email}` before retrying"
+                )
+            mfa_status = {
+                "requested": bool(totp_state.get("totp_requested", False)),
+                "enrolled_server_side": server_enrolled,
+                "enrolment_required": bool(totp_state.get("totp_enrolment_required", False)),
+                "stash_write_succeeded": bool(totp_state.get("totp_stash_write_succeeded", False)),
+                "restash_succeeded": bool(totp_state.get("restash_succeeded", False)),
+                "seed_source": totp_state.get("totp_seed_source"),
+                "issuer": totp_state.get("totp_issuer"),
+            }
             raise CapabilityError.from_command(
                 family=RESOURCE_TYPE,
-                reason=(
-                    "bootstrap user created but TOTP enrollment did not complete; "
-                    "admin role attachment was intentionally skipped"
-                ),
+                reason=reason,
                 resource_type=RESOURCE_TYPE,
-                next_action=(
-                    "complete TOTP enrollment and verify the seed-stash record before "
-                    "retrying the bootstrap"
-                ),
-                context={"record_uid": str(record_uid), "totp_state": totp_state},
+                next_action=next_action,
+                context={
+                    "provisioning_state": "incomplete_totp_enrolment",
+                    "email": str(row.email),
+                    "admin": is_admin,
+                    "keeper_uid": keeper_uid,
+                    "record_uid": str(record_uid),
+                    "login_ready": False,
+                    "mfa_status": mfa_status,
+                },
             )
 
         role_state = self._maybe_attach_admin_role(
@@ -770,7 +807,7 @@ class MspTargetAdminBootstrapHandler:
                 skipped,
             )
             wrote_to_stash = False
-        except CapabilityError:
+        except (CapabilityError, PermissionError):
             raise
         except Exception as exc:  # noqa: BLE001
             LOGGER.error(
@@ -1019,7 +1056,9 @@ class MspTargetAdminBootstrapHandler:
             return None
         try:
             record = vault.KeeperRecord.load(mc_params, stashed_record_uid)
-        except Exception:  # noqa: BLE001
+        except (PermissionError, OwnershipError):
+            raise
+        except (AttributeError, TypeError, ValueError, OSError):
             return None
         if record is None:
             return None
@@ -1089,7 +1128,7 @@ class MspTargetAdminBootstrapHandler:
         replaced with it so the rotated credential is not orphaned.
         """
         vault = self._import_commander_vault()
-        record_management = self._import_commander_record_management()
+        self._import_commander_record_management()
         api = self._import_commander_api()
 
         record_cache = getattr(mc_params, "record_cache", None)
@@ -1106,33 +1145,100 @@ class MspTargetAdminBootstrapHandler:
                 f"after CreateEnterpriseUserCommand returned its uid"
             )
 
+        import json  # noqa: PLC0415
+
         record = vault.KeeperRecord.load(mc_params, stashed_record_uid)
         if record is None:
             raise _TotpWriteSkipped(
                 f"vault.KeeperRecord.load returned None for {stashed_record_uid}"
             )
 
-        existing_fields = list(getattr(record, "fields", []) or [])
-        drop_types = {"onetimecode"}
-        if new_password:
-            drop_types.add("password")
-        kept_fields = [
-            f
-            for f in existing_fields
-            if str(getattr(f, "type", "") or "").lower() not in drop_types
+        raw_mc = (
+            getattr(mc_params, "mc_enterprise_id", None)
+            or getattr(mc_params, "managed_company_id", None)
+            or getattr(mc_params, "mc_context_id", None)
+        )
+        target_mc = str(raw_mc).strip() if raw_mc is not None and str(raw_mc).strip() else None
+        if target_mc and target_mc.casefold() == "root":
+            target_mc = None
+
+        scope = startup_scope_from_params(mc_params)
+        raw_rev = cached.get("revision") if isinstance(cached, Mapping) else None
+        observed_rev = (
+            str(raw_rev).strip()
+            if raw_rev is not None and not isinstance(raw_rev, bool) and str(raw_rev).strip()
+            else "verified-owner-preflight"
+        )
+        owner_ok = require_verified_owner_flag(
+            getattr(mc_params, "record_owner_cache", None), stashed_record_uid
+        )
+        _verified, write_lease = acquire_write_lease(
+            [{"uid": stashed_record_uid, "title": stashed_record_uid}],
+            id_key=lambda item: str(item["uid"]),
+            name_key=lambda item: str(item["title"]),
+            action="update",
+            tenant_id=scope.tenant_id,
+            mc_context_id=scope.mc_context_id,
+            resource_type="record",
+            observed_revision=observed_rev,
+            owner_proof=owner_ok,
+            target_id=stashed_record_uid,
+            entity_label="stash record",
+        )
+        replace_types: list[str] = ["oneTimeCode"]
+        expected_fields: list[dict[str, Any]] = [
+            {"type": "oneTimeCode", "value": [otpauth_uri]},
         ]
-        if hasattr(record, "fields"):
-            record.fields = kept_fields
-
-        otp_field = vault.TypedField.new_field("oneTimeCode", otpauth_uri)
-        record.fields.append(otp_field)
-
         if new_password:
-            password_field = vault.TypedField.new_field("password", new_password)
-            record.fields.append(password_field)
+            replace_types.append("password")
+            expected_fields.append({"type": "password", "value": [new_password]})
 
-        record_management.update_record(mc_params, record)
-        api.sync_down(mc_params)
+        update_intent = VaultRecordUpdateIntent(
+            target_uid=stashed_record_uid,
+            target_mc=target_mc,
+            update_mode="record_object",
+            expected_fields_json=json.dumps(expected_fields, sort_keys=True, separators=(",", ":")),
+            replace_field_types=tuple(replace_types),
+        )
+        update_authority = IntentAuthorityIssuer.issue_direct_cli(
+            update_intent,
+            canonical_bytes=json.dumps(
+                {
+                    "action": "totp-stash-update",
+                    "target_uid": stashed_record_uid,
+                    "replace_field_types": replace_types,
+                    "target_mc": target_mc,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            params=mc_params,
+            scope=scope,
+            lease=write_lease,
+            observed_revision=observed_rev,
+        )
+
+        def _readback_stash(
+            target_uid: str,
+            _write_out: Any,
+            *,
+            bypass_cache: bool = True,  # noqa: ARG001
+        ) -> Any:
+            api.sync_down(mc_params)
+            rb_record = vault.KeeperRecord.load(mc_params, target_uid)
+            return VaultRecordUpdateReadbackSnapshot(params=mc_params, record=rb_record)
+
+        execute_sealed_operation(
+            update_authority,
+            scope=scope,
+            params=mc_params,
+            lease=write_lease,
+            readback=_readback_stash,
+            mc_scope=target_mc,
+            observed_revision=observed_rev,
+            uid_ref=stashed_record_uid,
+            resource_type=RESOURCE_TYPE,
+        )
 
     # ── ENTERPRISE ROLE ATTACH ─────────────────────────────────────────
 
@@ -1147,11 +1253,11 @@ class MspTargetAdminBootstrapHandler:
         if not admin_flag:
             return {"role_attached": []}
 
-        role_name = self._resolve_admin_role_name(mc_params)
-        if role_name is None:
+        role_target = self._resolve_admin_role_id(mc_params)
+        if role_target is None:
             LOGGER.warning(
                 "msp-target-admin-bootstrap: 'Keeper Administrator' role not "
-                "present in MC enterprise['roles'] - skipping role attach for "
+                "uniquely resolved in MC enterprise['roles'] - skipping role attach for "
                 "%s. Operator must attach a role manually if they want admin "
                 "privileges on this account.",
                 getattr(row, "email", "<unknown>"),
@@ -1166,9 +1272,43 @@ class MspTargetAdminBootstrapHandler:
             command_cls().execute(
                 mc_params,
                 email=[str(row.email)],
-                add_role=[role_name],
+                add_role=[role_target],
                 force=True,
             )
+            api = self._import_commander_api()
+            if callable(getattr(api, "query_enterprise", None)):
+                api.query_enterprise(mc_params)
+            ent_after = getattr(mc_params, "enterprise", None)
+            if not isinstance(ent_after, Mapping) or not isinstance(
+                ent_after.get("role_users"), list
+            ):
+                raise CapabilityError(
+                    reason=(
+                        f"post-apply role_users readback is unavailable after attaching "
+                        f"admin role_id {role_target!r} for {row.email!r}"
+                    ),
+                )
+            user_email_cf = str(row.email).strip().casefold()
+            target_user_id = ""
+            for u in ent_after.get("users") or []:
+                if (
+                    isinstance(u, Mapping)
+                    and str(u.get("username") or "").strip().casefold() == user_email_cf
+                ):
+                    target_user_id = str(u.get("enterprise_user_id") or "").strip()
+                    break
+            if not target_user_id or not any(
+                isinstance(ru, Mapping)
+                and str(ru.get("enterprise_user_id") or "").strip() == target_user_id
+                and str(ru.get("role_id") or "").strip() == role_target
+                for ru in ent_after["role_users"]
+            ):
+                raise CapabilityError(
+                    reason=(
+                        f"post-apply role_users readback missing admin role_id "
+                        f"{role_target!r} for {row.email!r}"
+                    ),
+                )
         except CapabilityError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1176,38 +1316,74 @@ class MspTargetAdminBootstrapHandler:
                 "role attach failed for %s (role=%s): %s - user CREATE "
                 "succeeded; operator must run `enterprise-user --add-role` manually",
                 getattr(row, "email", "<unknown>"),
-                role_name,
+                role_target,
                 type(exc).__name__,
             )
             return {
                 "role_attached": [],
                 "role_attach_failed": True,
                 "role_attach_next_action": (
-                    f"manually run `enterprise-user --add-role '{role_name}' "
+                    f"manually run `enterprise-user --add-role '{role_target}' "
                     f"{row.email}` against the MC after fixing the underlying "
                     f"role API issue ({type(exc).__name__}: {exc})"
                 ),
             }
-        return {"role_attached": [role_name]}
+        return {"role_attached": [role_target]}
 
     @staticmethod
-    def _resolve_admin_role_name(mc_params: Any) -> str | None:
-        """Return the canonical "Keeper Administrator" role name if present in MC."""
+    def _resolve_admin_role_id(mc_params: Any) -> str | None:
+        """Return the unique native ``role_id`` for "Keeper Administrator" if unambiguous."""
         enterprise = getattr(mc_params, "enterprise", None) or {}
         roles = enterprise.get("roles") if isinstance(enterprise, Mapping) else None
-        if not isinstance(roles, Iterable):
+        if not isinstance(roles, list):
             return None
-        canonical = "Keeper Administrator"
-        canonical_lower = canonical.casefold()
+        canonical_lower = "keeper administrator"
+        matches: list[dict[str, Any]] = []
         for role in roles:
             if not isinstance(role, Mapping):
-                continue
+                raise CapabilityError(
+                    reason="enterprise role readback entry is malformed during admin role resolution"
+                )
             raw_data = role.get("data")
+            if raw_data is not None and not isinstance(raw_data, Mapping):
+                raise CapabilityError(
+                    reason="enterprise role data readback is malformed during admin role resolution"
+                )
             data = raw_data if isinstance(raw_data, Mapping) else {}
             displayname = str(data.get("displayname") or "").strip()
             if displayname.casefold() == canonical_lower:
-                return displayname
-        return None
+                matches.append(dict(role))
+        if len(matches) != 1:
+            return None
+        role_id = str(matches[0].get("role_id") or "").strip()
+        if not role_id:
+            return None
+        for r in roles:
+            if not isinstance(r, Mapping):
+                continue
+            r_data = r.get("data")
+            if r_data is not None and not isinstance(r_data, Mapping):
+                raise CapabilityError(
+                    reason="enterprise role data readback is malformed during admin role resolution"
+                )
+            if str(r.get("role_id") or "").strip() == role_id:
+                continue
+            r_disp = (
+                str(r_data.get("displayname") or "").strip() if isinstance(r_data, Mapping) else ""
+            )
+            if r_disp.casefold() == role_id.casefold():
+                raise CapabilityError(
+                    reason=(
+                        f"Keeper Administrator role_id {role_id!r} collides with "
+                        "another role displayname"
+                    )
+                )
+        return role_id
+
+    @staticmethod
+    def _resolve_admin_role_name(mc_params: Any) -> str | None:
+        """Backward-compat helper returning canonical role_id if uniquely resolved."""
+        return MspTargetAdminBootstrapHandler._resolve_admin_role_id(mc_params)
 
 
 __all__ = [

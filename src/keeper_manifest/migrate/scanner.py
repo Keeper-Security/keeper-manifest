@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 
-from keeper_manifest.core.resource_limits import read_bytes_limited
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.path_guard import is_symlink_or_junction
 
 _MAX_SCAN_FILE_BYTES = 10 * 1024 * 1024
 _MAX_KEEPERIGNORE_BYTES = 1 * 1024 * 1024
@@ -193,10 +195,13 @@ _BENIGN_VALUES = frozenset(
 # ── File type detection ───────────────────────────────────────────────────────
 
 
-def detect_file_type(path: Path) -> str:
+def detect_file_type(path: Path | PurePath | str) -> str:
     """Return a canonical file-type string for routing to the right transformer."""
-    name = path.name.lower()
-    suffix = path.suffix.lower()
+    raw = os.fspath(path)
+    win_path = PureWindowsPath(raw)
+    name = win_path.name.lower()
+    suffix = win_path.suffix.lower()
+    dir_parts = tuple(part.lower() for part in win_path.parts[:-1])
 
     # .env files (all variants)
     if name in (".env", ".envrc") or name.startswith(".env."):
@@ -205,10 +210,13 @@ def detect_file_type(path: Path) -> str:
     if name in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"):
         return "docker_compose"
     # GitHub Actions
-    if ".github/workflows" in str(path) and suffix in (".yml", ".yaml"):
+    if suffix in (".yml", ".yaml") and any(
+        dir_parts[i : i + 2] == (".github", "workflows") for i in range(len(dir_parts) - 1)
+    ):
         return "github_actions"
     # Kubernetes (best-effort: kind: Secret check happens in scanner)
-    if suffix in (".yml", ".yaml") and _looks_like_k8s(path):
+    fs_path = path if isinstance(path, Path) else (Path(path) if isinstance(path, str) else None)
+    if fs_path is not None and suffix in (".yml", ".yaml") and _looks_like_k8s(fs_path):
         return "kubernetes_secret"
     # Terraform
     if suffix in (".tf", ".tfvars"):
@@ -238,14 +246,16 @@ def detect_file_type(path: Path) -> str:
 
 def _looks_like_k8s(path: Path) -> bool:
     try:
-        if path.is_symlink():
+        if is_symlink_or_junction(path):
             return False
-        raw = read_bytes_limited(
-            path,
-            max_bytes=_MAX_SCAN_FILE_BYTES,
-            label="migration scan file",
-            limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
-        )
+        with km_fs.WorkspaceRoot(path.parent, label="migration scan probe root") as wr:
+            raw = km_fs.read_bytes(
+                wr,
+                path.name,
+                max_bytes=_MAX_SCAN_FILE_BYTES,
+                label="migration scan file",
+                limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+            )
         content = raw[:512].decode("utf-8", errors="ignore")
         return "kind: Secret" in content or "kind:Secret" in content
     except Exception:  # noqa: BLE001 - intentional broad catch: unreadable file probe
@@ -383,23 +393,39 @@ class _FileScanner:
         file_type: str,
         min_confidence: float,
         context_path: Path | None = None,
+        pinned_root: km_fs.WorkspaceRoot | None = None,
+        root_dir: Path | None = None,
     ) -> None:
         self.path = path
         self.file_type = file_type
         self.min_confidence = min_confidence
         self.context_path = context_path if context_path is not None else path
+        self.pinned_root = pinned_root
+        self.root_dir = root_dir
         self.results: list[CredentialCandidate] = []
 
     def scan(self) -> list[CredentialCandidate]:
         try:
-            if self.path.is_symlink():
+            if is_symlink_or_junction(self.path):
                 return []
-            raw = read_bytes_limited(
-                self.path,
-                max_bytes=_MAX_SCAN_FILE_BYTES,
-                label="migration scan file",
-                limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
-            )
+            if self.pinned_root is not None and self.root_dir is not None:
+                rel = self.path.relative_to(self.root_dir)
+                raw = km_fs.read_bytes(
+                    self.pinned_root,
+                    rel,
+                    max_bytes=_MAX_SCAN_FILE_BYTES,
+                    label="migration scan file",
+                    limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+                )
+            else:
+                with km_fs.WorkspaceRoot(self.path.parent, label="migration scan file root") as wr:
+                    raw = km_fs.read_bytes(
+                        wr,
+                        self.path.name,
+                        max_bytes=_MAX_SCAN_FILE_BYTES,
+                        label="migration scan file",
+                        limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+                    )
             text = raw.decode("utf-8", errors="ignore")
         except Exception:  # noqa: BLE001 - intentional broad catch: unreadable file probe
             return []
@@ -447,14 +473,20 @@ class _FileScanner:
 
         # Redact EVERY detected secret on this line before storing context on any candidate.
         redacted_line = line
-        secrets_by_len = sorted(
-            {secret for _cand, secret, _span in collected if secret},
-            key=len,
-            reverse=True,
-        )
-        for secret in secrets_by_len:
-            preview = (secret[:4] + "***") if len(secret) > 4 else "***"
-            redacted_line = redacted_line.replace(secret, preview)
+        for cand, _secret, span in collected:
+            if cand.pattern_type == "pem_private_key":
+                header = line[span[0] : span[1]]
+                redacted_line = f"{header} ***REDACTED***"
+                break
+        else:
+            secrets_by_len = sorted(
+                {secret for _cand, secret, _span in collected if secret},
+                key=len,
+                reverse=True,
+            )
+            for secret in secrets_by_len:
+                preview = (secret[:4] + "***") if len(secret) > 4 else "***"
+                redacted_line = redacted_line.replace(secret, preview)
         clean_context = redacted_line.strip()
 
         for cand, _secret, _span in sorted(collected, key=lambda item: item[0].col):
@@ -557,7 +589,7 @@ class _FileScanner:
                         confidence=0.99,
                         pattern_type=pattern_name,
                         file_type=self.file_type,
-                        context=line.strip(),
+                        context=f"{m.group(0)} ***REDACTED***",
                         severity="CRITICAL",
                         col=m.start(),
                     )
@@ -819,15 +851,17 @@ def _high_confidence_matches(
 def _load_keeperignore(root: Path) -> tuple[str, ...]:
     """Load patterns from .keeperignore file in root, if it exists."""
     keeperignore = root / ".keeperignore"
-    if keeperignore.is_symlink() or not keeperignore.is_file():
+    if is_symlink_or_junction(keeperignore) or not keeperignore.is_file():
         return ()
     try:
-        raw = read_bytes_limited(
-            keeperignore,
-            max_bytes=_MAX_KEEPERIGNORE_BYTES,
-            label=".keeperignore",
-            limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
-        )
+        with km_fs.WorkspaceRoot(root, label="migration ignore root") as wr:
+            raw = km_fs.read_bytes(
+                wr,
+                ".keeperignore",
+                max_bytes=_MAX_KEEPERIGNORE_BYTES,
+                label=".keeperignore",
+                limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+            )
     except Exception:  # noqa: BLE001 - intentional broad catch: ignore unreadable/oversized ignore file
         return ()
     patterns: list[str] = []
@@ -857,7 +891,7 @@ def scan_path(
         List of :class:`CredentialCandidate`, sorted by (file, line_number).
     """
     path = Path(path)
-    if path.is_symlink():
+    if is_symlink_or_junction(path):
         return []
     path = _resolve_scan_path(path, allow_wide_scan=allow_wide_scan)
     candidates: list[CredentialCandidate] = []
@@ -865,21 +899,39 @@ def scan_path(
     root = path if path.is_dir() else path.parent
     combined_ignore = ignore_patterns + _load_keeperignore(root)
 
-    if path.is_file():
-        if not _should_ignore(path, root, combined_ignore):
-            candidates.extend(scan_file(path, min_confidence=min_confidence))
-    elif path.is_dir():
-        for child in sorted(path.rglob("*")):
-            if child.is_symlink():
-                continue
-            if child.is_file() and not _should_ignore(child, path, combined_ignore):
-                try:
-                    context_path = child.relative_to(path)
-                except ValueError:
-                    context_path = child
+    try:
+        pinned_root = km_fs.WorkspaceRoot(root, label="migration scan root")
+    except (OSError, ValueError):
+        return []
+    with pinned_root:
+        if path.is_file():
+            if not _should_ignore(path, root, combined_ignore):
                 candidates.extend(
-                    scan_file(child, min_confidence=min_confidence, _context_path=context_path)
+                    scan_file(
+                        path,
+                        min_confidence=min_confidence,
+                        _pinned_root=pinned_root,
+                        _root_dir=root,
+                    )
                 )
+        elif path.is_dir():
+            for child in sorted(path.rglob("*")):
+                if is_symlink_or_junction(child):
+                    continue
+                if child.is_file() and not _should_ignore(child, path, combined_ignore):
+                    try:
+                        context_path = child.relative_to(path)
+                    except ValueError:
+                        context_path = child
+                    candidates.extend(
+                        scan_file(
+                            child,
+                            min_confidence=min_confidence,
+                            _context_path=context_path,
+                            _pinned_root=pinned_root,
+                            _root_dir=root,
+                        )
+                    )
     return sorted(candidates, key=lambda c: (str(c.file), c.line_number, c.col))
 
 
@@ -888,10 +940,12 @@ def scan_file(
     *,
     min_confidence: float = 0.6,
     _context_path: Path | None = None,
+    _pinned_root: km_fs.WorkspaceRoot | None = None,
+    _root_dir: Path | None = None,
 ) -> list[CredentialCandidate]:
     """Scan a single file for credentials."""
     path = Path(path)
-    if path.is_symlink() or not path.is_file():
+    if is_symlink_or_junction(path) or not path.is_file():
         return []
     root = path.parent
     keeperignore = _load_keeperignore(root)
@@ -908,7 +962,14 @@ def scan_file(
     file_type = detect_file_type(path)
     if _context_path is None:
         _context_path = path if not path.is_absolute() else Path(path.name)
-    scanner = _FileScanner(path, file_type, min_confidence, _context_path)
+    scanner = _FileScanner(
+        path,
+        file_type,
+        min_confidence,
+        _context_path,
+        pinned_root=_pinned_root,
+        root_dir=_root_dir,
+    )
     return scanner.scan()
 
 
@@ -926,7 +987,7 @@ def _should_ignore(path: Path, root: Path, patterns: tuple[str, ...]) -> bool:
         rel_path = path.relative_to(root)
     except ValueError:
         return False
-    rel = str(rel_path)
+    rel = rel_path.as_posix()
     for part in rel_path.parts:
         for pattern in patterns:
             if pattern.endswith("/") and part == pattern.rstrip("/"):

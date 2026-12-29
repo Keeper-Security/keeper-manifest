@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -16,7 +16,7 @@ from keeper_manifest.core.domains.vault._diff_helpers import (
 )
 from keeper_manifest.core.metadata import MANAGER_NAME, is_accepted_manager
 
-_BLOCK_ORDER = ("nodes", "users", "roles", "teams", "enforcements", "aliases")
+_BLOCK_ORDER = ("nodes", "roles", "teams", "users", "enforcements", "aliases")
 _RESOURCE_BY_BLOCK = {
     "nodes": "enterprise_node",
     "users": "enterprise_user",
@@ -58,10 +58,22 @@ def compute_enterprise_diff(
     live, duplicate_live = _index_live(_payload_from_live(live_enterprise))
     live_user_by_email = _index_users_by_email(live)
     live_role_by_name = _index_roles_by_name(live)
+    live_roles = [obj for obj in live.values() if obj.block == "roles"]
+    live_nodes = [obj for obj in live.values() if obj.block == "nodes"]
+    live_teams = [obj for obj in live.values() if obj.block == "teams"]
     manifest_name = manifest_name or "keeper-enterprise"
     node_ref_remap = _build_node_ref_remap(desired, live)
     live_root_refs = _live_root_node_refs(live, node_ref_remap)
     matched_live_keys: set[str] = set()
+    resolved_role_info: dict[str, tuple[str, str | None, bool]] = {}
+    resolved_node_info: dict[str, tuple[str, str | None]] = {}
+    for n in live_nodes:
+        resolved_node_info[n.uid_ref] = (str(n.payload.get("name") or n.uid_ref), n.keeper_uid)
+        if n.keeper_uid:
+            resolved_node_info[n.keeper_uid] = (
+                str(n.payload.get("name") or n.uid_ref),
+                n.keeper_uid,
+            )
 
     changes: list[Change] = []
     matched_pairs: list[tuple[_EnterpriseObject, _EnterpriseObject]] = []
@@ -81,16 +93,66 @@ def compute_enterprise_diff(
             changes.append(conflict)
             continue
 
+        if desired_obj.block == "nodes" and desired_obj.is_external:
+            ext_node_chg, matched_ext_node = _resolve_external_node_change(
+                desired_obj,
+                live_nodes=live_nodes,
+                matched_live_keys=matched_live_keys,
+                manifest_name=manifest_name,
+            )
+            if matched_ext_node is not None:
+                node_ref_remap[f"keeper-enterprise:nodes:{matched_ext_node.uid_ref}"] = (
+                    f"keeper-enterprise:nodes:{desired_obj.uid_ref}"
+                )
+                resolved_node_info[desired_obj.uid_ref] = (
+                    str(matched_ext_node.payload.get("name") or desired_obj.uid_ref),
+                    matched_ext_node.keeper_uid,
+                )
+            else:
+                resolved_node_info[desired_obj.uid_ref] = (
+                    str(desired_obj.payload.get("name") or desired_obj.uid_ref),
+                    None,
+                )
+            changes.append(ext_node_chg)
+            continue
+
+        if desired_obj.block == "roles" and desired_obj.is_external:
+            ext_change, matched_ext_live, role_info = _resolve_external_role_change(
+                desired_obj,
+                live_roles=live_roles,
+                live_role_by_name=live_role_by_name,
+                matched_live_keys=matched_live_keys,
+                manifest_name=manifest_name,
+                resolved_node_info=resolved_node_info,
+            )
+            if role_info is not None:
+                resolved_role_info[desired_obj.uid_ref] = role_info
+            if matched_ext_live is not None:
+                node_ref_remap[f"keeper-enterprise:roles:{matched_ext_live.uid_ref}"] = (
+                    f"keeper-enterprise:roles:{desired_obj.uid_ref}"
+                )
+            changes.append(ext_change)
+            continue
+
         live_obj, conflict = _resolve_role_live_match(
             desired_obj,
             live_obj,
             live_role_by_name,
             matched_live_keys,
             manifest_name,
+            live_roles=live_roles,
         )
         if conflict is not None:
             changes.append(conflict)
             continue
+
+        if desired_obj.block == "roles":
+            display_name = str(desired_obj.payload.get("name") or desired_obj.uid_ref)
+            resolved_kid = live_obj.keeper_uid if live_obj is not None else None
+            is_admin = _is_admin_role_payload(desired_obj.payload) or (
+                live_obj is not None and _is_admin_role_payload(live_obj.payload)
+            )
+            resolved_role_info[desired_obj.uid_ref] = (display_name, resolved_kid, is_admin)
 
         if desired_obj.block in {"nodes", "teams"} and not desired_obj.is_external:
             name_key = str(desired_obj.payload.get("name") or "").strip().casefold()
@@ -127,11 +189,103 @@ def compute_enterprise_diff(
                 continue
             if live_obj is None and candidates:
                 live_obj = candidates[0]
+            # Detect node/team uid_ref or name collisions with a DIFFERENT live object.
+            collision_rows = live_nodes if desired_obj.block == "nodes" else live_teams
+            collision_id_label = "node_id" if desired_obj.block == "nodes" else "team_uid"
+            uid_key = desired_obj.uid_ref.strip().casefold()
+            collision_chg: Change | None = None
+            for cand in collision_rows:
+                if live_obj is not None and cand.uid_ref == live_obj.uid_ref:
+                    continue
+                cand_id = str(cand.keeper_uid or "").strip().casefold()
+                cand_name = str(cand.payload.get("name") or "").strip().casefold()
+                if cand_id and uid_key == cand_id:
+                    matched_live_keys.add(cand.uid_ref)
+                    collision_chg = Change(
+                        kind=ChangeKind.CONFLICT,
+                        uid_ref=desired_obj.uid_ref,
+                        resource_type=desired_obj.resource_type,
+                        title=desired_obj.title,
+                        keeper_uid=cand.keeper_uid,
+                        before={
+                            "uid_ref": desired_obj.uid_ref,
+                            f"colliding_{collision_id_label}": cand.keeper_uid,
+                            "colliding_name": cand.payload.get("name"),
+                        },
+                        after=desired_obj.payload,
+                        reason=(
+                            f"{desired_obj.resource_type} uid_ref {desired_obj.uid_ref!r} "
+                            f"collides with live {collision_id_label} {cand.keeper_uid!r}"
+                        ),
+                        manifest_name=manifest_name,
+                    )
+                    break
+                if cand_name and uid_key == cand_name:
+                    matched_live_keys.add(cand.uid_ref)
+                    collision_chg = Change(
+                        kind=ChangeKind.CONFLICT,
+                        uid_ref=desired_obj.uid_ref,
+                        resource_type=desired_obj.resource_type,
+                        title=desired_obj.title,
+                        keeper_uid=cand.keeper_uid,
+                        before={
+                            "uid_ref": desired_obj.uid_ref,
+                            f"colliding_{collision_id_label}": cand.keeper_uid,
+                            "colliding_name": cand.payload.get("name"),
+                        },
+                        after=desired_obj.payload,
+                        reason=(
+                            f"{desired_obj.resource_type} uid_ref {desired_obj.uid_ref!r} "
+                            f"collides with live displayname {cand.payload.get('name')!r}"
+                        ),
+                        manifest_name=manifest_name,
+                    )
+                    break
+                if cand_id and name_key and name_key == cand_id:
+                    matched_live_keys.add(cand.uid_ref)
+                    collision_chg = Change(
+                        kind=ChangeKind.CONFLICT,
+                        uid_ref=desired_obj.uid_ref,
+                        resource_type=desired_obj.resource_type,
+                        title=desired_obj.title,
+                        keeper_uid=cand.keeper_uid,
+                        before={
+                            "name": desired_obj.payload.get("name"),
+                            f"colliding_{collision_id_label}": cand.keeper_uid,
+                            "colliding_name": cand.payload.get("name"),
+                        },
+                        after=desired_obj.payload,
+                        reason=(
+                            f"{desired_obj.resource_type} name {desired_obj.payload.get('name')!r} "
+                            f"collides with live {collision_id_label} {cand.keeper_uid!r}"
+                        ),
+                        manifest_name=manifest_name,
+                    )
+                    break
+            if collision_chg is not None:
+                changes.append(collision_chg)
+                continue
             if live_obj is not None:
                 matched_live_keys.add(live_obj.uid_ref)
+            if desired_obj.block == "nodes":
+                resolved_node_info[desired_obj.uid_ref] = (
+                    str(desired_obj.payload.get("name") or desired_obj.uid_ref),
+                    live_obj.keeper_uid if live_obj is not None else None,
+                )
 
         if live_obj is None:
-            changes.append(_change_for_desired_without_live(desired_obj, manifest_name))
+            chg = _change_for_desired_without_live(desired_obj, manifest_name)
+            chg = _enrich_enterprise_change_reason(
+                chg,
+                desired_obj=desired_obj,
+                live_obj=None,
+                resolved_role_info=resolved_role_info,
+                resolved_node_info=resolved_node_info,
+                live_roles=live_roles,
+                node_ref_remap=node_ref_remap,
+                live_root_refs=live_root_refs,
+            )
+            changes.append(chg)
             continue
 
         if desired_obj.block in {"nodes", "users", "roles", "teams"}:
@@ -141,16 +295,25 @@ def compute_enterprise_diff(
         matched_pairs.append((desired_obj, live_obj))
 
     for desired_obj, live_obj in matched_pairs:
-        changes.append(
-            _change_for_desired_with_live(
-                desired_obj,
-                live_obj,
-                adopt=adopt,
-                manifest_name=manifest_name,
-                node_ref_remap=node_ref_remap,
-                live_root_refs=live_root_refs,
-            )
+        chg = _change_for_desired_with_live(
+            desired_obj,
+            live_obj,
+            adopt=adopt,
+            manifest_name=manifest_name,
+            node_ref_remap=node_ref_remap,
+            live_root_refs=live_root_refs,
         )
+        chg = _enrich_enterprise_change_reason(
+            chg,
+            desired_obj=desired_obj,
+            live_obj=live_obj,
+            resolved_role_info=resolved_role_info,
+            resolved_node_info=resolved_node_info,
+            live_roles=live_roles,
+            node_ref_remap=node_ref_remap,
+            live_root_refs=live_root_refs,
+        )
+        changes.append(chg)
 
     changes.extend(
         _orphan_live_changes(
@@ -249,16 +412,9 @@ def _index_live(
 
 def _index_users_by_email(
     live: Mapping[str, _EnterpriseObject],
-) -> dict[str, _EnterpriseObject]:
-    """Build a case-insensitive ``email -> live user row`` map for users.
-
-    Only the ``users`` block participates - roles, teams, nodes have no
-    natural secondary key in this design. The map is deterministic per
-    tenant snapshot: when two live rows share an email (rare; usually a
-    tenant data anomaly) the first encountered row wins, mirroring the
-    'declared order, first match' rule applied on the manifest side.
-    """
-    by_email: dict[str, _EnterpriseObject] = {}
+) -> dict[str, list[_EnterpriseObject]]:
+    """Build a case-insensitive ``email -> [live user rows]`` map for users."""
+    by_email: dict[str, list[_EnterpriseObject]] = {}
     for obj in live.values():
         if obj.block != "users":
             continue
@@ -266,9 +422,9 @@ def _index_users_by_email(
         if not isinstance(email, str):
             continue
         key = email.strip().casefold()
-        if not key or key in by_email:
+        if not key:
             continue
-        by_email[key] = obj
+        by_email.setdefault(key, []).append(obj)
     return by_email
 
 
@@ -303,7 +459,7 @@ def _index_roles_by_name(
 def _resolve_user_live_match(
     desired_obj: _EnterpriseObject,
     live_obj: _EnterpriseObject | None,
-    live_user_by_email: Mapping[str, _EnterpriseObject],
+    live_user_by_email: Mapping[str, list[_EnterpriseObject]],
     matched_live_keys: set[str],
     manifest_name: str,
 ) -> tuple[_EnterpriseObject | None, Change | None]:
@@ -312,7 +468,31 @@ def _resolve_user_live_match(
         return live_obj, None
 
     email_key = (desired_obj.payload.get("email") or "").strip().casefold()
-    secondary = live_user_by_email.get(email_key) if email_key else None
+    candidates = live_user_by_email.get(email_key, []) if email_key else []
+    if len(candidates) > 1:
+        matched_live_keys.update(c.uid_ref for c in candidates)
+        if live_obj is not None:
+            matched_live_keys.add(live_obj.uid_ref)
+        return live_obj, Change(
+            kind=ChangeKind.CONFLICT,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            keeper_uid=candidates[0].keeper_uid,
+            before={
+                "email": desired_obj.payload.get("email"),
+                "candidate_count": len(candidates),
+                "candidate_uid_refs": [c.uid_ref for c in candidates],
+            },
+            after=desired_obj.payload,
+            reason=(
+                f"duplicate live user emails for {desired_obj.payload.get('email')!r}; "
+                f"candidates: {[c.uid_ref for c in candidates]}; "
+                "reconcile duplicates before re-running"
+            ),
+            manifest_name=manifest_name,
+        )
+    secondary = candidates[0] if candidates else None
     if live_obj is not None and secondary is not None and secondary.uid_ref != live_obj.uid_ref:
         matched_live_keys.add(live_obj.uid_ref)
         matched_live_keys.add(secondary.uid_ref)
@@ -345,18 +525,476 @@ def _resolve_user_live_match(
     return live_obj, None
 
 
+def _is_admin_role_payload(payload: Mapping[str, Any]) -> bool:
+    return bool(
+        payload.get("managed_node_uid_refs")
+        or payload.get("privileges")
+        or payload.get("manage_nodes") is True
+        or payload.get("cascade_node_management") is True
+    )
+
+
+def _admin_role_scope_summary(
+    payload: Mapping[str, Any],
+    *,
+    resolved_node_info: Mapping[str, tuple[str, str | None]] | None = None,
+) -> str:
+    raw_managed = payload.get("managed_node_uid_refs") or []
+    managed_labels: list[str] = []
+    for ref in raw_managed:
+        ref_str = str(ref)
+        slug = ref_str.removeprefix("keeper-enterprise:nodes:")
+        ninfo = resolved_node_info.get(slug) if resolved_node_info else None
+        if ninfo is not None and ninfo[1]:
+            managed_labels.append(f"{ninfo[0]} (node_id={ninfo[1]})")
+        elif ninfo is not None:
+            managed_labels.append(f"{ref_str} ({ninfo[0]})")
+        else:
+            managed_labels.append(ref_str)
+    privs = payload.get("privileges") or []
+    parts = [f"managed_nodes={managed_labels}", f"privileges={privs}"]
+    if payload.get("manage_nodes") is True:
+        parts.append("manage_nodes=true")
+    if payload.get("cascade_node_management") is True:
+        parts.append("cascade_node_management=true")
+    return "ADMIN ROLE: " + ", ".join(parts)
+
+
+def _resolve_external_node_change(
+    desired_obj: _EnterpriseObject,
+    *,
+    live_nodes: list[_EnterpriseObject],
+    matched_live_keys: set[str],
+    manifest_name: str,
+) -> tuple[Change, _EnterpriseObject | None]:
+    """Resolve an ``external: true`` node strictly by exact unique displayname."""
+    raw_name = str(desired_obj.payload.get("name") or "").strip()
+    name_key = raw_name.casefold()
+    uid_key = desired_obj.uid_ref.strip().casefold()
+    name_candidates = (
+        [n for n in live_nodes if str(n.payload.get("name") or "").strip().casefold() == name_key]
+        if name_key
+        else []
+    )
+    if len(name_candidates) > 1:
+        matched_live_keys.update(n.uid_ref for n in name_candidates)
+        return (
+            Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=name_candidates[0].keeper_uid,
+                before={
+                    "name": raw_name,
+                    "candidate_count": len(name_candidates),
+                    "candidate_uid_refs": [n.uid_ref for n in name_candidates],
+                },
+                after=desired_obj.payload,
+                reason=f"duplicate live node displaynames for external node {raw_name!r}",
+                manifest_name=manifest_name,
+            ),
+            None,
+        )
+    unique_match = name_candidates[0] if len(name_candidates) == 1 else None
+    for cand in live_nodes:
+        if unique_match is not None and cand.uid_ref == unique_match.uid_ref:
+            continue
+        cand_id = str(cand.keeper_uid or "").strip().casefold()
+        cand_name = str(cand.payload.get("name") or "").strip().casefold()
+        if name_key and cand_id and name_key == cand_id:
+            matched_live_keys.add(cand.uid_ref)
+            if unique_match is not None:
+                matched_live_keys.add(unique_match.uid_ref)
+            return (
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=desired_obj.uid_ref,
+                    resource_type=desired_obj.resource_type,
+                    title=desired_obj.title,
+                    keeper_uid=cand.keeper_uid,
+                    before={"name": raw_name, "colliding_node_id": cand.keeper_uid},
+                    after=desired_obj.payload,
+                    reason=(
+                        f"external node name {raw_name!r} collides with live node_id "
+                        f"{cand.keeper_uid!r}"
+                    ),
+                    manifest_name=manifest_name,
+                ),
+                None,
+            )
+        if uid_key and cand_id and uid_key == cand_id:
+            matched_live_keys.add(cand.uid_ref)
+            if unique_match is not None:
+                matched_live_keys.add(unique_match.uid_ref)
+            return (
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=desired_obj.uid_ref,
+                    resource_type=desired_obj.resource_type,
+                    title=desired_obj.title,
+                    keeper_uid=cand.keeper_uid,
+                    before={"uid_ref": desired_obj.uid_ref, "colliding_node_id": cand.keeper_uid},
+                    after=desired_obj.payload,
+                    reason=(
+                        f"external node uid_ref {desired_obj.uid_ref!r} collides with live "
+                        f"node_id {cand.keeper_uid!r}"
+                    ),
+                    manifest_name=manifest_name,
+                ),
+                None,
+            )
+        if uid_key and cand_name and uid_key == cand_name:
+            matched_live_keys.add(cand.uid_ref)
+            if unique_match is not None:
+                matched_live_keys.add(unique_match.uid_ref)
+            return (
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=desired_obj.uid_ref,
+                    resource_type=desired_obj.resource_type,
+                    title=desired_obj.title,
+                    keeper_uid=cand.keeper_uid,
+                    before={
+                        "uid_ref": desired_obj.uid_ref,
+                        "colliding_name": cand.payload.get("name"),
+                    },
+                    after=desired_obj.payload,
+                    reason=(
+                        f"external node uid_ref {desired_obj.uid_ref!r} collides with live "
+                        f"node displayname {cand.payload.get('name')!r}"
+                    ),
+                    manifest_name=manifest_name,
+                ),
+                None,
+            )
+    if unique_match is not None:
+        matched_live_keys.add(unique_match.uid_ref)
+        reason = "external: tenant-pre-existing object adopted by reference"
+        if unique_match.keeper_uid:
+            reason = _append_reason(reason, f"node_id={unique_match.keeper_uid}")
+        return (
+            Change(
+                kind=ChangeKind.NOOP,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=unique_match.keeper_uid,
+                before=unique_match.payload,
+                after=desired_obj.payload,
+                reason=reason,
+                manifest_name=manifest_name,
+            ),
+            unique_match,
+        )
+    return (
+        Change(
+            kind=ChangeKind.NOOP,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            before={},
+            after=desired_obj.payload,
+            reason="external: tenant-pre-existing object adopted by reference",
+            manifest_name=manifest_name,
+        ),
+        None,
+    )
+
+
+def _append_reason(existing: str | None, addition: str) -> str:
+    if not existing:
+        return addition
+    if addition in existing:
+        return existing
+    return f"{existing} | {addition}"
+
+
+def _resolve_external_role_change(
+    desired_obj: _EnterpriseObject,
+    *,
+    live_roles: list[_EnterpriseObject],
+    live_role_by_name: Mapping[str, list[_EnterpriseObject]],
+    matched_live_keys: set[str],
+    manifest_name: str,
+    resolved_node_info: Mapping[str, tuple[str, str | None]] | None = None,
+) -> tuple[Change, _EnterpriseObject | None, tuple[str, str | None, bool] | None]:
+    """Resolve an ``external: true`` role strictly by unique exact displayname."""
+    raw_name = str(desired_obj.payload.get("name") or "").strip()
+    name_key = raw_name.casefold()
+    name_candidates = list(live_role_by_name.get(name_key, [])) if name_key else []
+    declared_admin = _is_admin_role_payload(desired_obj.payload)
+
+    # Check if row.name matches multiple live roles by displayname -> CONFLICT
+    if len(name_candidates) > 1:
+        matched_live_keys.update(c.uid_ref for c in name_candidates)
+        return (
+            Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=name_candidates[0].keeper_uid,
+                before={
+                    "name": raw_name,
+                    "candidate_count": len(name_candidates),
+                    "candidate_uid_refs": [c.uid_ref for c in name_candidates],
+                },
+                after=desired_obj.payload,
+                reason=(
+                    f"duplicate live role displaynames for external role {raw_name!r}; "
+                    f"candidates: {[c.uid_ref for c in name_candidates]}; "
+                    "reconcile duplicates before re-running"
+                ),
+                manifest_name=manifest_name,
+            ),
+            None,
+            None,
+        )
+
+    # Check if row.name matches an existing live role's native role_id (and not its unique
+    # displayname, or matches a different role's role_id) -> CONFLICT.
+    unique_match = name_candidates[0] if len(name_candidates) == 1 else None
+    id_collisions = [
+        c
+        for c in live_roles
+        if c.keeper_uid
+        and c.keeper_uid.strip().casefold() == name_key
+        and (unique_match is None or c.uid_ref != unique_match.uid_ref)
+    ]
+    if name_key and id_collisions:
+        matched_live_keys.update(c.uid_ref for c in id_collisions)
+        if unique_match is not None:
+            matched_live_keys.add(unique_match.uid_ref)
+        return (
+            Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=id_collisions[0].keeper_uid,
+                before={
+                    "name": raw_name,
+                    "colliding_role_id": id_collisions[0].keeper_uid,
+                    "colliding_uid_ref": id_collisions[0].uid_ref,
+                },
+                after=desired_obj.payload,
+                reason=(
+                    f"external role name {raw_name!r} collides with live role_id "
+                    f"{id_collisions[0].keeper_uid!r}; external roles match strictly by "
+                    "unique displayname"
+                ),
+                manifest_name=manifest_name,
+            ),
+            None,
+            None,
+        )
+
+    uid_key = desired_obj.uid_ref.strip().casefold()
+    uid_collisions = [
+        c
+        for c in live_roles
+        if (unique_match is None or c.uid_ref != unique_match.uid_ref)
+        and (
+            (c.keeper_uid and c.keeper_uid.strip().casefold() == uid_key)
+            or (str(c.payload.get("name") or "").strip().casefold() == uid_key)
+        )
+    ]
+    if uid_key and uid_collisions:
+        matched_live_keys.update(c.uid_ref for c in uid_collisions)
+        if unique_match is not None:
+            matched_live_keys.add(unique_match.uid_ref)
+        return (
+            Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=uid_collisions[0].keeper_uid,
+                before={
+                    "uid_ref": desired_obj.uid_ref,
+                    "colliding_role_id": uid_collisions[0].keeper_uid,
+                    "colliding_name": uid_collisions[0].payload.get("name"),
+                },
+                after=desired_obj.payload,
+                reason=(
+                    f"external role uid_ref {desired_obj.uid_ref!r} collides with live role "
+                    f"{uid_collisions[0].keeper_uid!r} ({uid_collisions[0].payload.get('name')!r})"
+                ),
+                manifest_name=manifest_name,
+            ),
+            None,
+            None,
+        )
+
+    if unique_match is not None:
+        matched_live_keys.add(unique_match.uid_ref)
+        live_admin = _is_admin_role_payload(unique_match.payload)
+        is_admin = live_admin or declared_admin
+        reason = "external: tenant-pre-existing object adopted by reference"
+        if unique_match.keeper_uid:
+            reason = _append_reason(reason, f"role_id={unique_match.keeper_uid}")
+        if is_admin:
+            scope_payload = unique_match.payload if live_admin else desired_obj.payload
+            reason = _append_reason(
+                reason,
+                _admin_role_scope_summary(scope_payload, resolved_node_info=resolved_node_info),
+            )
+        return (
+            Change(
+                kind=ChangeKind.NOOP,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=unique_match.keeper_uid,
+                before=unique_match.payload,
+                after=desired_obj.payload,
+                reason=reason,
+                manifest_name=manifest_name,
+            ),
+            unique_match,
+            (raw_name or desired_obj.uid_ref, unique_match.keeper_uid, is_admin),
+        )
+
+    # Offline / empty live snapshot (or unmatched external role) keeps NOOP behavior.
+    reason = "external: tenant-pre-existing object adopted by reference"
+    if declared_admin:
+        reason = _append_reason(
+            reason,
+            _admin_role_scope_summary(desired_obj.payload, resolved_node_info=resolved_node_info),
+        )
+    return (
+        Change(
+            kind=ChangeKind.NOOP,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            before={},
+            after=desired_obj.payload,
+            reason=reason,
+            manifest_name=manifest_name,
+        ),
+        None,
+        (raw_name or desired_obj.uid_ref, None, declared_admin),
+    )
+
+
+def _enrich_enterprise_change_reason(
+    change: Change,
+    *,
+    desired_obj: _EnterpriseObject,
+    live_obj: _EnterpriseObject | None,
+    resolved_role_info: Mapping[str, tuple[str, str | None, bool]],
+    resolved_node_info: Mapping[str, tuple[str, str | None]] | None = None,
+    live_roles: list[_EnterpriseObject],
+    node_ref_remap: dict[str, str],
+    live_root_refs: frozenset[str],
+) -> Change:
+    """Annotate role admin scopes and user/team role grants on plan Change reasons."""
+    reason = change.reason
+    if change.resource_type == "enterprise_role" and change.kind in (
+        ChangeKind.CREATE,
+        ChangeKind.UPDATE,
+    ):
+        if _is_admin_role_payload(desired_obj.payload):
+            reason = _append_reason(
+                reason,
+                _admin_role_scope_summary(
+                    desired_obj.payload, resolved_node_info=resolved_node_info
+                ),
+            )
+        elif live_obj is not None and _is_admin_role_payload(live_obj.payload):
+            reason = _append_reason(
+                reason,
+                _admin_role_scope_summary(live_obj.payload, resolved_node_info=resolved_node_info),
+            )
+    elif change.resource_type in {"enterprise_user", "enterprise_team"} and change.kind in (
+        ChangeKind.CREATE,
+        ChangeKind.UPDATE,
+    ):
+        after_roles = set(desired_obj.payload.get("role_uid_refs") or [])
+        if change.kind is ChangeKind.CREATE:
+            added_roles = sorted(after_roles)
+        else:
+            before_payload = (
+                _apply_node_ref_remap(
+                    live_obj.payload,
+                    node_ref_remap,
+                    desired_payload=desired_obj.payload,
+                    live_root_refs=live_root_refs,
+                )
+                if live_obj is not None
+                else {}
+            )
+            before_roles = set(before_payload.get("role_uid_refs") or [])
+            added_roles = sorted(after_roles - before_roles)
+        if added_roles:
+            live_by_ref = {r.uid_ref: r for r in live_roles}
+            live_by_kid = {
+                r.keeper_uid.strip(): r for r in live_roles if r.keeper_uid and r.keeper_uid.strip()
+            }
+            live_by_name = {
+                str(r.payload.get("name") or "").strip().casefold(): r
+                for r in live_roles
+                if str(r.payload.get("name") or "").strip()
+            }
+            role_labels: list[str] = []
+            for ref in added_roles:
+                slug = str(ref).removeprefix("keeper-enterprise:roles:")
+                info = resolved_role_info.get(slug)
+                if info is not None:
+                    dname, kid, is_admin = info
+                else:
+                    matched_live = (
+                        live_by_ref.get(slug)
+                        or live_by_kid.get(slug)
+                        or live_by_name.get(slug.casefold())
+                    )
+                    if matched_live is not None:
+                        dname = str(matched_live.payload.get("name") or slug)
+                        kid = matched_live.keeper_uid
+                        is_admin = _is_admin_role_payload(matched_live.payload)
+                    else:
+                        dname = slug
+                        kid = None
+                        is_admin = False
+                label = f"{dname} (role_id={kid})" if kid else dname
+                if is_admin:
+                    label += " [ADMIN ROLE — transfers enterprise key]"
+                role_labels.append(label)
+            reason = _append_reason(reason, "grants role(s): " + "; ".join(role_labels))
+
+    if reason == change.reason:
+        return change
+    return Change(
+        kind=change.kind,
+        uid_ref=change.uid_ref,
+        resource_type=change.resource_type,
+        title=change.title,
+        keeper_uid=change.keeper_uid,
+        before=change.before,
+        after=change.after,
+        reason=reason,
+        manifest_name=change.manifest_name,
+    )
+
+
 def _resolve_role_live_match(
     desired_obj: _EnterpriseObject,
     live_obj: _EnterpriseObject | None,
     live_role_by_name: Mapping[str, list[_EnterpriseObject]],
     matched_live_keys: set[str],
     manifest_name: str,
+    *,
+    live_roles: Sequence[_EnterpriseObject] = (),
 ) -> tuple[_EnterpriseObject | None, Change | None]:
-    """Resolve role rows via case-insensitive name secondary key."""
+    """Resolve role rows via case-insensitive name secondary key and detect collisions."""
     if desired_obj.block != "roles" or desired_obj.is_external:
         return live_obj, None
 
-    name_key = (desired_obj.payload.get("name") or "").strip().casefold()
+    raw_name = str(desired_obj.payload.get("name") or "").strip()
+    name_key = raw_name.casefold()
+    uid_key = desired_obj.uid_ref.strip().casefold()
     name_candidates = live_role_by_name.get(name_key, []) if name_key else []
     name_candidates = [c for c in name_candidates if c.uid_ref not in matched_live_keys]
     if len(name_candidates) > 1:
@@ -411,6 +1049,78 @@ def _resolve_role_live_match(
             ),
             manifest_name=manifest_name,
         )
+
+    resolved_target = live_obj or secondary_role
+    # Guard: a non-external role's uid_ref must not collide with a
+    # DIFFERENT live role's native role_id or displayname.
+    for candidate in live_roles:
+        if resolved_target is not None and candidate.uid_ref == resolved_target.uid_ref:
+            continue
+        cand_id = str(candidate.keeper_uid or "").strip().casefold()
+        cand_name = str(candidate.payload.get("name") or "").strip().casefold()
+        if cand_id and uid_key == cand_id:
+            matched_live_keys.add(candidate.uid_ref)
+            return live_obj, Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=candidate.keeper_uid,
+                before={
+                    "uid_ref": desired_obj.uid_ref,
+                    "colliding_role_id": candidate.keeper_uid,
+                    "colliding_name": candidate.payload.get("name"),
+                },
+                after=desired_obj.payload,
+                reason=(
+                    f"role uid_ref {desired_obj.uid_ref!r} collides with live role_id "
+                    f"{candidate.keeper_uid!r} ({candidate.payload.get('name')!r}); "
+                    "choose a non-colliding uid_ref"
+                ),
+                manifest_name=manifest_name,
+            )
+        if cand_name and uid_key == cand_name:
+            matched_live_keys.add(candidate.uid_ref)
+            return live_obj, Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=candidate.keeper_uid,
+                before={
+                    "uid_ref": desired_obj.uid_ref,
+                    "colliding_role_id": candidate.keeper_uid,
+                    "colliding_name": candidate.payload.get("name"),
+                },
+                after=desired_obj.payload,
+                reason=(
+                    f"role uid_ref {desired_obj.uid_ref!r} collides with live role displayname "
+                    f"{candidate.payload.get('name')!r} (role_id={candidate.keeper_uid!r}); "
+                    "choose a non-colliding uid_ref"
+                ),
+                manifest_name=manifest_name,
+            )
+        if cand_id and name_key and name_key == cand_id:
+            matched_live_keys.add(candidate.uid_ref)
+            return live_obj, Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=candidate.keeper_uid,
+                before={
+                    "name": raw_name,
+                    "colliding_role_id": candidate.keeper_uid,
+                    "colliding_name": candidate.payload.get("name"),
+                },
+                after=desired_obj.payload,
+                reason=(
+                    f"role name {raw_name!r} collides with live role_id "
+                    f"{candidate.keeper_uid!r} ({candidate.payload.get('name')!r}); "
+                    "choose a non-colliding name"
+                ),
+                manifest_name=manifest_name,
+            )
 
     if live_obj is None and secondary_role is not None:
         matched_live_keys.add(secondary_role.uid_ref)
@@ -656,34 +1366,32 @@ def _build_node_ref_remap(
     remap: dict[str, str] = {}
     _NODE_PREFIX = "keeper-enterprise:nodes:"
 
-    # Index live nodes by name (case-insensitive) for fast lookup, and find root node(s).
-    live_nodes_by_name: dict[str, str] = {}
-    live_roots: list[str] = []
+    # Index live nodes by displayname (case-insensitive) preserving lists for uniqueness checks.
+    live_nodes_by_name: dict[str, list[str]] = {}
+    live_node_ids: dict[str, list[str]] = {}
     for live_ref, live_obj in live.items():
         if live_obj.block != "nodes":
             continue
         name = (live_obj.payload.get("name") or "").strip().casefold()
         if name:
-            live_nodes_by_name[name] = live_ref
-        if not live_obj.payload.get("parent_uid_ref"):
-            live_roots.append(live_ref)
-
-    single_live_root = live_roots[0] if len(live_roots) == 1 else None
+            live_nodes_by_name.setdefault(name, []).append(live_ref)
+        if live_obj.keeper_uid:
+            live_node_ids.setdefault(live_obj.keeper_uid.strip().casefold(), []).append(live_ref)
 
     for manifest_ref, desired_obj in desired.items():
         if desired_obj.block != "nodes" or not desired_obj.is_external:
             continue
         name = (desired_obj.payload.get("name") or "").strip().casefold()
-        matched_live_ref = live_nodes_by_name.get(name) if name else None
-        if (
-            matched_live_ref is None
-            and single_live_root is not None
-            and not desired_obj.payload.get("parent_uid_ref")
-        ):
-            matched_live_ref = single_live_root
-        if matched_live_ref is not None:
-            # Full ref form used in node_uid_ref / parent_uid_ref values.
-            remap[f"{_NODE_PREFIX}{matched_live_ref}"] = f"{_NODE_PREFIX}{manifest_ref}"
+        if not name:
+            continue
+        hits = live_nodes_by_name.get(name, [])
+        if len(hits) != 1:
+            continue
+        matched_live_ref = hits[0]
+        id_hits = live_node_ids.get(name, [])
+        if any(ref != matched_live_ref for ref in id_hits):
+            continue
+        remap[f"{_NODE_PREFIX}{matched_live_ref}"] = f"{_NODE_PREFIX}{manifest_ref}"
 
     return remap
 

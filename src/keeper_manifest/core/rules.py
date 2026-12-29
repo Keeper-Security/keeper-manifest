@@ -16,6 +16,12 @@ from __future__ import annotations
 from typing import Any
 
 from keeper_manifest.core.errors import CapabilityError, SchemaError
+from keeper_manifest.core.field_names import (
+    canonical_collision_key,
+    extract_field_label,
+    has_disallowed_field_label_char,
+)
+from keeper_manifest.core.metadata import is_reserved_system_label
 
 
 def enforce_drift_policy(document: dict[str, Any], has_drift: bool) -> None:
@@ -178,6 +184,77 @@ def validate_jit_rotation_cross_refs(
             )
 
 
+def _validate_vault_field_section(
+    entries: Any,
+    *,
+    title: str,
+    section: str,
+    require_label: bool,
+) -> None:
+    seen: dict[str, str] = {}
+    duplicates: list[str] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        raw_label = extract_field_label(entry)
+        if raw_label is None:
+            if require_label:
+                raise SchemaError(
+                    reason=(
+                        f"record '{title}': {section} field is missing a non-empty label "
+                        "(label/name/key)"
+                    ),
+                )
+            # Typed fields[] entries may omit label or pass "" and rely on type;
+            # reject explicit whitespace-only strings like "   ".
+            for attr in ("label", "name", "key"):
+                val = entry.get(attr)
+                if isinstance(val, str) and val != "" and not val.strip():
+                    raise SchemaError(
+                        reason=(
+                            f"record '{title}': {section} field has whitespace-only {attr!r} label"
+                        ),
+                    )
+            continue
+        if is_reserved_system_label(raw_label):
+            raise SchemaError(
+                reason=(
+                    f"record '{title}': {section} field label {raw_label!r} is reserved "
+                    "for internal system metadata"
+                ),
+            )
+        if has_disallowed_field_label_char(raw_label):
+            raise SchemaError(
+                reason=(
+                    f"record '{title}': {section} field label contains disallowed "
+                    "control or invisible Unicode characters"
+                ),
+            )
+        ckey = canonical_collision_key(raw_label)
+        if not ckey:
+            raise SchemaError(
+                reason=(
+                    f"record '{title}': {section} field label {raw_label!r} has an empty "
+                    "canonical identity (punctuation-only or invalid)"
+                ),
+            )
+        if ckey in seen:
+            if raw_label not in duplicates:
+                duplicates.append(raw_label)
+        else:
+            seen[ckey] = raw_label
+
+    if duplicates:
+        labels = ", ".join(duplicates)
+        noun = "field" if section == "fields" else "custom field"
+        raise SchemaError(
+            reason=(
+                f"record '{title}': duplicate {noun} labels: {labels}. "
+                "Rename fields to unique labels"
+            ),
+        )
+
+
 def _reject_vault_duplicate_field_labels(document: dict[str, Any]) -> None:
     if document.get("schema") != "keeper-vault.v1":
         return
@@ -185,25 +262,16 @@ def _reject_vault_duplicate_field_labels(document: dict[str, Any]) -> None:
     for record in document.get("records") or []:
         if not isinstance(record, dict):
             continue
-
-        seen: set[str] = set()
-        duplicates: list[str] = []
-        for field in record.get("fields") or []:
-            if not isinstance(field, dict):
-                continue
-            label = field.get("label")
-            if not isinstance(label, str):
-                continue
-            if label in seen and label not in duplicates:
-                duplicates.append(label)
-            seen.add(label)
-
-        if duplicates:
-            labels = ", ".join(duplicates)
-            title = record.get("title") or record.get("uid_ref") or "<unknown>"
-            raise SchemaError(
-                reason=(
-                    f"record '{title}': duplicate field labels: {labels}. "
-                    "Rename fields to unique labels"
-                ),
-            )
+        title = record.get("title") or record.get("uid_ref") or "<unknown>"
+        _validate_vault_field_section(
+            record.get("fields"),
+            title=str(title),
+            section="fields",
+            require_label=False,
+        )
+        _validate_vault_field_section(
+            record.get("custom"),
+            title=str(title),
+            section="custom",
+            require_label=True,
+        )

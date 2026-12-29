@@ -36,6 +36,7 @@ class ItsmGatePolicy(StrEnum):
 
 
 class ItsmApprovalGate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
     platform: ItsmPlatform = ItsmPlatform.servicenow
     instance_url_env: str = Field(
@@ -66,7 +67,7 @@ class ItsmApprovalGate(BaseModel):
 class ItsmApprovalGateManifestV1(BaseModel):
     """Root model for an itsm-approval-gate.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("itsm-approval-gate.v1", alias="schema")
     name: str

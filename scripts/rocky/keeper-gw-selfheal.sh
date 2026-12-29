@@ -16,12 +16,31 @@ if [[ "$VPC_DNS" == "REPLACE_WITH_VPC_DNS" ]]; then
   echo "ERROR: set KEEPER_GW_DOCKER_DNS_PRIMARY before running" >&2
   exit 78
 fi
-DOCKER_DNS="$(printf '{"dns": ["%s", "1.1.1.1"]}' "$VPC_DNS")"
+if ! python3 -I -c "import ipaddress, sys; ipaddress.ip_address(sys.argv[1])" "$VPC_DNS" 2>/dev/null; then
+  echo "ERROR: KEEPER_GW_DOCKER_DNS_PRIMARY must be a valid IP address" >&2
+  exit 78
+fi
+DOCKER_DNS="$(python3 -I -c "import json, sys; print(json.dumps({'dns': [sys.argv[1], '1.1.1.1']}))" "$VPC_DNS")"
 LOG="/var/log/keeper-gw-selfheal.log"
 FIXED=0
 
+write_daemon_json() {
+  mkdir -p /etc/docker
+  local tmp_cfg
+  tmp_cfg="$(mktemp /etc/docker/.daemon.json.XXXXXX)"
+  printf '%s\n' "$DOCKER_DNS" > "$tmp_cfg"
+  chmod 0644 "$tmp_cfg"
+  mv -f "$tmp_cfg" "$DAEMON_JSON"
+}
+
 log()  { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG"; }
 fixed(){ echo "[$(date '+%Y-%m-%d %H:%M:%S')] FIX: $*" | tee -a "$LOG"; FIXED=$((FIXED+1)); }
+
+# Refuse symlinked log path before rotating/appending as root
+if [ -L "$LOG" ]; then
+  echo "ERROR: refusing symlinked log file: $LOG" >&2
+  exit 1
+fi
 
 # Rotate log if >5MB
 [ -f "$LOG" ] && [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ] && \
@@ -32,16 +51,15 @@ log "--- selfheal run ---"
 # ── 1. Docker daemon DNS ──────────────────────────────────────────────────
 DAEMON_JSON="/etc/docker/daemon.json"
 DNS_OK=false
-if [ -f "$DAEMON_JSON" ]; then
-  if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); dns=d.get('dns', []); sys.exit(0 if sys.argv[2] in dns and '1.1.1.1' in dns else 1)" "$DAEMON_JSON" "$VPC_DNS" 2>/dev/null; then
+if [ -f "$DAEMON_JSON" ] && [ ! -L "$DAEMON_JSON" ]; then
+  if python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); dns=d.get('dns', []); sys.exit(0 if sys.argv[2] in dns and '1.1.1.1' in dns else 1)" "$DAEMON_JSON" "$VPC_DNS" 2>/dev/null; then
     DNS_OK=true
   fi
 fi
 
 if ! $DNS_OK; then
   fixed "Writing $DAEMON_JSON with VPC DNS"
-  mkdir -p /etc/docker
-  echo "$DOCKER_DNS" > "$DAEMON_JSON"
+  write_daemon_json
   systemctl restart docker
   sleep 8
 fi
@@ -59,7 +77,7 @@ if ! docker run --rm --pull never "$PROBE_IMAGE" nslookup connect.keepersecurity
   docker pull "$PROBE_IMAGE" >/dev/null 2>&1 || true
   if ! docker run --rm "$PROBE_IMAGE" nslookup connect.keepersecurity.com >/dev/null 2>&1; then
     fixed "DNS still broken - re-applying daemon.json and restarting Docker"
-    echo "$DOCKER_DNS" > "$DAEMON_JSON"
+    write_daemon_json
     systemctl restart docker
     sleep 8
   fi

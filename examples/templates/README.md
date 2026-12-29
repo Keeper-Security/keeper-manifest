@@ -24,8 +24,8 @@ Copy, customize, validate, apply.
 cp examples/templates/minimal-lab.yaml my-environment.yaml
 # Edit uid_refs, titles, and gateway/config settings
 keeper-manifest validate my-environment.yaml
-keeper-manifest plan my-environment.yaml
-keeper-manifest apply my-environment.yaml --auto-approve
+keeper-manifest plan --json --out plan.json my-environment.yaml
+keeper-manifest apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve my-environment.yaml
 ```
 
 ## Offline validation note

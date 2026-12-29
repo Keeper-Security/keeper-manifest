@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.workflow.models_workflow import WorkflowManifestV1
 
 
 def _ref_leaf(ref: Any) -> str:
-    return str(ref).rsplit(":", 1)[-1]
+    return canonical_ref_key(str(ref))
 
 
 def _workflow_record_uid(payload: Mapping[str, Any]) -> str | None:
@@ -228,6 +229,24 @@ def compute_workflow_diff(
                 title=str(request.uid_ref),
                 before={},
                 after=payload,
+                manifest_name=name,
+            ),
+        )
+
+    for state in manifest.states:
+        payload = state.model_dump(mode="python", exclude_none=True)
+        changes.append(
+            Change(
+                kind=ChangeKind.SKIP,
+                uid_ref=state.uid_ref,
+                resource_type="workflow_state",
+                title=str(state.uid_ref),
+                before={},
+                after=payload,
+                reason=(
+                    "workflow_state is read-only expected metadata; "
+                    "Commander has no workflow-state apply verb"
+                ),
                 manifest_name=name,
             ),
         )

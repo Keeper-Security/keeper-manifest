@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -9,7 +10,20 @@ from pathlib import Path
 import click
 import yaml
 
-from keeper_manifest.core.path_guard import atomic_write_text
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.path_guard import (
+    FORBIDDEN_REPO_WRITE_FILENAMES,
+    FORBIDDEN_REPO_WRITE_SEGMENTS,
+    _has_control_chars,
+    atomic_write_text,
+    is_symlink_or_junction,
+    is_windows_unsafe_path_name,
+    normalize_path_name,
+    reject_samefile_forbidden_targets,
+    reject_symlink_ancestors,
+    validate_repo_write_target,
+)
+from keeper_manifest.core.resource_limits import yaml_safe_load_unique
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -72,7 +86,7 @@ def _validate_round_trip(manifest_dict: dict) -> list[str]:
     errors: list[str] = []
     try:
         dumped = yaml.dump(manifest_dict, default_flow_style=False, allow_unicode=True)
-        reloaded = yaml.safe_load(dumped)
+        reloaded = yaml_safe_load_unique(dumped)
     except yaml.YAMLError as exc:
         errors.append(f"YAML serialisation error: {exc}")
         return errors
@@ -105,7 +119,7 @@ def emit_cmd(locations: str, out_path: str | None) -> None:
     try:
         parsed = _parse_locations(locations)
     except click.BadParameter as exc:
-        click.echo(str(exc), err=True)
+        km_output.emit_err(str(exc))
         sys.exit(EXIT_GENERIC)
 
     if not parsed:
@@ -118,19 +132,76 @@ def emit_cmd(locations: str, out_path: str | None) -> None:
     if errors:
         click.echo("Manifest failed offline validation:", err=True)
         for err in errors:
-            click.echo(f"  - {err}", err=True)
+            km_output.emit_err(f"  - {err}")
         sys.exit(EXIT_GENERIC)
 
     output = yaml.dump(manifest, default_flow_style=False, allow_unicode=True, sort_keys=False)
 
     if out_path:
         dest = Path(out_path)
-        if dest.is_symlink():
-            click.echo(f"Refusing to write to symlinked path: {out_path}", err=True)
+        raw_out = os.fspath(dest)
+        if not raw_out or raw_out.startswith("-"):
+            km_output.emit_err(f"Refusing to write to unsafe path: {out_path}")
             sys.exit(EXIT_GENERIC)
-        atomic_write_text(dest, output, mode=0o600)
-        click.echo(f"Manifest written to: {out_path}")
+        cwd = Path.cwd()
+        cwd_abs = cwd.absolute()
+        cwd_res = cwd.resolve()
+        root_for_write: Path | None = None
+        try:
+            if not dest.is_absolute():
+                validate_repo_write_target(dest, label="emit-manifest output")
+                reject_symlink_ancestors(dest, cwd, label="emit-manifest output")
+                root_for_write = cwd
+            else:
+                dest_abs = dest.absolute()
+                resolved_dest = dest.resolve(strict=False)
+                if dest_abs.is_relative_to(cwd_abs) or resolved_dest.is_relative_to(cwd_res):
+                    rel = (
+                        dest_abs.relative_to(cwd_abs)
+                        if dest_abs.is_relative_to(cwd_abs)
+                        else resolved_dest.relative_to(cwd_res)
+                    )
+                    validate_repo_write_target(rel, label="emit-manifest output")
+                    reject_symlink_ancestors(dest, cwd, label="emit-manifest output")
+                    root_for_write = cwd
+                else:
+                    forbidden_segments_norm = frozenset(
+                        normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_SEGMENTS
+                    )
+                    forbidden_filenames_norm = frozenset(
+                        normalize_path_name(s) for s in FORBIDDEN_REPO_WRITE_FILENAMES
+                    )
+                    for part in (*dest.parts, *resolved_dest.parts):
+                        if part in ("", "/", "\\"):
+                            continue
+                        if _has_control_chars(part):
+                            raise ValueError(
+                                f"emit-manifest output contains control/invisible characters: {dest}"
+                            )
+                        win_reason = is_windows_unsafe_path_name(part)
+                        if win_reason is not None:
+                            raise ValueError(f"emit-manifest output refused: {win_reason}")
+                        if normalize_path_name(part) in forbidden_segments_norm:
+                            raise ValueError(
+                                f"emit-manifest output targets forbidden directory {part!r}: {dest}"
+                            )
+                    if normalize_path_name(dest.name) in forbidden_filenames_norm:
+                        raise ValueError(
+                            f"emit-manifest output targets forbidden filename {dest.name!r}: {dest}"
+                        )
+                    reject_samefile_forbidden_targets(
+                        dest_abs,
+                        dest_abs.parent.parent if len(dest_abs.parts) > 2 else dest_abs.parent,
+                        label="emit-manifest output",
+                    )
+            if is_symlink_or_junction(dest) or is_symlink_or_junction(dest.parent):
+                raise ValueError(f"Refusing to write to symlinked path: {out_path}")
+            atomic_write_text(dest, output, mode=0o600, root=root_for_write)
+        except (OSError, ValueError) as exc:
+            km_output.emit_err(f"Refusing to write to {out_path}: {exc}")
+            sys.exit(EXIT_GENERIC)
+        km_output.emit_terminal(f"Manifest written to: {out_path}")
     else:
-        click.echo(output, nl=False)
+        km_output.emit_terminal_raw(output, nl=False)
 
     sys.exit(EXIT_OK)

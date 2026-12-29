@@ -97,10 +97,14 @@ def test_get_missing_key_returns_none(
 def test_missing_record_uid_keeps_not_implemented_fallback(tmp_path: Path) -> None:
     bus = KsmBus(_store(tmp_path), "")
 
-    with pytest.raises(NotImplementedError, match="next_action"):
+    from keeper_manifest.core.errors import CapabilityError
+
+    with pytest.raises(CapabilityError, match="not implemented"):
         bus.put("phase7.status", "ready")
 
-    with pytest.raises(NotImplementedError, match="next_action"):
+    from keeper_manifest.core.errors import CapabilityError
+
+    with pytest.raises(CapabilityError, match="not implemented"):
         bus.get("phase7.status")
 
 

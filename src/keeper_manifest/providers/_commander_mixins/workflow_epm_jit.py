@@ -56,7 +56,7 @@ def _require_canonical_jit_uid(
             raw = base64.urlsafe_b64decode((text + "==").encode("ascii"))
             if len(raw) == 16:
                 return text
-        except Exception:  # noqa: BLE001
+        except (ValueError, TypeError):
             pass
     raise CapabilityError(
         reason=(
@@ -92,10 +92,11 @@ def _preflight_owned_jit_uids(
             _coalesced_sync_down(params, force=True)
         elif not bool(getattr(params, "record_cache", None)):
             _ensure_vault_session_synced(params)
+        from keeper_manifest.providers._write_leases import require_verified_owner_flag
+
         owners = getattr(params, "record_owner_cache", None)
         for label, uid in checked:
-            owner_entry = owners.get(uid) if isinstance(owners, Mapping) else None
-            if getattr(owner_entry, "owner", None) is not True:
+            if not require_verified_owner_flag(owners, uid):
                 raise CapabilityError(
                     reason=(
                         f"jit-access.v1 {label} {uid!r} native ownership is unverified "
@@ -799,9 +800,11 @@ def apply_jit_dag_settings(
     )
     known_secrets = extract_structured_secrets([payload, settings_dict])
     try:
-        import importlib  # noqa: PLC0415
+        from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+            import_commander_module,
+        )
 
-        keeper_ai_settings = importlib.import_module(
+        keeper_ai_settings = import_commander_module(
             "keepercommander.commands.pam_import.keeper_ai_settings"
         )
         keeper_ai_settings.set_resource_jit_settings(
@@ -881,9 +884,11 @@ def remove_jit_dag_settings(
     )
     known_secrets = extract_structured_secrets(payload)
     try:
-        import importlib  # noqa: PLC0415
+        from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+            import_commander_module,
+        )
 
-        keeper_ai_settings = importlib.import_module(
+        keeper_ai_settings = import_commander_module(
             "keepercommander.commands.pam_import.keeper_ai_settings"
         )
         keeper_ai_settings.remove_resource_jit_settings(
@@ -947,9 +952,11 @@ def discover_jit_dag_settings(provider: Any, manifest_source: Any) -> dict[str, 
         return {}
 
     try:
-        import importlib  # noqa: PLC0415
+        from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+            import_commander_module,
+        )
 
-        keeper_ai_settings = importlib.import_module(
+        keeper_ai_settings = import_commander_module(
             "keepercommander.commands.pam_import.keeper_ai_settings"
         )
     except ImportError:
@@ -962,6 +969,6 @@ def discover_jit_dag_settings(provider: Any, manifest_source: Any) -> dict[str, 
             settings = keeper_ai_settings.get_resource_jit_settings(params, res_uid, cfg_uid)
             if settings is not None:
                 out[res_uid] = dict(settings) if isinstance(settings, Mapping) else settings
-        except Exception:  # noqa: BLE001
+        except (ImportError, AttributeError, TypeError, ValueError):
             continue
     return out

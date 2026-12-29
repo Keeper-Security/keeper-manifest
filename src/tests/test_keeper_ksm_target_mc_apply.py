@@ -80,8 +80,8 @@ class _Provider(_KsmMixin):
             return '{"applications": []}'
         return ""
 
-    def _write_marker(self, uid: str, marker: Any) -> None:
-        pass
+    def _write_marker(self, uid: str, marker: Any) -> bool:
+        return True
 
     def _vault_record_ref_for_uid(self, uid: str) -> Any:
         return None
@@ -165,7 +165,9 @@ def test_target_mc_marker_write_uses_same_mc_session_as_app_create(monkeypatch: 
     _install_fake_ksm(monkeypatch, command)
     provider = _Provider()
     marker_params = []
-    provider._write_marker = lambda uid, marker: marker_params.append(provider._get_keeper_params())
+    provider._write_marker = lambda uid, marker: (
+        marker_params.append(provider._get_keeper_params()) or True
+    )
     manifest = KsmManifestV1.model_validate(
         {
             "schema": KSM_FAMILY,

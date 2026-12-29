@@ -789,7 +789,12 @@ def test_live_08_audit_nhi_supports_json_sanitize_uids_quiet_and_created() -> No
 # ---------------------------------------------------------------------------
 
 
-def test_live_01_cyberark_kwargs_positive_and_shared_folder_rejection() -> None:
+def test_live_01_cyberark_kwargs_positive_and_shared_folder_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+    )
     kwargs = build_cyberark_import_kwargs(
         server="pvwa.smoke.internal",
         username="admin",
@@ -854,10 +859,21 @@ def test_mig_02_from_vault_disambiguates_case_dot_and_separator_collisions(
     # Non-colliding path keeps clean human-readable uid_ref.
     assert "vault.secret.unique.service" in uid_refs
 
-    # Case-distinct keys inside a single Vault path both survive with distinct labels.
+    # Case-distinct keys inside a single Vault path both survive with distinct labels
+    # and distinct canonical collision keys, deterministically across runs.
+    from keeper_manifest.core.field_names import canonical_collision_key
+
     first_rec = manifest_a["records"][0]
+    first_rec_b = manifest_b["records"][0]
     labels = [f["label"] for f in first_rec["fields"]]
-    assert labels == ["API_Key", "api_key"]
+    values = [f["value"] for f in first_rec["fields"]]
+    assert labels == [f["label"] for f in first_rec_b["fields"]]
+    assert len(labels) == 2
+    assert len(set(labels)) == 2
+    assert len({canonical_collision_key(lbl) for lbl in labels}) == 2
+    assert labels[0].startswith("API_Key_")
+    assert labels[1].startswith("api_key_")
+    assert values == [["alpha"], ["beta"]]
 
     # CLI --dry-run emits the exact same collision-free uid_refs.
     monkeypatch.setattr(
@@ -1048,7 +1064,15 @@ def test_km05_multi_credential_line_scan_redaction_and_rewrite(tmp_path: Path) -
                 assert canary not in content, f"canary leaked into {artifact.name}"
 
     # Apply rewrites: dotenv, shell, and JSON migrate both credentials without dropping either.
-    apply_plan(out, project_root=src, dry_run=False, backup=False)
+    from keeper_manifest.migrate.rewriter import load_rewrite_plan_sha256
+
+    apply_plan(
+        out,
+        project_root=src,
+        dry_run=False,
+        backup=False,
+        expected_plan_sha256=load_rewrite_plan_sha256(out),
+    )
     env_after = (src / ".env").read_text(encoding="utf-8")
     assert "DB_PASSWORD=" in env_after and "API_TOKEN=" in env_after
     assert canaries[0] not in env_after and canaries[1] not in env_after
@@ -1126,7 +1150,9 @@ def test_km06_rewrite_plan_source_and_line_digest_preflight_atomicity(tmp_path: 
     assert cli_fail.exit_code != 0
     assert file1.read_text(encoding="utf-8") == file1_orig
 
-    # Explicit override (`--allow-unverified-plan`) allows legacy plan execution.
+    # Explicit override (`--allow-unverified-plan`) allows legacy plan execution with approval digest.
+    from keeper_manifest.migrate.rewriter import load_rewrite_plan_sha256
+
     cli_ok = CliRunner().invoke(
         main,
         [
@@ -1137,6 +1163,8 @@ def test_km06_rewrite_plan_source_and_line_digest_preflight_atomicity(tmp_path: 
             str(src),
             "--no-dry-run",
             "--allow-unverified-plan",
+            "--expected-plan-sha256",
+            load_rewrite_plan_sha256(out),
         ],
     )
     assert cli_ok.exit_code == 0, cli_ok.output
@@ -1540,6 +1568,8 @@ def test_c1c_01_generic_compound_and_javascript_fail_closed_preserving_sources(
     for artifact in prop_out.rglob("*"):
         if artifact.is_file():
             assert alpha not in artifact.read_text(encoding="utf-8")
+    from keeper_manifest.migrate.rewriter import load_rewrite_plan_sha256
+
     prop_refs = {c.suggested_uid_ref: "UidProp123" for c in prop_cands}
     apply_plan(
         prop_out,
@@ -1548,6 +1578,7 @@ def test_c1c_01_generic_compound_and_javascript_fail_closed_preserving_sources(
         backup=False,
         mode="keeper-uri",
         uid_map=prop_refs,
+        expected_plan_sha256=load_rewrite_plan_sha256(prop_out),
     )
     prop_after = prop_file.read_text(encoding="utf-8")
     assert "DB.PASSWORD" in prop_after
@@ -1573,6 +1604,7 @@ def test_c1c_01_generic_compound_and_javascript_fail_closed_preserving_sources(
         backup=False,
         mode="keeper-uri",
         uid_map=toml_refs,
+        expected_plan_sha256=load_rewrite_plan_sha256(toml_out),
     )
     toml_after = toml_file.read_text(encoding="utf-8")
     assert alpha not in toml_after
@@ -2092,7 +2124,7 @@ def test_c2_11_doctor_rejects_linux_iproute2_ss_binary(monkeypatch: pytest.Monke
     monkeypatch.setattr(
         cmd_misc.shutil,
         "which",
-        lambda name: "/usr/bin/ss" if name == "ss" else None,
+        lambda name, path=None: "/usr/bin/ss" if name == "ss" else None,
     )
     monkeypatch.setattr(
         subprocess,
@@ -2294,9 +2326,8 @@ def test_km38_s3c_ct03_scanner_bridge_verdict_allowlist_and_redaction_across_cli
     import inspect
     import stat
 
-    from keeper_manifest_mcp_server.tools.plan_propose import propose_keeper_ss_migration
-
     from keeper_manifest.migrate.from_keeper_ss import build_secret_scanner_bridge_manifest
+    from keeper_manifest_mcp_server.tools.plan_propose import propose_keeper_ss_migration
 
     # 1. Exact function name & keyword signature required by MCP plan_propose.py:147.
     sig = inspect.signature(build_secret_scanner_bridge_manifest)
@@ -2508,6 +2539,9 @@ def test_km38_s3c_ct03_from_cyberark_validates_stub_redacts_delegated_json_and_k
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """KM-38 + S3C-CT-03: from_cyberark keeps keepercommander lazy, validates stub, emits receipt, and redacts JSON."""
+    monkeypatch.setattr(
+        "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443))]
+    )
     import os
     import stat
     import sys
@@ -2609,6 +2643,4 @@ def test_km38_s3c_ct03_from_cyberark_validates_stub_redacts_delegated_json_and_k
     )
 
     receipt_path = ok_dir / "migration-receipt.json"
-    assert receipt_path.is_file()
-    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
-    assert secret_tok not in receipt_path.read_text(encoding="utf-8")
+    assert not receipt_path.exists()

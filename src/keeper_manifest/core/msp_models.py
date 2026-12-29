@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from keeper_manifest.core.errors import SchemaError
 
@@ -23,9 +23,9 @@ _DUPLICATE_MC_NAME_NEXT_ACTION = (
 
 
 class _MspModel(BaseModel):
-    """Permissive leaf blocks so schema growth does not break reads."""
+    """Strict leaf blocks for ``msp-environment.v1`` manifests."""
 
-    model_config = ConfigDict(extra="allow", populate_by_name=True, str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, str_strip_whitespace=True)
 
 
 class Addon(_MspModel):
@@ -55,6 +55,15 @@ class MspManifestV1(_MspModel):
     manager: str | None = None
     managed_companies: list[ManagedCompany] = Field(default_factory=list)
     policies: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _reject_unplanned_policies(self) -> MspManifestV1:
+        if self.policies:
+            raise ValueError(
+                "msp-environment.v1 non-empty 'policies' is unsupported: "
+                "MSP policy planning/apply is not implemented"
+            )
+        return self
 
 
 def load_msp_manifest(document: dict[str, Any]) -> MspManifestV1:

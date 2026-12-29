@@ -171,6 +171,11 @@
       "type": "string",
       "minLength": 1
     },
+    "email_address": {
+      "type": "string",
+      "minLength": 3,
+      "pattern": "^[!-?A-~]+@[!-?A-~]+$"
+    },
     "nullable_non_empty_string": {
       "oneOf": [
         {
@@ -258,7 +263,7 @@
           "$ref": "#/$defs/uid_ref"
         },
         "email": {
-          "$ref": "#/$defs/non_empty_string"
+          "$ref": "#/$defs/email_address"
         },
         "name": {
           "$ref": "#/$defs/nullable_non_empty_string"
@@ -581,7 +586,7 @@
           "$ref": "#/$defs/user_ref"
         },
         "email": {
-          "$ref": "#/$defs/non_empty_string"
+          "$ref": "#/$defs/email_address"
         }
       }
     },

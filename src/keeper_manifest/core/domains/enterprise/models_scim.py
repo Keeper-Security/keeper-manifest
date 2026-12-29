@@ -10,16 +10,21 @@ Keeper Manifest applies via Commander enterprise-push or direct SCIM API calls.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+EmailString: TypeAlias = Annotated[
+    str,
+    StringConstraints(min_length=3, pattern=r"^[!-?A-~]+@[!-?A-~]+$"),
+]
 
 
 class ScimUser(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     uid_ref: str
-    email: str
+    email: EmailString
     display_name: str | None = None
     role_uid_refs: list[str] = Field(default_factory=lambda: list())
     team_uid_refs: list[str] = Field(default_factory=lambda: list())
@@ -27,7 +32,7 @@ class ScimUser(BaseModel):
 
 
 class ScimTeam(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     uid_ref: str
     name: str
@@ -39,7 +44,7 @@ class ScimTeam(BaseModel):
 
 
 class ScimRole(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     uid_ref: str
     name: str
@@ -50,7 +55,7 @@ class ScimRole(BaseModel):
 
 
 class ScimNode(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     uid_ref: str
     name: str
@@ -60,7 +65,7 @@ class ScimNode(BaseModel):
 class ScimEndpointSpec(BaseModel):
     """SCIM endpoint push target (maps to Commander ``scim push``)."""
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     node_id: str = Field(
         ...,
@@ -96,7 +101,7 @@ class ScimEndpointSpec(BaseModel):
 class ScimManifestV1(BaseModel):
     """Top-level keeper-scim.v1 manifest for enterprise provisioning."""
 
-    model_config = ConfigDict(populate_by_name=True, str_strip_whitespace=True)
+    model_config = ConfigDict(populate_by_name=True, str_strip_whitespace=True, extra="forbid")
 
     family: str = Field(default="keeper-scim.v1", alias="schema")
     name: str

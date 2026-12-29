@@ -497,7 +497,8 @@ def test_apply_plan_supports_gateway_mode_create_dry_run(
     from keeper_manifest.core.planner import Plan
 
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     provider = CommanderCliProvider(
         manifest_source={
@@ -538,7 +539,8 @@ def test_apply_plan_refuses_rotation_settings(monkeypatch: pytest.MonkeyPatch) -
     from keeper_manifest.core.planner import Plan
 
     monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
     provider = CommanderCliProvider(
         manifest_source={

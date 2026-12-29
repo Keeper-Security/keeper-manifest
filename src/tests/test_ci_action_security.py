@@ -93,8 +93,9 @@ def test_reusable_action_suppresses_secret_output_and_rejects_live_apply(tmp_pat
         "--provider",
         "mock",
         "plan",
-        "config/vault.yaml",
         "--json",
+        "--",
+        "config/vault.yaml",
     ]
     assert 'plan-summary={"create":1,"update":0,"delete":0,"conflict":0}' in output.read_text()
     assert "SENTINEL_SECRET" not in (

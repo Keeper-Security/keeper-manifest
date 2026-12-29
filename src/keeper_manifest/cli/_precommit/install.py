@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import click
+
+from keeper_manifest.core.boundaries import fs as km_fs
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.boundaries.exec import run_isolated
+from keeper_manifest.core.path_guard import is_symlink_or_junction, reject_symlink_ancestors
+from keeper_manifest.core.resource_limits import ResourceLimitError, read_text_limited
+
+_MAX_HOOK_BYTES = 1024 * 1024
+_MAX_GITIGNORE_BYTES = 1024 * 1024
 
 _KEEPER_MANIFEST_MARKER = "# keeper-manifest-precommit-hook"
 _HOOK_TEMPLATE = """\
@@ -23,28 +31,120 @@ EXIT_OK = 0
 EXIT_GENERIC = 1
 
 
+def _find_repo_anchor(path: Path) -> Path | None:
+    candidate = path.expanduser().absolute()
+    cwd = Path.cwd().absolute()
+    try:
+        candidate.relative_to(cwd)
+        return cwd
+    except ValueError:
+        pass
+    for parent in candidate.parents:
+        if (parent / ".git").exists():
+            return parent
+    return None
+
+
+def _find_verified_git_dir(start: Path) -> Path:
+    """Return the enclosing repo's real ``.git`` directory without following symlinks/junctions."""
+    current = start.expanduser().absolute()
+    for candidate_root in (current, *current.parents):
+        dot_git = candidate_root / ".git"
+        if not dot_git.exists() and not is_symlink_or_junction(dot_git):
+            continue
+        if is_symlink_or_junction(candidate_root):
+            raise ValueError(f"repository root is a symlink or junction: {candidate_root}")
+        if is_symlink_or_junction(dot_git):
+            raise ValueError(f".git path is a symlink or junction: {dot_git}")
+        if not dot_git.is_dir():
+            raise ValueError(
+                f".git path is not a directory ({dot_git}); pass --hooks-dir explicitly"
+            )
+        return dot_git.resolve()
+    raise ValueError("not inside a git repository with a local .git directory")
+
+
 def _resolve_hooks_dir(hooks_dir: str | None) -> Path:
     if hooks_dir:
-        return Path(hooks_dir).expanduser().resolve()
-    result = subprocess.run(
-        ["git", "rev-parse", "--git-path", "hooks"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+        raw = Path(hooks_dir).expanduser()
+        if is_symlink_or_junction(raw) or is_symlink_or_junction(raw.absolute().parent):
+            km_output.emit_err(f"Refusing symlinked hooks directory: {raw}")
+            sys.exit(EXIT_GENERIC)
+        anchor = _find_repo_anchor(raw)
+        if anchor is not None:
+            try:
+                reject_symlink_ancestors(raw, anchor, label="--hooks-dir")
+            except ValueError as exc:
+                km_output.emit_err(f"Refusing unsafe hooks directory: {exc}")
+                sys.exit(EXIT_GENERIC)
+        return raw.resolve()
+
+    cwd = Path.cwd().absolute()
+    try:
+        git_dir = _find_verified_git_dir(cwd)
+    except ValueError as exc:
+        km_output.emit_err(f"Refusing default hooks install: {exc}")
+        sys.exit(EXIT_GENERIC)
+    repo_root = git_dir.parent
+
+    try:
+        result = run_isolated(
+            ["git", "rev-parse", "--git-path", "hooks"],
+            cwd=cwd,
+            timeout=15.0,
+            check=False,
+        )
+    except (FileNotFoundError, ValueError, subprocess.TimeoutExpired) as exc:
+        km_output.emit_err(f"Could not resolve .git/hooks dir safely: {exc}")
+        sys.exit(EXIT_GENERIC)
     if result.returncode != 0:
         click.echo(
             "Could not resolve .git/hooks dir - are you inside a git repository?",
             err=True,
         )
         sys.exit(EXIT_GENERIC)
-    return Path(result.stdout.strip()).resolve()
+    raw_text = result.stdout.strip()
+    if not raw_text or any(ch in raw_text for ch in ("\x00", "\n", "\r")):
+        click.echo("Refusing invalid git hooks path.", err=True)
+        sys.exit(EXIT_GENERIC)
+    raw_candidate = Path(raw_text).expanduser()
+    raw = raw_candidate if raw_candidate.is_absolute() else (cwd / raw_candidate)
+    if is_symlink_or_junction(raw) or is_symlink_or_junction(raw.absolute().parent):
+        km_output.emit_err(f"Refusing symlinked hooks directory: {raw}")
+        sys.exit(EXIT_GENERIC)
+    resolved = raw.resolve()
+    try:
+        rel_to_git = resolved.relative_to(git_dir)
+    except ValueError:
+        km_output.emit_err(
+            f"Refusing git hooks directory outside {git_dir}: {raw} "
+            "(pass --hooks-dir explicitly to override)"
+        )
+        sys.exit(EXIT_GENERIC)
+    if not rel_to_git.parts:
+        km_output.emit_err(
+            f"Refusing git hooks directory equal to .git dir: {raw} "
+            "(pass --hooks-dir explicitly to override)"
+        )
+        sys.exit(EXIT_GENERIC)
+    try:
+        reject_symlink_ancestors(raw, repo_root, label="git hooks dir")
+        reject_symlink_ancestors(resolved, git_dir, label="git hooks dir")
+    except ValueError as exc:
+        km_output.emit_err(f"Refusing unsafe hooks directory: {exc}")
+        sys.exit(EXIT_GENERIC)
+    return resolved
 
 
 def _is_keeper_manifest_hook(hook_path: Path) -> bool:
     try:
-        return _KEEPER_MANIFEST_MARKER in hook_path.read_text(encoding="utf-8")
-    except OSError:
+        return _KEEPER_MANIFEST_MARKER in read_text_limited(
+            hook_path,
+            max_bytes=_MAX_HOOK_BYTES,
+            label="pre-commit hook",
+            limit_name="KEEPER_MANIFEST_MAX_HOOK_BYTES",
+        )
+    except (OSError, ResourceLimitError, ValueError):
         return False
 
 
@@ -69,11 +169,13 @@ def install_cmd(hooks_dir: str | None, remove: bool) -> None:
     hooks_path = _resolve_hooks_dir(hooks_dir)
     hook_file = hooks_path / "pre-commit"
 
-    if hook_file.is_symlink():
-        click.echo(
-            f"Refusing to operate on symlinked pre-commit hook path: {hook_file}",
-            err=True,
-        )
+    if is_symlink_or_junction(hook_file):
+        km_output.emit_err(f"Refusing to operate on symlinked pre-commit hook path: {hook_file}")
+        sys.exit(EXIT_GENERIC)
+    try:
+        reject_symlink_ancestors(hook_file, hooks_path, label="pre-commit hook")
+    except ValueError as exc:
+        km_output.emit_err(f"Refusing unsafe pre-commit hook path: {exc}")
         sys.exit(EXIT_GENERIC)
 
     if remove:
@@ -81,46 +183,63 @@ def install_cmd(hooks_dir: str | None, remove: bool) -> None:
             click.echo("No pre-commit hook found - nothing to remove.")
             sys.exit(EXIT_OK)
         if not _is_keeper_manifest_hook(hook_file):
-            click.echo(
-                f"pre-commit hook at {hook_file} was not installed by Keeper Manifest - refusing to remove.",
-                err=True,
+            km_output.emit_err(
+                f"pre-commit hook at {hook_file} was not installed by Keeper Manifest - refusing to remove."
             )
             sys.exit(EXIT_GENERIC)
-        hook_file.unlink()
-        click.echo(f"Keeper Manifest pre-commit hook removed: {hook_file}")
+        with km_fs.WorkspaceRoot(hooks_path, label="git hooks dir") as hooks_root:
+            km_fs.unlink_if_exists(hooks_root, hook_file.name, label="pre-commit hook")
+        km_output.emit_terminal(f"Keeper Manifest pre-commit hook removed: {hook_file}")
         sys.exit(EXIT_OK)
 
-    hooks_path.mkdir(parents=True, exist_ok=True)
+    with km_fs.OperatorOutputRoot(hooks_path, label="git hooks dir"):
+        pass
 
     if hook_file.exists():
         if _is_keeper_manifest_hook(hook_file):
-            click.echo(f"Keeper Manifest pre-commit hook already installed: {hook_file}")
+            km_output.emit_terminal(
+                f"Keeper Manifest pre-commit hook already installed: {hook_file}"
+            )
             sys.exit(EXIT_OK)
         click.echo(
-            f"\nA pre-commit hook already exists at:\n  {hook_file}\n\n"
-            "It was not installed by Keeper Manifest. Options:\n"
-            "  1. Inspect the existing hook and merge Keeper Manifest's scan call manually:\n"
-            "       keeper-manifest pre-commit scan\n"
-            "  2. Back up and replace: mv pre-commit pre-commit.bak && keeper-manifest pre-commit install\n",
+            km_output.safe_text(
+                f"\nA pre-commit hook already exists at:\n  {hook_file}\n\n"
+                "It was not installed by Keeper Manifest. Options:\n"
+                "  1. Inspect the existing hook and merge Keeper Manifest's scan call manually:\n"
+                "       keeper-manifest pre-commit scan\n"
+                "  2. Back up and replace: mv pre-commit pre-commit.bak && keeper-manifest pre-commit install\n",
+                mode="terminal",
+                allow_newlines=True,
+            ),
             err=True,
         )
         sys.exit(EXIT_GENERIC)
 
     shim = _HOOK_TEMPLATE.format(marker=_KEEPER_MANIFEST_MARKER)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(hook_file, flags, 0o700)
-    except OSError as exc:
-        click.echo(f"Could not create pre-commit hook safely at {hook_file}: {exc}", err=True)
+        with km_fs.WorkspaceRoot(hooks_path, label="git hooks dir") as hooks_root:
+            if km_fs.exists(hooks_root, "pre-commit"):
+                km_output.emit_err(
+                    f"Could not create pre-commit hook safely at {hook_file}: already exists"
+                )
+                sys.exit(EXIT_GENERIC)
+            km_fs.write_text_atomic(
+                hooks_root,
+                "pre-commit",
+                shim,
+                mode=0o700,
+                allow_executable=True,
+                label="pre-commit hook",
+            )
+    except (OSError, ValueError) as exc:
+        km_output.emit_err(f"Could not create pre-commit hook safely at {hook_file}: {exc}")
         sys.exit(EXIT_GENERIC)
-    if hasattr(os, "fchmod"):
-        os.fchmod(fd, 0o700)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(shim)
-    click.echo(f"Keeper Manifest pre-commit hook installed: {hook_file}")
+    km_output.emit_terminal(f"Keeper Manifest pre-commit hook installed: {hook_file}")
 
-    # Update .gitignore to protect sealed seed manifest files
-    _update_gitignore_for_sealed(hooks_path.parent.parent)
+    # Update .gitignore to protect sealed seed manifest files only inside a verified repo root.
+    repo_root = hooks_path.parent.parent
+    if (repo_root / ".git").exists() and not is_symlink_or_junction(repo_root):
+        _update_gitignore_for_sealed(repo_root)
 
     sys.exit(EXIT_OK)
 
@@ -145,17 +264,34 @@ _SEALED_GITIGNORE_MARKER = "# keeper-manifest: sealed seed manifests"
 
 def _update_gitignore_for_sealed(repo_root: Path) -> None:
     """Add sealed-manifest patterns to .gitignore if not already present."""
+    if is_symlink_or_junction(repo_root):
+        return
     gitignore = repo_root / ".gitignore"
     try:
-        if gitignore.is_symlink():
+        reject_symlink_ancestors(gitignore, repo_root, label=".gitignore")
+        if is_symlink_or_junction(gitignore):
             return
-        existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+        existing = (
+            read_text_limited(
+                gitignore,
+                max_bytes=_MAX_GITIGNORE_BYTES,
+                label=".gitignore",
+                limit_name="KEEPER_MANIFEST_MAX_GITIGNORE_BYTES",
+            )
+            if gitignore.exists()
+            else ""
+        )
         if _SEALED_GITIGNORE_MARKER in existing:
             return  # already present
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(gitignore, flags, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as f:
-            f.write("\n" + _SEALED_GITIGNORE_BLOCK)
-        click.echo(f"Updated {gitignore} with sealed manifest ignore patterns.")
-    except OSError:
+        with km_fs.WorkspaceRoot(repo_root, label="repository root") as root_handle:
+            with km_fs.open_locked_binary(
+                root_handle,
+                ".gitignore",
+                mode="a+b",
+                file_mode=0o600,
+                label=".gitignore",
+            ) as f:
+                f.write(("\n" + _SEALED_GITIGNORE_BLOCK).encode("utf-8"))
+        km_output.emit_terminal(f"Updated {gitignore} with sealed manifest ignore patterns.")
+    except (OSError, ResourceLimitError, ValueError):
         pass  # non-fatal - .gitignore update is advisory

@@ -28,11 +28,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.domains.ai.models_ai_token import AiCapabilityToken, AiTokenManifestV1
 from keeper_manifest.core.errors import CapabilityError, SchemaError
-from keeper_manifest.core.models_ai_token import AiCapabilityToken, AiTokenManifestV1
+from keeper_manifest.core.path_guard import is_symlink_or_junction
 from keeper_manifest.core.redact import _redact_argv, _redact_string
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
+    json_loads_limited,
     read_text_limited,
     yaml_loads_limited,
 )
@@ -218,8 +220,6 @@ def _resolve_and_validate(opts: BrokerOptions) -> ResolvedIdentity:
 
 
 _MANIFEST_SEARCH_DIRS = [
-    Path("."),
-    Path("examples/agent-kit"),
     Path.home() / ".config/keeper-manifest",
     Path.home() / ".config" / "keeper_manifest",
 ]
@@ -233,13 +233,13 @@ def _search_dir_has_symlink(search_dir: Path) -> bool:
     Avoids walking above CWD or ``Path.home()`` so OS-managed root symlinks
     (such as ``/var -> /private/var`` on macOS) do not trigger false positives.
     """
-    if search_dir.is_symlink():
+    if is_symlink_or_junction(search_dir):
         return True
     if not search_dir.is_absolute():
         parts = search_dir.parts
         for idx in range(1, len(parts) + 1):
             prefix = Path(*parts[:idx])
-            if prefix != Path(".") and prefix.is_symlink():
+            if prefix != Path(".") and is_symlink_or_junction(prefix):
                 return True
         return False
 
@@ -247,14 +247,14 @@ def _search_dir_has_symlink(search_dir: Path) -> bool:
         home = Path.home()
         rel_to_home = search_dir.relative_to(home)
     except ValueError:
-        return search_dir.is_symlink()
+        return is_symlink_or_junction(search_dir)
 
     cur = home
-    if cur.is_symlink():
+    if is_symlink_or_junction(cur):
         return True
     for part in rel_to_home.parts:
         cur = cur / part
-        if cur.is_symlink():
+        if is_symlink_or_junction(cur):
             return True
     return False
 
@@ -276,7 +276,7 @@ def _find_manifest(identity_id: str, *, explicit: Path | None) -> Path:
     paths.
     """
     if explicit is not None:
-        if explicit.is_symlink():
+        if is_symlink_or_junction(explicit):
             raise CapabilityError(
                 reason=f"refusing symlinked manifest path: {explicit}",
                 next_action="pass a regular non-symlink file path to --manifest",
@@ -289,7 +289,6 @@ def _find_manifest(identity_id: str, *, explicit: Path | None) -> Path:
         return explicit
 
     matched_manifests: list[Path] = []
-    stem_candidates: list[Path] = []
     seen_resolved: set[Path] = set()
 
     for search_dir in _MANIFEST_SEARCH_DIRS:
@@ -306,7 +305,7 @@ def _find_manifest(identity_id: str, *, explicit: Path | None) -> Path:
 
         for suffix in _MANIFEST_SUFFIXES:
             for candidate in sorted(search_dir.glob(f"*{suffix}")):
-                if candidate.is_symlink():
+                if is_symlink_or_junction(candidate):
                     raise CapabilityError(
                         reason=(
                             f"refusing symlinked manifest file during implicit discovery: "
@@ -336,14 +335,10 @@ def _find_manifest(identity_id: str, *, explicit: Path | None) -> Path:
                         ),
                     ) from exc
                 except Exception:  # noqa: BLE001
-                    if identity_id in candidate.stem:
-                        stem_candidates.append(candidate)
                     continue
 
                 if _manifest_matches_identity(manifest, identity_id):
                     matched_manifests.append(candidate)
-                elif identity_id in candidate.stem:
-                    stem_candidates.append(candidate)
 
     if len(matched_manifests) == 1:
         return matched_manifests[0]
@@ -355,62 +350,17 @@ def _find_manifest(identity_id: str, *, explicit: Path | None) -> Path:
             next_action="use --manifest PATH to select the correct manifest explicitly",
         )
 
-    if len(stem_candidates) > 1:
-        paths = ", ".join(str(c) for c in stem_candidates)
-        raise CapabilityError(
-            reason=f"ambiguous manifest discovery for identity {identity_id!r}: {paths}",
-            next_action="use --manifest PATH to select the correct manifest explicitly",
-        )
-
-    if len(stem_candidates) == 1:
-        return stem_candidates[0]
-
     raise CapabilityError(
         reason=f"no ai-token.v1 manifest found for identity {identity_id!r}",
         next_action=(
             "pass --manifest PATH to specify the manifest file, or place "
-            f"a manifest named *{identity_id}*.yaml in the current directory "
-            "or ~/.config/keeper-manifest/"
+            "a matching ai-token.v1 manifest in ~/.config/keeper-manifest/"
         ),
     )
 
 
-def _quick_name_from_file(path: Path) -> str:
-    """Extract the top-level ``name`` field from a YAML/JSON file cheaply."""
-    import json
-
-    suffix = path.suffix.lower()
-    text = read_text_limited(
-        path,
-        max_bytes=1 * 1024 * 1024,
-        label="manifest discovery candidate",
-        limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
-    )
-    if suffix == ".json":
-        doc = json.loads(text)
-    else:
-        try:
-            doc = yaml_loads_limited(
-                text,
-                max_bytes=1_048_576,
-                max_depth=64,
-                label="agent manifest",
-                byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
-                depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
-            )
-        except ImportError:
-            import json as _json
-
-            doc = _json.loads(text)
-    if isinstance(doc, dict):
-        return str(doc.get("name", ""))
-    return ""
-
-
 def _load_ai_token_manifest(path: Path) -> AiTokenManifestV1:
     """Load and type-validate an ai-token.v1 manifest from a file."""
-    import json
-
     suffix = path.suffix.lower()
     text = read_text_limited(
         path,
@@ -420,7 +370,14 @@ def _load_ai_token_manifest(path: Path) -> AiTokenManifestV1:
     )
 
     if suffix == ".json":
-        doc: Any = json.loads(text)
+        doc: Any = json_loads_limited(
+            text,
+            max_bytes=1_048_576,
+            max_depth=64,
+            label="ai-token manifest",
+            byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+        )
     else:
         try:
             doc = yaml_loads_limited(
@@ -432,7 +389,14 @@ def _load_ai_token_manifest(path: Path) -> AiTokenManifestV1:
                 depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
             )
         except ImportError:
-            doc = json.loads(text)
+            doc = json_loads_limited(
+                text,
+                max_bytes=1_048_576,
+                max_depth=64,
+                label="ai-token manifest",
+                byte_limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+            )
 
     if not isinstance(doc, dict):
         raise SchemaError(

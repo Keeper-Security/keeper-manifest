@@ -15,14 +15,240 @@
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "schema": {
       "type": "string",
       "const": "cloud-jit.v1",
       "description": "Must be 'cloud-jit.v1'"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "policies": {
+      "items": {
+        "$ref": "#/$defs/CloudJitPolicy"
+      },
+      "title": "Policies",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "AwsJitConfig": {
+      "properties": {
+        "account_id": {
+          "description": "AWS account ID",
+          "title": "Account Id",
+          "type": "string"
+        },
+        "permission_set_arn": {
+          "description": "AWS IAM Identity Center Permission Set ARN",
+          "title": "Permission Set Arn",
+          "type": "string"
+        },
+        "identity_store_id": {
+          "description": "AWS IAM Identity Center Identity Store ID",
+          "title": "Identity Store Id",
+          "type": "string"
+        },
+        "duration_hours": {
+          "default": 1,
+          "maximum": 12,
+          "minimum": 1,
+          "title": "Duration Hours",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "permission_set_arn",
+        "identity_store_id"
+      ],
+      "title": "AwsJitConfig",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "AzureJitConfig": {
+      "properties": {
+        "subscription_id": {
+          "description": "Azure subscription ID",
+          "title": "Subscription Id",
+          "type": "string"
+        },
+        "role_definition_id": {
+          "description": "Azure role definition GUID",
+          "title": "Role Definition Id",
+          "type": "string"
+        },
+        "tenant_id": {
+          "description": "Azure tenant ID",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "duration_hours": {
+          "default": 1,
+          "maximum": 8,
+          "minimum": 1,
+          "title": "Duration Hours",
+          "type": "integer"
+        },
+        "require_mfa": {
+          "default": true,
+          "title": "Require Mfa",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "subscription_id",
+        "role_definition_id",
+        "tenant_id"
+      ],
+      "title": "AzureJitConfig",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "CloudJitPolicy": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "provider": {
+          "$ref": "#/$defs/CloudProvider"
+        },
+        "keeper_pam_uid_ref": {
+          "description": "uid_ref of the Keeper PAM resource that guards this cloud access",
+          "title": "Keeper Pam Uid Ref",
+          "type": "string"
+        },
+        "aws": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AwsJitConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "azure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AzureJitConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "gcp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GcpJitConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "require_keeper_session": {
+          "default": true,
+          "description": "Require an active Keeper PAM session before granting cloud JIT",
+          "title": "Require Keeper Session",
+          "type": "boolean"
+        },
+        "audit_log": {
+          "default": true,
+          "title": "Audit Log",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "provider",
+        "keeper_pam_uid_ref"
+      ],
+      "title": "CloudJitPolicy",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "CloudProvider": {
+      "enum": [
+        "aws",
+        "azure",
+        "gcp"
+      ],
+      "title": "CloudProvider",
+      "type": "string"
+    },
+    "GcpJitConfig": {
+      "properties": {
+        "project_id": {
+          "description": "GCP project ID",
+          "title": "Project Id",
+          "type": "string"
+        },
+        "role": {
+          "description": "GCP IAM role, e.g. roles/compute.admin",
+          "title": "Role",
+          "type": "string"
+        },
+        "organization_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Organization Id"
+        },
+        "duration_hours": {
+          "default": 1,
+          "maximum": 12,
+          "minimum": 1,
+          "title": "Duration Hours",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "project_id",
+        "role"
+      ],
+      "title": "GcpJitConfig",
+      "type": "object",
+      "additionalProperties": false
     }
   }
 }

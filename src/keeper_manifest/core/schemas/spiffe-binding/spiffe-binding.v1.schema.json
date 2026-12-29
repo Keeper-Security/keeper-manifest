@@ -50,8 +50,88 @@
     "rules": {
       "type": "array",
       "items": {
+        "additionalProperties": false,
+        "properties": {
+          "spiffe_id": {
+            "description": "SPIFFE ID or pattern, e.g. spiffe://acme.com/ns/prod/sa/ci-runner",
+            "title": "Spiffe Id",
+            "type": "string"
+          },
+          "match": {
+            "$ref": "#/$defs/SpiffeMatchMode",
+            "default": "exact"
+          },
+          "trust_domain": {
+            "description": "SPIFFE trust domain, e.g. acme.com",
+            "title": "Trust Domain",
+            "type": "string"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/$defs/SpiffeResourceBinding"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "allow_jit": {
+            "default": false,
+            "description": "If true, binding triggers JIT access window rather than standing grant",
+            "title": "Allow Jit",
+            "type": "boolean"
+          },
+          "audit_log": {
+            "default": true,
+            "title": "Audit Log",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "spiffe_id",
+          "trust_domain"
+        ],
+        "title": "SpiffeIdentityRule",
         "type": "object"
       }
+    }
+  },
+  "$defs": {
+    "SpiffeMatchMode": {
+      "enum": [
+        "exact",
+        "prefix",
+        "regex"
+      ],
+      "title": "SpiffeMatchMode",
+      "type": "string"
+    },
+    "SpiffeResourceBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "description": "Keeper Manifest uid_ref of the Keeper PAM resource",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "role": {
+          "default": "read",
+          "description": "Access role granted on match: read | admin | custom",
+          "title": "Role",
+          "type": "string"
+        },
+        "ttl_seconds": {
+          "default": 3600,
+          "description": "Credential TTL in seconds (60s - 24h)",
+          "maximum": 86400,
+          "minimum": 60,
+          "title": "Ttl Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uid_ref"
+      ],
+      "title": "SpiffeResourceBinding",
+      "type": "object"
     }
   }
 }

@@ -24,12 +24,14 @@ class SlackEscalationAction(StrEnum):
 
 
 class SlackApprover(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     slack_user_id: str | None = None
     slack_group_id: str | None = None  # Slack user group
     keeper_uid_ref: str | None = None  # map to a Keeper user record
 
 
 class SlackApprovalGate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
     channel: str = Field(..., description="Slack channel ID, e.g. C01234567")
     message_template: str | None = Field(
@@ -65,7 +67,7 @@ class SlackApprovalGate(BaseModel):
 class SlackApprovalGateManifestV1(BaseModel):
     """Root model for a slack-approval-gate.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("slack-approval-gate.v1", alias="schema")
     name: str

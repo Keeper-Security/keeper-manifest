@@ -6,7 +6,12 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from keeper_manifest_mcp_server.redact import redact, redact_text
+from keeper_manifest_mcp_server.redact import (
+    format_malformed_manifest_error,
+    is_untrusted_parse_error,
+    redact,
+    redact_text,
+)
 
 # Hard-wired: this server is READ+PROPOSE ONLY. apply is never called.
 APPLY_BLOCKED: bool = True
@@ -43,6 +48,12 @@ def tool_response(factory: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     try:
         result = factory()
     except Exception as exc:  # pragma: no cover - defensive boundary
+        if is_untrusted_parse_error(exc):
+            return {
+                "status": "error",
+                "error": format_malformed_manifest_error(exc),
+                "redacted": True,
+            }
         return {"status": "error", "error": redact_text(str(exc)), "redacted": True}
     assert_no_apply()
     if isinstance(result, dict):

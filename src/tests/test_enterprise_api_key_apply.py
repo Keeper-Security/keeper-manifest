@@ -430,7 +430,9 @@ def test_enterprise_api_key_conflict_noop_and_skip_rows_are_returned(
 
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
-    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    monkeypatch.setattr(
+        commander_cli, "resolve_safe_keeper_executable", lambda _bin: "/usr/bin/keeper"
+    )
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_mixins.enterprise_api_key."
         "_ensure_keepercommander_version_for_apply",

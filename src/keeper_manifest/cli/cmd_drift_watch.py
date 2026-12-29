@@ -23,11 +23,12 @@ import inspect
 import logging
 import os
 import subprocess
-import tempfile
 from collections.abc import Callable
 from typing import Any, TypedDict
 
 import click
+
+from keeper_manifest.core.git_config import repo_git_config_overrides
 
 _PREVIEW_KEY = "drift-watch"
 _PREVIEW_GATE_ERROR = (
@@ -66,6 +67,35 @@ def _logging_level(verbose: bool) -> int:
 
 
 _GIT_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
+_GIT_DROP_ENV_EXACT: frozenset[str] = frozenset(
+    {
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_PAGER",
+        "GIT_EDITOR",
+        "GIT_SSH",
+        "GIT_SSH_COMMAND",
+    }
+)
+_GIT_DROP_ENV_PREFIXES: tuple[str, ...] = (
+    "GIT_CONFIG_KEY_",
+    "GIT_CONFIG_VALUE_",
+    "DYLD_",
+    "LD_",
+    "KSM_",
+    "KEEPER_",
+)
+
+
+def _repo_git_filter_overrides(cwd: str | None = None) -> list[str]:
+    """Return ``-c`` overrides neutralizing repo-local fsmonitor and ``filter.*`` entries."""
+    return repo_git_config_overrides(
+        cwd,
+        include_diffs=False,
+        include_remotes=False,
+        include_git_dir_env=True,
+    )
 
 
 def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
@@ -76,32 +106,45 @@ def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
     """
     try:
         child_env = {
-            k: v for k, v in os.environ.items() if k.upper() not in _GIT_CREDENTIAL_ENV_VARS
+            k: v
+            for k, v in os.environ.items()
+            if k.upper() not in _GIT_CREDENTIAL_ENV_VARS
+            and k.upper() not in _GIT_DROP_ENV_EXACT
+            and not k.upper().startswith(_GIT_DROP_ENV_PREFIXES)
         }
-        with tempfile.TemporaryDirectory(prefix="km-git-hooks-") as hooks_dir:
-            os.chmod(hooks_dir, 0o700)
-            result = subprocess.run(
+        child_env["GIT_CONFIG_NOSYSTEM"] = "1"
+        child_env["GIT_CONFIG_GLOBAL"] = os.devnull
+        from keeper_manifest.core.boundaries import exec as km_exec  # noqa: PLC0415
+        from keeper_manifest.core.boundaries import fs as km_fs  # noqa: PLC0415
+
+        with km_fs.private_temp_root(prefix="km-git-hooks-") as hooks_root:
+            rc, stdout_bytes, _stderr_bytes = km_exec.RepoToolExec(timeout=10).run_bytes_bounded(
                 [
                     "git",
                     "--no-pager",
                     "-c",
-                    f"core.hooksPath={hooks_dir}",
+                    f"core.hooksPath={hooks_root.path}",
                     "-c",
                     "core.fsmonitor=false",
+                    "-c",
+                    "core.pager=cat",
+                    "-c",
+                    "diff.external=",
+                    "-c",
+                    "core.editor=false",
+                    "-c",
+                    "core.sshCommand=ssh",
+                    *_repo_git_filter_overrides(cwd),
                     "status",
                     "--porcelain",
                 ],
-                capture_output=True,
-                text=True,
-                env=child_env,
-                timeout=10,
                 cwd=cwd,
-                check=False,
+                env=child_env,
             )
-        if result.returncode != 0:
+        if rc != 0:
             return False
-        return result.stdout.strip() == ""
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return stdout_bytes.decode("utf-8", errors="replace").strip() == ""
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError):
         return False
 
 
@@ -119,7 +162,7 @@ def _watch_config_kwargs(
     servicenow_api_key: str | None,
     git_poll: bool = False,
     auto_apply: bool = False,
-    require_clean_git: bool = False,
+    require_clean_git: bool = True,
     state_file: str | None = None,
     dedup_ttl_seconds: int = 86400,
 ) -> _WatchConfigKwargs:
@@ -185,7 +228,10 @@ def _load_drift_watch() -> tuple[type[Any], Callable[[Any], None]]:
 )
 @click.option("--pr-base", default="main", show_default=True, help="Base branch for drift PRs")
 @click.option(
-    "--dry-run/--no-dry-run", default=False, show_default=True, help="Disable PR creation"
+    "--dry-run/--no-dry-run",
+    default=False,
+    show_default=True,
+    help="Disable all outbound drift actions (Slack, ServiceNow, and PR creation)",
 )
 @click.option(
     "--slack-webhook",
@@ -234,11 +280,11 @@ def _load_drift_watch() -> tuple[type[Any], Callable[[Any], None]]:
 )
 @click.option(
     "--require-clean-git/--no-require-clean-git",
-    default=False,
+    default=True,
     show_default=True,
     help=(
-        "Refuse to auto-apply when the git working tree has uncommitted changes. "
-        "Has no effect unless --auto-apply is also set."
+        "Require a clean git working tree (no uncommitted changes). "
+        "Applies whenever --dry-run is not set."
     ),
 )
 @click.option(

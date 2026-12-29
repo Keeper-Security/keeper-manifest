@@ -133,34 +133,87 @@ def canonical_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+_FORBIDDEN_PULL_SEGMENTS = frozenset(
+    {
+        ".git",
+        ".github",
+        ".githooks",
+        ".husky",
+        ".vscode",
+        ".idea",
+        ".venv",
+        "venv",
+        "node_modules",
+        "site-packages",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".terraform",
+        ".direnv",
+        ".aws",
+        ".ssh",
+        ".gnupg",
+        ".keeper",
+    }
+)
+
+
 def resolve_source_path(source_path: str, trusted_root: Path) -> Path:
     """Resolve a pull destination beneath an explicit, symlink-safe root."""
+    from keeper_manifest.core.path_guard import (  # noqa: PLC0415
+        is_symlink_or_junction,
+        is_windows_unsafe_path_name,
+        matches_protected_entry_on_disk,
+        normalize_segment_for_match,
+        unsafe_segment_spelling_reason,
+    )
+
     if not source_path:
         raise ValueError("source_path cannot be empty")
-    raw = Path(source_path)
-    if raw.is_absolute() or ".." in raw.parts:
+    if "\x00" in source_path:
+        raise ValueError("source_path contains a NUL byte")
+    normalized_source = source_path.replace("\\", "/")
+    raw = Path(normalized_source)
+    if raw.is_absolute() or ".." in normalized_source.split("/") or ".." in raw.parts:
         raise ValueError("source_path must be relative and must not contain '..'")
 
-    for segment in source_path.split("/"):
+    forbidden_folded = frozenset(normalize_segment_for_match(n) for n in _FORBIDDEN_PULL_SEGMENTS)
+    for segment in normalized_source.split("/"):
+        if not segment:
+            continue
         if segment.startswith("."):
             raise ValueError("source_path cannot contain hidden segments")
+        spelling_reason = unsafe_segment_spelling_reason(segment)
+        if spelling_reason is not None:
+            raise ValueError(f"source_path unsafe: {spelling_reason}")
+        if normalize_segment_for_match(segment) in forbidden_folded:
+            raise ValueError(f"source_path cannot contain forbidden segment: {segment!r}")
+        win_reason = is_windows_unsafe_path_name(segment)
+        if win_reason is not None:
+            raise ValueError(f"source_path unsafe: {win_reason}")
 
     suffix = raw.suffix.lower()
     if suffix not in (".yaml", ".yml"):
         raise ValueError("source_path must have a .yaml or .yml extension")
 
     root = trusted_root.resolve()
-    target = (root / raw).resolve(strict=False)
-    if not target.is_relative_to(root):
-        raise ValueError("source_path resolves outside the trusted pull root")
-
     current = root
     for part in raw.parts:
         current = current / part
-        if current.is_symlink():
-            raise ValueError("source_path traverses a symlink")
-    if target.is_symlink():
-        raise ValueError("source_path targets a symlink")
+        if is_symlink_or_junction(current):
+            raise ValueError("source_path traverses a symlink or junction")
+        matched = matches_protected_entry_on_disk(current, _FORBIDDEN_PULL_SEGMENTS)
+        if matched is not None:
+            raise ValueError(
+                f"source_path segment {part!r} matches protected entry {matched!r} on disk"
+            )
+    target = (root / raw).resolve(strict=False)
+    if not target.is_relative_to(root):
+        raise ValueError("source_path resolves outside the trusted pull root")
+    if is_symlink_or_junction(target):
+        raise ValueError("source_path targets a symlink or junction")
 
     return target
 

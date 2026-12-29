@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 from collections import deque
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -13,6 +14,7 @@ from keeper_manifest.core.errors import (
     translates_commander_errors,
 )
 from keeper_manifest.core.interfaces import LiveRecord
+from keeper_manifest.core.redact import redact
 from keeper_manifest.core.vault_models import (
     VAULT_SUPPORTED_RECORD_TYPES,
     normalize_vault_record_type,
@@ -35,9 +37,12 @@ from keeper_manifest.providers._commander_facade import (
 )
 from keeper_manifest.providers._commander_handlers._pam_core_helpers import (
     _SUBFOLDER_ENTRY_TYPES,
+    _check_pam_config_gateway_linkage,
     _discover_folder_tree_in_memory,
     _is_default_run_cmd_fn,
     _record_from_get,
+    _resolve_live_config_row,
+    _resolve_live_gateway_row,
 )
 from keeper_manifest.providers.commander_cli import (
     _KSM_APP_RESOURCE_TYPE,
@@ -48,6 +53,202 @@ from keeper_manifest.providers.commander_cli import (
     _manifest_source_is_vault,
     _nested_rotation_user_targets,
 )
+
+
+def _known_vault_types(source: Mapping[str, Any]) -> set[str]:
+    """Built-in vault types, plus any custom type that the manifest declares."""
+    return set(VAULT_SUPPORTED_RECORD_TYPES) | {
+        normalize_vault_record_type(row.get("type"))
+        for row in source.get("records") or []
+        if isinstance(row, Mapping)
+    }
+
+
+def _extract_marker_from_custom_fields(
+    custom_fields: Any,
+    *,
+    is_primary_marker_label: Any,
+    decode_marker: Any,
+) -> dict[str, Any]:
+    if not isinstance(custom_fields, list):
+        return {}
+    for field in custom_fields:
+        if not isinstance(field, Mapping):
+            continue
+        label = field.get("label") or field.get("name")
+        if not is_primary_marker_label(label):
+            continue
+        value = field.get("value")
+        raw_val = value[0] if isinstance(value, list) and value else value
+        decoded = decode_marker(raw_val)
+        if isinstance(decoded, dict):
+            return decoded
+    return {}
+
+
+def _is_valid_trashed_record_uid(uid: str, *, status: str) -> bool:
+    if not uid or any(ch.isspace() for ch in uid):
+        return False
+    if status.casefold() == "folder" and uid.casefold().endswith("record(s)"):
+        return False
+    return True
+
+
+def _normalize_trashed_row(
+    entry: Mapping[str, Any],
+    *,
+    is_primary_marker_label: Any,
+    decode_marker: Any,
+) -> dict[str, Any] | None:
+    status = str(entry.get("Status") or entry.get("status") or "").strip()
+    keeper_uid = str(
+        entry.get("Record UID")
+        or entry.get("record_uid")
+        or entry.get("keeper_uid")
+        or entry.get("uid")
+        or ""
+    ).strip()
+    if not _is_valid_trashed_record_uid(keeper_uid, status=status):
+        return None
+    title = str(entry.get("Name") or entry.get("title") or entry.get("name") or "")
+    record_type = str(
+        entry.get("Record Type") or entry.get("record_type") or entry.get("type") or ""
+    ).strip()
+    deleted_at = entry.get("Deleted At") if "Deleted At" in entry else entry.get("deleted_at")
+    folder_uid = str(entry.get("Folder UID") or entry.get("folder_uid") or "").strip()
+    marker: dict[str, Any] = {}
+    raw_marker = entry.get("marker")
+    if isinstance(raw_marker, Mapping):
+        marker = dict(raw_marker)
+    else:
+        for field_list_key in ("custom", "custom_fields"):
+            marker = _extract_marker_from_custom_fields(
+                entry.get(field_list_key),
+                is_primary_marker_label=is_primary_marker_label,
+                decode_marker=decode_marker,
+            )
+            if marker:
+                break
+    row: dict[str, Any] = {
+        "keeper_uid": keeper_uid,
+        "title": title,
+        "marker": marker,
+    }
+    if record_type:
+        row["record_type"] = record_type
+    if status:
+        row["status"] = status
+    if deleted_at is not None and deleted_at != "":
+        row["deleted_at"] = deleted_at
+    if folder_uid:
+        row["folder_uid"] = folder_uid
+    return row
+
+
+def _trashed_rows_from_cache_map(
+    cache: Any,
+    *,
+    status: str,
+    is_primary_marker_label: Any,
+    decode_marker: Any,
+) -> list[dict[str, Any]]:
+    if not isinstance(cache, Mapping):
+        return []
+    rows: list[dict[str, Any]] = []
+    for rec_uid, rec in cache.items():
+        if not isinstance(rec, Mapping):
+            continue
+        keeper_uid = str(rec.get("record_uid") or rec_uid or "").strip()
+        if not _is_valid_trashed_record_uid(keeper_uid, status=status):
+            continue
+        parsed: Mapping[str, Any] = {}
+        raw_data = rec.get("data_unencrypted")
+        if raw_data:
+            try:
+                loaded = json.loads(raw_data)
+            except (TypeError, ValueError):
+                loaded = None
+            if isinstance(loaded, Mapping):
+                parsed = loaded
+        marker = _extract_marker_from_custom_fields(
+            parsed.get("custom"),
+            is_primary_marker_label=is_primary_marker_label,
+            decode_marker=decode_marker,
+        ) or _extract_marker_from_custom_fields(
+            parsed.get("custom_fields"),
+            is_primary_marker_label=is_primary_marker_label,
+            decode_marker=decode_marker,
+        )
+        row: dict[str, Any] = {
+            "keeper_uid": keeper_uid,
+            "title": str(parsed.get("title") or rec.get("title") or ""),
+            "marker": marker,
+            "marker_checked": True,
+            "status": status,
+        }
+        record_type = str(parsed.get("type") or rec.get("type") or "").strip()
+        if record_type:
+            row["record_type"] = record_type
+        deleted_at = rec.get("date_deleted")
+        if deleted_at:
+            row["deleted_at"] = deleted_at
+        folder_uid = str(rec.get("folder_uid") or "").strip()
+        if folder_uid:
+            row["folder_uid"] = folder_uid
+        rows.append(row)
+    return rows
+
+
+def _parse_trashed_list_payload(raw: Any) -> list[Mapping[str, Any]]:
+    """Validate and extract trashed record rows from ``trash list --format json``."""
+    if isinstance(raw, list):
+        candidate: Any = raw
+    elif isinstance(raw, Mapping):
+        key = next((k for k in ("records", "items", "deleted_records") if k in raw), None)
+        if key is None:
+            raise CapabilityError(
+                reason="Commander `trash list --format json` returned an unrecognized object",
+                next_action="verify Commander Trash API access and retry",
+            )
+        candidate = raw[key]
+        if not isinstance(candidate, list):
+            raise CapabilityError(
+                reason=f"Commander `trash list --format json` field {key!r} is not a list",
+                next_action="verify Commander Trash API output format and retry",
+            )
+    else:
+        raise CapabilityError(
+            reason="Commander `trash list --format json` returned non-array JSON",
+            next_action="verify Commander Trash API output format and retry",
+        )
+    for entry in candidate:
+        if not isinstance(entry, Mapping):
+            raise CapabilityError(
+                reason="Commander `trash list --format json` returned a non-object entry",
+                next_action="verify Commander Trash API output format and retry",
+            )
+    return list(candidate)
+
+
+def _has_non_empty_session_token(params: Any) -> bool:
+    """Return True when *params* carries a non-empty string ``session_token``."""
+    session_token = getattr(params, "session_token", None)
+    return isinstance(session_token, str) and bool(session_token.strip())
+
+
+def _discover_trashed_records_in_process_fallback_guard(
+    deleted: Any, orphaned: Any, shared_folders: Any
+) -> tuple[Any, Any, Any] | None:
+    if deleted is not None and not isinstance(deleted, Mapping):
+        return None
+    if orphaned is not None and not isinstance(orphaned, Mapping):
+        return None
+    if shared_folders is not None and not isinstance(shared_folders, Mapping):
+        return None
+    sf_records = shared_folders.get("records") if isinstance(shared_folders, Mapping) else None
+    if sf_records is not None and not isinstance(sf_records, Mapping):
+        return None
+    return deleted, orphaned, sf_records
 
 
 class _PamCoreDiscoverMixin:
@@ -61,6 +262,7 @@ class _PamCoreDiscoverMixin:
     _gateway_bound_app_name: Any
     _get_cached_keeper_params: Any
     _get_keeper_params: Any
+    _refresh_tokenless_keeper_params: Any
     _get_manifest_name: Any
     _get_manifest_source: Any
     _get_pam_rotation_state: Any
@@ -106,19 +308,28 @@ class _PamCoreDiscoverMixin:
             if _manifest_source_is_sharing(self._get_manifest_source()):
                 return self._discover_sharing_rows()
 
+            source = _manifest_source_dict(self._get_manifest_source())
             folder_uids = self._discover_folder_uids()
             if not folder_uids:
-                raise CapabilityError.from_command(
-                    family="pam-environment.v1",
-                    reason=(
-                        "CommanderCliProvider has no folder_uid for discover(); "
-                        "pass an explicit folder_uid or run apply_plan() first so "
-                        "the provider can resolve the project Resources folder"
-                    ),
-                    next_action="pass --folder-uid (or KEEPER_DECLARATIVE_FOLDER), or call apply_plan() first",
+                family = (
+                    str(source.get("schema") or "pam-environment.v1")
+                    if isinstance(source, Mapping)
+                    else "pam-environment.v1"
                 )
-
-            source = _manifest_source_dict(self._get_manifest_source())
+                raise CapabilityError.from_command(
+                    family=family,
+                    reason=(
+                        f"live discovery for {family} requires an explicit owned folder UID "
+                        "(no folder_uid is pinned)"
+                    ),
+                    next_action=(
+                        "create/find an owned folder UID via `keeper shell` -> `mkdir -uf <name>` "
+                        '-> `ls -l`, then pass `--folder-uid "<22-char-folder-uid>"` or '
+                        '`export KEEPER_DECLARATIVE_FOLDER="<22-char-folder-uid>"`'
+                    ),
+                )
+            if folder_uids == ["/"] and _manifest_source_is_vault(source):
+                return self._discover_vault_root(source)
             pam_scope = (
                 self.validate_pam_discovery_folders(folder_uids)
                 if source and not _manifest_source_is_vault(source)
@@ -127,11 +338,15 @@ class _PamCoreDiscoverMixin:
             pam_params, verified_folder_uids = pam_scope if pam_scope is not None else (None, ())
             records: list[LiveRecord] = []
             seen_uids: set[str] = set()
-            active_params_fast = self._get_cached_keeper_params() or self._get_provider_attr(
-                "_last_in_process_params"
+            active_params: Any = (
+                pam_params
+                if pam_params is not None
+                else (
+                    self._get_cached_keeper_params()
+                    or self._get_provider_attr("_last_in_process_params")
+                )
             )
-            if pam_params is not None:
-                active_params_fast = pam_params
+            active_params_fast = active_params
             in_memory_records: list[LiveRecord] | None = None
             if (
                 active_params_fast is not None
@@ -207,8 +422,13 @@ class _PamCoreDiscoverMixin:
                         folder_records.append((keeper_uid, listing_entry))
 
                     prebatched_for_folder: frozenset[str] = frozenset()
-                    active_params = self._get_cached_keeper_params() or self._get_provider_attr(
-                        "_last_in_process_params"
+                    active_params = (
+                        pam_params
+                        if pam_params is not None
+                        else (
+                            self._get_cached_keeper_params()
+                            or self._get_provider_attr("_last_in_process_params")
+                        )
                     )
                     if (
                         folder_records
@@ -303,10 +523,11 @@ class _PamCoreDiscoverMixin:
                     finally:
                         self._set_provider_attr("_active_prebatched_share_uids", frozenset())
             if _manifest_source_is_vault(self._get_manifest_source()):
+                known_types = _known_vault_types(source)
                 records = [
                     r
                     for r in records
-                    if normalize_vault_record_type(r.resource_type) in VAULT_SUPPORTED_RECORD_TYPES
+                    if normalize_vault_record_type(r.resource_type) in known_types
                 ]
             elif (config_record := self._synthetic_reference_configuration_record()) is not None:
                 existing_idx = next(
@@ -318,6 +539,25 @@ class _PamCoreDiscoverMixin:
                     None,
                 )
                 if existing_idx is None:
+                    owners_map = (
+                        getattr(active_params, "record_owner_cache", None)
+                        if active_params is not None
+                        else None
+                    )
+                    if isinstance(owners_map, Mapping):
+                        from dataclasses import replace  # noqa: PLC0415
+
+                        owner_verified = (
+                            getattr(owners_map.get(config_record.keeper_uid), "owner", None) is True
+                        )
+                        config_record = replace(
+                            config_record,
+                            owned=owner_verified,
+                            payload={
+                                **config_record.payload,
+                                "_vault_owner_verified": owner_verified,
+                            },
+                        )
                     records.append(config_record)
                 else:
                     from dataclasses import replace  # noqa: PLC0415
@@ -352,19 +592,152 @@ class _PamCoreDiscoverMixin:
                     if ref_marker_uid:
                         existing_uid_refs.add(ref_marker_uid)
             if any(r.resource_type == "pamRemoteBrowser" for r in records):
-                if (
-                    self._get_cached_keeper_params() is None
-                    and self._manifest_has_resource_entries()
+                cached = self._get_cached_keeper_params()
+                if not _has_non_empty_session_token(cached) and (
+                    cached is not None or self._manifest_has_resource_entries()
                 ):
                     try:
-                        self._get_keeper_params()
+                        if cached is not None:
+                            self._refresh_tokenless_keeper_params()
+                        else:
+                            self._get_keeper_params()
                     except CapabilityError:
+                        if cached is not None:
+                            raise
                         # Subprocess-only discover remains valid; TunnelDAG merge is best-effort.
-                        pass
-            if self._get_cached_keeper_params() is not None:
-                self._enrich_pam_remote_browser_dag_options(records)
+                if self._get_cached_keeper_params() is not None:
+                    self._enrich_pam_remote_browser_dag_options(records)
             self._enrich_pam_user_rotation_settings(records)
             return records
+
+    def _discover_trashed_records_in_process(
+        self,
+        params: Any,
+        *,
+        is_primary_marker_label: Any,
+        decode_marker: Any,
+    ) -> list[dict[str, Any]] | None:
+        """Read decrypted Trash entries via Commander's ``TrashMixin`` (no 100-char truncation)."""
+        try:
+            record_mod = commander_module("keepercommander.commands.record")
+            trash_mixin = getattr(record_mod, "TrashMixin", None)
+            if trash_mixin is None:
+                return None
+            deleted = trash_mixin.get_deleted_records(params)
+            orphaned = trash_mixin.get_orphaned_records(params)
+            shared_folders = trash_mixin.get_shared_folders(params)
+        except (
+            CapabilityError,
+            AttributeError,
+            KeyError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ):
+            return None
+        validated = _discover_trashed_records_in_process_fallback_guard(
+            deleted, orphaned, shared_folders
+        )
+        if validated is None:
+            return None
+        deleted_map, orphaned_map, sf_records = validated
+        rows: list[dict[str, Any]] = []
+        seen_uids: set[str] = set()
+        for status_label, cache in (
+            ("Record", deleted_map),
+            ("Share", orphaned_map),
+            ("Folder", sf_records),
+        ):
+            for row in _trashed_rows_from_cache_map(
+                cache,
+                status=status_label,
+                is_primary_marker_label=is_primary_marker_label,
+                decode_marker=decode_marker,
+            ):
+                uid = row["keeper_uid"]
+                if uid in seen_uids:
+                    continue
+                seen_uids.add(uid)
+                rows.append(row)
+        return rows
+
+    def _discover_trashed_records(self) -> list[dict[str, Any]]:
+        """Read Keeper Trash entries for missing managed uid_ref checks (fail-closed)."""
+        from keeper_manifest.core.metadata import decode_marker, is_primary_marker_label
+
+        get_attr = getattr(self, "_get_provider_attr", None)
+        get_cached = getattr(self, "_get_cached_keeper_params", None)
+        service_mode = bool(get_attr("_service_mode")) if callable(get_attr) else False
+        run_cmd_attr = get_attr("_run_cmd") if callable(get_attr) else None
+        active_params = (get_cached() if callable(get_cached) else None) or (
+            get_attr("_last_in_process_params") if callable(get_attr) else None
+        )
+        if (
+            active_params is not None
+            and not service_mode
+            and _is_default_run_cmd_fn(run_cmd_attr)
+            and getattr(active_params, "session_token", None)
+        ):
+            in_process_rows = self._discover_trashed_records_in_process(
+                active_params,
+                is_primary_marker_label=is_primary_marker_label,
+                decode_marker=decode_marker,
+            )
+            if in_process_rows is not None:
+                return in_process_rows
+
+        try:
+            payload = self._run_cmd(["trash", "list", "--format", "json"])
+            raw = _load_json(payload, command="trash list --format json")
+        except CapabilityError as exc:
+            safe_reason = str(redact(str(exc.reason or exc)))
+            raise CapabilityError(
+                reason=f"Commander Trash discovery failed: {safe_reason}",
+                next_action=exc.next_action or "verify Commander Trash API access and retry",
+            ) from exc
+        except (OSError, TypeError, ValueError) as exc:
+            safe_reason = str(redact(str(exc))) or type(exc).__name__
+            raise CapabilityError(
+                reason=f"Commander Trash discovery failed: {type(exc).__name__}: {safe_reason}",
+                next_action="verify Commander Trash API access and retry",
+            ) from exc
+        items = _parse_trashed_list_payload(raw)
+        rows: list[dict[str, Any]] = []
+        for entry in items:
+            row = _normalize_trashed_row(
+                entry,
+                is_primary_marker_label=is_primary_marker_label,
+                decode_marker=decode_marker,
+            )
+            if row is not None:
+                rows.append(row)
+        return rows
+
+    def discover_trashed_records(self) -> list[dict[str, Any]]:
+        """Return verified Keeper Trash entries; raise ``CapabilityError`` if unavailable."""
+        return self._discover_trashed_records()
+
+    def _discover_vault_root(self, source: Mapping[str, Any]) -> list[LiveRecord]:
+        """Discover declared vault records that live directly in the vault root."""
+        from dataclasses import replace  # noqa: PLC0415
+
+        from keeper_manifest.providers._commander_mixins.adoption import (  # noqa: PLC0415
+            root_records,
+        )
+
+        known_types = _known_vault_types(source)
+
+        def read() -> list[LiveRecord]:
+            params = self._get_keeper_params()
+            keeper_api_module().sync_down(params)
+            return root_records(params)
+
+        return [
+            replace(row, payload={**row.payload, "_vault_owner_verified": row.owned})
+            for row in self._with_keeper_session_refresh(read)
+            if normalize_vault_record_type(row.resource_type) in known_types
+        ]
 
     def discover_managed_companies(self) -> list[dict[str, Any]]:
         """Load managed companies via in-process ``api.query_enterprise`` (MSP admin)."""
@@ -398,7 +771,14 @@ class _PamCoreDiscoverMixin:
                 except (KeyError, TypeError, ValueError):
                     continue
             rows.sort(key=lambda r: str(r["name"]).casefold())
-            return rows
+            from keeper_manifest.providers._commander.msp_ownership import (  # noqa: PLC0415
+                apply_msp_markers,
+            )
+
+            if not getattr(params, "record_cache", None) and getattr(params, "session_token", None):
+                # Ownership notes live in the vault, which an enterprise query does not load.
+                api.sync_down(params)
+            return apply_msp_markers(rows, params)
 
         @translates_commander_errors(
             action_name="MSP managed-company discover",
@@ -652,7 +1032,7 @@ class _PamCoreDiscoverMixin:
                             role["privileges"] = list(matched_admin["privileges"])
         except (CapabilityError, OwnershipError):
             raise
-        except Exception:  # noqa: BLE001 - best-effort alias/enforcement readback
+        except (AttributeError, TypeError, ValueError):
             pass
 
         manifest_name = str(self._get_manifest_name() or "keeper-enterprise")
@@ -663,7 +1043,7 @@ class _PamCoreDiscoverMixin:
         # ownership markers.
         if not getattr(params, "record_cache", None) and getattr(params, "session_token", None):
             try:
-                import keepercommander.api as _kc_api  # type: ignore[import-not-found]
+                _kc_api = keeper_api_module()
 
                 _kc_api.sync_down(params)
             except Exception as exc:  # noqa: BLE001
@@ -710,6 +1090,8 @@ class _PamCoreDiscoverMixin:
         records are present and ``manifest_source`` lists resources so
         ``pam_configuration_uid_ref`` can resolve for TunnelDAG.
         """
+        if not any(live.resource_type == "pamRemoteBrowser" for live in records):
+            return
         try:
             # Historical ``from ... import`` raised ImportError both for a
             # missing module and a missing attribute; the facade raises
@@ -725,6 +1107,16 @@ class _PamCoreDiscoverMixin:
         params = self._get_cached_keeper_params()
         if params is None:
             return
+        session_token = getattr(params, "session_token", None)
+        if not isinstance(session_token, str) or not session_token.strip():
+            raise CapabilityError(
+                reason=redact(
+                    "remote browser DAG enrichment requires a non-empty Keeper session token"
+                ),
+                next_action=(
+                    "authenticate the Commander session before discovering pamRemoteBrowser records"
+                ),
+            )
         encrypted_session_token, encrypted_transmission_key, transmission_key = get_keeper_tokens(
             params
         )
@@ -820,17 +1212,8 @@ class _PamCoreDiscoverMixin:
         except (CapabilityError, OSError) as exc:
             return [f"could not list tenant PAM configurations: {exc}"]
 
-        live_gateways_by_name: dict[str, dict[str, str]] = {
-            row["gateway_name"]: row for row in gateway_rows if row.get("gateway_name")
-        }
-        live_gateways_by_uid: dict[str, dict[str, str]] = {
-            row["gateway_uid"]: row for row in gateway_rows if row.get("gateway_uid")
-        }
-        live_configs_by_title: dict[str, dict[str, str]] = {
-            row["config_name"]: row for row in config_rows if row.get("config_name")
-        }
-
         gateway_uid_by_ref: dict[str, str] = {}
+        gateway_row_by_ref: dict[str, dict[str, str]] = {}
         issues: list[str] = []
 
         for gateway in gateways:
@@ -843,15 +1226,32 @@ class _PamCoreDiscoverMixin:
             if keeper_uid:
                 # UID-based bypass for cross-enterprise gateways that are invisible
                 # to the authenticating user's pam gateway list (BUG-34).
-                row = live_gateways_by_uid.get(keeper_uid)
+                try:
+                    row = _resolve_live_gateway_row(
+                        gateway_rows,
+                        gateway_uid=str(keeper_uid),
+                        label="gateway",
+                    )
+                except OwnershipError as exc:
+                    issues.append(exc.reason)
+                    continue
                 if row is not None:
                     gateway_uid_by_ref[uid_ref] = row["gateway_uid"]
+                    gateway_row_by_ref[uid_ref] = row
                 else:
                     # Not in pam gateway list (cross-enterprise) - store the declared
                     # UID directly so downstream config associations still work.
-                    gateway_uid_by_ref[uid_ref] = keeper_uid
+                    gateway_uid_by_ref[uid_ref] = str(keeper_uid)
                 continue
-            row = live_gateways_by_name.get(name)
+            try:
+                row = _resolve_live_gateway_row(
+                    gateway_rows,
+                    gateway_name=str(name),
+                    label="gateway",
+                )
+            except OwnershipError as exc:
+                issues.append(exc.reason)
+                continue
             if row is None:
                 issues.append(
                     f"gateway '{name}' (uid_ref={uid_ref}) not found on tenant; "
@@ -859,6 +1259,7 @@ class _PamCoreDiscoverMixin:
                 )
                 continue
             gateway_uid_by_ref[uid_ref] = row["gateway_uid"]
+            gateway_row_by_ref[uid_ref] = row
             declared_app = _get(gateway, "ksm_application_name")
             if declared_app:
                 actual_app, binding_issue = self._gateway_bound_app_name(row)
@@ -874,13 +1275,44 @@ class _PamCoreDiscoverMixin:
                     )
 
         for config in pam_configs:
-            if _get(config, "mode") == "reference_existing":
-                continue  # pre-existing config provided via keeper_uid - not health-checked
             title = _get(config, "title")
             uid_ref = _get(config, "uid_ref") or ""
-            if not title:
+            config_uid = str(_get(config, "keeper_uid") or "").strip()
+            gateway_ref = _get(config, "gateway_uid_ref")
+            if _get(config, "mode") == "reference_existing":
+                if config_uid:
+                    try:
+                        ref_row = _resolve_live_config_row(
+                            config_rows,
+                            config_uid=config_uid,
+                            label="pam_configuration",
+                        )
+                    except OwnershipError as exc:
+                        issues.append(exc.reason)
+                        continue
+                    if ref_row is not None and gateway_ref:
+                        linkage_issue = _check_pam_config_gateway_linkage(
+                            ref_row,
+                            gateway_row_by_ref.get(gateway_ref),
+                            expected_gateway_uid=gateway_uid_by_ref.get(gateway_ref, ""),
+                            config_label=str(title or config_uid),
+                            gateway_ref=str(gateway_ref),
+                        )
+                        if linkage_issue:
+                            issues.append(linkage_issue)
+                continue  # pre-existing config provided via keeper_uid - not health-checked
+            if not title and not config_uid:
                 continue
-            row = live_configs_by_title.get(title)
+            try:
+                row = _resolve_live_config_row(
+                    config_rows,
+                    config_uid=config_uid,
+                    config_name=str(title or ""),
+                    label="pam_configuration",
+                )
+            except OwnershipError as exc:
+                issues.append(exc.reason)
+                continue
             if row is None:
                 issues.append(
                     f"pam_configuration '{title}' (uid_ref={uid_ref}) not found on tenant; "
@@ -892,19 +1324,15 @@ class _PamCoreDiscoverMixin:
                     f"pam_configuration '{title}' has no shared_folder on tenant - "
                     "apply cannot write resources without a bound shared folder"
                 )
-            gateway_ref = _get(config, "gateway_uid_ref")
             if gateway_ref:
-                expected_gateway_uid = gateway_uid_by_ref.get(gateway_ref)
-                actual_gateway_uid = row.get("gateway_uid") or ""
-                if (
-                    expected_gateway_uid
-                    and actual_gateway_uid
-                    and expected_gateway_uid != actual_gateway_uid
-                ):
-                    issues.append(
-                        f"pam_configuration '{title}' declares gateway_uid_ref='{gateway_ref}' "
-                        f"(uid={expected_gateway_uid}) but tenant pairs it with gateway uid "
-                        f"'{actual_gateway_uid}'"
-                    )
+                linkage_issue = _check_pam_config_gateway_linkage(
+                    row,
+                    gateway_row_by_ref.get(gateway_ref),
+                    expected_gateway_uid=gateway_uid_by_ref.get(gateway_ref, ""),
+                    config_label=str(title or config_uid),
+                    gateway_ref=str(gateway_ref),
+                )
+                if linkage_issue:
+                    issues.append(linkage_issue)
 
         return issues

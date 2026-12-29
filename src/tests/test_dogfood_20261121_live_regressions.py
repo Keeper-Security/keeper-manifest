@@ -185,18 +185,22 @@ def test_with_mc_context_reentrant_by_name_after_enterprise_mutated(
 
     def outer(p_outer: Any) -> str:
         assert p_outer is mc_params_358193
-        # Re-enter with same MC name (case-insensitive) even though params.enterprise lost managed_companies
-        handler.with_mc_context("DOGFOOD-20261121-PY", lambda p_inner: seen_inner.append(p_inner))
-        # Re-enter with numeric ID
-        handler.with_mc_context("358193", lambda p_inner: seen_inner.append(p_inner))
+        # RT-22 (0c830305): unverified string-name re-entry after enterprise cache mutation is refused.
+        with pytest.raises(CapabilityError, match="nested switch-to-mc"):
+            handler.with_mc_context("DOGFOOD-20261121-PY", lambda _: None)
+        # Numeric ID string is also unverified without int type once parent cache is unavailable.
+        with pytest.raises(CapabilityError, match="nested switch-to-mc"):
+            handler.with_mc_context("358193", lambda _: None)
+        # Exact int ID re-entry remains allowed.
+        handler.with_mc_context(358193, lambda p_inner: seen_inner.append(p_inner))
         # Nested switch to a DIFFERENT MC must still be rejected
         with pytest.raises(CapabilityError, match="nested switch-to-mc"):
             handler.with_mc_context("dogfood-20261121-kpr", lambda _: None)
         return "ok"
 
     assert handler.with_mc_context("dogfood-20261121-py", outer) == "ok"
-    assert switch_calls == ["dogfood-20261121-py"]
-    assert seen_inner == [mc_params_358193, mc_params_358193]
+    assert switch_calls == ["358193"]
+    assert seen_inner == [mc_params_358193]
     assert fake_msp_mod.current_mc_id is None
 
 
@@ -211,8 +215,12 @@ def test_sharing_sole_owner_revoke_deferred_only_when_parent_sf_deleted(
 
     install_owner_reader(monkeypatch)
     params = native_params()
+    add_owned_folder(params, "PRJ_UID", "Project", shared=False)
     add_owned_folder(params, "SF1", "Team SF", shared=True)
-    params.subfolder_record_cache = {"SF1": set()}
+    params.folder_cache["SF1"].parent_uid = "PRJ_UID"
+    params.folder_cache["PRJ_UID"].subfolders.append("SF1")
+    params.root_folder.subfolders.remove("SF1")
+    params.subfolder_record_cache = {"PRJ_UID": set(), "SF1": set()}
     owner_state = types.SimpleNamespace(_get_keeper_params=lambda: params)
     sole_owner_err = CapabilityError(
         reason=(
@@ -230,7 +238,7 @@ def test_sharing_sole_owner_revoke_deferred_only_when_parent_sf_deleted(
         params.folder_cache.pop("SF1")
         params.shared_folder_cache.pop("SF1")
         params.subfolder_record_cache.pop("SF1")
-        params.root_folder.subfolders.remove("SF1")
+        params.folder_cache["PRJ_UID"].subfolders.remove("SF1")
 
     monkeypatch.setattr(FolderRemoveCommand, "execute", native_delete)
 
@@ -317,6 +325,9 @@ def test_sharing_sole_owner_revoke_deferred_only_when_parent_sf_deleted(
 
     # Case 2: Only ACL deleted (parent SF kept) -> must still raise CapabilityError.
     add_owned_folder(params, "SF1", "Team SF", shared=True)
+    params.folder_cache["SF1"].parent_uid = "PRJ_UID"
+    params.folder_cache["PRJ_UID"].subfolders.append("SF1")
+    params.root_folder.subfolders.remove("SF1")
     params.subfolder_record_cache["SF1"] = set()
     plan_acl_only = Plan(manifest_name="sharing_test", changes=[acl_del])
     with pytest.raises(CapabilityError, match="no other participant"):

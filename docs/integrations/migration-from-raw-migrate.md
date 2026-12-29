@@ -33,7 +33,8 @@ Post-review convergence options (pick one consciously):
 
 ```bash
 keeper-manifest adopt ./acme-run-dir/ --auto-approve
-keeper-manifest --provider commander apply manifests/acme-imported-vault.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out plan.json manifests/acme-imported-vault.yaml
+keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve manifests/acme-imported-vault.yaml
 ```
 
 Marker adoption (`adopt`) differs from converge-through-manifest `apply`; know which invariant you intend.

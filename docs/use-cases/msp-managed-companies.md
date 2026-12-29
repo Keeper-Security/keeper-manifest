@@ -30,7 +30,8 @@ Preview it safely, then apply for real:
 
 ```bash
 keeper-manifest plan  msp-fleet.yaml --provider mock
-keeper-manifest apply msp-fleet.yaml --provider commander
+keeper-manifest plan  msp-fleet.yaml --provider commander --json --out plan.json
+keeper-manifest apply msp-fleet.yaml --provider commander --plan plan.json --expected-plan-sha256 <plan_sha256>
 ```
 
 `plan` shows exactly which companies would be created, resized, or left alone.
@@ -64,10 +65,11 @@ MSP admins review `msp/` merges. Each customer squad iterates its own `customers
 keeper-manifest validate manifests/msp/fleet.yaml
 keeper-manifest --provider commander plan  manifests/msp/fleet.yaml --json
 keeper-manifest --provider commander apply manifests/msp/fleet.yaml --dry-run
-keeper-manifest --provider commander apply manifests/msp/fleet.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out fleet.plan.json manifests/msp/fleet.yaml
+keeper-manifest --provider commander apply --plan fleet.plan.json --expected-plan-sha256 <plan_sha256> --auto-approve manifests/msp/fleet.yaml
 ```
 
-**Delete safety:** a live company is only planned for deletion when its manager matches your manifest and you pass `--allow-delete`.
+**Delete safety:** a company can be deleted only after you `import` it (which stores a private ownership note in the signed-in account's vault; Python-only in this release). From then on, removing it from the manifest and running `apply --allow-delete` **removes the real company**. Without `--allow-delete`, nothing is deleted. Companies that were never imported are left alone, even with the flag. Manifest-driven deletion of an imported company has not been tested against a live tenant.
 
 #### 2. Give each customer a delegated admin
 
@@ -84,7 +86,8 @@ admin_bootstraps:
 ```
 
 ```bash
-keeper-manifest --provider commander apply manifests/msp/target-admins/acme.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out acme-admin.plan.json manifests/msp/target-admins/acme.yaml
+keeper-manifest --provider commander apply --plan acme-admin.plan.json --expected-plan-sha256 <plan_sha256> --auto-approve manifests/msp/target-admins/acme.yaml
 ```
 
 #### 3. Stand up per-customer PAM
@@ -92,7 +95,8 @@ keeper-manifest --provider commander apply manifests/msp/target-admins/acme.yaml
 Each customer gets its own `pam-environment.v1` manifest for gateways, configs, machines, databases, and rotation.
 
 ```bash
-keeper-manifest --provider commander apply manifests/customers/acme/pam.yaml --auto-approve
+keeper-manifest --provider commander plan --json --out acme-pam.plan.json manifests/customers/acme/pam.yaml
+keeper-manifest --provider commander apply --plan acme-pam.plan.json --expected-plan-sha256 <plan_sha256> --auto-approve manifests/customers/acme/pam.yaml
 ```
 
 #### 4. Overlay policy per company

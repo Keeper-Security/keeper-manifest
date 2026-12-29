@@ -51,11 +51,11 @@ from keeper_manifest.core.models_apply_envelope import (
 from keeper_manifest.core.redact import redact
 
 try:
-    from keeper_manifest.core.models_ai_agent import AI_AGENT_FAMILY
+    from keeper_manifest.core.domains.ai.models_ai_agent import AI_AGENT_FAMILY
 except ImportError:
     AI_AGENT_FAMILY = "ai-agent.v1"
 try:
-    from keeper_manifest.core.models_agent_memory_policy import (
+    from keeper_manifest.core.domains.ai.models_agent_memory_policy import (
         AGENT_MEMORY_POLICY_FAMILY,
         load_agent_memory_policy_manifest,
     )
@@ -67,7 +67,7 @@ except ImportError:
 
 
 try:
-    from keeper_manifest.core.models_agentic_skill_policy import (
+    from keeper_manifest.core.domains.ai.models_agentic_skill_policy import (
         AGENTIC_SKILL_POLICY_FAMILY,
         load_agentic_skill_policy_manifest,
     )
@@ -78,22 +78,24 @@ except ImportError:
         return None
 
 
-from keeper_manifest.core.models_enterprise import ENTERPRISE_FAMILY
-from keeper_manifest.core.models_enterprise_api_key import (
+from keeper_manifest.core.domains.enterprise.models_enterprise import ENTERPRISE_FAMILY
+from keeper_manifest.core.domains.enterprise.models_enterprise_api_key import (
     ENTERPRISE_API_KEY_FAMILY,
     EnterpriseApiKeyManifestV1,
 )
 
 try:
-    from keeper_manifest.core.models_epm import EPM_FAMILY
+    from keeper_manifest.core.domains.pam.models_epm import EPM_FAMILY
 except ImportError:
     EPM_FAMILY = "keeper-epm.v1"
 try:
-    from keeper_manifest.core.models_integrations_events import EVENTS_FAMILY
+    from keeper_manifest.core.domains.integrations.models_integrations_events import EVENTS_FAMILY
 except ImportError:
     EVENTS_FAMILY = "keeper-integrations-events.v1"
 try:
-    from keeper_manifest.core.models_integrations_identity import IDENTITY_FAMILY
+    from keeper_manifest.core.domains.integrations.models_integrations_identity import (
+        IDENTITY_FAMILY,
+    )
 except ImportError:
     IDENTITY_FAMILY = "keeper-integrations-identity.v1"
 try:
@@ -101,7 +103,7 @@ try:
 except ImportError:
     K8S_ESO_FAMILY = "keeper-k8s-eso.v1"
 try:
-    from keeper_manifest.core.models_mcp_allowlist import (
+    from keeper_manifest.core.domains.integrations.models_mcp_allowlist import (
         MCP_ALLOWLIST_FAMILY,
         load_mcp_allowlist_manifest,
     )
@@ -113,15 +115,18 @@ except ImportError:
 
 
 try:
-    from keeper_manifest.core.models_nhi import NHI_FAMILY
+    from keeper_manifest.core.domains.ai.models_nhi import NHI_FAMILY
 except ImportError:
     NHI_FAMILY = "nhi-agent.v1"
 try:
-    from keeper_manifest.core.models_pam_extended import PAM_EXTENDED_FAMILY
+    from keeper_manifest.core.domains.pam.models_pam_extended import PAM_EXTENDED_FAMILY
 except ImportError:
     PAM_EXTENDED_FAMILY = "keeper-pam-extended.v1"
 try:
-    from keeper_manifest.core.models_policy import KEEPER_POLICY_FAMILY, PolicyManifestV1
+    from keeper_manifest.core.domains.policy.models_policy import (
+        KEEPER_POLICY_FAMILY,
+        PolicyManifestV1,
+    )
 except ImportError:
     KEEPER_POLICY_FAMILY = "keeper-policy.v1"
 
@@ -130,23 +135,23 @@ except ImportError:
 
 
 try:
-    from keeper_manifest.core.models_privileged_access import PRIVILEGED_ACCESS_FAMILY
+    from keeper_manifest.core.domains.pam.models_privileged_access import PRIVILEGED_ACCESS_FAMILY
 except ImportError:
     PRIVILEGED_ACCESS_FAMILY = "keeper-privileged-access.v1"
 try:
-    from keeper_manifest.core.models_saas_rotation import SAAS_ROTATION_FAMILY
+    from keeper_manifest.core.domains.pam.models_saas_rotation import SAAS_ROTATION_FAMILY
 except ImportError:
     SAAS_ROTATION_FAMILY = "keeper-saas-rotation.v1"
 try:
-    from keeper_manifest.core.models_secrets_sync import SECRETS_SYNC_FAMILY
+    from keeper_manifest.core.domains.pam.models_secrets_sync import SECRETS_SYNC_FAMILY
 except ImportError:
     SECRETS_SYNC_FAMILY = "keeper-secrets-sync.v1"
 try:
-    from keeper_manifest.core.models_email import EMAIL_FAMILY
+    from keeper_manifest.core.domains.integrations.models_email import EMAIL_FAMILY
 except ImportError:
     EMAIL_FAMILY = "keeper-email.v1"
 try:
-    from keeper_manifest.core.models_siem import SIEM_FAMILY
+    from keeper_manifest.core.domains.integrations.models_siem import SIEM_FAMILY
 except ImportError:
     SIEM_FAMILY = "keeper-siem.v1"
 try:
@@ -154,17 +159,17 @@ try:
 except ImportError:
     TERRAFORM_FAMILY = "keeper-terraform.v1"
 try:
-    from keeper_manifest.core.models_tunnel import TUNNEL_FAMILY
+    from keeper_manifest.core.domains.pam.models_tunnel import TUNNEL_FAMILY
 except ImportError:
     TUNNEL_FAMILY = "keeper-tunnel.v1"
-from keeper_manifest.core.models_vault_sharing import (
+from keeper_manifest.core.domains.vault.models_vault_sharing import (
     SHARING_FAMILY,
     SharingManifestV1,
     load_vault_sharing_manifest,
 )
 
 try:
-    from keeper_manifest.core.models_workflow import WORKFLOW_FAMILY
+    from keeper_manifest.core.domains.workflow.models_workflow import WORKFLOW_FAMILY
 except ImportError:
     WORKFLOW_FAMILY = "keeper-workflow.v1"
 from keeper_manifest.core.manifest_alias import (
@@ -210,29 +215,35 @@ from keeper_manifest.core.schema import (
 )
 
 if TYPE_CHECKING:
-    from keeper_manifest.core.models_agent_memory_policy import AgentMemoryPolicyManifest
-    from keeper_manifest.core.models_agentic_skill_policy import AgenticSkillPolicyManifest
-    from keeper_manifest.core.models_ai_agent import AiAgentManifest
-    from keeper_manifest.core.models_email import OutboundEmailManifestV1
-    from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
-    from keeper_manifest.core.models_epm import EpmManifestV1
-    from keeper_manifest.core.models_integrations_events import EventsManifestV1
-    from keeper_manifest.core.models_integrations_identity import IdentityManifestV1
+    from keeper_manifest.core.domains.ai.models_agent_memory_policy import AgentMemoryPolicyManifest
+    from keeper_manifest.core.domains.ai.models_agentic_skill_policy import (
+        AgenticSkillPolicyManifest,
+    )
+    from keeper_manifest.core.domains.ai.models_ai_agent import AiAgentManifest
+    from keeper_manifest.core.domains.ai.models_nhi import NhiAgentManifest
+    from keeper_manifest.core.domains.compliance.models_pqc import PqcPolicyManifestV1
+    from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
+    from keeper_manifest.core.domains.enterprise.models_scim import ScimManifestV1
+    from keeper_manifest.core.domains.integrations.models_email import OutboundEmailManifestV1
+    from keeper_manifest.core.domains.integrations.models_integrations_events import (
+        EventsManifestV1,
+    )
+    from keeper_manifest.core.domains.integrations.models_integrations_identity import (
+        IdentityManifestV1,
+    )
+    from keeper_manifest.core.domains.integrations.models_mcp_allowlist import McpAllowlistManifest
+    from keeper_manifest.core.domains.integrations.models_siem import SiemManifestV1
+    from keeper_manifest.core.domains.ksm.models_ksm import KsmManifestV1
+    from keeper_manifest.core.domains.pam.models_epm import EpmManifestV1
+    from keeper_manifest.core.domains.pam.models_pam_extended import PamExtendedManifestV1
+    from keeper_manifest.core.domains.pam.models_privileged_access import PrivilegedAccessManifestV1
+    from keeper_manifest.core.domains.pam.models_saas_rotation import SaaSRotationManifestV1
+    from keeper_manifest.core.domains.pam.models_secrets_sync import SecretsSyncManifestV1
+    from keeper_manifest.core.domains.pam.models_tunnel import TunnelManifestV1
+    from keeper_manifest.core.domains.spiffe.models_spiffe import SpiffeBindingManifestV1
+    from keeper_manifest.core.domains.workflow.models_workflow import WorkflowManifestV1
     from keeper_manifest.core.models_k8s_eso import K8sEsoManifestV1
-    from keeper_manifest.core.models_ksm import KsmManifestV1
-    from keeper_manifest.core.models_mcp_allowlist import McpAllowlistManifest
-    from keeper_manifest.core.models_nhi import NhiAgentManifest
-    from keeper_manifest.core.models_pam_extended import PamExtendedManifestV1
-    from keeper_manifest.core.models_pqc import PqcPolicyManifestV1
-    from keeper_manifest.core.models_privileged_access import PrivilegedAccessManifestV1
-    from keeper_manifest.core.models_saas_rotation import SaaSRotationManifestV1
-    from keeper_manifest.core.models_scim import ScimManifestV1
-    from keeper_manifest.core.models_secrets_sync import SecretsSyncManifestV1
-    from keeper_manifest.core.models_siem import SiemManifestV1
-    from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1
     from keeper_manifest.core.models_terraform import TerraformIntegrationManifestV1
-    from keeper_manifest.core.models_tunnel import TunnelManifestV1
-    from keeper_manifest.core.models_workflow import WorkflowManifestV1
     from keeper_manifest.core.msp_models import MspManifestV1
     from keeper_manifest.core.vault_models import VaultManifestV1
 
@@ -393,7 +404,7 @@ def load_declarative_manifest_document(
 
 def load_pqc_manifest(source: str | Path) -> PqcPolicyManifestV1:
     """Convenience wrapper - loads and validates a pqc-policy.v1 manifest."""
-    from keeper_manifest.core.models_pqc import PqcPolicyManifestV1
+    from keeper_manifest.core.domains.compliance.models_pqc import PqcPolicyManifestV1
 
     result = load_declarative_manifest(source)
     if not isinstance(result, PqcPolicyManifestV1):
@@ -408,7 +419,7 @@ def load_pqc_manifest(source: str | Path) -> PqcPolicyManifestV1:
 
 def load_spiffe_manifest(source: str | Path) -> SpiffeBindingManifestV1:
     """Convenience wrapper - loads and validates a spiffe-binding.v1 manifest."""
-    from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1
+    from keeper_manifest.core.domains.spiffe.models_spiffe import SpiffeBindingManifestV1
 
     result = load_declarative_manifest(source)
     if not isinstance(result, SpiffeBindingManifestV1):
@@ -438,24 +449,28 @@ class _DeclarativeOptionalLoaders:
 def _import_declarative_optional_loaders() -> _DeclarativeOptionalLoaders:
     loaders = _DeclarativeOptionalLoaders()
     try:
-        from keeper_manifest.core.models_ai_agent import (
+        from keeper_manifest.core.domains.ai.models_ai_agent import (
             load_ai_agent_manifest,  # stripped in public build
         )
     except ImportError:
         load_ai_agent_manifest = None  # type: ignore[assignment]
     loaders.load_ai_agent_manifest = load_ai_agent_manifest
     try:
-        from keeper_manifest.core.models_epm import load_epm_manifest
+        from keeper_manifest.core.domains.pam.models_epm import load_epm_manifest
     except ImportError:
         load_epm_manifest = None  # type: ignore[assignment]
     loaders.load_epm_manifest = load_epm_manifest
     try:
-        from keeper_manifest.core.models_integrations_events import load_events_manifest
+        from keeper_manifest.core.domains.integrations.models_integrations_events import (
+            load_events_manifest,
+        )
     except ImportError:
         load_events_manifest = None  # type: ignore[assignment]
     loaders.load_events_manifest = load_events_manifest
     try:
-        from keeper_manifest.core.models_integrations_identity import load_identity_manifest
+        from keeper_manifest.core.domains.integrations.models_integrations_identity import (
+            load_identity_manifest,
+        )
     except ImportError:
         load_identity_manifest = None  # type: ignore[assignment]
     loaders.load_identity_manifest = load_identity_manifest
@@ -465,24 +480,24 @@ def _import_declarative_optional_loaders() -> _DeclarativeOptionalLoaders:
         load_k8s_eso_manifest = None  # type: ignore[assignment]
     loaders.load_k8s_eso_manifest = load_k8s_eso_manifest
     try:
-        from keeper_manifest.core.models_nhi import load_nhi_manifest
+        from keeper_manifest.core.domains.ai.models_nhi import load_nhi_manifest
     except ImportError:
         load_nhi_manifest = None  # type: ignore[assignment]
     loaders.load_nhi_manifest = load_nhi_manifest
     try:
-        from keeper_manifest.core.models_pam_extended import (
+        from keeper_manifest.core.domains.pam.models_pam_extended import (
             load_pam_extended_manifest,  # stripped in public build
         )
     except ImportError:
         load_pam_extended_manifest = None  # type: ignore[assignment]
     loaders.load_pam_extended_manifest = load_pam_extended_manifest
     try:
-        from keeper_manifest.core.models_siem import load_siem_manifest
+        from keeper_manifest.core.domains.integrations.models_siem import load_siem_manifest
     except ImportError:
         load_siem_manifest = None  # type: ignore[assignment]
     loaders.load_siem_manifest = load_siem_manifest
     try:
-        from keeper_manifest.core.models_email import load_email_manifest
+        from keeper_manifest.core.domains.integrations.models_email import load_email_manifest
     except ImportError:
         load_email_manifest = None  # type: ignore[assignment]
     loaders.load_email_manifest = load_email_manifest
@@ -492,7 +507,7 @@ def _import_declarative_optional_loaders() -> _DeclarativeOptionalLoaders:
         load_terraform_manifest = None  # type: ignore[assignment]
     loaders.load_terraform_manifest = load_terraform_manifest
     try:
-        from keeper_manifest.core.models_tunnel import load_tunnel_manifest
+        from keeper_manifest.core.domains.pam.models_tunnel import load_tunnel_manifest
     except ImportError:
         load_tunnel_manifest = None  # type: ignore[assignment]
     loaders.load_tunnel_manifest = load_tunnel_manifest
@@ -521,7 +536,7 @@ def _load_pam_declarative_manifest(document: dict[str, Any]) -> Manifest:
 
 
 def _load_declarative_core_families(family: str, document: dict[str, Any]) -> Any | None:
-    from keeper_manifest.core.models_ksm import KSM_FAMILY, load_ksm_manifest
+    from keeper_manifest.core.domains.ksm.models_ksm import KSM_FAMILY, load_ksm_manifest
     from keeper_manifest.core.msp_models import load_msp_manifest
     from keeper_manifest.core.vault_models import VAULT_FAMILY, load_vault_manifest
 
@@ -570,7 +585,7 @@ def _load_declarative_agent_policy_families(family: str, document: dict[str, Any
         return load_agent_memory_policy_manifest(document)
     if family == KEEPER_POLICY_FAMILY:
         try:
-            from keeper_manifest.core.models_policy import load_policy_manifest
+            from keeper_manifest.core.domains.policy.models_policy import load_policy_manifest
 
             return load_policy_manifest(document)
         except ImportError:
@@ -719,13 +734,13 @@ def _load_declarative_model_validate_family(family: str, document: dict[str, Any
 
 def _load_declarative_tail_families(family: str, document: dict[str, Any]) -> Any | None:
     if family == "msp-target-admin-bootstrap.v1":
-        from keeper_manifest.core.models_msp_target_admin_bootstrap import (
+        from keeper_manifest.core.domains.msp.models_msp_target_admin_bootstrap import (
             load_msp_target_admin_bootstrap_manifest,
         )
 
         return load_msp_target_admin_bootstrap_manifest(document)
     if family == "keeper-manifest-spec.v1":
-        from keeper_manifest.core.models_keeper_manifest_spec import (
+        from keeper_manifest.core.domains.spec.models_keeper_manifest_spec import (
             load_keeper_manifest_spec,
         )
 
@@ -751,7 +766,7 @@ def _try_load_declarative_by_family(
 
 
 def _raise_unsupported_declarative_family(family: str) -> NoReturn:
-    from keeper_manifest.core.models_ksm import KSM_FAMILY
+    from keeper_manifest.core.domains.ksm.models_ksm import KSM_FAMILY
     from keeper_manifest.core.vault_models import VAULT_FAMILY
 
     raise UnsupportedFamilyError(

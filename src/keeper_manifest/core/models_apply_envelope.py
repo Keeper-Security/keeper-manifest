@@ -12,10 +12,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from keeper_manifest.core.errors import SchemaError
-from keeper_manifest.core.models_msp_target_admin_bootstrap import (
+from keeper_manifest.core.domains.msp.models_msp_target_admin_bootstrap import (
     MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
 )
+from keeper_manifest.core.errors import SchemaError
 from keeper_manifest.core.schema import validate_manifest
 
 APPLY_ENVELOPE_FAMILY: Literal["keeper-manifest-apply-envelope.v1"] = (

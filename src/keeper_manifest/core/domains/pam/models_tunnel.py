@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from keeper_manifest.core.canonical_ref import canonical_ref_key
 from keeper_manifest.core.errors import SchemaError
 
 TUNNEL_FAMILY: Literal["keeper-tunnel.v1"] = "keeper-tunnel.v1"
@@ -101,7 +102,7 @@ class TunnelManifestV1(_TunnelModel):
 
 
 def _ref_uid(ref: str) -> str:
-    return ref.rsplit(":", 1)[-1]
+    return canonical_ref_key(ref)
 
 
 def load_tunnel_manifest(document: dict[str, Any]) -> TunnelManifestV1:

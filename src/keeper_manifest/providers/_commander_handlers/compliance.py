@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import re
@@ -21,16 +20,49 @@ from keeper_manifest.core.outcome_helpers import (
 from keeper_manifest.core.outcome_helpers import (
     reason_conflict_outcome as _reason_conflict_outcome,
 )
-from keeper_manifest.core.path_guard import atomic_write_text
+from keeper_manifest.core.path_guard import (
+    atomic_write_text,
+    is_symlink_or_junction,
+    is_windows_unsafe_path_name,
+    matches_protected_entry_on_disk,
+    normalize_segment_for_match,
+    unsafe_segment_spelling_reason,
+)
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import redact, redact_command_output
 from keeper_manifest.core.report_args import ReportArgsError, validate_report_args
+from keeper_manifest.providers._commander_facade import import_commander_module
 
 _COMPLIANCE_FAMILY = "compliance-bundle.v1"
 _EVIDENCE_STREAM_FAMILY = "continuous-evidence-stream.v1"
 _CMMC_FAMILY = "cmmc-profile.v1"
 _DORA_FAMILY = "dora-profile.v1"
 _CANONICAL_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+_FORBIDDEN_EVIDENCE_SEGMENTS = frozenset(
+    {
+        ".git",
+        ".github",
+        ".githooks",
+        ".husky",
+        ".vscode",
+        ".idea",
+        ".venv",
+        "venv",
+        "node_modules",
+        "site-packages",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".terraform",
+        ".direnv",
+        ".aws",
+        ".ssh",
+        ".gnupg",
+        ".keeper",
+    }
+)
 
 RunCommander = Callable[[list[str]], str]
 
@@ -429,10 +461,8 @@ class ComplianceHandler:
                 details=details,
             )
 
-        _reject_symlinks_under_root(
-            _manifest_base_dir(self._apply_manifest_path), output_path, label="evidence_file"
-        )
-        output_path.parent.mkdir(parents=True, exist_ok=True)
+        base_dir = _manifest_base_dir(self._apply_manifest_path)
+        _reject_symlinks_under_root(base_dir, output_path, label="evidence_file")
         raw = self._run_cmd(command)
         generated_at = datetime.now(UTC).isoformat()
         evidence = {
@@ -445,10 +475,13 @@ class ComplianceHandler:
             "mode": "evidence-generation-only",
             "payload": _parse_report_payload(raw),
         }
-        _reject_symlinks_under_root(
-            _manifest_base_dir(self._apply_manifest_path), output_path, label="evidence_file"
+        _reject_symlinks_under_root(base_dir, output_path, label="evidence_file")
+        atomic_write_text(
+            output_path,
+            json.dumps(evidence, indent=2, sort_keys=True),
+            mode=0o600,
+            root=base_dir,
         )
-        atomic_write_text(output_path, json.dumps(evidence, indent=2, sort_keys=True), mode=0o600)
         state_path = _maybe_update_manifest_generation_state(
             self._apply_manifest_path,
             generated_at,
@@ -568,7 +601,7 @@ def _reconcile_evidence_stream_recipient(
         )
 
     try:
-        alert_mod = importlib.import_module("keepercommander.commands.audit_alerts")
+        alert_mod = import_commander_module("keepercommander.commands.audit_alerts")
     except ImportError as exc:
         raise CapabilityError.from_command(
             family=_EVIDENCE_STREAM_FAMILY,
@@ -886,7 +919,7 @@ def _prepare_evidence_stream_alert_create(
     if get_keeper_params is None:
         return set()
     try:
-        alert_mod = importlib.import_module("keepercommander.commands.audit_alerts")
+        alert_mod = import_commander_module("keepercommander.commands.audit_alerts")
     except ImportError:
         return set()
     mixin = getattr(alert_mod, "AuditSettingMixin", None)
@@ -971,7 +1004,7 @@ def _resolve_created_evidence_stream_alert_id(
 
     if get_keeper_params is not None:
         try:
-            alert_mod = importlib.import_module("keepercommander.commands.audit_alerts")
+            alert_mod = import_commander_module("keepercommander.commands.audit_alerts")
         except ImportError:
             alert_mod = None  # type: ignore[assignment]
         mixin = getattr(alert_mod, "AuditSettingMixin", None) if alert_mod is not None else None
@@ -1235,7 +1268,7 @@ def _report_command(payload: dict[str, Any]) -> list[str]:
 def _manifest_base_dir(apply_manifest_path: str | None) -> Path:
     if apply_manifest_path:
         raw_path = Path(apply_manifest_path).expanduser()
-        if raw_path.is_symlink():
+        if is_symlink_or_junction(raw_path):
             raise CapabilityError.from_command(
                 family=_COMPLIANCE_FAMILY,
                 reason=f"refusing symbolic link for compliance manifest {raw_path.name}",
@@ -1246,25 +1279,87 @@ def _manifest_base_dir(apply_manifest_path: str | None) -> Path:
 
 
 def _reject_symlinks_under_root(root: Path, target: Path, *, label: str) -> None:
-    resolved_root = root.resolve(strict=False)
+    abs_root = Path(os.path.abspath(root))
+    abs_target = Path(os.path.abspath(target))
     try:
-        rel = Path(os.path.abspath(target)).relative_to(resolved_root)
+        rel = abs_target.relative_to(abs_root)
     except ValueError:
-        if target.is_symlink():
-            raise CapabilityError.from_command(
-                family=_COMPLIANCE_FAMILY,
-                reason=f"refusing symbolic link for {label} {target.name}",
-                next_action=f"remove the symbolic link at {target.name} before running apply",
-            ) from None
-        return
-    cur = resolved_root
+        resolved_root = root.resolve(strict=False)
+        try:
+            rel = abs_target.relative_to(resolved_root)
+        except ValueError:
+            if is_symlink_or_junction(target):
+                raise CapabilityError.from_command(
+                    family=_COMPLIANCE_FAMILY,
+                    reason=f"refusing symbolic link for {label} {target.name}",
+                    next_action=f"remove the symbolic link at {target.name} before running apply",
+                ) from None
+            return
+        abs_root = resolved_root
+    cur = abs_root
     for part in rel.parts:
         cur = cur / part
-        if cur.is_symlink():
+        if is_symlink_or_junction(cur):
             raise CapabilityError.from_command(
                 family=_COMPLIANCE_FAMILY,
                 reason=f"refusing symbolic link in {label} path component {part!r}",
-                next_action=f"remove symbolic links beneath {resolved_root} before running apply",
+                next_action=f"remove symbolic links beneath {abs_root} before running apply",
+            )
+
+
+_FORBIDDEN_EVIDENCE_SEGMENTS_FOLDED = frozenset(
+    normalize_segment_for_match(name) for name in _FORBIDDEN_EVIDENCE_SEGMENTS
+)
+
+
+def _reject_forbidden_or_unsafe_segments(path_str: str, *, label: str) -> None:
+    for segment in path_str.replace("\\", "/").split("/"):
+        if not segment or segment == ".":
+            continue
+        spelling_reason = unsafe_segment_spelling_reason(segment)
+        if spelling_reason is not None:
+            raise CapabilityError.from_command(
+                family=_COMPLIANCE_FAMILY,
+                reason=f"unsafe {label} {path_str!r}: {spelling_reason}",
+                next_action=f"choose a clean portable {label}",
+            )
+        folded = normalize_segment_for_match(segment)
+        if folded in _FORBIDDEN_EVIDENCE_SEGMENTS_FOLDED:
+            raise CapabilityError.from_command(
+                family=_COMPLIANCE_FAMILY,
+                reason=f"unsafe {label} {path_str!r}: forbidden path segment {segment!r}",
+                next_action=f"choose a {label} outside repository/config directories",
+            )
+        win_reason = is_windows_unsafe_path_name(segment)
+        if win_reason is not None:
+            raise CapabilityError.from_command(
+                family=_COMPLIANCE_FAMILY,
+                reason=f"unsafe {label} {path_str!r}: {win_reason}",
+                next_action=f"choose a safe portable {label}",
+            )
+
+
+def _reject_samefile_protected_ancestors(root: Path, target: Path, *, label: str) -> None:
+    abs_root = Path(os.path.abspath(root))
+    abs_target = Path(os.path.abspath(target))
+    try:
+        rel = abs_target.relative_to(abs_root)
+    except ValueError:
+        resolved_root = root.resolve(strict=False)
+        try:
+            rel = abs_target.relative_to(resolved_root)
+        except ValueError:
+            return
+        abs_root = resolved_root
+    cur = abs_root
+    for part in rel.parts:
+        cur = cur / part
+        matched = matches_protected_entry_on_disk(cur, _FORBIDDEN_EVIDENCE_SEGMENTS)
+        if matched is not None:
+            raise CapabilityError.from_command(
+                family=_COMPLIANCE_FAMILY,
+                reason=f"unsafe {label} {part!r}: matches protected entry {matched!r} on disk",
+                next_action=f"choose a {label} outside repository/config directories",
             )
 
 
@@ -1282,6 +1377,7 @@ def _safe_evidence_output_path(base_dir: Path, payload: dict[str, Any]) -> Path:
             reason="unsafe evidence_file contains NUL byte",
             next_action="remove NUL bytes from the evidence_file path in the manifest",
         )
+    _reject_forbidden_or_unsafe_segments(evidence_file, label="evidence_file")
     relative = Path(evidence_file)
     if relative.is_absolute() or ".." in relative.parts:
         raise CapabilityError.from_command(
@@ -1289,27 +1385,51 @@ def _safe_evidence_output_path(base_dir: Path, payload: dict[str, Any]) -> Path:
             reason=f"unsafe evidence_file {evidence_file!r}",
             next_action="use a relative evidence_file path inside output_dir",
         )
+    if relative.suffix.lower() != ".json":
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
+            reason=f"unsafe evidence_file {evidence_file!r}: must end with .json",
+            next_action="use a .json filename for controls[].evidence_file",
+        )
 
-    output_dir = Path(str(payload.get("output_dir") or "compliance-evidence/"))
+    output_dir_raw = str(payload.get("output_dir") or "compliance-evidence/")
+    if "\x00" in output_dir_raw:
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
+            reason="unsafe output_dir contains NUL byte",
+            next_action="remove NUL bytes from output_dir in the manifest",
+        )
+    output_dir = Path(output_dir_raw)
     if ".." in output_dir.parts:
         raise CapabilityError.from_command(
             family=_COMPLIANCE_FAMILY,
             reason=f"unsafe output_dir {str(output_dir)!r}",
             next_action="use a relative output_dir beneath the manifest directory",
         )
+    resolved_base = base_dir.resolve(strict=False)
     raw_root = output_dir if output_dir.is_absolute() else (base_dir / output_dir)
     _reject_symlinks_under_root(base_dir, raw_root, label="output_dir")
     root = (
         output_dir.resolve(strict=False)
         if output_dir.is_absolute()
-        else (base_dir / output_dir).resolve(strict=False)
+        else (resolved_base / output_dir).resolve(strict=False)
     )
-    if not root.is_relative_to(base_dir):
+    if not root.is_relative_to(resolved_base):
         raise CapabilityError.from_command(
             family=_COMPLIANCE_FAMILY,
             reason=f"unsafe output_dir {str(output_dir)!r}: path escapes manifest directory",
             next_action="use an output_dir beneath the manifest directory",
         )
+    if root == resolved_base:
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
+            reason=f"unsafe output_dir {str(output_dir)!r}: must be a subdirectory, not manifest root",
+            next_action="use a dedicated output_dir subdirectory such as 'compliance-evidence/'",
+        )
+    if not output_dir.is_absolute():
+        _reject_forbidden_or_unsafe_segments(str(output_dir), label="output_dir")
+    _reject_forbidden_or_unsafe_segments(str(root.relative_to(resolved_base)), label="output_dir")
+    _reject_samefile_protected_ancestors(resolved_base, root, label="output_dir")
     candidate = (root / relative).resolve(strict=False)
     if not candidate.is_relative_to(root):
         raise CapabilityError.from_command(
@@ -1318,6 +1438,7 @@ def _safe_evidence_output_path(base_dir: Path, payload: dict[str, Any]) -> Path:
             next_action="use a relative evidence_file path inside output_dir",
         )
     _reject_symlinks_under_root(root, root / relative, label="evidence_file")
+    _reject_samefile_protected_ancestors(root, root / relative, label="evidence_file")
     return candidate
 
 
@@ -1338,14 +1459,14 @@ def _maybe_update_manifest_generation_state(
     if not apply_manifest_path:
         return None
     raw_manifest = Path(apply_manifest_path).expanduser()
-    if raw_manifest.is_symlink():
+    if is_symlink_or_junction(raw_manifest):
         raise CapabilityError.from_command(
             family=_COMPLIANCE_FAMILY,
             reason=f"refusing symbolic link for compliance manifest {raw_manifest.name}",
             next_action="replace the symbolic link with a regular manifest file",
         )
     manifest_path = Path(os.path.abspath(raw_manifest))
-    if manifest_path.is_symlink():
+    if is_symlink_or_junction(manifest_path):
         raise CapabilityError.from_command(
             family=_COMPLIANCE_FAMILY,
             reason=f"refusing symbolic link for compliance manifest {manifest_path.name}",
@@ -1355,13 +1476,35 @@ def _maybe_update_manifest_generation_state(
         return None
 
     try:
-        raw = manifest_path.read_text(encoding="utf-8")
-        if manifest_path.suffix.lower() == ".json":
-            document = json.loads(raw) if raw.strip() else {}
-        else:
-            import yaml  # noqa: PLC0415
+        from keeper_manifest.core.resource_limits import (  # noqa: PLC0415
+            read_json_file_limited,
+            read_yaml_file_limited,
+        )
 
-            document = yaml.safe_load(raw) or {}
+        if manifest_path.suffix.lower() == ".json":
+            document = (
+                read_json_file_limited(
+                    manifest_path,
+                    max_bytes=10 * 1024 * 1024,
+                    max_depth=64,
+                    label="compliance manifest",
+                    byte_limit_name="KEEPER_MANIFEST_MAX_FILE_BYTES",
+                    depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+                )
+                or {}
+            )
+        else:
+            document = (
+                read_yaml_file_limited(
+                    manifest_path,
+                    max_bytes=10 * 1024 * 1024,
+                    max_depth=64,
+                    label="compliance manifest",
+                    byte_limit_name="KEEPER_MANIFEST_MAX_FILE_BYTES",
+                    depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+                )
+                or {}
+            )
     except Exception as exc:
         raise CapabilityError.from_command(
             family=_COMPLIANCE_FAMILY,
@@ -1391,7 +1534,7 @@ def _maybe_update_manifest_generation_state(
     state["last_generated_at"] = generated_at
     document["state"] = state
 
-    if manifest_path.is_symlink():
+    if is_symlink_or_junction(manifest_path):
         raise CapabilityError.from_command(
             family=_COMPLIANCE_FAMILY,
             reason=f"refusing symbolic link for compliance manifest {manifest_path.name}",

@@ -63,6 +63,7 @@ class _FakeMcParams:
         users: list[dict[str, Any]] | None = None,
         roles: list[dict[str, Any]] | None = None,
         record_cache: dict[str, dict[str, Any]] | None = None,
+        record_owner_cache: dict[str, Any] | None = None,
     ) -> None:
         self.device_token: str | None = None
         self.device_private_key: str | None = None
@@ -74,6 +75,7 @@ class _FakeMcParams:
             ),
         }
         self.record_cache: dict[str, dict[str, Any]] = dict(record_cache or {})
+        self.record_owner_cache: dict[str, Any] = dict(record_owner_cache or {})
 
 
 class _FakeMspParams:
@@ -170,6 +172,7 @@ def _patch_commander_for_totp_server(
     server_seed: str = _SERVER_SEED,
     pyotp_now_values: list[str] | None = None,
     restash_side_effect: Any = None,
+    populate_owner_cache: bool = True,
 ) -> dict[str, Any]:
     """Install fakes for: CreateEnterpriseUserCommand, api, vault, record_management,
     pyotp, EnterpriseUserCommand (role attach), and the new auth_as_user +
@@ -188,6 +191,12 @@ def _patch_commander_for_totp_server(
             params.record_cache = {}
         if record_uid:
             params.record_cache[record_uid] = {"record_uid": record_uid}
+            if populate_owner_cache:
+                owner_cache = getattr(params, "record_owner_cache", None)
+                if not isinstance(owner_cache, dict):
+                    owner_cache = {}
+                    params.record_owner_cache = owner_cache
+                owner_cache.setdefault(record_uid, type("_Owner", (), {"owner": True})())
 
     api_mock.sync_down.side_effect = _sync_down
     api_mock.query_enterprise = MagicMock()
@@ -247,6 +256,12 @@ def _patch_commander_for_totp_server(
     if restash_side_effect is not None:
         rm_mock.update_record.side_effect = restash_side_effect
     monkeypatch.setattr(mixin_mod, "_import_commander_record_management", lambda: rm_mock)
+
+    # Also route sealed gateway facade imports to the same fakes.
+    from keeper_manifest.providers import _commander_facade
+
+    monkeypatch.setattr(_commander_facade, "keeper_vault_module", lambda: vault_mock)
+    monkeypatch.setattr(_commander_facade, "keeper_record_management_module", lambda: rm_mock)
 
     pyotp_mock = MagicMock(name="pyotp")
     pyotp_mock.random_base32 = MagicMock(return_value=_LOCAL_SEED)
@@ -353,12 +368,12 @@ def test_server_side_totp_happy_path_replaces_local_seed_uri(
 # ---------------------------------------------------------------------------
 
 
-def test_auth_as_user_failure_aborts_to_legacy_seed_stash(
+def test_auth_as_user_failure_fails_closed_for_non_admin_even_when_stash_succeeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """auth-as-user raises → no 2fa_add post; legacy seed-stash fires;
-    outcome carries totp_seed_source='operator-vault' and
-    totp_enrolled_server_side=False."""
+    """Negative holdout: admin: false, enrol_totp: true where auth-as-user
+    fails while stash write succeeds MUST fail closed and never return
+    action='create' success."""
     from keeper_manifest.core.errors import CapabilityError
 
     fake_record = _FakeRecord("rec-srv-2")
@@ -373,36 +388,80 @@ def test_auth_as_user_failure_aborts_to_legacy_seed_stash(
         ),
     )
     provider = _Provider()
-    manifest = _manifest({"uid_ref": "demo", "email": "demo@acme.com"})
+    manifest = _manifest({"uid_ref": "demo", "email": "demo@acme.com", "admin": False})
     plan = build_plan(
         manifest_name=MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
         changes=[_create_change("demo", "demo@acme.com")],
         order=["demo"],
     )
-    outcomes = provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
+    with pytest.raises(CapabilityError) as exc_info:
+        provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
 
-    details = outcomes[0].details
-    assert details["totp_enrolled_server_side"] is False
-    assert details["totp_enrolment_required"] is True
-    assert details["totp_seed_source"] == "operator-vault"
+    err = exc_info.value
+    assert err.context["provisioning_state"] == "incomplete_totp_enrolment"
+    assert err.context["login_ready"] is False
+    assert err.context["admin"] is False
+    mfa_status = err.context["mfa_status"]
+    assert mfa_status["requested"] is True
+    assert mfa_status["enrolled_server_side"] is False
+    assert mfa_status["enrolment_required"] is True
+    assert mfa_status["stash_write_succeeded"] is True
+    assert mfa_status["seed_source"] == "operator-vault"
+    assert "do not treat" in (err.next_action or "").lower()
+    assert "enterprise-user --delete" in (err.next_action or "")
     # No 2fa_add post:
     endpoints = [c["endpoint"] for c in fakes["rest_calls"]]
     assert "authentication/2fa_add" not in endpoints
-    # Legacy seed-stash fired with the locally-generated seed:
+    # Stash field alone is never treated as proof of Keeper-side enrollment:
     otp_fields = [f for f in fake_record.fields if f.type == "oneTimeCode"]
     assert len(otp_fields) == 1
     assert _LOCAL_SEED in otp_fields[0].value[0]
 
 
-# ---------------------------------------------------------------------------
-# Test 3 - 2fa_add failure → fallback
-# ---------------------------------------------------------------------------
-
-
-def test_twofa_add_failure_aborts_to_legacy_seed_stash(
+def test_auth_as_user_failure_fails_closed_for_admin_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """2fa_add raises server-side → no validate post; legacy fallback fires."""
+    """admin: true, enrol_totp: true also fails closed and skips admin role attach."""
+    from keeper_manifest.core.errors import CapabilityError
+
+    fake_record = _FakeRecord("rec-srv-2b")
+    _patch_commander_for_totp_server(
+        monkeypatch,
+        record_uid="rec-srv-2b",
+        enterprise_after_sync=[{"username": "admin@acme.com", "enterprise_user_id": 22}],
+        fake_record=fake_record,
+        auth_as_user_side_effect=CapabilityError(
+            reason="device approval did not stick",
+            resource_type="msp-target-admin-bootstrap.v1",
+        ),
+    )
+    provider = _Provider()
+    manifest = _manifest({"uid_ref": "adm", "email": "admin@acme.com", "admin": True})
+    plan = build_plan(
+        manifest_name=MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
+        changes=[_create_change("adm", "admin@acme.com")],
+        order=["adm"],
+    )
+    with pytest.raises(CapabilityError) as exc_info:
+        provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
+
+    err = exc_info.value
+    assert err.context["admin"] is True
+    assert err.context["login_ready"] is False
+    assert "admin role attachment was intentionally skipped" in err.reason
+
+
+# ---------------------------------------------------------------------------
+# Test 3 - 2fa_add failure → fail closed
+# ---------------------------------------------------------------------------
+
+
+def test_twofa_add_failure_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2fa_add raises server-side → no validate post; apply fails closed."""
+    from keeper_manifest.core.errors import CapabilityError
+
     fake_record = _FakeRecord("rec-srv-3")
     fakes = _patch_commander_for_totp_server(
         monkeypatch,
@@ -418,11 +477,12 @@ def test_twofa_add_failure_aborts_to_legacy_seed_stash(
         changes=[_create_change("demo", "demo@acme.com")],
         order=["demo"],
     )
-    outcomes = provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
+    with pytest.raises(CapabilityError) as exc_info:
+        provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
 
-    details = outcomes[0].details
-    assert details["totp_enrolled_server_side"] is False
-    assert details["totp_seed_source"] == "operator-vault"
+    mfa_status = exc_info.value.context["mfa_status"]
+    assert mfa_status["enrolled_server_side"] is False
+    assert mfa_status["seed_source"] == "operator-vault"
     endpoints = [c["endpoint"] for c in fakes["rest_calls"]]
     assert "authentication/2fa_add" in endpoints
     assert "authentication/2fa_add_validate" not in endpoints
@@ -431,15 +491,17 @@ def test_twofa_add_failure_aborts_to_legacy_seed_stash(
 
 
 # ---------------------------------------------------------------------------
-# Test 4 - Validate code mismatch retries once then falls back
+# Test 4 - Validate code mismatch retries once then fails closed
 # ---------------------------------------------------------------------------
 
 
-def test_validate_code_mismatch_retries_once_then_falls_back(
+def test_validate_code_mismatch_retries_once_then_fails_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """First 2fa_add_validate post fails; retry with fresh .now() also fails;
-    fall back to legacy seed-stash."""
+    apply fails closed."""
+    from keeper_manifest.core.errors import CapabilityError
+
     validate_calls = {"n": 0}
 
     def _validate(rq: Any) -> Any:
@@ -461,25 +523,28 @@ def test_validate_code_mismatch_retries_once_then_falls_back(
         changes=[_create_change("demo", "demo@acme.com")],
         order=["demo"],
     )
-    outcomes = provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
+    with pytest.raises(CapabilityError) as exc_info:
+        provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
 
     assert validate_calls["n"] == 2  # one initial + one retry
-    details = outcomes[0].details
-    assert details["totp_enrolled_server_side"] is False
-    assert details["totp_seed_source"] == "operator-vault"
+    mfa_status = exc_info.value.context["mfa_status"]
+    assert mfa_status["enrolled_server_side"] is False
+    assert mfa_status["seed_source"] == "operator-vault"
 
 
 # ---------------------------------------------------------------------------
-# Test 5 - Server enrol succeeded but restash failed
+# Test 5 - Server enrol succeeded but restash failed → fail closed
 # ---------------------------------------------------------------------------
 
 
-def test_server_enrol_success_with_restash_failure_keeps_server_flag(
+def test_server_enrol_success_with_restash_failure_fails_closed_keeping_server_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Server enrol succeeds (the user IS now 2FA-on); restash on the stash
-    record raises; outcome carries totp_enrolled_server_side=True AND
-    restash_succeeded=False so the operator sees the gap."""
+    record raises; apply fails closed while context preserves
+    totp_enrolled_server_side=True AND restash_succeeded=False."""
+    from keeper_manifest.core.errors import CapabilityError
+
     fake_record = _FakeRecord("rec-srv-5")
     _patch_commander_for_totp_server(
         monkeypatch,
@@ -489,18 +554,23 @@ def test_server_enrol_success_with_restash_failure_keeps_server_flag(
         restash_side_effect=RuntimeError("record write failed"),
     )
     provider = _Provider()
-    manifest = _manifest({"uid_ref": "demo", "email": "demo@acme.com"})
+    manifest = _manifest({"uid_ref": "demo", "email": "demo@acme.com", "admin": False})
     plan = build_plan(
         manifest_name=MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
         changes=[_create_change("demo", "demo@acme.com")],
         order=["demo"],
     )
-    outcomes = provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
+    with pytest.raises(CapabilityError) as exc_info:
+        provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
 
-    details = outcomes[0].details
-    assert details["totp_enrolled_server_side"] is True  # server side IS authoritative
-    assert details["totp_seed_source"] == "server-generated"
-    assert details["restash_succeeded"] is False  # stash record is stale
+    err = exc_info.value
+    assert err.context["provisioning_state"] == "incomplete_totp_enrolment"
+    assert err.context["login_ready"] is False
+    mfa_status = err.context["mfa_status"]
+    assert mfa_status["enrolled_server_side"] is True  # server side IS authoritative
+    assert mfa_status["seed_source"] == "server-generated"
+    assert mfa_status["restash_succeeded"] is False  # stash record is stale
+    assert "stash record write failed" in err.reason
 
 
 # ---------------------------------------------------------------------------
@@ -571,9 +641,11 @@ def test_server_seed_format_validation_rejects_non_base32(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Server returns a non-base32 seed → helper refuses to compute a code,
-    falls back to the legacy seed-stash. Crucially, ``pyotp.TOTP`` is not
-    instantiated with a malformed seed (defence-in-depth - pyotp's behaviour
-    on a malformed seed is implementation-defined)."""
+    and apply fails closed. Crucially, ``pyotp.TOTP`` is not instantiated with
+    a malformed seed (defence-in-depth - pyotp's behaviour on a malformed seed
+    is implementation-defined)."""
+    from keeper_manifest.core.errors import CapabilityError
+
     fake_record = _FakeRecord("rec-srv-8")
     fakes = _patch_commander_for_totp_server(
         monkeypatch,
@@ -600,11 +672,12 @@ def test_server_seed_format_validation_rejects_non_base32(
         changes=[_create_change("demo", "demo@acme.com")],
         order=["demo"],
     )
-    outcomes = provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
+    with pytest.raises(CapabilityError) as exc_info:
+        provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
 
-    details = outcomes[0].details
-    assert details["totp_enrolled_server_side"] is False
-    assert details["totp_seed_source"] == "operator-vault"
+    mfa_status = exc_info.value.context["mfa_status"]
+    assert mfa_status["enrolled_server_side"] is False
+    assert mfa_status["seed_source"] == "operator-vault"
     # pyotp.TOTP was never called with the malformed seed:
     assert "!!!NOT-BASE32!!!" not in pyotp_totp_calls
     # 2fa_add WAS posted (we got the bad seed back from it), but
@@ -612,3 +685,32 @@ def test_server_seed_format_validation_rejects_non_base32(
     endpoints = [c["endpoint"] for c in fakes["rest_calls"]]
     assert "authentication/2fa_add" in endpoints
     assert "authentication/2fa_add_validate" not in endpoints
+
+
+@pytest.mark.parametrize("owner_mode", ["missing", "false"])
+def test_unowned_stash_record_fails_closed_with_zero_mutations(
+    monkeypatch: pytest.MonkeyPatch,
+    owner_mode: str,
+) -> None:
+    """Missing or False record_owner_cache entry must refuse restash with PermissionError."""
+    fakes = _patch_commander_for_totp_server(
+        monkeypatch,
+        record_uid="rec-srv-unowned",
+        enterprise_after_sync=[{"username": "demo@acme.com", "enterprise_user_id": 9}],
+        populate_owner_cache=False,
+    )
+    owner_cache = (
+        {}
+        if owner_mode == "missing"
+        else {"rec-srv-unowned": type("_Owner", (), {"owner": False})()}
+    )
+    provider = _Provider(mc_params=_FakeMcParams(record_owner_cache=owner_cache))
+    manifest = _manifest({"uid_ref": "demo", "email": "demo@acme.com"})
+    plan = build_plan(
+        manifest_name=MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
+        changes=[_create_change("demo", "demo@acme.com")],
+        order=["demo"],
+    )
+    with pytest.raises(PermissionError, match="owner_proof"):
+        provider.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=False)
+    fakes["record_management"].update_record.assert_not_called()

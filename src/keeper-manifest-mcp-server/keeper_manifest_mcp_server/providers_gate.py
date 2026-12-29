@@ -9,9 +9,9 @@ import os
 import selectors
 import signal
 import subprocess
-import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ _OUTPUT_BYTES = 8 * 1024 * 1024
 _DEFAULT_MAX_CONCURRENT_SUBPROCESSES = 4
 _DEFAULT_CONCURRENCY_WAIT_SECONDS = 60.0
 _STREAM_CHUNK_BYTES = 65_536
+_READER_JOIN_TIMEOUT_SECONDS = 1.0
 _STDLIB_SUBPROCESS_RUN = subprocess.run
 _ALWAYS_STRIP_ENV_EXACT = frozenset(
     {
@@ -259,20 +260,22 @@ def _drain_pipes_posix(
     eff_timeout: float,
     eff_max_bytes: int,
     eff_cancel: threading.Event | None,
+    terminate_fn: Callable[[subprocess.Popen[bytes]], None] | None = None,
 ) -> None:
     assert proc.stdout is not None
     assert proc.stderr is not None
+    eff_terminate = _terminate_and_reap_process_group if terminate_fn is None else terminate_fn
     totals = {"stdout": 0, "stderr": 0}
     with selectors.DefaultSelector() as sel:
         sel.register(proc.stdout, selectors.EVENT_READ, ("stdout", stdout_file))
         sel.register(proc.stderr, selectors.EVENT_READ, ("stderr", stderr_file))
         while sel.get_map():
             if eff_cancel is not None and eff_cancel.is_set():
-                _terminate_and_reap_process_group(proc)
+                eff_terminate(proc)
                 raise asyncio.CancelledError()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                _terminate_and_reap_process_group(proc)
+                eff_terminate(proc)
                 raise TimeoutError(f"MCP CLI timed out after {eff_timeout:g}s")
             events = sel.select(timeout=min(0.02, remaining))
             for key, _mask in events:
@@ -283,7 +286,7 @@ def _drain_pipes_posix(
                     continue
                 totals[label] += len(chunk)
                 if totals[label] > eff_max_bytes:
-                    _terminate_and_reap_process_group(proc)
+                    eff_terminate(proc)
                     raise ResourceLimitError(f"MCP CLI {label} exceeded {eff_max_bytes} bytes")
                 sink.write(chunk)
 
@@ -297,72 +300,107 @@ def _drain_pipes_windows(
     eff_timeout: float,
     eff_max_bytes: int,
     eff_cancel: threading.Event | None,
+    terminate_fn: Callable[[subprocess.Popen[bytes]], None] | None = None,
+    stuck_pipes: set[Any] | None = None,
 ) -> None:
     """Drain subprocess stdout/stderr via daemon threads (Windows select rejects pipes)."""
     assert proc.stdout is not None
     assert proc.stderr is not None
+    eff_terminate = _terminate_and_reap_process_group if terminate_fn is None else terminate_fn
     stop_event = threading.Event()
     quota_error: list[ResourceLimitError] = []
+    sink_error: list[OSError | ValueError] = []
     error_lock = threading.Lock()
-    totals = {"stdout": 0, "stderr": 0}
 
     def _reader(label: str, pipe: Any, sink: Any) -> None:
-        read_fn = getattr(pipe, "read1", pipe.read)
+        total = 0
+        fd: int | None
+        try:
+            fd = pipe.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = None
+        read_fn = None if fd is not None else getattr(pipe, "read1", pipe.read)
         while not stop_event.is_set():
             try:
-                chunk = read_fn(_STREAM_CHUNK_BYTES)
+                if fd is not None:
+                    chunk = os.read(fd, _STREAM_CHUNK_BYTES)
+                else:
+                    assert read_fn is not None
+                    chunk = read_fn(_STREAM_CHUNK_BYTES)
             except (OSError, ValueError):
                 break
             if not chunk:
                 break
-            totals[label] += len(chunk)
-            if totals[label] > eff_max_bytes:
+            total += len(chunk)
+            if total > eff_max_bytes:
                 with error_lock:
                     if not quota_error:
                         quota_error.append(ResourceLimitError(f"MCP CLI {label} exceeded {eff_max_bytes} bytes"))
                 stop_event.set()
                 break
-            sink.write(chunk)
+            try:
+                sink.write(chunk)
+            except (OSError, ValueError) as exc:
+                with error_lock:
+                    if not sink_error:
+                        sink_error.append(exc)
+                stop_event.set()
+                break
 
-    threads = [
-        threading.Thread(target=_reader, args=("stdout", proc.stdout, stdout_file), daemon=True),
-        threading.Thread(target=_reader, args=("stderr", proc.stderr, stderr_file), daemon=True),
+    pipe_threads = [
+        (proc.stdout, threading.Thread(target=_reader, args=("stdout", proc.stdout, stdout_file), daemon=True)),
+        (proc.stderr, threading.Thread(target=_reader, args=("stderr", proc.stderr, stderr_file), daemon=True)),
     ]
-    for thread in threads:
+    for _pipe, thread in pipe_threads:
         thread.start()
 
+    terminated = False
+    joined = False
+
+    def _terminate_and_join_bounded() -> None:
+        nonlocal terminated, joined
+        stop_event.set()
+        if not terminated:
+            terminated = True
+            eff_terminate(proc)
+        if not joined:
+            joined = True
+            join_deadline = time.monotonic() + _READER_JOIN_TIMEOUT_SECONDS
+            for pipe, thread in pipe_threads:
+                remaining_join = join_deadline - time.monotonic()
+                if thread.is_alive() and remaining_join > 0:
+                    thread.join(timeout=remaining_join)
+                if thread.is_alive() and stuck_pipes is not None:
+                    stuck_pipes.add(pipe)
+
     try:
-        while any(thread.is_alive() for thread in threads):
+        while any(thread.is_alive() for _pipe, thread in pipe_threads):
             if stop_event.is_set():
-                _terminate_and_reap_process_group(proc)
-                for thread in threads:
-                    thread.join(timeout=0.5)
+                _terminate_and_join_bounded()
                 with error_lock:
                     if quota_error:
                         raise quota_error[0]
+                    if sink_error:
+                        raise sink_error[0]
                 break
             if eff_cancel is not None and eff_cancel.is_set():
-                stop_event.set()
-                _terminate_and_reap_process_group(proc)
-                for thread in threads:
-                    thread.join(timeout=0.5)
+                _terminate_and_join_bounded()
                 raise asyncio.CancelledError()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                stop_event.set()
-                _terminate_and_reap_process_group(proc)
-                for thread in threads:
-                    thread.join(timeout=0.5)
+                _terminate_and_join_bounded()
                 raise TimeoutError(f"MCP CLI timed out after {eff_timeout:g}s")
             time.sleep(min(0.02, remaining))
     finally:
         stop_event.set()
-        for thread in threads:
-            thread.join(timeout=0.5)
+        if not joined and any(thread.is_alive() for _pipe, thread in pipe_threads):
+            _terminate_and_join_bounded()
 
     with error_lock:
         if quota_error:
             raise quota_error[0]
+        if sink_error:
+            raise sink_error[0]
 
 
 def run_cli_bounded(
@@ -389,99 +427,24 @@ def run_cli_bounded(
         cancel_event=eff_cancel,
     )
     try:
+        from keeper_manifest.core.boundaries import exec as km_exec  # noqa: PLC0415
+
         with private_child_cwd() as cwd:
-            if subprocess.run is not _STDLIB_SUBPROCESS_RUN:
-                with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
-                    result = subprocess.run(
-                        cmd,
-                        stdout=stdout_file,
-                        stderr=stderr_file,
-                        stdin=subprocess.DEVNULL,
-                        cwd=cwd,
-                        env=_sanitized_subprocess_env(),
-                        timeout=eff_timeout,
-                        check=False,
-                    )
-                    stdout_file.flush()
-                    stderr_file.flush()
-                    raw_out = getattr(result, "stdout", None)
-                    if stdout_file.tell() == 0 and isinstance(raw_out, str):
-                        out_str = raw_out
-                    elif stdout_file.tell() == 0 and isinstance(raw_out, bytes):
-                        if len(raw_out) > eff_max_bytes:
-                            raise ResourceLimitError(f"MCP CLI stdout exceeded {eff_max_bytes} bytes")
-                        out_str = raw_out.decode("utf-8", errors="replace")
-                    else:
-                        out_str = _decode_temp_output(stdout_file, max_bytes=eff_max_bytes, label="stdout")
-                    raw_err = getattr(result, "stderr", None)
-                    if stderr_file.tell() == 0 and isinstance(raw_err, str):
-                        err_str = raw_err
-                    elif stderr_file.tell() == 0 and isinstance(raw_err, bytes):
-                        if len(raw_err) > eff_max_bytes:
-                            raise ResourceLimitError(f"MCP CLI stderr exceeded {eff_max_bytes} bytes")
-                        err_str = raw_err.decode("utf-8", errors="replace")
-                    else:
-                        err_str = _decode_temp_output(stderr_file, max_bytes=eff_max_bytes, label="stderr")
-                    if len(out_str.encode("utf-8")) > eff_max_bytes:
-                        raise ResourceLimitError(f"MCP CLI stdout exceeded {eff_max_bytes} bytes")
-                    if len(err_str.encode("utf-8")) > eff_max_bytes:
-                        raise ResourceLimitError(f"MCP CLI stderr exceeded {eff_max_bytes} bytes")
-                    return subprocess.CompletedProcess(cmd, result.returncode, out_str, err_str)
-
-            with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
-                popen_kwargs: dict[str, Any] = {
-                    "stdin": subprocess.DEVNULL,
-                    "stdout": subprocess.PIPE,
-                    "stderr": subprocess.PIPE,
-                    "cwd": cwd,
-                    "env": _sanitized_subprocess_env(),
-                }
-                if os.name == "nt":
-                    popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                else:
-                    popen_kwargs["start_new_session"] = True
-                proc = subprocess.Popen(cmd, **popen_kwargs)
-                try:
-                    assert proc.stdout is not None
-                    assert proc.stderr is not None
-                    deadline = time.monotonic() + eff_timeout
-                    drain_fn = _drain_pipes_windows if os.name == "nt" else _drain_pipes_posix
-                    drain_fn(
-                        proc,
-                        stdout_file,
-                        stderr_file,
-                        deadline=deadline,
-                        eff_timeout=eff_timeout,
-                        eff_max_bytes=eff_max_bytes,
-                        eff_cancel=eff_cancel,
-                    )
-
-                    while True:
-                        if eff_cancel is not None and eff_cancel.is_set():
-                            _terminate_and_reap_process_group(proc)
-                            raise asyncio.CancelledError()
-                        remaining_wait = deadline - time.monotonic()
-                        if remaining_wait <= 0:
-                            _terminate_and_reap_process_group(proc)
-                            raise TimeoutError(f"MCP CLI timed out after {eff_timeout:g}s")
-                        try:
-                            proc.wait(timeout=min(0.02, remaining_wait))
-                            break
-                        except subprocess.TimeoutExpired:
-                            continue
-
-                    out_text = _decode_temp_output(stdout_file, max_bytes=eff_max_bytes, label="stdout")
-                    err_text = _decode_temp_output(stderr_file, max_bytes=eff_max_bytes, label="stderr")
-                    return subprocess.CompletedProcess(cmd, proc.returncode, out_text, err_text)
-                finally:
-                    for pipe in (proc.stdout, proc.stderr):
-                        if pipe is not None:
-                            try:
-                                pipe.close()
-                            except OSError:
-                                pass
-                    if proc.poll() is None:
-                        _terminate_and_reap_process_group(proc)
+            run_override = subprocess.run if subprocess.run is not _STDLIB_SUBPROCESS_RUN else None
+            drain_fn = _drain_pipes_windows if os.name == "nt" else _drain_pipes_posix
+            return km_exec.run_bounded_popen_with_drain(
+                cmd,
+                cwd=cwd,
+                env=_sanitized_subprocess_env(),
+                timeout=eff_timeout,
+                max_output_bytes=eff_max_bytes,
+                cancel_event=eff_cancel,
+                drain_fn=drain_fn,
+                terminate_fn=_terminate_and_reap_process_group,
+                decode_fn=_decode_temp_output,
+                limit_error_cls=ResourceLimitError,
+                run_override=run_override,
+            )
     finally:
         _SLOT_GATE.release()
 

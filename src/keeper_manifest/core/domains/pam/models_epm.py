@@ -87,7 +87,7 @@ class EpmAuditConfig(_EpmModel):
 class EpmManifestV1(_EpmModel):
     """Top-level ``keeper-epm.v1`` manifest."""
 
-    model_config = ConfigDict(populate_by_name=True, extra="allow", str_strip_whitespace=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", str_strip_whitespace=True)
 
     epm_schema: Literal["keeper-epm.v1"] = Field(default=EPM_FAMILY, alias="schema")
     name: NonEmptyString | None = None

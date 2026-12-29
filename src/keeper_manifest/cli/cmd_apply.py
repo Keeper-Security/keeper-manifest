@@ -4,10 +4,17 @@
 from __future__ import annotations
 
 import importlib
+import sys
+from pathlib import Path
 from typing import Any
+
+import click
 
 from keeper_manifest.cli.apply_envelope import parse_context_overrides
 from keeper_manifest.cli.main import *  # noqa: F403
+from keeper_manifest.cli.main import EXIT_GENERIC, EXIT_SCHEMA
+from keeper_manifest.core.boundaries import output as km_output
+from keeper_manifest.core.errors import ManifestError, SchemaError
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
 _enforce_plaintext_credentials_allowed = cli_main._enforce_plaintext_credentials_allowed
@@ -116,6 +123,42 @@ def _exit_from_plan(*args: Any, **kwargs: Any) -> Any:
     default=False,
     help="Emit machine-readable apply summary and outcomes JSON to stdout.",
 )
+@click.option(
+    "--plan",
+    "plan_file",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="PreparedPlan JSON artifact to verify before mutation.",
+)
+@click.option(
+    "--expected-plan-sha256",
+    "expected_plan_sha256",
+    default=None,
+    help=(
+        "External 64-hex SHA-256 approval digest for --plan "
+        "(required with --plan and for live non-mock --auto-approve without a PreparedPlan)."
+    ),
+)
+@click.option(
+    "--max-deletes",
+    "max_deletes",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Hard upper bound on DELETE operations permitted during apply.",
+)
+@click.option(
+    "--allow-empty-delete",
+    "allow_empty_delete",
+    is_flag=True,
+    default=False,
+    help="Explicitly allow deleting 100% of owned resources (e.g. an empty manifest).",
+)
+@click.option(
+    "--folder-uid",
+    "folder_uid_override",
+    default=None,
+    help="Keeper folder UID scope (for commander provider)",
+)
 @click.pass_context
 def apply(
     ctx: click.Context,
@@ -132,11 +175,18 @@ def apply(
     ack_sealed: bool,
     reconcile_journal: bool,
     as_json: bool,
+    plan_file: Path | None = None,
+    expected_plan_sha256: str | None = None,
+    max_deletes: int | None = None,
+    allow_empty_delete: bool = False,
+    folder_uid_override: str | None = None,
 ) -> None:
     """Apply a manifest through the shared CLI/library implementation."""
     ctx.ensure_object(dict)
     if provider_override is not None:
         ctx.obj["provider"] = provider_override
+    if folder_uid_override is not None:
+        ctx.obj["folder_uid"] = folder_uid_override
     ctx.obj["_allow_terraform_execution"] = allow_terraform_execution
     ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
     try:
@@ -154,10 +204,10 @@ def apply(
                 raise click.UsageError("missing MANIFEST_PATH or at least one --include")
             manifest_workdir = manifest_path.parent
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
+        km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     except ManifestError as exc:
-        click.echo(f"manifest error: {exc}", err=True)
+        km_output.emit_err(f"manifest error: {exc}")
         sys.exit(EXIT_GENERIC)
     options = cli_main.ApplyOptions(
         allow_delete=allow_delete,
@@ -169,6 +219,10 @@ def apply(
         context_overrides=ctx.obj.get("_apply_envelope_context_overrides"),
         reconcile_journal=reconcile_journal,
         as_json=as_json,
+        plan_file=plan_file,
+        expected_plan_sha256=expected_plan_sha256,
+        max_deletes=max_deletes,
+        allow_empty_delete=allow_empty_delete,
     )
     from keeper_manifest.cli._apply.flow import run_apply_command_body
 
@@ -183,39 +237,31 @@ def apply(
         )
     except SchemaError as exc:
         if as_json:
-            import json as _json
-
-            click.echo(
-                _json.dumps(
-                    {
-                        "ok": False,
-                        "error_kind": "schema_error",
-                        "error": str(exc),
-                        "exit_code": EXIT_SCHEMA,
-                    },
-                    indent=2,
-                )
+            km_output.emit_json(
+                {
+                    "ok": False,
+                    "error_kind": "schema_error",
+                    "error": str(exc),
+                    "exit_code": EXIT_SCHEMA,
+                },
+                indent=2,
             )
         else:
-            click.echo(f"validation failed: {exc}", err=True)
+            km_output.emit_err(f"validation failed: {exc}")
         sys.exit(EXIT_SCHEMA)
     except ManifestError as exc:
         if as_json:
-            import json as _json
-
-            click.echo(
-                _json.dumps(
-                    {
-                        "ok": False,
-                        "error_kind": "manifest_error",
-                        "error": str(exc),
-                        "exit_code": EXIT_GENERIC,
-                    },
-                    indent=2,
-                )
+            km_output.emit_json(
+                {
+                    "ok": False,
+                    "error_kind": "manifest_error",
+                    "error": str(exc),
+                    "exit_code": EXIT_GENERIC,
+                },
+                indent=2,
             )
         else:
-            click.echo(f"manifest error: {exc}", err=True)
+            km_output.emit_err(f"manifest error: {exc}")
         sys.exit(EXIT_GENERIC)
 
 

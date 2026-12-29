@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -20,6 +20,10 @@ from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
     _enterprise_user_update_plan,
     _EnterpriseApplyCtx,
+    _live_node_displayname,
+    _resolve_and_verify_enterprise_node_target,
+    _resolve_and_verify_enterprise_role_target,
+    _resolve_and_verify_enterprise_team_target,
     _resolve_enterprise_alias_payload,
     _resolve_external_node_uid_refs,
     _resolve_external_role_uid_refs,
@@ -27,9 +31,12 @@ from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
     _resolve_user_email,
     _row_field,
     _strip_node_ref,
+    _strip_role_ref,
+    _strip_team_ref,
     _team_create_execute_kwargs,
     _team_update_execute_kwargs,
     _verify_enterprise_team_target,
+    _verify_enterprise_user_target,
 )
 from keeper_manifest.providers.commander_cli import (
     _ENTERPRISE_CONFIG_RESOURCE_TYPES,
@@ -37,7 +44,7 @@ from keeper_manifest.providers.commander_cli import (
 )
 
 if TYPE_CHECKING:
-    from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
+    from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
 
 
 def _runtime() -> Any:
@@ -175,26 +182,85 @@ class _EnterpriseApplyMixin:
 
             _params = ctx.active_params()
             used_params_holder[:] = [_params]
+            api_mod = keeper_api_module()
+            if callable(getattr(api_mod, "query_enterprise", None)):
+                api_mod.query_enterprise(_params)
+            ent_cur = getattr(_params, "enterprise", None)
             if is_team_create:
-                ent_before = getattr(_params, "enterprise", None)
-                if isinstance(ent_before, dict) and isinstance(ent_before.get("teams"), list):
-                    pre_team_uids_holder[0] = {
-                        str(row.get("team_uid") or "").strip()
-                        for row in ent_before["teams"]
-                        if isinstance(row, dict) and str(row.get("team_uid") or "").strip()
-                    }
+                if not isinstance(ent_cur, Mapping) or not isinstance(ent_cur.get("teams"), list):
+                    raise CapabilityError(
+                        reason="enterprise team native UID readback is unavailable before CREATE",
+                        uid_ref=change.uid_ref,
+                    )
+                queued_teams = ent_cur.get("queued_teams")
+                if queued_teams is not None and not isinstance(queued_teams, list):
+                    raise CapabilityError(
+                        reason="enterprise queued_teams readback is malformed before CREATE",
+                        uid_ref=change.uid_ref,
+                    )
+                live_teams = [
+                    *ent_cur["teams"],
+                    *(queued_teams if isinstance(queued_teams, list) else []),
+                ]
+                folded_team = team_name.strip().casefold()
+                for row in live_teams:
+                    if not isinstance(row, Mapping):
+                        raise CapabilityError(
+                            reason="enterprise team readback entry is malformed before CREATE",
+                            uid_ref=change.uid_ref,
+                        )
+                    t_uid = str(row.get("team_uid") or "").strip()
+                    t_name = str(row.get("name") or "").strip()
+                    if t_uid and t_uid.casefold() == folded_team:
+                        raise CapabilityError(
+                            reason=(
+                                f"refusing to create enterprise team with name {team_name!r} "
+                                f"colliding with existing team_uid {t_uid!r}"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+                    if t_name and t_name.casefold() == folded_team:
+                        raise CapabilityError(
+                            reason=(
+                                f"refusing to create enterprise team with name {team_name!r} "
+                                "colliding with existing team displayname"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+                pre_team_uids_holder[0] = {
+                    str(row.get("team_uid") or "").strip()
+                    for row in ent_cur["teams"]
+                    if isinstance(row, dict) and str(row.get("team_uid") or "").strip()
+                }
             else:
-                keeper_api_module().query_enterprise(_params)
                 _verify_enterprise_team_target(
-                    getattr(_params, "enterprise", None),
+                    ent_cur,
                     str(change.keeper_uid or "").strip(),
+                    uid_ref=change.uid_ref,
+                )
+            exec_kwargs = dict(team_exec_kwargs)
+            raw_node_ref = str(payload_after.get("node_uid_ref") or "").strip()
+            if raw_node_ref:
+                if not isinstance(ent_cur, Mapping) or not isinstance(ent_cur.get("nodes"), list):
+                    raise CapabilityError(
+                        reason=(
+                            "enterprise node native ID readback is unavailable "
+                            "for team node resolution"
+                        ),
+                        uid_ref=change.uid_ref,
+                    )
+                exec_kwargs["node"] = _resolve_and_verify_enterprise_node_target(
+                    ent_cur,
+                    raw_node_ref,
+                    manifest=ctx.manifest,
+                    node_uid_to_keeper_uid=ctx.node_uid_to_keeper_uid,
                     uid_ref=change.uid_ref,
                 )
             _cmd = enterprise_team_command_cls()
             err_buf = io.StringIO()
             with contextlib.redirect_stderr(err_buf):
                 res = self._execute_enterprise_checked(
-                    _params, lambda: _cmd.execute(_params, **team_exec_kwargs)
+                    _params, lambda: _cmd.execute(_params, **exec_kwargs)
                 )
             captured_stderr = err_buf.getvalue()
             if is_team_create:
@@ -233,6 +299,7 @@ class _EnterpriseApplyMixin:
             )
             if resolved_team_uid and change.uid_ref:
                 ctx.created_team_uids[str(change.uid_ref)] = resolved_team_uid
+                ctx.team_uid_to_keeper_uid[_strip_team_ref(str(change.uid_ref))] = resolved_team_uid
 
         return outcome(
             change,
@@ -298,12 +365,39 @@ class _EnterpriseApplyMixin:
 
         def _run_user_create(
             _user_create_kwargs: Any = user_create_kwargs,
+            _raw_node_hint: Any = raw_node_hint,
             enterprise_user_command_cls: Any = enterprise_user_command_cls,
         ) -> Any:
             _params = ctx.active_params()
+            api_mod = keeper_api_module()
+            if _raw_node_hint and str(_raw_node_hint).strip():
+                if callable(getattr(api_mod, "query_enterprise", None)):
+                    api_mod.query_enterprise(_params)
+            ent_cur = getattr(_params, "enterprise", None)
+            _verify_enterprise_user_target(
+                ent_cur,
+                email,
+                keeper_uid=None,
+                is_create=True,
+                uid_ref=change.uid_ref,
+            )
+            exec_kwargs = dict(_user_create_kwargs)
+            if _raw_node_hint and str(_raw_node_hint).strip():
+                if not isinstance(ent_cur, Mapping) or not isinstance(ent_cur.get("nodes"), list):
+                    raise CapabilityError(
+                        reason="enterprise node native ID readback is unavailable for user CREATE",
+                        uid_ref=change.uid_ref,
+                    )
+                exec_kwargs["node"] = _resolve_and_verify_enterprise_node_target(
+                    ent_cur,
+                    str(_raw_node_hint),
+                    manifest=ctx.manifest,
+                    node_uid_to_keeper_uid=ctx.node_uid_to_keeper_uid,
+                    uid_ref=change.uid_ref,
+                )
             _cmd = enterprise_user_command_cls()
             return self._execute_enterprise_checked(
-                _params, lambda: _cmd.execute(_params, **_user_create_kwargs)
+                _params, lambda: _cmd.execute(_params, **exec_kwargs)
             )
 
         try:
@@ -343,6 +437,16 @@ class _EnterpriseApplyMixin:
                 enterprise_user_command_cls: Any = enterprise_user_command_cls,
             ) -> Any:
                 _params = ctx.active_params()
+                api_mod = keeper_api_module()
+                if callable(getattr(api_mod, "query_enterprise", None)):
+                    api_mod.query_enterprise(_params)
+                _verify_enterprise_user_target(
+                    getattr(_params, "enterprise", None),
+                    _email,
+                    keeper_uid=change.keeper_uid,
+                    is_create=False,
+                    uid_ref=change.uid_ref,
+                )
                 return enterprise_user_command_cls().execute(
                     _params, email=[_email], delete_alias=_alias, force=True
                 )
@@ -368,6 +472,16 @@ class _EnterpriseApplyMixin:
                 enterprise_user_command_cls: Any = enterprise_user_command_cls,
             ) -> Any:
                 _params = ctx.active_params()
+                api_mod = keeper_api_module()
+                if callable(getattr(api_mod, "query_enterprise", None)):
+                    api_mod.query_enterprise(_params)
+                _verify_enterprise_user_target(
+                    getattr(_params, "enterprise", None),
+                    _email,
+                    keeper_uid=change.keeper_uid,
+                    is_create=False,
+                    uid_ref=change.uid_ref,
+                )
                 return enterprise_user_command_cls().execute(
                     _params, email=[_email], add_alias=_alias, force=True
                 )
@@ -403,16 +517,213 @@ class _EnterpriseApplyMixin:
         user_update_kwargs, add_user_aliases, delete_user_aliases = _enterprise_user_update_plan(
             change, ctx.manifest, payload_after, payload_before, email=email
         )
+        before_roles = set(payload_before.get("role_uid_refs") or [])
+        after_roles = set(
+            payload_after.get("role_uid_refs", payload_before.get("role_uid_refs")) or []
+        )
+        add_role_refs = sorted(after_roles - before_roles)
+        remove_role_refs = sorted(before_roles - after_roles)
+
+        before_teams = set(payload_before.get("team_uid_refs") or [])
+        after_teams = set(
+            payload_after.get("team_uid_refs", payload_before.get("team_uid_refs")) or []
+        )
+        add_team_refs = sorted(after_teams - before_teams)
+        remove_team_refs = sorted(before_teams - after_teams)
 
         def _run_user_update(
             _user_update_kwargs: Any = user_update_kwargs,
+            _add_role_refs: list[str] = add_role_refs,
+            _remove_role_refs: list[str] = remove_role_refs,
+            _add_team_refs: list[str] = add_team_refs,
+            _remove_team_refs: list[str] = remove_team_refs,
             enterprise_user_command_cls: Any = enterprise_user_command_cls,
         ) -> Any:
             _params = ctx.active_params()
-            _cmd = enterprise_user_command_cls()
-            return self._execute_enterprise_checked(
-                _params, lambda: _cmd.execute(_params, **_user_update_kwargs)
+            api_mod = keeper_api_module()
+            has_role_mutation = bool(_add_role_refs or _remove_role_refs)
+            has_team_mutation = bool(_add_team_refs or _remove_team_refs)
+            raw_node_val = payload_after.get("node_uid_ref")
+            has_node_mutation = raw_node_val is not None and bool(str(raw_node_val).strip())
+            if (has_role_mutation or has_team_mutation or has_node_mutation) and callable(
+                getattr(api_mod, "query_enterprise", None)
+            ):
+                api_mod.query_enterprise(_params)
+            ent_before = getattr(_params, "enterprise", None)
+            matched_user = _verify_enterprise_user_target(
+                ent_before,
+                email,
+                keeper_uid=change.keeper_uid,
+                is_create=False,
+                uid_ref=change.uid_ref,
             )
+            exec_kwargs = dict(_user_update_kwargs)
+            if has_node_mutation:
+                if not isinstance(ent_before, Mapping) or not isinstance(
+                    ent_before.get("nodes"), list
+                ):
+                    raise CapabilityError(
+                        reason="enterprise node native ID readback is unavailable for user UPDATE",
+                        uid_ref=change.uid_ref,
+                    )
+                exec_kwargs["node"] = _resolve_and_verify_enterprise_node_target(
+                    ent_before,
+                    str(raw_node_val),
+                    manifest=ctx.manifest,
+                    node_uid_to_keeper_uid=ctx.node_uid_to_keeper_uid,
+                    uid_ref=change.uid_ref,
+                )
+            verified_add_ids: list[str] = []
+            verified_remove_ids: list[str] = []
+            if _add_role_refs:
+                verified_add_ids = [
+                    _resolve_and_verify_enterprise_role_target(
+                        ent_before,
+                        role_ref,
+                        manifest=ctx.manifest,
+                        role_uid_to_keeper_uid=ctx.role_uid_to_keeper_uid,
+                        role_uid_to_planned_admin=ctx.role_uid_to_planned_admin,
+                        is_add=True,
+                        uid_ref=change.uid_ref,
+                    )
+                    for role_ref in _add_role_refs
+                ]
+                exec_kwargs["add_role"] = verified_add_ids
+            if _remove_role_refs:
+                verified_remove_ids = [
+                    _resolve_and_verify_enterprise_role_target(
+                        ent_before,
+                        role_ref,
+                        manifest=ctx.manifest,
+                        role_uid_to_keeper_uid=ctx.role_uid_to_keeper_uid,
+                        role_uid_to_planned_admin=ctx.role_uid_to_planned_admin,
+                        is_add=False,
+                        uid_ref=change.uid_ref,
+                    )
+                    for role_ref in _remove_role_refs
+                ]
+                exec_kwargs["remove_role"] = verified_remove_ids
+            verified_add_teams: list[str] = []
+            verified_remove_teams: list[str] = []
+            if _add_team_refs:
+                verified_add_teams = [
+                    _resolve_and_verify_enterprise_team_target(
+                        ent_before,
+                        team_ref,
+                        manifest=ctx.manifest,
+                        team_uid_to_keeper_uid=ctx.team_uid_to_keeper_uid,
+                        uid_ref=change.uid_ref,
+                    )
+                    for team_ref in _add_team_refs
+                ]
+                exec_kwargs["add_team"] = verified_add_teams
+            if _remove_team_refs:
+                verified_remove_teams = [
+                    _resolve_and_verify_enterprise_team_target(
+                        ent_before,
+                        team_ref,
+                        manifest=ctx.manifest,
+                        team_uid_to_keeper_uid=ctx.team_uid_to_keeper_uid,
+                        uid_ref=change.uid_ref,
+                    )
+                    for team_ref in _remove_team_refs
+                ]
+                exec_kwargs["remove_team"] = verified_remove_teams
+            _cmd = enterprise_user_command_cls()
+            res = self._execute_enterprise_checked(
+                _params, lambda: _cmd.execute(_params, **exec_kwargs)
+            )
+            if has_role_mutation or has_team_mutation:
+                if callable(getattr(api_mod, "query_enterprise", None)):
+                    api_mod.query_enterprise(_params)
+                ent_after = getattr(_params, "enterprise", None)
+                if not isinstance(ent_after, Mapping):
+                    raise CapabilityError(
+                        reason="post-apply enterprise readback is unavailable",
+                        uid_ref=change.uid_ref,
+                    )
+                target_user_id = (
+                    str(matched_user.get("enterprise_user_id") or "").strip()
+                    if matched_user is not None
+                    else ""
+                )
+                if not target_user_id and isinstance(ent_after.get("users"), list):
+                    for u in ent_after["users"]:
+                        if (
+                            isinstance(u, Mapping)
+                            and str(u.get("username") or "").strip().casefold() == email.casefold()
+                        ):
+                            target_user_id = str(u.get("enterprise_user_id") or "").strip()
+                            break
+                if not target_user_id:
+                    raise CapabilityError(
+                        reason=(
+                            f"post-apply readback could not resolve enterprise_user_id "
+                            f"for user {email!r}"
+                        ),
+                        uid_ref=change.uid_ref,
+                    )
+                if has_role_mutation:
+                    if not isinstance(ent_after.get("role_users"), list):
+                        raise CapabilityError(
+                            reason="post-apply role_users readback is unavailable",
+                            uid_ref=change.uid_ref,
+                        )
+                    observed_role_ids = {
+                        str(ru.get("role_id") or "").strip()
+                        for ru in ent_after["role_users"]
+                        if isinstance(ru, Mapping)
+                        and str(ru.get("enterprise_user_id") or "").strip() == target_user_id
+                    }
+                    for rid in verified_add_ids:
+                        if rid not in observed_role_ids:
+                            raise CapabilityError(
+                                reason=(
+                                    f"post-apply role_users readback missing added "
+                                    f"role_id {rid!r} for user {email!r}"
+                                ),
+                                uid_ref=change.uid_ref,
+                            )
+                    for rid in verified_remove_ids:
+                        if rid in observed_role_ids:
+                            raise CapabilityError(
+                                reason=(
+                                    f"post-apply role_users readback still contains removed "
+                                    f"role_id {rid!r} for user {email!r}"
+                                ),
+                                uid_ref=change.uid_ref,
+                            )
+                if has_team_mutation:
+                    if not isinstance(ent_after.get("team_users"), list):
+                        raise CapabilityError(
+                            reason="post-apply team_users readback is unavailable",
+                            uid_ref=change.uid_ref,
+                        )
+                    observed_team_uids = {
+                        str(tu.get("team_uid") or "").strip()
+                        for tu in ent_after["team_users"]
+                        if isinstance(tu, Mapping)
+                        and str(tu.get("enterprise_user_id") or "").strip() == target_user_id
+                    }
+                    for tid in verified_add_teams:
+                        if tid not in observed_team_uids:
+                            raise CapabilityError(
+                                reason=(
+                                    f"post-apply team_users readback missing added "
+                                    f"team_uid {tid!r} for user {email!r}"
+                                ),
+                                uid_ref=change.uid_ref,
+                            )
+                    for tid in verified_remove_teams:
+                        if tid in observed_team_uids:
+                            raise CapabilityError(
+                                reason=(
+                                    f"post-apply team_users readback still contains removed "
+                                    f"team_uid {tid!r} for user {email!r}"
+                                ),
+                                uid_ref=change.uid_ref,
+                            )
+            return res
 
         try:
             self._with_keeper_session_refresh(_run_user_update)
@@ -597,20 +908,123 @@ class _EnterpriseApplyMixin:
                 uid_ref=change.uid_ref,
             )
 
+        raw_parent_ref = str(payload_after.get("parent_uid_ref") or "").strip()
+        is_node_create = change.kind is ChangeKind.CREATE
+
         def _run_node_op(
             _node_kwargs: Any = node_kwargs,
+            _raw_parent_ref: str = raw_parent_ref,
             enterprise_node_command_cls: Any = enterprise_node_command_cls,
         ) -> Any:
             _params = ctx.active_params()
+            api_mod = keeper_api_module()
+            if callable(getattr(api_mod, "query_enterprise", None)):
+                api_mod.query_enterprise(_params)
+            ent_before = getattr(_params, "enterprise", None)
+            exec_kwargs = dict(_node_kwargs)
+            pre_node_ids: set[str] | None = None
+            if not isinstance(ent_before, Mapping) or not isinstance(ent_before.get("nodes"), list):
+                raise CapabilityError(
+                    reason="enterprise node native ID readback is unavailable",
+                    uid_ref=change.uid_ref,
+                )
+            live_nodes = ent_before["nodes"]
+            if is_node_create:
+                pre_node_ids = {
+                    str(n.get("node_id") or "").strip()
+                    for n in live_nodes
+                    if isinstance(n, Mapping) and str(n.get("node_id") or "").strip()
+                }
+                folded_name = node_name.strip().casefold()
+                for n in live_nodes:
+                    if not isinstance(n, Mapping):
+                        raise CapabilityError(
+                            reason="enterprise node readback entry is malformed before CREATE",
+                            uid_ref=change.uid_ref,
+                        )
+                    nid = str(n.get("node_id") or "").strip()
+                    nname = _live_node_displayname(n)
+                    if nid and nid.casefold() == folded_name:
+                        raise CapabilityError(
+                            reason=(
+                                f"refusing to create enterprise node with name {node_name!r} "
+                                f"colliding with existing node_id {nid!r}"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+                    if nname and nname.casefold() == folded_name:
+                        raise CapabilityError(
+                            reason=(
+                                f"refusing to create enterprise node with name {node_name!r} "
+                                "colliding with existing node displayname"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+            else:
+                target_nid = str(change.keeper_uid or "").strip()
+                if (
+                    not target_nid
+                    or sum(
+                        isinstance(n, Mapping) and str(n.get("node_id") or "").strip() == target_nid
+                        for n in live_nodes
+                    )
+                    != 1
+                ):
+                    raise CapabilityError(
+                        reason=f"enterprise node native ID {target_nid!r} is missing or ambiguous",
+                        uid_ref=change.uid_ref,
+                    )
+                if any(
+                    isinstance(n, Mapping)
+                    and str(n.get("node_id") or "").strip() != target_nid
+                    and _live_node_displayname(n).casefold() == target_nid.casefold()
+                    for n in live_nodes
+                ):
+                    raise CapabilityError(
+                        reason=f"enterprise node native ID {target_nid!r} collides with another node displayname",
+                        uid_ref=change.uid_ref,
+                    )
+            if _raw_parent_ref:
+                exec_kwargs["parent"] = _resolve_and_verify_enterprise_node_target(
+                    ent_before,
+                    _raw_parent_ref,
+                    manifest=ctx.manifest,
+                    node_uid_to_keeper_uid=ctx.node_uid_to_keeper_uid,
+                    uid_ref=change.uid_ref,
+                )
             _cmd = enterprise_node_command_cls()
             res = self._execute_enterprise_checked(
-                _params, lambda: _cmd.execute(_params, **_node_kwargs)
+                _params, lambda: _cmd.execute(_params, **exec_kwargs)
             )
             if isinstance(getattr(_params, "enterprise", None), dict):
                 try:
-                    keeper_api_module().query_enterprise(_params)
-                except Exception:  # noqa: BLE001 - best-effort snapshot refresh after node create
+                    api_mod.query_enterprise(_params)
+                except PermissionError:
+                    raise
+                except (
+                    CapabilityError,
+                    AttributeError,
+                    TypeError,
+                    ValueError,
+                    OSError,
+                ):
                     pass
+                if is_node_create and pre_node_ids is not None:
+                    ent_after = getattr(_params, "enterprise", None)
+                    if isinstance(ent_after, Mapping) and isinstance(ent_after.get("nodes"), list):
+                        new_nodes = [
+                            n
+                            for n in ent_after["nodes"]
+                            if isinstance(n, Mapping)
+                            and str(n.get("node_id") or "").strip() not in pre_node_ids
+                            and _live_node_displayname(n).casefold() == node_name.strip().casefold()
+                        ]
+                        if len(new_nodes) == 1:
+                            new_nid = str(new_nodes[0].get("node_id") or "").strip()
+                            if new_nid and change.uid_ref:
+                                ctx.node_uid_to_keeper_uid[_strip_node_ref(str(change.uid_ref))] = (
+                                    new_nid
+                                )
             return res
 
         try:
@@ -862,6 +1276,44 @@ class _EnterpriseApplyMixin:
                 if chg_name:
                     node_uid_to_name[_strip_node_ref(str(chg.uid_ref))] = str(chg_name)
 
+        node_uid_to_keeper_uid: dict[str, str] = {}
+        team_uid_to_keeper_uid: dict[str, str] = {}
+        role_uid_to_keeper_uid: dict[str, str] = {}
+        role_uid_to_planned_admin: dict[str, bool] = {}
+        for chg in plan.changes:
+            if chg.resource_type == "enterprise_node" and chg.uid_ref:
+                if chg.keeper_uid is not None and str(chg.keeper_uid).strip():
+                    node_uid_to_keeper_uid[_strip_node_ref(str(chg.uid_ref))] = str(
+                        chg.keeper_uid
+                    ).strip()
+            elif chg.resource_type == "enterprise_team" and chg.uid_ref:
+                if chg.keeper_uid is not None and str(chg.keeper_uid).strip():
+                    team_uid_to_keeper_uid[_strip_team_ref(str(chg.uid_ref))] = str(
+                        chg.keeper_uid
+                    ).strip()
+            elif chg.resource_type == "enterprise_role" and chg.uid_ref:
+                slug = _strip_role_ref(str(chg.uid_ref))
+                if chg.keeper_uid is not None and str(chg.keeper_uid).strip():
+                    role_uid_to_keeper_uid[slug] = str(chg.keeper_uid).strip()
+                after_p = chg.after if isinstance(chg.after, Mapping) else {}
+                before_p = chg.before if isinstance(chg.before, Mapping) else {}
+                role_uid_to_planned_admin[slug] = (
+                    bool(after_p.get("managed_node_uid_refs"))
+                    or bool(after_p.get("privileges"))
+                    or after_p.get("manage_nodes") is True
+                    or after_p.get("cascade_node_management") is True
+                    or (
+                        "managed_node_uid_refs" not in after_p
+                        and bool(before_p.get("managed_node_uid_refs"))
+                    )
+                    or ("privileges" not in after_p and bool(before_p.get("privileges")))
+                    or ("manage_nodes" not in after_p and before_p.get("manage_nodes") is True)
+                    or (
+                        "cascade_node_management" not in after_p
+                        and before_p.get("cascade_node_management") is True
+                    )
+                )
+
         def active_params() -> Any:
             return mc_params if mc_params is not None else self._get_keeper_params()
 
@@ -872,6 +1324,10 @@ class _EnterpriseApplyMixin:
             external_role_uids=external_role_uids,
             external_node_uids=external_node_uids,
             node_uid_to_name=node_uid_to_name,
+            node_uid_to_keeper_uid=node_uid_to_keeper_uid,
+            team_uid_to_keeper_uid=team_uid_to_keeper_uid,
+            role_uid_to_keeper_uid=role_uid_to_keeper_uid,
+            role_uid_to_planned_admin=role_uid_to_planned_admin,
         )
         handlers = self._enterprise_apply_handlers(ctx)
         outcomes: list[ApplyOutcome] = []

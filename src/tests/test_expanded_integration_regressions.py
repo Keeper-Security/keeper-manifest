@@ -335,7 +335,7 @@ def test_report_runner_scrubs_secret_argv_and_echoed_diagnostics(monkeypatch, fa
     from keeper_manifest.cli._report import runner
     from keeper_manifest.core.errors import CapabilityError
 
-    monkeypatch.setattr(runner.shutil, "which", lambda _: "/keeper")
+    monkeypatch.setattr(runner, "resolve_safe_keeper_executable", lambda _: "/keeper")
     # pragma: allowlist nextline secret - Synthetic argv echo canary for redaction test.
     secret = "unique multiword credential"
 
@@ -646,7 +646,7 @@ def test_report_runner_masks_known_environment_password_in_failure(monkeypatch):
     from keeper_manifest.cli._report import runner
     from keeper_manifest.core.errors import CapabilityError
 
-    monkeypatch.setattr(runner.shutil, "which", lambda _: "/keeper")
+    monkeypatch.setattr(runner, "resolve_safe_keeper_executable", lambda _: "/keeper")
     # pragma: allowlist nextline secret - Synthetic environment-password redaction canary.
     secret = "unique keeper session credential"
     monkeypatch.setattr(

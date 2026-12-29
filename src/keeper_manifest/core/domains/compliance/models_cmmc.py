@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CmmcLevel(StrEnum):
@@ -40,6 +40,8 @@ class CmmcControlStatus(StrEnum):
 
 
 class CmmcControlMapping(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     practice_id: str = Field(
         ...,
         description="NIST SP 800-171 practice ID, e.g. '3.1.1', '3.5.3'",
@@ -64,6 +66,8 @@ class CmmcControlMapping(BaseModel):
 
 
 class CmmcScopeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     cui_systems: list[str] = Field(
         default_factory=list,
         description="Keeper Manifest uid_refs of systems processing CUI",
@@ -79,7 +83,7 @@ class CmmcScopeConfig(BaseModel):
 class CmmcProfileManifestV1(BaseModel):
     """Root model for a cmmc-profile.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("cmmc-profile.v1", alias="schema")
     name: str
@@ -97,3 +101,12 @@ class CmmcProfileManifestV1(BaseModel):
         True,
         description="True until Commander exposes a CMMC policy apply verb",
     )
+
+    @model_validator(mode="after")
+    def _require_mapping_report_only(self) -> CmmcProfileManifestV1:
+        if not self.mapping_report_only:
+            raise ValueError(
+                "cmmc-profile.v1 mapping_report_only=false is unsupported: "
+                "Commander has no CMMC policy apply verb"
+            )
+        return self

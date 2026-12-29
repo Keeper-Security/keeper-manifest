@@ -79,7 +79,8 @@ manifest-owned stable id.
 3. Apply only after the plan matches the reviewed intent:
 
    ```bash
-   keeper-manifest --provider commander apply msp-target-admin-bootstrap.yaml --auto-approve
+   keeper-manifest --provider commander plan --json --out plan.json msp-target-admin-bootstrap.yaml
+   keeper-manifest --provider commander apply --plan plan.json --expected-plan-sha256 <plan_sha256> --auto-approve msp-target-admin-bootstrap.yaml
    ```
 
 4. Capture the apply output. The result includes the stash record UID

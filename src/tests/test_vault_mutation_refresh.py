@@ -21,13 +21,15 @@ def test_vault_mutation_refresh_rechecks_native_owner(
     params = SimpleNamespace(
         record_cache={"REC1": {"version": 3, "revision": 1, "data_unencrypted": '{"title":"Old"}'}},
         record_owner_cache={uid: SimpleNamespace(owner=True) for uid in ("REC1", "REC2")},
+        subfolder_record_cache={"FOLDER": {"REC1", "REC2"}},
     )
     sync_count = 0
+    owner_flip_at = 4 if retry and mutation in {"body", "delete"} else (3 if retry else 2)
 
     def sync(p):
         nonlocal sync_count
         sync_count += 1
-        if sync_count >= (3 if retry else 2):
+        if sync_count >= owner_flip_at:
             if owner_after_refresh == "missing":
                 p.record_owner_cache.pop("REC1", None)
             else:
@@ -44,6 +46,7 @@ def test_vault_mutation_refresh_rechecks_native_owner(
         return CommanderCliProvider._with_keeper_session_refresh(session, fn)
 
     class TypedRecord:
+        record_uid = "REC1"
         custom = []
 
     record = TypedRecord()
@@ -77,6 +80,11 @@ def test_vault_mutation_refresh_rechecks_native_owner(
     )
     monkeypatch.setattr(_vault_folders, "keeper_record_management_module", lambda: management)
     monkeypatch.setattr(_vault_folders, "keeper_vault_module", lambda: vault)
+    from keeper_manifest.providers import _commander_facade
+
+    monkeypatch.setattr(_commander_facade, "keeper_api_module", lambda: api)
+    monkeypatch.setattr(_commander_facade, "keeper_record_management_module", lambda: management)
+    monkeypatch.setattr(_commander_facade, "keeper_vault_module", lambda: vault)
     handler = _p3a_r3_vault(
         get_keeper_params=lambda: params,
         with_keeper_session_refresh=refresh,
@@ -93,7 +101,7 @@ def test_vault_mutation_refresh_rechecks_native_owner(
         else:
             handler.vault_delete_record("REC1", expected_revision=1)
     assert effects == ([mutation] if retry and mutation != "batch" else [])
-    assert sync_count == (3 if retry else 2)
+    assert sync_count == owner_flip_at
 
 
 @pytest.mark.parametrize("kind", ["update", "delete"])
@@ -235,6 +243,7 @@ def test_vault_native_delete_invalidates_read_cache(monkeypatch, response_lost):
     params = SimpleNamespace(
         record_cache={"REC1": {"revision": 1}},
         record_owner_cache={"REC1": SimpleNamespace(owner=True)},
+        subfolder_record_cache={"FOLDER": {"REC1"}},
     )
     state = _get_session_tracking(params)
     assert state is not None
@@ -245,9 +254,17 @@ def test_vault_native_delete_invalidates_read_cache(monkeypatch, response_lost):
         assert kwargs == {"record": "REC1", "force": True}
         if response_lost:
             raise CapabilityError(reason="synthetic response loss")
+        p.record_cache.pop(kwargs["record"], None)
+
+    from keeper_manifest.providers import _commander_facade
 
     monkeypatch.setattr(
         _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda p: None),
     )
     monkeypatch.setattr(
         _vault_records,
@@ -268,16 +285,23 @@ def test_vault_native_delete_invalidates_read_cache(monkeypatch, response_lost):
 def _make_delete_harness(
     monkeypatch, params, *, sync_fn=None, with_refresh=None, is_service_mode=None
 ):
+    from keeper_manifest.providers import _commander_facade
+
     removes = []
-    monkeypatch.setattr(
-        _vault_records,
-        "keeper_api_module",
-        lambda: SimpleNamespace(sync_down=sync_fn or (lambda p: None)),
-    )
+    api = SimpleNamespace(sync_down=sync_fn or (lambda p: None))
+    monkeypatch.setattr(_vault_records, "keeper_api_module", lambda: api)
+    monkeypatch.setattr(_commander_facade, "keeper_api_module", lambda: api)
     monkeypatch.setattr(
         _vault_records,
         "record_remove_command_class",
-        lambda: lambda: SimpleNamespace(execute=lambda p, **kw: removes.append((p, kw))),
+        lambda: (
+            lambda: SimpleNamespace(
+                execute=lambda p, **kw: (
+                    removes.append((p, kw)),
+                    p.record_cache.pop(kw["record"], None),
+                )
+            )
+        ),
     )
     handler = _p3a_r3_vault(
         get_keeper_params=lambda: params,
@@ -292,10 +316,44 @@ def test_vault_delete_succeeds_when_uid_owner_and_revision_match(monkeypatch):
     params = SimpleNamespace(
         record_cache={uid: {"revision": 7}},
         record_owner_cache={uid: SimpleNamespace(owner=True)},
+        subfolder_record_cache={"FOLDER": {uid}},
     )
     handler, removes = _make_delete_harness(monkeypatch, params)
     handler.vault_delete_record(uid, expected_revision=7)
     assert removes == [(params, {"record": uid, "force": True})]
+
+
+def test_vault_delete_fails_closed_when_record_remains_in_readback(monkeypatch):
+    from keeper_manifest.providers import _commander_facade
+
+    uid = "AbCdEfGhIjKlMnOpQrStUv"
+    params = SimpleNamespace(
+        record_cache={uid: {"revision": 7}},
+        record_owner_cache={uid: SimpleNamespace(owner=True)},
+        subfolder_record_cache={"FOLDER": {uid}},
+    )
+    monkeypatch.setattr(
+        _vault_records,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda p: None),
+    )
+    monkeypatch.setattr(
+        _commander_facade,
+        "keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda p: None),
+    )
+    monkeypatch.setattr(
+        _vault_records,
+        "record_remove_command_class",
+        lambda: lambda: SimpleNamespace(execute=lambda p, **kw: None),
+    )
+    handler = _p3a_r3_vault(
+        get_keeper_params=lambda: params,
+        with_keeper_session_refresh=lambda fn: fn(),
+        is_service_mode=lambda: False,
+    )
+    with pytest.raises(CapabilityError, match="post-write readback verification failed"):
+        handler.vault_delete_record(uid, expected_revision=7)
 
 
 @pytest.mark.parametrize(
@@ -576,7 +634,14 @@ def test_commander_cli_provider_service_mode_refuses_vault_delete(monkeypatch):
     monkeypatch.setattr(
         _vault_records,
         "record_remove_command_class",
-        lambda: lambda: SimpleNamespace(execute=lambda p, **kw: removes.append((p, kw))),
+        lambda: (
+            lambda: SimpleNamespace(
+                execute=lambda p, **kw: (
+                    removes.append((p, kw)),
+                    p.record_cache.pop(kw["record"], None),
+                )
+            )
+        ),
     )
     provider = CommanderCliProvider(
         folder_uid="FOLDER",

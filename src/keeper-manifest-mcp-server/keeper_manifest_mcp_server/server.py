@@ -29,6 +29,8 @@ except Exception:  # pragma: no cover - fallback for network-blocked installs
     FastMCP = None  # type: ignore[assignment, misc]
     ToolAnnotations = None  # type: ignore[assignment, misc]
 
+from keeper_manifest.core.safe_text import safe_text
+
 from keeper_manifest_mcp_server import __version__
 from keeper_manifest_mcp_server.providers_gate import _CURRENT_CANCEL_EVENT
 from keeper_manifest_mcp_server.redact import redact
@@ -148,6 +150,45 @@ class _BoundedStdin(anyio.AsyncFile[str]):
         return text + "\n"
 
 
+def _dedup_sanitized_key(base: Any, existing: dict[Any, Any]) -> Any:
+    if base not in existing:
+        return base
+    suffix = 2
+    while f"{base} ({suffix})" in existing:
+        suffix += 1
+    return f"{base} ({suffix})"
+
+
+def _sanitize_structured_value(value: Any) -> Any:
+    """Recursively strip ANSI/BiDi control characters from MCP response payloads."""
+    if isinstance(value, dict):
+        sanitized: dict[Any, Any] = {}
+        for key, item in value.items():
+            clean_key = safe_text(key, mode="plain", allow_newlines=False) if isinstance(key, str) else key
+            out_key = _dedup_sanitized_key(clean_key, sanitized)
+            sanitized[out_key] = _sanitize_structured_value(item)
+        return sanitized
+    if isinstance(value, list):
+        return [_sanitize_structured_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize_structured_value(item) for item in value)
+    if isinstance(value, str):
+        return safe_text(value, mode="plain", allow_newlines=True)
+    # FastMCP CallToolResult / TextContent Pydantic models.
+    model_copy = getattr(value, "model_copy", None)
+    if callable(model_copy):
+        updates: dict[str, Any] = {}
+        if hasattr(value, "text") and isinstance(value.text, str):
+            updates["text"] = safe_text(value.text, mode="plain", allow_newlines=True)
+        if hasattr(value, "content") and value.content is not None:
+            updates["content"] = _sanitize_structured_value(value.content)
+        if hasattr(value, "structuredContent") and value.structuredContent is not None:
+            updates["structuredContent"] = _sanitize_structured_value(value.structuredContent)
+        if updates:
+            return model_copy(update=updates)
+    return value
+
+
 if FastMCP is not None:
 
     class GuardedFastMCP(FastMCP):
@@ -158,7 +199,8 @@ if FastMCP is not None:
 
             try:
                 _validate_tool_arguments(arguments)
-                return await super().call_tool(name, arguments)
+                result = await super().call_tool(name, arguments)
+                return _sanitize_structured_value(result)
             except Exception:
                 # Framework validation includes repr(input); no input echoes.
                 raise ToolError("MCP tool input or execution rejected") from None
@@ -202,8 +244,8 @@ class FastMCPStub:
         try:
             res = self._tools[name]["func"](**arguments)
             if inspect.isawaitable(res):
-                return await res
-            return res
+                return _sanitize_structured_value(await res)
+            return _sanitize_structured_value(res)
         except Exception:
             raise RuntimeError("MCP tool input or execution rejected") from None
 

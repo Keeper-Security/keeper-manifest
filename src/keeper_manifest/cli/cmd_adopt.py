@@ -110,7 +110,6 @@ from typing import Any
 
 import click
 from rich.console import Console
-from rich.table import Table
 
 import keeper_manifest.core.adoption.engine as _adoption_engine
 from keeper_manifest._obs import get_logger, log_event
@@ -271,34 +270,51 @@ def adopt_cmd(
         try:
             _check_contract_version(run_dir, console)
         except ImportError as exc:
-            console.print(f"[red]error:[/] {exc}")
+            from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
+            km_output.emit_rich_segments([("error: ", "red"), (str(exc), None)], console=console)
             sys.exit(EXIT_GENERIC)
         contract_checked = True
+    from keeper_manifest.core.boundaries import output as km_output  # noqa: PLC0415
+
     manifest_csv = run_dir / "manifest.csv"
     if not manifest_csv.exists():
-        console.print(
-            f"[red]error:[/] {run_dir} does not contain manifest.csv - not a migration run-dir",
-            highlight=False,
+        km_output.emit_rich_segments(
+            [
+                ("error: ", "red"),
+                (f"{run_dir} does not contain manifest.csv - not a migration run-dir", None),
+            ],
+            console=console,
         )
         sys.exit(EXIT_GENERIC)
     audit_log = resolve_audit_log_path(run_dir / "audit.log")
     if not skip_audit_verify:
         if not audit_log.exists():
-            console.print(
-                "[yellow]warn:[/] audit.log not found - pass --skip-audit-verify to suppress this check"
+            km_output.emit_rich_segments(
+                [
+                    ("warn: ", "yellow"),
+                    ("audit.log not found - pass --skip-audit-verify to suppress this check", None),
+                ],
+                console=console,
             )
             sys.exit(EXIT_CAPABILITY)
         try:
             _verify_audit_log(audit_log)
         except AuditChainCorrupt as exc:
-            console.print(f"[red]audit chain corrupt:[/] {exc}")
+            km_output.emit_rich_segments(
+                [("audit chain corrupt: ", "red"), (str(exc), None)], console=console
+            )
             sys.exit(EXIT_CAPABILITY)
         except ImportError as exc:
-            console.print(f"[red]error:[/] {exc}")
+            km_output.emit_rich_segments([("error: ", "red"), (str(exc), None)], console=console)
             sys.exit(EXIT_GENERIC)
         if verbose:
-            console.print(
-                "[green]audit.log:[/] hash chain consistent (not cryptographically signed)"
+            km_output.emit_rich_segments(
+                [
+                    ("audit.log: ", "green"),
+                    ("hash chain consistent (not cryptographically signed)", None),
+                ],
+                console=console,
             )
         log_event(_LOG, "adopt_import.audit_verified", run_dir=str(run_dir))
     if not skip_sha256:
@@ -317,12 +333,15 @@ def adopt_cmd(
         try:
             _check_contract_version(run_dir, console)
         except ImportError as exc:
-            console.print(f"[red]error:[/] {exc}")
+            km_output.emit_rich_segments([("error: ", "red"), (str(exc), None)], console=console)
             sys.exit(EXIT_GENERIC)
     try:
         manifest_rows = _parse_manifest_csv(manifest_csv)
     except (OSError, csv.Error, ImportError) as exc:
-        console.print(f"[red]error:[/] cannot read manifest.csv: {type(exc).__name__}")
+        km_output.emit_rich_segments(
+            [("error: ", "red"), (f"cannot read manifest.csv: {type(exc).__name__}", None)],
+            console=console,
+        )
         sys.exit(EXIT_GENERIC)
     records_export_dir = _records_export_dir(run_dir)
     try:
@@ -330,19 +349,24 @@ def adopt_cmd(
             manifest_rows, records_export_dir, verbose, console, suspect_threshold
         )
     except ImportError as exc:
-        console.print(f"[red]error:[/] {exc}")
+        km_output.emit_rich_segments([("error: ", "red"), (str(exc), None)], console=console)
         sys.exit(EXIT_GENERIC)
     suspect_rows = [r for r in paired if r.suspect]
     suspect_count = len(suspect_rows)
     clean_paired = [r for r in paired if not r.suspect]
-    table = Table(show_header=True, header_style="bold")
-    table.add_column("Category")
-    table.add_column("Count", justify="right")
-    table.add_row("paired (adoption candidates)", str(len(clean_paired)))
-    table.add_row("[yellow]suspect (pre-existing marker)[/]", str(suspect_count))
-    table.add_row("unpaired / ambiguous", str(unpaired_count))
-    table.add_row("skipped", str(skipped_count))
-    console.print(table)
+    km_output.emit_rich_table(
+        None,
+        ["Category", "Count"],
+        [
+            ["paired (adoption candidates)", len(clean_paired)],
+            ["suspect (pre-existing marker)", suspect_count],
+            ["unpaired / ambiguous", unpaired_count],
+            ["skipped", skipped_count],
+        ],
+        console=console,
+        show_header=True,
+        header_style="bold",
+    )
     log_event(
         _LOG,
         "adopt_import.rows_collected",
@@ -352,8 +376,16 @@ def adopt_cmd(
         skipped=skipped_count,
     )
     if suspect_count > suspect_threshold:
-        console.print(
-            f"[red]abort:[/] {suspect_count} suspect row(s) exceeds threshold {suspect_threshold}. Inspect {records_export_dir.name}/ for pre-existing ownership markers before proceeding."
+        km_output.emit_rich_segments(
+            [
+                ("abort: ", "red"),
+                (
+                    f"{suspect_count} suspect row(s) exceeds threshold {suspect_threshold}. "
+                    f"Inspect {records_export_dir.name}/ for pre-existing ownership markers before proceeding.",
+                    None,
+                ),
+            ],
+            console=console,
         )
         sys.exit(EXIT_CAPABILITY)
     manifest_name = run_dir.name
@@ -362,27 +394,34 @@ def adopt_cmd(
             content = _build_manifest_yaml(clean_paired, manifest_name, commander_config)
             if not _write_output_manifest(output, content, console):
                 sys.exit(EXIT_GENERIC)
-            console.print(f"manifest YAML written to {output}")
+            km_output.emit_rich_line(f"manifest YAML written to {output}", console=console)
         else:
             click.echo("Dry-run: no records adopted, nothing to write.")
         raise SystemExit(0)
     if not clean_paired:
-        console.print("no paired records to adopt.")
+        km_output.emit_rich_line("no paired records to adopt.", console=console)
         if output:
             content = _build_manifest_yaml(clean_paired, manifest_name, commander_config)
             if not _write_output_manifest(output, content, console):
                 sys.exit(EXIT_GENERIC)
-            console.print(f"manifest YAML written to {output}")
+            km_output.emit_rich_line(f"manifest YAML written to {output}", console=console)
         sys.exit(EXIT_OK)
     if dry_run:
-        console.print(f"[dim]dry-run:[/] {len(clean_paired)} record(s) would be adopted")
+        km_output.emit_rich_segments(
+            [("dry-run: ", "dim"), (f"{len(clean_paired)} record(s) would be adopted", None)],
+            console=console,
+        )
         if output:
             content = _build_manifest_yaml(clean_paired, manifest_name, commander_config)
             if not _write_output_manifest(output, content, console):
                 sys.exit(EXIT_GENERIC)
-            console.print(f"manifest YAML written to {output}")
+            km_output.emit_rich_line(f"manifest YAML written to {output}", console=console)
         elif verbose:
-            console.print(_build_manifest_yaml(clean_paired, manifest_name, commander_config))
+            km_output.emit_rich_segments(
+                [(_build_manifest_yaml(clean_paired, manifest_name, commander_config), None)],
+                console=console,
+                allow_newlines=True,
+            )
         log_event(_LOG, "adopt_import.dry_run_complete", candidates=len(clean_paired))
         sys.exit(EXIT_OK)
     if not auto_approve:
@@ -392,13 +431,16 @@ def adopt_cmd(
     outcomes = _write_markers(clean_paired, manifest_name, console, verbose)
     adopted = sum(1 for o in outcomes if o["status"] == "adopted")
     errors = sum(1 for o in outcomes if o["status"] == "error")
-    console.print(f"[green]done:[/] {adopted} adopted, {errors} error(s)")
+    km_output.emit_rich_segments(
+        [("done: ", "green"), (f"{adopted} adopted, {errors} error(s)", None)],
+        console=console,
+    )
     log_event(_LOG, "adopt_import.complete", adopted=adopted, errors=errors)
     if output:
         content = _build_manifest_yaml(clean_paired, manifest_name, commander_config)
         if not _write_output_manifest(output, content, console):
             sys.exit(EXIT_GENERIC)
-        console.print(f"manifest YAML written to {output}")
+        km_output.emit_rich_line(f"manifest YAML written to {output}", console=console)
     if errors:
         sys.exit(EXIT_GENERIC)
     sys.exit(EXIT_OK)
