@@ -21,6 +21,7 @@ from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
     _enterprise_user_update_plan,
     _EnterpriseApplyCtx,
     _live_node_displayname,
+    _require_enterprise_ownership,
     _resolve_and_verify_enterprise_node_target,
     _resolve_and_verify_enterprise_role_target,
     _resolve_and_verify_enterprise_team_target,
@@ -109,6 +110,7 @@ class _EnterpriseApplyMixin:
         manifest: EnterpriseManifestV1 | None = None,
         *,
         dry_run: bool = False,
+        adopt: bool = False,
     ) -> list[ApplyOutcome]:
         """Apply ``keeper-enterprise.v1`` through Commander enterprise commands.
 
@@ -122,10 +124,10 @@ class _EnterpriseApplyMixin:
             return self._with_mc_context(
                 target_mc,
                 lambda mc_params: self._apply_enterprise_plan_inner(
-                    plan, manifest, mc_params, dry_run=False
+                    plan, manifest, mc_params, dry_run=False, adopt=adopt
                 ),
             )
-        return self._apply_enterprise_plan_inner(plan, manifest, None, dry_run=dry_run)
+        return self._apply_enterprise_plan_inner(plan, manifest, None, dry_run=dry_run, adopt=adopt)
 
     def _apply_enterprise_team_change(
         self,
@@ -233,11 +235,65 @@ class _EnterpriseApplyMixin:
                     if isinstance(row, dict) and str(row.get("team_uid") or "").strip()
                 }
             else:
+                target_team_uid = str(change.keeper_uid or "").strip()
                 _verify_enterprise_team_target(
                     ent_cur,
-                    str(change.keeper_uid or "").strip(),
+                    target_team_uid,
                     uid_ref=change.uid_ref,
                 )
+                _require_enterprise_ownership(
+                    _params,
+                    ctx,
+                    block="teams",
+                    keeper_uid=target_team_uid,
+                    change=change,
+                    allow_adoption=True,
+                )
+                before_name = str((change.before or {}).get("name") or "").strip()
+                if before_name and isinstance(ent_cur, Mapping):
+                    live_rows = [
+                        row
+                        for row in [
+                            *(ent_cur.get("teams") or []),
+                            *(ent_cur.get("queued_teams") or []),
+                        ]
+                        if isinstance(row, Mapping)
+                        and str(row.get("team_uid") or "").strip() == target_team_uid
+                    ]
+                    live_team_name = (
+                        str(live_rows[0].get("name") or "").strip() if live_rows else ""
+                    )
+                    if live_team_name.casefold() != before_name.casefold():
+                        raise CapabilityError(
+                            reason=(
+                                f"enterprise team native UID {target_team_uid!r} name "
+                                f"{live_team_name!r} does not match before.name {before_name!r}"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+                if target_team_uid in ctx.adopted_ids_by_block.get("teams", set()):
+                    before_payload = change.before or {}
+                    has_flag_drift = any(
+                        flag in payload_after
+                        and (
+                            flag not in before_payload
+                            or bool(payload_after[flag]) != bool(before_payload[flag])
+                        )
+                        for flag in ("restrict_edit", "restrict_share", "restrict_view")
+                    )
+                    has_node_drift = "node_uid_ref" in payload_after and (
+                        _strip_node_ref(str(payload_after.get("node_uid_ref") or ""))
+                        != _strip_node_ref(str(before_payload.get("node_uid_ref") or ""))
+                    )
+                    if "name" in team_exec_kwargs or has_flag_drift or has_node_drift:
+                        raise CapabilityError(
+                            reason=(
+                                "refusing attribute mutation on team adoption change; "
+                                "adoption writes ownership marker only"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+                    return {"adoption": True, "keeper_uid": target_team_uid}
             exec_kwargs = dict(team_exec_kwargs)
             raw_node_ref = str(payload_after.get("node_uid_ref") or "").strip()
             if raw_node_ref:
@@ -285,6 +341,13 @@ class _EnterpriseApplyMixin:
             ) from exc
 
         resolved_team_uid = str(change.keeper_uid or "").strip()
+        if isinstance(create_result, Mapping) and create_result.get("adoption"):
+            return outcome(
+                change,
+                "update",
+                {"adoption": True, "team_name": team_name},
+                keeper_uid=str(create_result.get("keeper_uid") or resolved_team_uid),
+            )
         if is_team_create:
             from keeper_manifest.providers._commander.enterprise import _verify_created_team_uid
 
@@ -300,6 +363,8 @@ class _EnterpriseApplyMixin:
             if resolved_team_uid and change.uid_ref:
                 ctx.created_team_uids[str(change.uid_ref)] = resolved_team_uid
                 ctx.team_uid_to_keeper_uid[_strip_team_ref(str(change.uid_ref))] = resolved_team_uid
+            if resolved_team_uid:
+                ctx.created_ids_by_block.setdefault("teams", set()).add(resolved_team_uid)
 
         return outcome(
             change,
@@ -370,9 +435,8 @@ class _EnterpriseApplyMixin:
         ) -> Any:
             _params = ctx.active_params()
             api_mod = keeper_api_module()
-            if _raw_node_hint and str(_raw_node_hint).strip():
-                if callable(getattr(api_mod, "query_enterprise", None)):
-                    api_mod.query_enterprise(_params)
+            if callable(getattr(api_mod, "query_enterprise", None)):
+                api_mod.query_enterprise(_params)
             ent_cur = getattr(_params, "enterprise", None)
             _verify_enterprise_user_target(
                 ent_cur,
@@ -545,9 +609,7 @@ class _EnterpriseApplyMixin:
             has_team_mutation = bool(_add_team_refs or _remove_team_refs)
             raw_node_val = payload_after.get("node_uid_ref")
             has_node_mutation = raw_node_val is not None and bool(str(raw_node_val).strip())
-            if (has_role_mutation or has_team_mutation or has_node_mutation) and callable(
-                getattr(api_mod, "query_enterprise", None)
-            ):
+            if callable(getattr(api_mod, "query_enterprise", None)):
                 api_mod.query_enterprise(_params)
             ent_before = getattr(_params, "enterprise", None)
             matched_user = _verify_enterprise_user_target(
@@ -557,6 +619,75 @@ class _EnterpriseApplyMixin:
                 is_create=False,
                 uid_ref=change.uid_ref,
             )
+            target_user_id = str(
+                change.keeper_uid or (matched_user or {}).get("enterprise_user_id") or ""
+            ).strip()
+            if not target_user_id:
+                raise CapabilityError(
+                    reason="enterprise user update requires a verified native enterprise_user_id",
+                    uid_ref=change.uid_ref,
+                )
+            _require_enterprise_ownership(
+                _params,
+                ctx,
+                block="users",
+                keeper_uid=target_user_id,
+                change=change,
+                allow_adoption=True,
+            )
+            if target_user_id in ctx.adopted_ids_by_block.get("users", set()):
+                has_state_or_ref_drift = bool(
+                    _add_role_refs
+                    or _remove_role_refs
+                    or _add_team_refs
+                    or _remove_team_refs
+                    or add_user_aliases
+                    or delete_user_aliases
+                    or any(
+                        k in _user_update_kwargs
+                        for k in (
+                            "lock",
+                            "unlock",
+                            "expire",
+                            "disable_2fa",
+                            "add_role",
+                            "remove_role",
+                            "add_team",
+                            "remove_team",
+                        )
+                    )
+                )
+                before_dname = str(
+                    payload_before.get("display_name")
+                    if "display_name" in payload_before
+                    else payload_before.get("name") or ""
+                ).strip()
+                after_dname = str(
+                    payload_after.get("display_name")
+                    if "display_name" in payload_after
+                    else payload_after.get("name") or ""
+                ).strip()
+                has_name_drift = (
+                    "name" in payload_after or "display_name" in payload_after
+                ) and after_dname != before_dname
+                has_job_drift = (
+                    "job_title" in payload_after
+                    and str(payload_after.get("job_title") or "").strip()
+                    != str(payload_before.get("job_title") or "").strip()
+                )
+                has_node_drift = has_node_mutation and (
+                    _strip_node_ref(str(raw_node_val or ""))
+                    != _strip_node_ref(str(payload_before.get("node_uid_ref") or ""))
+                )
+                if has_state_or_ref_drift or has_name_drift or has_job_drift or has_node_drift:
+                    raise CapabilityError(
+                        reason=(
+                            "refusing attribute or membership mutation on user adoption "
+                            "change; adoption writes ownership marker only"
+                        ),
+                        uid_ref=change.uid_ref,
+                    )
+                return {"adoption": True, "keeper_uid": target_user_id}
             exec_kwargs = dict(_user_update_kwargs)
             if has_node_mutation:
                 if not isinstance(ent_before, Mapping) or not isinstance(
@@ -726,7 +857,7 @@ class _EnterpriseApplyMixin:
             return res
 
         try:
-            self._with_keeper_session_refresh(_run_user_update)
+            user_result = self._with_keeper_session_refresh(_run_user_update)
         except CapabilityError:
             raise
         except Exception as exc:
@@ -741,6 +872,13 @@ class _EnterpriseApplyMixin:
                     "acceptance state, and role/team identifiers, then retry"
                 ),
             ) from exc
+        if isinstance(user_result, Mapping) and user_result.get("adoption"):
+            return outcome(
+                change,
+                "update",
+                {"adoption": True, "email": email},
+                keeper_uid=str(user_result.get("keeper_uid") or change.keeper_uid or "").strip(),
+            )
         self._apply_enterprise_user_alias_mutations(
             change,
             ctx,
@@ -961,15 +1099,18 @@ class _EnterpriseApplyMixin:
                             uid_ref=change.uid_ref,
                         )
             else:
-                target_nid = str(change.keeper_uid or "").strip()
-                if (
-                    not target_nid
-                    or sum(
-                        isinstance(n, Mapping) and str(n.get("node_id") or "").strip() == target_nid
-                        for n in live_nodes
+                if any(not isinstance(n, Mapping) for n in live_nodes):
+                    raise CapabilityError(
+                        reason="enterprise node readback entry is malformed before UPDATE",
+                        uid_ref=change.uid_ref,
                     )
-                    != 1
-                ):
+                target_nid = str(change.keeper_uid or "").strip()
+                matched_nodes = [
+                    n
+                    for n in live_nodes
+                    if isinstance(n, Mapping) and str(n.get("node_id") or "").strip() == target_nid
+                ]
+                if not target_nid or len(matched_nodes) != 1:
                     raise CapabilityError(
                         reason=f"enterprise node native ID {target_nid!r} is missing or ambiguous",
                         uid_ref=change.uid_ref,
@@ -984,6 +1125,82 @@ class _EnterpriseApplyMixin:
                         reason=f"enterprise node native ID {target_nid!r} collides with another node displayname",
                         uid_ref=change.uid_ref,
                     )
+                _require_enterprise_ownership(
+                    _params,
+                    ctx,
+                    block="nodes",
+                    keeper_uid=target_nid,
+                    change=change,
+                    allow_adoption=True,
+                )
+                before_name = str((change.before or {}).get("name") or "").strip()
+                live_node_name = _live_node_displayname(matched_nodes[0])
+                if before_name and live_node_name.casefold() != before_name.casefold():
+                    raise CapabilityError(
+                        reason=(
+                            f"enterprise node native ID {target_nid!r} displayname {live_node_name!r} "
+                            f"does not match before.name {before_name!r}"
+                        ),
+                        uid_ref=change.uid_ref,
+                    )
+                if ctx.adopt and change.reason == "adoption: write ownership marker":
+                    raw_live_pid = matched_nodes[0].get("parent_id")
+                    live_pid = (
+                        "" if raw_live_pid in (None, "", 0, "0") else str(raw_live_pid).strip()
+                    )
+                    if _raw_parent_ref:
+                        expected_pid = _resolve_and_verify_enterprise_node_target(
+                            ent_before,
+                            _raw_parent_ref,
+                            manifest=ctx.manifest,
+                            node_uid_to_keeper_uid=ctx.node_uid_to_keeper_uid,
+                            uid_ref=change.uid_ref,
+                        )
+                        if live_pid != expected_pid:
+                            raise CapabilityError(
+                                reason=(
+                                    f"enterprise node {target_nid!r} parent_id {live_pid!r} "
+                                    f"does not match declared parent_id {expected_pid!r}"
+                                ),
+                                uid_ref=change.uid_ref,
+                            )
+                    else:
+                        root_ids = {
+                            str(n.get("node_id") or "").strip()
+                            for n in live_nodes
+                            if n.get("parent_id") in (None, "", 0, "0")
+                            and n.get("node_id") is not None
+                        }
+                        if live_pid and live_pid not in root_ids:
+                            raise CapabilityError(
+                                reason=(
+                                    f"enterprise node {target_nid!r} parent_id {live_pid!r} "
+                                    "is not a root node; refusing cross-parent adoption"
+                                ),
+                                uid_ref=change.uid_ref,
+                            )
+                if target_nid in ctx.adopted_ids_by_block.get("nodes", set()):
+                    before_payload = change.before or {}
+                    has_name_drift = (
+                        "name" in payload_after
+                        and str(payload_after.get("name") or "").strip()
+                        != str(before_payload.get("name") or "").strip()
+                    )
+                    before_parent_ref = str(before_payload.get("parent_uid_ref") or "").strip()
+                    has_parent_drift = (
+                        "parent_uid_ref" in payload_after
+                        and bool(before_parent_ref)
+                        and _strip_node_ref(_raw_parent_ref) != _strip_node_ref(before_parent_ref)
+                    )
+                    if "toggle_isolated" in exec_kwargs or has_name_drift or has_parent_drift:
+                        raise CapabilityError(
+                            reason=(
+                                "refusing attribute or parent mutation on node adoption change; "
+                                "adoption writes ownership marker only"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+                    return {"adoption": True, "keeper_uid": target_nid}
             if _raw_parent_ref:
                 exec_kwargs["parent"] = _resolve_and_verify_enterprise_node_target(
                     ent_before,
@@ -1025,10 +1242,12 @@ class _EnterpriseApplyMixin:
                                 ctx.node_uid_to_keeper_uid[_strip_node_ref(str(change.uid_ref))] = (
                                     new_nid
                                 )
+                            if new_nid:
+                                ctx.created_ids_by_block.setdefault("nodes", set()).add(new_nid)
             return res
 
         try:
-            self._with_keeper_session_refresh(_run_node_op)
+            node_result = self._with_keeper_session_refresh(_run_node_op)
         except CapabilityError:
             raise
         except Exception as exc:
@@ -1040,6 +1259,13 @@ class _EnterpriseApplyMixin:
                 uid_ref=change.uid_ref or "",
                 next_action="verify Commander enterprise admin permissions, then retry",
             ) from exc
+        if isinstance(node_result, Mapping) and node_result.get("adoption"):
+            return outcome(
+                change,
+                "update",
+                {"adoption": True, "node_name": node_name},
+                keeper_uid=str(node_result.get("keeper_uid") or change.keeper_uid or "").strip(),
+            )
         return outcome(
             change,
             "create" if change.kind is ChangeKind.CREATE else "update",
@@ -1230,6 +1456,7 @@ class _EnterpriseApplyMixin:
         mc_params: Any,
         *,
         dry_run: bool = False,
+        adopt: bool = False,
     ) -> list[ApplyOutcome]:
         """Inner body of :meth:`apply_enterprise_plan` - see that method's docstring.
 
@@ -1317,6 +1544,14 @@ class _EnterpriseApplyMixin:
         def active_params() -> Any:
             return mc_params if mc_params is not None else self._get_keeper_params()
 
+        resolved_manifest_name = (
+            str(
+                plan.manifest_name
+                or (_row_field(manifest, "name") if manifest is not None else None)
+                or "keeper-enterprise"
+            ).strip()
+            or "keeper-enterprise"
+        )
         ctx = _EnterpriseApplyCtx(
             manifest=manifest,
             active_params=active_params,
@@ -1328,6 +1563,8 @@ class _EnterpriseApplyMixin:
             team_uid_to_keeper_uid=team_uid_to_keeper_uid,
             role_uid_to_keeper_uid=role_uid_to_keeper_uid,
             role_uid_to_planned_admin=role_uid_to_planned_admin,
+            manifest_name=resolved_manifest_name,
+            adopt=adopt,
         )
         handlers = self._enterprise_apply_handlers(ctx)
         outcomes: list[ApplyOutcome] = []

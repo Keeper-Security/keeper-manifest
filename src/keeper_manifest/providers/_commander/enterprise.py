@@ -422,7 +422,7 @@ def _enterprise_sidecar_enterprise_id(params: Any) -> str:
         for node in enterprise.get("nodes") or []:
             if (
                 isinstance(node, Mapping)
-                and "parent_id" not in node
+                and node.get("parent_id") in (None, "", 0, "0")
                 and node.get("node_id") is not None
             ):
                 return f"root-{node['node_id']}"
@@ -541,6 +541,165 @@ def _enterprise_sidecar_record(
     return uid, data
 
 
+def _validate_enterprise_sidecar_doc_header(
+    parsed: Any,
+    params: Any,
+    manifest_name: str,
+) -> bool:
+    """Validate optional top-level ``enterprise_id`` / ``manifest`` bindings on a sidecar doc."""
+    if not isinstance(parsed, Mapping):
+        return False
+    clean_manifest = (manifest_name or "").strip() or "keeper-enterprise"
+    eid = _enterprise_sidecar_enterprise_id(params)
+    doc_eid = parsed.get("enterprise_id")
+    doc_manifest = parsed.get("manifest")
+    if doc_eid is not None and str(doc_eid).strip() != eid:
+        return False
+    if doc_manifest is not None and str(doc_manifest).strip() != clean_manifest:
+        return False
+    return True
+
+
+_ENTERPRISE_BLOCK_TO_RESOURCE_TYPE: dict[str, str] = {
+    "nodes": "enterprise_node",
+    "roles": "enterprise_role",
+    "teams": "enterprise_team",
+    "users": "enterprise_user",
+}
+
+
+def _is_valid_enterprise_sidecar_entry(
+    key: str,
+    entry: Any,
+    *,
+    block: str,
+    params: Any,
+    manifest_name: str,
+) -> bool:
+    """Validate per-entry ownership & structural bindings on an enterprise sidecar entry."""
+    from keeper_manifest.core.metadata import is_accepted_manager
+    from keeper_manifest.providers._write_leases import params_tenant_context
+
+    if not key or not isinstance(entry, Mapping):
+        return False
+    marker = entry.get("marker")
+    if not isinstance(marker, Mapping) or not is_accepted_manager(marker.get("manager")):
+        return False
+    eid_val = str(entry.get("keeper_uid") or "").strip()
+    if not eid_val or eid_val != key:
+        return False
+    native_val = entry.get("native_id")
+    if native_val is not None and str(native_val).strip() != eid_val:
+        return False
+
+    clean_manifest = (manifest_name or "").strip() or "keeper-enterprise"
+    marker_manifest = marker.get("manifest")
+    if not isinstance(marker_manifest, str) or marker_manifest.strip() != clean_manifest:
+        return False
+    entry_manifest = entry.get("manifest")
+    if entry_manifest is not None and str(entry_manifest).strip() != clean_manifest:
+        return False
+
+    expected_rt = _ENTERPRISE_BLOCK_TO_RESOURCE_TYPE[block]
+    marker_rt = marker.get("resource_type")
+    if marker_rt is not None and str(marker_rt).strip() != expected_rt:
+        return False
+    entry_rt = entry.get("resource_type")
+    if entry_rt is not None and str(entry_rt).strip() != expected_rt:
+        return False
+
+    entry_uref = entry.get("uid_ref")
+    if entry_uref is not None:
+        clean_uref = str(entry_uref).strip()
+        if not clean_uref:
+            return False
+        marker_uref = marker.get("uid_ref")
+        if marker_uref is not None and str(marker_uref).strip() != clean_uref:
+            return False
+
+    entry_eid = entry.get("enterprise_id")
+    if entry_eid is not None and str(entry_eid).strip() != _enterprise_sidecar_enterprise_id(
+        params
+    ):
+        return False
+
+    tenant_id, mc_context_id = params_tenant_context(params)
+    if entry.get("tenant_id") is not None and str(entry.get("tenant_id")).strip() != tenant_id:
+        return False
+    if (
+        entry.get("mc_context_id") is not None
+        and str(entry.get("mc_context_id")).strip() != mc_context_id
+    ):
+        return False
+    return True
+
+
+def _other_manifest_claims_enterprise_id(
+    params: Any,
+    manifest_name: str,
+    block: str,
+    keeper_uid: str,
+) -> str | None:
+    """Return the claiming manifest name if another owned enterprise sidecar owns *keeper_uid*."""
+    import json
+
+    record_cache = getattr(params, "record_cache", None)
+    owners = getattr(params, "record_owner_cache", None)
+    if not isinstance(record_cache, Mapping) or not isinstance(owners, Mapping):
+        return None
+    eid = _enterprise_sidecar_enterprise_id(params)
+    prefix = f"km_sidecar_index::enterprise::{eid}::"
+    current_title = _enterprise_sidecar_title(params, manifest_name)
+    for uid, rec in record_cache.items():
+        if not isinstance(rec, Mapping):
+            continue
+        raw = rec.get("data_unencrypted")
+        try:
+            data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(data, Mapping):
+            continue
+        title = str(data.get("title") or "")
+        if not title.startswith(prefix) or title == current_title:
+            continue
+        if _enterprise_sidecar_is_shared(params, str(uid), rec):
+            continue
+        owner = owners.get(str(uid))
+        if getattr(owner, "owner", None) is not True:
+            continue
+        notes = data.get("notes")
+        if not isinstance(notes, str) or not notes.strip():
+            continue
+        try:
+            parsed = json.loads(notes)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(parsed, Mapping):
+            continue
+        other_manifest = str(parsed.get("manifest") or title.removeprefix(prefix)).strip()
+        if not other_manifest:
+            continue
+        if not _validate_enterprise_sidecar_doc_header(parsed, params, other_manifest):
+            continue
+        managed = parsed.get("managed")
+        if not isinstance(managed, Mapping):
+            continue
+        entries = managed.get(block)
+        if not isinstance(entries, Mapping):
+            continue
+        entry = entries.get(keeper_uid)
+        if _is_valid_enterprise_sidecar_entry(
+            keeper_uid,
+            entry,
+            block=block,
+            params=params,
+            manifest_name=other_manifest,
+        ):
+            return other_manifest
+    return None
+
+
 def _load_enterprise_ownership_index(
     params: Any, manifest_name: str
 ) -> dict[str, dict[str, dict[str, Any]]]:
@@ -562,6 +721,8 @@ def _load_enterprise_ownership_index(
     try:
         parsed = json.loads(notes)
     except (ValueError, TypeError):
+        return empty
+    if not _validate_enterprise_sidecar_doc_header(parsed, params, manifest_name):
         return empty
     managed = parsed.get("managed") if isinstance(parsed, Mapping) else None
     if isinstance(managed, Mapping):
@@ -819,19 +980,24 @@ def _apply_enterprise_ownership_markers(
     manifest_name: str,
 ) -> dict[str, Any]:
     """Attach ownership markers from the admin-vault sidecar index onto discovered rows."""
-    index = _load_enterprise_ownership_index(params, manifest_name)
+    clean_manifest = (manifest_name or "").strip() or "keeper-enterprise"
+    index = _load_enterprise_ownership_index(params, clean_manifest)
     for block in ("nodes", "roles", "teams", "users"):
         entries = index.get(block) or {}
         if not entries:
             continue
         by_id: dict[str, dict[str, Any]] = {}
         for key, entry in entries.items():
-            marker = entry.get("marker")
-            if not isinstance(marker, Mapping):
+            key_str = str(key or "").strip()
+            if not _is_valid_enterprise_sidecar_entry(
+                key_str,
+                entry,
+                block=block,
+                params=params,
+                manifest_name=clean_manifest,
+            ):
                 continue
-            eid = str(entry.get("keeper_uid") or "").strip()
-            if eid and eid == key:
-                by_id[eid] = dict(marker)
+            by_id[key_str] = dict(entry["marker"])
         for row in provisional.get(block) or []:
             if not isinstance(row, dict) or row.get("marker"):
                 continue
@@ -1056,6 +1222,7 @@ def _sync_enterprise_ownership_sidecar_index(
     from keeper_manifest.core.diff import ChangeKind
     from keeper_manifest.core.errors import CapabilityError
     from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._write_leases import params_tenant_context
 
     mutated = [
         c
@@ -1074,8 +1241,17 @@ def _sync_enterprise_ownership_sidecar_index(
         params = ctx.active_params()
     except (CapabilityError, AttributeError):
         return
-    manifest_name = plan.manifest_name or "keeper-enterprise"
+    manifest_name = (
+        (plan.manifest_name or "").strip()
+        or (getattr(ctx, "manifest_name", None) or "").strip()
+        or "keeper-enterprise"
+    )
     managed = _load_enterprise_ownership_index(params, manifest_name)
+    eid = _enterprise_sidecar_enterprise_id(params)
+    tenant_id, mc_context_id = params_tenant_context(params)
+    created_by_block = getattr(ctx, "created_ids_by_block", None) or {}
+    adopted_by_block = getattr(ctx, "adopted_ids_by_block", None) or {}
+    adopt_active = getattr(ctx, "adopt", False) is True
     enterprise = getattr(params, "enterprise", None)
     if not isinstance(enterprise, Mapping):
         enterprise = {}
@@ -1132,6 +1308,29 @@ def _sync_enterprise_ownership_sidecar_index(
             raise CapabilityError(
                 "Enterprise sidecar requires unambiguous exact native UID readback"
             )
+        if change.kind is ChangeKind.UPDATE:
+            already_owned = _is_valid_enterprise_sidecar_entry(
+                kuid,
+                block_map.get(kuid),
+                block=block,
+                params=params,
+                manifest_name=manifest_name,
+            )
+            created_in_run = kuid in (created_by_block.get(block) or ())
+            adopted_in_run = (
+                adopt_active
+                and change.reason == "adoption: write ownership marker"
+                and kuid in (adopted_by_block.get(block) or ())
+            )
+            if not (already_owned or created_in_run or adopted_in_run):
+                raise CapabilityError(
+                    reason=(
+                        f"Refusing to claim ownership of unowned {change.resource_type} "
+                        f"{kuid!r} on UPDATE"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                )
         marker = encode_marker(
             uid_ref=str(change.uid_ref or kuid),
             manifest=manifest_name,
@@ -1141,6 +1340,12 @@ def _sync_enterprise_ownership_sidecar_index(
         block_map[kuid] = {
             "uid_ref": str(change.uid_ref or kuid),
             "keeper_uid": kuid,
+            "native_id": kuid,
+            "resource_type": change.resource_type,
+            "manifest": manifest_name,
+            "enterprise_id": eid,
+            "tenant_id": tenant_id,
+            "mc_context_id": mc_context_id,
             "name": display_name,
             "marker": marker,
         }

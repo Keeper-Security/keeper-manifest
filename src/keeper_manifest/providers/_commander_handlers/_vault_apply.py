@@ -90,6 +90,7 @@ class _VaultApplyMixin:
     _vault_apply_keeper_fill_create: Any
     _vault_apply_keeper_fill_update: Any
     _vault_apply_login_body_update: Any
+    vault_apply_login_body_update: Any
     _vault_apply_record_type_reject: Any
     _vault_apply_shared_folder_membership_update: Any
     _vault_apply_shared_folder_permissions_update: Any
@@ -101,6 +102,65 @@ class _VaultApplyMixin:
     _reject_vault_delete_in_service_mode: Any
     vault_delete_record: Any
     discover_marker_records: Any
+
+    def _hydrate_property_groups_from_manifest(
+        self,
+        change: Change,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Hydrate redacted ``property_groups`` from the manifest source without mutating *change*."""
+        from keeper_manifest.core.vault_models import (
+            PROPERTY_FILE_RECORD_TYPE,
+            normalize_property_groups,
+            normalize_vault_record_type,
+            property_groups_contain_redacted_sentinel,
+        )
+
+        if change.resource_type != PROPERTY_FILE_RECORD_TYPE or "property_groups" not in payload:
+            return payload
+        if not property_groups_contain_redacted_sentinel(payload.get("property_groups")):
+            return payload
+        if not isinstance(change.uid_ref, str) or not change.uid_ref.strip():
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="record-update",
+                reason="cannot hydrate property_groups without a non-empty uid_ref",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="re-run plan/apply with a manifest record declaring uid_ref",
+            )
+        source = self._get_manifest_source()
+        records = source.get("records") if isinstance(source, Mapping) else None
+        if not isinstance(records, list):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="record-update",
+                reason="cannot apply redacted property_groups without manifest source records",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="re-run apply with the original keeper-vault.v1 manifest source",
+            )
+        matches = [
+            rec
+            for rec in records
+            if isinstance(rec, Mapping)
+            and rec.get("uid_ref") == change.uid_ref
+            and normalize_vault_record_type(rec.get("type")) == PROPERTY_FILE_RECORD_TYPE
+        ]
+        if len(matches) != 1 or "property_groups" not in matches[0]:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="record-update",
+                reason=(
+                    f"cannot uniquely hydrate property_groups for {change.uid_ref!r} "
+                    f"(matches={len(matches)})"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="re-run apply with the original keeper-vault.v1 manifest source",
+            )
+        hydrated = normalize_property_groups(matches[0].get("property_groups"))
+        return {**payload, "property_groups": hydrated}
 
     def apply_vault_plan(
         self, plan: Plan, *, dry_run: bool = False, checkpoint: ApplyCheckpoint | None = None
@@ -222,7 +282,10 @@ class _VaultApplyMixin:
                         if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
                             checkpoint.mark_applied(ck_uid, "create")
                         continue
-                    keeper_uid = self._vault_add_login_record(change.after or {})
+                    create_after = self._hydrate_property_groups_from_manifest(
+                        change, dict(change.after or {})
+                    )
+                    keeper_uid = self._vault_add_login_record(create_after)
                     marker = encode_marker(
                         uid_ref=change.uid_ref or change.title,
                         manifest=plan.manifest_name,
@@ -348,8 +411,24 @@ class _VaultApplyMixin:
                             checkpoint.mark_applied(ck_uid, "update")
                         continue
                     self._require_vault_record_owner(keeper_uid, resource_type=change.resource_type)
+                    patch = self._hydrate_property_groups_from_manifest(change, patch)
                     if patch:
-                        self._vault_apply_login_body_update(keeper_uid, patch)
+                        from keeper_manifest.core.vault_models import (
+                            PROPERTY_FILE_RECORD_TYPE,
+                            has_key_value_pairs_field,
+                        )
+
+                        if (
+                            change.resource_type == PROPERTY_FILE_RECORD_TYPE
+                            or "property_groups" in patch
+                            or has_key_value_pairs_field(patch.get("fields"))
+                            or has_key_value_pairs_field(patch.get("custom"))
+                        ):
+                            self.vault_apply_login_body_update(
+                                keeper_uid, patch, expected_revision=change.revision
+                            )
+                        else:
+                            self._vault_apply_login_body_update(keeper_uid, patch)
                     marker = encode_marker(
                         uid_ref=change.uid_ref or change.title,
                         manifest=plan.manifest_name,
@@ -543,7 +622,9 @@ class _VaultApplyMixin:
             )
             from keeper_manifest.core.diff import _compute_diff_fields_for_resource
 
-            raw_after = dict(change.after or {})
+            raw_after = self._hydrate_property_groups_from_manifest(
+                change, dict(change.after or {})
+            )
             # On partial UPDATE changes (e.g. login/generalNote notes update),
             # change.after contains only mutated keys; merge onto live payload
             # (or canonical manifest source) so unchanged fields do not cause

@@ -35,6 +35,15 @@ class _EnterpriseApplyCtx:
     team_uid_to_keeper_uid: dict[str, str] = field(default_factory=dict)
     role_uid_to_keeper_uid: dict[str, str] = field(default_factory=dict)
     role_uid_to_planned_admin: dict[str, bool] = field(default_factory=dict)
+    manifest_name: str = "keeper-enterprise"
+    adopt: bool = False
+    ownership_cache: dict[str, dict[str, set[str]]] = field(default_factory=dict)
+    created_ids_by_block: dict[str, set[str]] = field(
+        default_factory=lambda: {"nodes": set(), "roles": set(), "teams": set(), "users": set()}
+    )
+    adopted_ids_by_block: dict[str, set[str]] = field(
+        default_factory=lambda: {"nodes": set(), "roles": set(), "teams": set(), "users": set()}
+    )
 
 
 def _reject_file_enforcement_value(value: Any, *, key: str) -> None:
@@ -1043,3 +1052,419 @@ def _resolve_external_node_uid_refs(manifest: Any) -> set[str]:
             if uid_ref:
                 out.add(str(uid_ref))
     return out
+
+
+_ENTERPRISE_BLOCK_BY_RESOURCE = {
+    "enterprise_node": "nodes",
+    "enterprise_role": "roles",
+    "enterprise_team": "teams",
+    "enterprise_user": "users",
+}
+
+
+def _ensure_enterprise_ownership_index(
+    ctx: _EnterpriseApplyCtx,
+    params: Any,
+) -> dict[str, set[str]]:
+    """Load and validate the enterprise ownership sidecar once per apply run."""
+    cached = ctx.ownership_cache.get("owned")
+    if cached is not None:
+        return cached
+
+    from keeper_manifest.core.domains.vault._diff_helpers import (  # noqa: PLC0415
+        _owned_by_current_manifest,
+    )
+    from keeper_manifest.providers._commander.enterprise import (  # noqa: PLC0415
+        _is_valid_enterprise_sidecar_entry,
+        _load_enterprise_ownership_index,
+    )
+
+    manifest_name = (ctx.manifest_name or "").strip() or "keeper-enterprise"
+    index = _load_enterprise_ownership_index(params, manifest_name)
+    owned: dict[str, set[str]] = {"nodes": set(), "roles": set(), "teams": set(), "users": set()}
+    for resource_type, block in _ENTERPRISE_BLOCK_BY_RESOURCE.items():
+        entries = index.get(block) or {}
+        for raw_key, entry in entries.items():
+            key = str(raw_key or "").strip()
+            if not _is_valid_enterprise_sidecar_entry(
+                key,
+                entry,
+                block=block,
+                params=params,
+                manifest_name=manifest_name,
+            ):
+                continue
+            marker = entry.get("marker") if isinstance(entry, Mapping) else None
+            if _owned_by_current_manifest(
+                marker,
+                uid_ref=str(entry.get("uid_ref") or key),
+                manifest_name=manifest_name,
+                resource_type=resource_type,
+            ):
+                owned[block].add(key)
+    ctx.ownership_cache["owned"] = owned
+    return owned
+
+
+def _require_enterprise_ownership(
+    params: Any,
+    ctx: _EnterpriseApplyCtx,
+    *,
+    block: str,
+    keeper_uid: str,
+    change: Change,
+    allow_adoption: bool = True,
+) -> None:
+    """Fail closed unless *keeper_uid* is owned by this manifest or created/adopted in-run."""
+    clean_uid = str(keeper_uid or "").strip()
+    if not clean_uid:
+        raise CapabilityError(
+            reason=f"{change.resource_type} mutation requires an exact verified native UID",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+        )
+    if clean_uid in ctx.created_ids_by_block.get(block, set()):
+        return
+    owned = _ensure_enterprise_ownership_index(ctx, params)
+    if clean_uid in owned.get(block, set()):
+        return
+
+    if (
+        allow_adoption
+        and ctx.adopt
+        and change.kind is ChangeKind.UPDATE
+        and change.reason == "adoption: write ownership marker"
+    ):
+        before = change.before if isinstance(change.before, Mapping) else {}
+        if before.get("manager") not in (None, "") or before.get("marker") not in (None, {}):
+            raise CapabilityError(
+                reason=(
+                    f"{change.resource_type} {clean_uid!r} already carries ownership metadata; "
+                    "refusing adoption"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+        from keeper_manifest.providers._commander.enterprise import (  # noqa: PLC0415
+            _other_manifest_claims_enterprise_id,
+        )
+
+        other_manifest = _other_manifest_claims_enterprise_id(
+            params, ctx.manifest_name, block, clean_uid
+        )
+        if other_manifest is not None:
+            raise CapabilityError(
+                reason=(
+                    f"{change.resource_type} {clean_uid!r} is owned by other manifest "
+                    f"{other_manifest!r}; refusing adoption"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+        ctx.adopted_ids_by_block.setdefault(block, set()).add(clean_uid)
+        return
+
+    raise CapabilityError(
+        reason=(
+            f"{change.resource_type} {clean_uid!r} is not owned by manifest "
+            f"{ctx.manifest_name!r} in enterprise ownership sidecar"
+        ),
+        uid_ref=change.uid_ref,
+        resource_type=change.resource_type,
+        next_action="adopt the object with --adopt or mark external: true before applying",
+    )
+
+
+def _find_manifest_role(manifest: Any, uid_ref: str | None) -> Any:
+    if manifest is None or not uid_ref:
+        return None
+    slug = _strip_role_ref(str(uid_ref))
+    roles_iter = (
+        getattr(manifest, "roles", None)
+        if not isinstance(manifest, Mapping)
+        else manifest.get("roles")
+    )
+    for row in roles_iter or []:
+        if str(_row_field(row, "uid_ref") or "") == slug:
+            return row
+    return None
+
+
+def _verify_role_live_identity_and_placement(
+    ent: Mapping[str, Any],
+    *,
+    target_role_id: str,
+    change: Change,
+    ctx: _EnterpriseApplyCtx,
+    payload_after: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Verify live role displayname and node_id match planned/declared expectations."""
+    live_roles = ent.get("roles")
+    if not isinstance(live_roles, list):
+        raise CapabilityError(
+            reason="enterprise role native ID readback is unavailable",
+            uid_ref=change.uid_ref,
+        )
+    matches = [
+        r
+        for r in live_roles
+        if isinstance(r, Mapping) and str(r.get("role_id") or "").strip() == target_role_id
+    ]
+    if len(matches) != 1:
+        raise CapabilityError(
+            reason=f"enterprise role native ID {target_role_id!r} is missing or ambiguous",
+            uid_ref=change.uid_ref,
+        )
+    matched_role = dict(matches[0])
+    before_name = str((change.before or {}).get("name") or "").strip()
+    live_displayname = _live_role_displayname(matched_role)
+    if before_name and live_displayname.casefold() != before_name.casefold():
+        raise CapabilityError(
+            reason=(
+                f"enterprise role native ID {target_role_id!r} displayname {live_displayname!r} "
+                f"does not match planned before.name {before_name!r}"
+            ),
+            uid_ref=change.uid_ref,
+        )
+
+    manifest_role = _find_manifest_role(ctx.manifest, change.uid_ref)
+    expected_node_refs: list[str] = []
+    for candidate in (
+        (change.before or {}).get("node_uid_ref"),
+        _row_field(manifest_role, "node_uid_ref") if manifest_role is not None else None,
+        payload_after.get("node_uid_ref"),
+    ):
+        ref_str = str(candidate or "").strip()
+        if ref_str and ref_str not in expected_node_refs:
+            expected_node_refs.append(ref_str)
+
+    if expected_node_refs:
+        live_role_node_id = str(matched_role.get("node_id") or "").strip()
+        for ref_str in expected_node_refs:
+            expected_nid = _resolve_and_verify_enterprise_node_target(
+                ent,
+                ref_str,
+                manifest=ctx.manifest,
+                node_uid_to_keeper_uid=ctx.node_uid_to_keeper_uid,
+                uid_ref=change.uid_ref,
+            )
+            if not live_role_node_id or live_role_node_id != expected_nid:
+                raise CapabilityError(
+                    reason=(
+                        f"enterprise role {target_role_id!r} live node_id {live_role_node_id!r} "
+                        f"does not match expected node_id {expected_nid!r}"
+                    ),
+                    uid_ref=change.uid_ref,
+                )
+    return matched_role
+
+
+def _verify_role_users_for_admin_grant(
+    ent: Mapping[str, Any],
+    *,
+    target_role_id: str,
+    change: Change,
+    ctx: _EnterpriseApplyCtx,
+) -> None:
+    """Fail closed if live role_users/role_teams holds members not declared in the manifest."""
+    role_users = ent.get("role_users")
+    if not isinstance(role_users, list) or any(not isinstance(ru, Mapping) for ru in role_users):
+        raise CapabilityError(
+            reason="enterprise role_users readback is unavailable before granting admin/privileges",
+            uid_ref=change.uid_ref,
+        )
+    role_teams = ent.get("role_teams")
+    if not isinstance(role_teams, list) or any(not isinstance(rt, Mapping) for rt in role_teams):
+        raise CapabilityError(
+            reason="enterprise role_teams readback is unavailable before granting admin/privileges",
+            uid_ref=change.uid_ref,
+        )
+
+    live_member_ids = {
+        str(ru.get("enterprise_user_id") or "").strip()
+        for ru in role_users
+        if str(ru.get("role_id") or "").strip() == target_role_id
+        and str(ru.get("enterprise_user_id") or "").strip()
+    }
+    live_team_ids = {
+        str(rt.get("team_uid") or "").strip()
+        for rt in role_teams
+        if str(rt.get("role_id") or "").strip() == target_role_id
+        and str(rt.get("team_uid") or "").strip()
+    }
+    if not live_member_ids and not live_team_ids:
+        return
+
+    if ctx.manifest is None or not change.uid_ref:
+        raise CapabilityError(
+            reason=(
+                f"refusing to grant managed_node/privileges on role {target_role_id!r} "
+                "with live members without an authoritative manifest binding"
+            ),
+            uid_ref=change.uid_ref,
+        )
+
+    role_slug = _strip_role_ref(str(change.uid_ref))
+    manifest_role = _find_manifest_role(ctx.manifest, change.uid_ref)
+    declared_user_refs: set[str] = set()
+    declared_team_refs: set[str] = set()
+    if manifest_role is not None:
+        for ref in _row_field(manifest_role, "user_uid_refs") or []:
+            if ref:
+                declared_user_refs.add(_strip_user_ref(str(ref)))
+        for ref in _row_field(manifest_role, "team_uid_refs") or []:
+            if ref:
+                declared_team_refs.add(_strip_team_ref(str(ref)))
+
+    users_iter = (
+        getattr(ctx.manifest, "users", None)
+        if not isinstance(ctx.manifest, Mapping)
+        else ctx.manifest.get("users")
+    )
+    user_email_by_slug: dict[str, str] = {}
+    declared_team_user_slugs: dict[str, set[str]] = {}
+    for user in users_iter or []:
+        u_slug = str(_row_field(user, "uid_ref") or "").strip()
+        u_email = str(_row_field(user, "email") or "").strip().casefold()
+        if u_slug and u_email:
+            user_email_by_slug[u_slug] = u_email
+        for r_ref in _row_field(user, "role_uid_refs") or []:
+            if _strip_role_ref(str(r_ref)) == role_slug and u_slug:
+                declared_user_refs.add(u_slug)
+        for t_ref in _row_field(user, "team_uid_refs") or []:
+            if t_ref and u_slug:
+                declared_team_user_slugs.setdefault(_strip_team_ref(str(t_ref)), set()).add(u_slug)
+
+    ra_iter = (
+        getattr(ctx.manifest, "role_assignments", None)
+        if not isinstance(ctx.manifest, Mapping)
+        else ctx.manifest.get("role_assignments")
+    )
+    for ra in ra_iter or []:
+        if _strip_role_ref(str(_row_field(ra, "role_uid_ref") or "")) == role_slug:
+            u_ref = str(_row_field(ra, "user_uid_ref") or "").strip()
+            if u_ref:
+                declared_user_refs.add(_strip_user_ref(u_ref))
+
+    teams_iter = (
+        getattr(ctx.manifest, "teams", None)
+        if not isinstance(ctx.manifest, Mapping)
+        else ctx.manifest.get("teams")
+    )
+    team_name_by_slug: dict[str, str] = {}
+    for team in teams_iter or []:
+        t_slug = str(_row_field(team, "uid_ref") or "").strip()
+        t_name = str(_row_field(team, "name") or "").strip().casefold()
+        if t_slug and t_name:
+            team_name_by_slug[t_slug] = t_name
+        for r_ref in _row_field(team, "role_uid_refs") or []:
+            if _strip_role_ref(str(r_ref)) == role_slug and t_slug:
+                declared_team_refs.add(t_slug)
+        for u_ref in _row_field(team, "user_uid_refs") or []:
+            if u_ref and t_slug:
+                declared_team_user_slugs.setdefault(t_slug, set()).add(_strip_user_ref(str(u_ref)))
+
+    live_users = ent.get("users")
+    if not isinstance(live_users, list) or any(not isinstance(u, Mapping) for u in live_users):
+        raise CapabilityError(
+            reason="enterprise users readback is unavailable before granting admin/privileges",
+            uid_ref=change.uid_ref,
+        )
+    live_uid_by_email = {
+        str(u.get("username") or u.get("email") or "").strip().casefold(): str(
+            u.get("enterprise_user_id") or ""
+        ).strip()
+        for u in live_users
+        if str(u.get("enterprise_user_id") or "").strip()
+    }
+    live_uid_set = set(live_uid_by_email.values())
+
+    def _resolve_declared_user_ids(u_slugs: set[str]) -> set[str]:
+        resolved: set[str] = set()
+        for u_slug in u_slugs:
+            email = user_email_by_slug.get(u_slug)
+            if email and email in live_uid_by_email:
+                resolved.add(live_uid_by_email[email])
+            elif u_slug in live_uid_set:
+                resolved.add(u_slug)
+        return resolved
+
+    declared_user_ids = _resolve_declared_user_ids(declared_user_refs)
+    undeclared_users = sorted(live_member_ids - declared_user_ids)
+    if undeclared_users:
+        raise CapabilityError(
+            reason=(
+                f"refusing to grant managed_node/privileges on role {target_role_id!r} "
+                f"with undeclared live role_users {undeclared_users}"
+            ),
+            uid_ref=change.uid_ref,
+        )
+
+    if live_team_ids:
+        live_teams = [
+            *(ent.get("teams") or []),
+            *(ent.get("queued_teams") or []),
+        ]
+        if not isinstance(ent.get("teams"), list) or any(
+            not isinstance(t, Mapping) for t in live_teams
+        ):
+            raise CapabilityError(
+                reason="enterprise teams readback is unavailable before granting admin/privileges",
+                uid_ref=change.uid_ref,
+            )
+        team_uids_by_name: dict[str, list[str]] = {}
+        for t in live_teams:
+            tid = str(t.get("team_uid") or "").strip()
+            tname = str(t.get("name") or "").strip().casefold()
+            if tid and tname:
+                team_uids_by_name.setdefault(tname, []).append(tid)
+
+        declared_team_ids: set[str] = set()
+        declared_members_by_tid: dict[str, set[str]] = {}
+        for t_slug in declared_team_refs:
+            mapped_tid = str(ctx.team_uid_to_keeper_uid.get(t_slug) or "").strip()
+            if not mapped_tid:
+                t_name = team_name_by_slug.get(t_slug, "")
+                hits = team_uids_by_name.get(t_name, []) if t_name else []
+                if len(hits) == 1:
+                    mapped_tid = hits[0]
+            if mapped_tid:
+                declared_team_ids.add(mapped_tid)
+                declared_members_by_tid[mapped_tid] = _resolve_declared_user_ids(
+                    declared_team_user_slugs.get(t_slug, set())
+                )
+
+        undeclared_teams = sorted(live_team_ids - declared_team_ids)
+        if undeclared_teams:
+            raise CapabilityError(
+                reason=(
+                    f"refusing to grant managed_node/privileges on role {target_role_id!r} "
+                    f"with undeclared live role_teams {undeclared_teams}"
+                ),
+                uid_ref=change.uid_ref,
+            )
+
+        team_users = ent.get("team_users")
+        if not isinstance(team_users, list) or any(
+            not isinstance(tu, Mapping) for tu in team_users
+        ):
+            raise CapabilityError(
+                reason="enterprise team_users readback is unavailable before granting admin/privileges",
+                uid_ref=change.uid_ref,
+            )
+        for tid in sorted(live_team_ids):
+            live_team_members = {
+                str(tu.get("enterprise_user_id") or "").strip()
+                for tu in team_users
+                if str(tu.get("team_uid") or "").strip() == tid
+                and str(tu.get("enterprise_user_id") or "").strip()
+            }
+            undeclared_tm = sorted(live_team_members - declared_members_by_tid.get(tid, set()))
+            if undeclared_tm:
+                raise CapabilityError(
+                    reason=(
+                        f"refusing to grant managed_node/privileges on role {target_role_id!r} "
+                        f"with undeclared live team_users {undeclared_tm} in team {tid!r}"
+                    ),
+                    uid_ref=change.uid_ref,
+                )

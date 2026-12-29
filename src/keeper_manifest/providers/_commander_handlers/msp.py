@@ -66,6 +66,44 @@ def _needs_enterprise_hydration(params: Any) -> bool:
     )
 
 
+def _require_msp_ownership(
+    params: Any,
+    *,
+    manifest_name: str,
+    mc_id: str,
+    change: Any,
+    name: str,
+    created_mc_ids: set[str] | None = None,
+) -> None:
+    """Fail closed unless *mc_id* was created in-run or owned by *manifest_name* in MSP sidecar."""
+    if created_mc_ids and mc_id in created_mc_ids:
+        return
+    from keeper_manifest.core.domains.vault._diff_helpers import (  # noqa: PLC0415
+        _owned_by_current_manifest,
+    )
+    from keeper_manifest.providers._commander.msp_ownership import (  # noqa: PLC0415
+        load_msp_markers,
+    )
+
+    markers = load_msp_markers(params)
+    marker = markers.get(mc_id)
+    if not _owned_by_current_manifest(
+        marker,
+        uid_ref=change.uid_ref or name,
+        manifest_name=manifest_name,
+        resource_type=change.resource_type,
+    ):
+        raise CapabilityError(
+            reason=(
+                f"MSP managed_company {mc_id!r} is not owned by manifest "
+                f"{manifest_name!r} in MSP ownership sidecar"
+            ),
+            uid_ref=change.uid_ref or name,
+            resource_type=change.resource_type,
+            next_action="adopt the managed company before updating or deleting it",
+        )
+
+
 def _scalar_binding(value: Any) -> Any:
     if value is None or isinstance(value, (str, bytes, int, float, bool)):
         return value
@@ -700,6 +738,7 @@ class MspHandler:
             )
 
         _ensure_keepercommander_version_for_apply()
+        created_mc_ids: set[str] = set()
         outcomes: list[ApplyOutcome] = []
         for change in changes:
             name = _msp_change_name(change)
@@ -823,6 +862,14 @@ class MspHandler:
                     )
                 kwargs = {"mc": mc_id, "force": True}
                 params = self._get_keeper_params()
+                _require_msp_ownership(
+                    params,
+                    manifest_name=plan.manifest_name,
+                    mc_id=mc_id,
+                    change=change,
+                    name=name,
+                    created_mc_ids=created_mc_ids,
+                )
 
                 # Execute once directly without _with_keeper_session_refresh to prevent
                 # ambiguous replay of a destructive delete.
@@ -974,6 +1021,7 @@ class MspHandler:
                             "or missing MSP root node"
                         ),
                     )
+                created_mc_ids.add(str(mc_id))
                 outcomes.append(
                     outcome(
                         change,
@@ -1024,6 +1072,14 @@ class MspHandler:
                     change: Any = change, kwargs: Any = kwargs, name: Any = name
                 ) -> Any:
                     params = self._get_keeper_params()
+                    _require_msp_ownership(
+                        params,
+                        manifest_name=plan.manifest_name,
+                        mc_id=mc_id,
+                        change=change,
+                        name=name,
+                        created_mc_ids=created_mc_ids,
+                    )
                     command = MSPUpdateCommand()
                     if not hasattr(command, "execute"):
                         raise CapabilityError(
