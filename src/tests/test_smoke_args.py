@@ -393,7 +393,7 @@ def test_runner_prepared_plan_helper_rejects_raw_sha_and_broad_mode_and_cleans_u
         seen.append((plan_file.parent, plan_file))
         payload = {"schema": "keeper-manifest.prepared-plan.v1", "operations": []}
         plan_file.write_text(json.dumps(payload), encoding="utf-8")
-        os.chmod(plan_file, 0o644)
+        os.chmod(plan_file, 0o640)
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return 2, json.dumps({"plan_sha256": digest})

@@ -111,6 +111,7 @@ def test_pinned_connection_keeps_real_sni_hostname_and_certificate_validation(
 
     monkeypatch.setattr(socket, "create_connection", connect)
     context = ssl.create_default_context(cafile=str(certificate) if trusted else None)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     connection = net_guard._PinnedHTTPSConnection(
         host, pinned_ip="8.8.8.8", context=context, timeout=2
     )

@@ -43,6 +43,17 @@ def test_c_opa_child_gets_no_credentials_and_restricted_capabilities(tmp_path, m
     monkeypatch.setenv("PATH", f"{ext_bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
     monkeypatch.setenv("KEEPER_PASSWORD", "canary")
     monkeypatch.setattr("keeper_manifest.core.safe_subprocess._collect_temp_roots", lambda: ())
+    from keeper_manifest.core import safe_subprocess
+
+    allowed_opa = os.path.realpath(str(ext_bin / "opa"))
+    real_writable = safe_subprocess._check_writable_untrusted_parent
+
+    def _allow_opa_stub(name: str, resolved: str) -> None:
+        if os.path.realpath(resolved) == allowed_opa:
+            return
+        real_writable(name, resolved)
+
+    monkeypatch.setattr(safe_subprocess, "_check_writable_untrusted_parent", _allow_opa_stub)
     monkeypatch.chdir(work_dir)
     assert validate_with_opa({"schema": "keeper-vault.v1"}, str(policy)).decision == "allowed"
     seen = log.read_text()

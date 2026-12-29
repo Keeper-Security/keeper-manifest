@@ -534,11 +534,26 @@ def test_c326_http_audit_sink_error_shows_origin_only_and_scrubs_path_credential
         ),
     )
 
+    def _assert_expected_origin(msg: str) -> None:
+        import re
+        from urllib.parse import urlparse
+
+        urls = re.findall(r"https?://[^\s'\",;)]+", msg)
+        assert urls, f"expected origin URL in error message: {msg!r}"
+        parsed = urlparse(urls[0])
+        assert parsed.scheme == "https"
+        assert parsed.hostname == "audit.example.com"
+        assert parsed.port == 8443
+        assert parsed.path == ""
+        assert parsed.params == ""
+        assert parsed.query == ""
+        assert parsed.fragment == ""
+
     # Layer 1: direct _http_post failure
     with pytest.raises(RuntimeError) as post_exc:
         _http_post(sink_url, "{}")
     post_msg = str(post_exc.value)
-    assert "https://audit.example.com:8443" in post_msg
+    _assert_expected_origin(post_msg)
     assert marker not in post_msg
     assert "qtok" not in post_msg
 
@@ -554,7 +569,7 @@ def test_c326_http_audit_sink_error_shows_origin_only_and_scrubs_path_credential
     with pytest.raises(AuditSinkError) as sink_exc:
         write_audit_record(record, sink=sink_url)
     sink_msg = str(sink_exc.value)
-    assert "https://audit.example.com:8443" in sink_msg
+    _assert_expected_origin(sink_msg)
     assert marker not in sink_msg
     assert "qtok" not in sink_msg
 
@@ -567,6 +582,6 @@ def test_c326_http_audit_sink_error_shows_origin_only_and_scrubs_path_credential
     with pytest.raises(AuditSinkError) as generic_exc:
         write_audit_record(record, sink=sink_url)
     generic_msg = str(generic_exc.value)
-    assert "https://audit.example.com:8443" in generic_msg
+    _assert_expected_origin(generic_msg)
     assert marker not in generic_msg
     assert "qtok" not in generic_msg

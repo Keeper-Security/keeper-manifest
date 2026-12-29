@@ -573,6 +573,40 @@ def test_p3a_registry_atomic_failure_restores_prior_state(tmp_path, monkeypatch)
         raise OSError("synthetic replace failure")
 
     monkeypatch.setattr("keeper_manifest.core.boundaries.fs.os.replace", fail)
+    if os.name == "nt":
+        from keeper_manifest.core.boundaries import _win_ntfs
+
+        orig_win_write = _win_ntfs.write_child_bytes_atomic
+        captured_data: list[bytes] = []
+
+        def spy_win_write(
+            parent_handle: int,
+            leaf: str,
+            tmp_name: str,
+            data: bytes,
+            *,
+            label: str = "output",
+        ) -> None:
+            captured_data.append(data)
+            orig_win_write(parent_handle, leaf, tmp_name, data, label=label)
+
+        def fail_win_rename(
+            file_handle: int, dst_dir_handle: int, new_name: str, *, label: str = "output"
+        ) -> None:
+            candidate = json.loads(captured_data[-1])
+            attempts.append(candidate)
+            assert new_name == path.name
+            assert any(
+                e["uid_ref"] == "pending"
+                and e["keeper_uid"] == "UID-PENDING"
+                and e["context_key"] == context.key()
+                for e in candidate["entries"]
+            )
+            assert candidate != json.loads(before)
+            raise OSError("synthetic replace failure")
+
+        monkeypatch.setattr(_win_ntfs, "write_child_bytes_atomic", spy_win_write)
+        monkeypatch.setattr(_win_ntfs, "_rename_handle_in_dir", fail_win_rename)
     with pytest.raises(OSError, match="synthetic"):
         registry.save(path)
     assert len(attempts) == 1

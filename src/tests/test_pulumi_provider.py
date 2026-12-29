@@ -63,7 +63,14 @@ def test_run_keeper_manifest_returns_exit_code_and_dict_on_bad_json(tmp_path: Pa
         return
 
     fake = MagicMock(returncode=1, stdout="not-json", stderr="")
-    with patch("subprocess.run", return_value=fake) as run:
+    with (
+        patch.object(
+            mod,
+            "_resolve_keeper_manifest_executable",
+            return_value=("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+        ),
+        patch("subprocess.run", return_value=fake) as run,
+    ):
         code, data = mod._run_keeper_manifest("plan", "manifest.yaml", {})
     assert code == 1
     assert isinstance(data, dict)
@@ -77,8 +84,16 @@ def test_run_keeper_manifest_returns_124_on_timeout() -> None:
     if mod is None or not hasattr(mod, "_run_keeper_manifest"):
         return
 
-    with patch(
-        "subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="keeper-manifest", timeout=1)
+    with (
+        patch.object(
+            mod,
+            "_resolve_keeper_manifest_executable",
+            return_value=("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+        ),
+        patch(
+            "subprocess.run",
+            side_effect=subprocess.TimeoutExpired(cmd="keeper-manifest", timeout=1),
+        ),
     ):
         code, data = mod._run_keeper_manifest("plan", "manifest.yaml", {})
     assert code == 124
@@ -94,7 +109,14 @@ def test_run_keeper_manifest_oversized_stdout_returns_empty_dict(monkeypatch) ->
 
     monkeypatch.setenv("KEEPER_MANIFEST_PULUMI_MAX_STDOUT_BYTES", "2")
     fake = MagicMock(returncode=0, stdout='{"summary": {}}', stderr="")
-    with patch("subprocess.run", return_value=fake):
+    with (
+        patch.object(
+            mod,
+            "_resolve_keeper_manifest_executable",
+            return_value=("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+        ),
+        patch("subprocess.run", return_value=fake),
+    ):
         code, data = mod._run_keeper_manifest("plan", "manifest.yaml", {})
     assert code == 0
     assert data == {}
@@ -217,6 +239,11 @@ def test_km26_pulumi_provider_positive_converged_lifecycle_and_fail_closed_redac
 
     mod = _load_pulumi_mod_with_fake_sdk(monkeypatch)
     assert mod is not None and mod._PULUMI_AVAILABLE is True
+    monkeypatch.setattr(
+        mod,
+        "_resolve_keeper_manifest_executable",
+        lambda _path: ("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+    )
     provider = mod._PamEnvironmentProvider()
 
     canary_pw = "PulumiSuperSecretPass987"  # pragma: allowlist secret
@@ -469,6 +496,11 @@ def test_km26_r2_pulumi_dry_run_accepts_apply_exit2_and_skip_only_plan_envelopes
 
     mod = _load_pulumi_mod_with_fake_sdk(monkeypatch)
     assert mod is not None and mod._PULUMI_AVAILABLE is True
+    monkeypatch.setattr(
+        mod,
+        "_resolve_keeper_manifest_executable",
+        lambda _path: ("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+    )
     provider = mod._PamEnvironmentProvider()
 
     create_plan_json = json.dumps(

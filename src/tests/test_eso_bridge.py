@@ -1747,3 +1747,66 @@ def test_b7_trace_connect_unknown_method_and_malformed_http_emit_generic_json_no
         assert body_pos == {"value": "pw-ok"}
 
     assert canary not in caplog.text
+
+
+def test_sanitize_log_redacts_raw_exception_text(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Exception objects emit class name and numeric status/errno only, never raw message text."""
+    import logging
+    import sys
+    import types
+
+    secret_msg = "opaque-value-ABC123xyz"  # pragma: allowlist secret
+    for fn in (eso_bridge._sanitize_log, eso_bridge._sanitize_prefetch_log):
+        cleaned = fn(Exception(secret_msg))
+        assert secret_msg not in cleaned
+        assert "Exception" in cleaned
+
+    os_err = PermissionError(13, secret_msg)
+    cleaned_os = eso_bridge._sanitize_log(os_err)
+    assert secret_msg not in cleaned_os
+    assert "PermissionError" in cleaned_os
+    assert "errno=13" in cleaned_os
+
+    class _StatusErr(RuntimeError):
+        def __init__(self, msg: str, *, returncode: object, status_code: object) -> None:
+            super().__init__(msg)
+            self.returncode = returncode
+            self.status_code = status_code
+            self.errno = True  # bool must not be logged as int
+
+    cleaned_status = eso_bridge._sanitize_log(_StatusErr(secret_msg, returncode=2, status_code=503))
+    assert secret_msg not in cleaned_status
+    assert "_StatusErr" in cleaned_status
+    assert "returncode=2" in cleaned_status
+    assert "status_code=503" in cleaned_status
+    assert "errno=" not in cleaned_status
+
+    cleaned_non_int = eso_bridge._sanitize_log(
+        _StatusErr(secret_msg, returncode="bad-rc", status_code=secret_msg)
+    )
+    assert secret_msg not in cleaned_non_int
+    assert "bad-rc" not in cleaned_non_int
+    assert "returncode=" not in cleaned_non_int
+    assert "status_code=" not in cleaned_non_int
+
+    class _ExplodingSM:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def get_secrets(self, _uids: list[str]) -> list[object]:
+            raise RuntimeError(secret_msg)
+
+    fake_core = types.ModuleType("keeper_secrets_manager_core")
+    fake_core.SecretsManager = _ExplodingSM  # type: ignore[attr-defined]
+    fake_storage = types.ModuleType("keeper_secrets_manager_core.storage")
+    fake_storage.FileKeyValueStorage = lambda p: p  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keeper_secrets_manager_core", fake_core)
+    monkeypatch.setitem(sys.modules, "keeper_secrets_manager_core.storage", fake_storage)
+
+    caplog.set_level(logging.WARNING, logger="keeper_manifest.integrations.eso_bridge")
+    assert eso_bridge._resolve_via_ksm_inproc("rec-1", config_file="", credential="tok") is None
+    assert secret_msg not in caplog.text
+    assert "RuntimeError" in caplog.text

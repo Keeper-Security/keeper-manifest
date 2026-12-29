@@ -57,6 +57,7 @@ def _allow_test_stub(monkeypatch: pytest.MonkeyPatch, stub: Path) -> None:
     allowed = os.path.realpath(str(stub))
     real_untrusted = safe_subprocess._reject_untrusted_executable
     real_writable = safe_subprocess._check_writable_untrusted_parent
+    real_explicit_pin = safe_subprocess._check_explicit_pin_executable
     real_temp = safe_subprocess._reject_temp_root_executable
 
     def _untrusted(name: str, resolved: str, *, untrusted_roots: tuple[str, ...]) -> None:
@@ -69,6 +70,11 @@ def _allow_test_stub(monkeypatch: pytest.MonkeyPatch, stub: Path) -> None:
             return
         real_writable(name, resolved)
 
+    def _explicit_pin(name: str, resolved: str) -> None:
+        if os.path.realpath(resolved) == allowed:
+            return
+        real_explicit_pin(name, resolved)
+
     def _temp(name: str, resolved: str) -> None:
         if os.path.realpath(resolved) == allowed:
             return
@@ -76,6 +82,7 @@ def _allow_test_stub(monkeypatch: pytest.MonkeyPatch, stub: Path) -> None:
 
     monkeypatch.setattr(safe_subprocess, "_reject_untrusted_executable", _untrusted)
     monkeypatch.setattr(safe_subprocess, "_check_writable_untrusted_parent", _writable)
+    monkeypatch.setattr(safe_subprocess, "_check_explicit_pin_executable", _explicit_pin)
     monkeypatch.setattr(safe_subprocess, "_reject_temp_root_executable", _temp)
 
 
@@ -168,7 +175,7 @@ def test_a2_all_private_cwd_callers_anchor_keeper_config_file(
     keeper_stub = _script(
         bin_dir / "keeper",
         f'printf "%s\\n" "$KEEPER_CONFIG_FILE" >> "{seen_env}"\n'
-        'if [ "$1" = "--version" ]; then echo "18.2.1"; exit 0; fi\n'
+        'if [ "$1" = "--version" ]; then echo "18.2.2"; exit 0; fi\n'
         'if [ "$1" = "tree" ]; then echo "--format json --shares permission"; exit 0; fi\n'
         'if [ "$1" = "get" ]; then echo "{\\"record_uid\\":\\"AAAAAAAAAAAAAAAAAAAAAA\\"}"; exit 0; fi\n'
         'echo "[]"\n',
@@ -178,11 +185,11 @@ def test_a2_all_private_cwd_callers_anchor_keeper_config_file(
     monkeypatch.chdir(tmp_path)
     _prepend_path(monkeypatch, bin_dir)
     monkeypatch.setenv("KEEPER_CONFIG_FILE", "rel.json")
-    monkeypatch.setattr(commander_version, "get_commander_version", lambda: (18, 2, 1))
+    monkeypatch.setattr(commander_version, "get_commander_version", lambda: (18, 2, 2))
     monkeypatch.setattr(commander_version, "supports_export_owned_only", lambda: False)
 
     assert cmd_history._run_audit_log_report() == []
-    assert commander_version.keeper_binary_version() == "18.2.1"
+    assert commander_version.keeper_binary_version() == "18.2.2"
     commander_version.supports_tree_format_json_shares.cache_clear()
     try:
         assert commander_version.supports_tree_format_json_shares() is True

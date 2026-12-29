@@ -159,7 +159,7 @@ def _install_fake_darwin_tree(
 def test_darwin_homebrew_0775_admin_accepted_and_linux_rejected(
     monkeypatch: pytest.MonkeyPatch, brew_root: str, owner_uid: int
 ) -> None:
-    cellar_dir = f"{brew_root}/Cellar/keeper-cli/18.2.1/bin"
+    cellar_dir = f"{brew_root}/Cellar/keeper-cli/18.2.2/bin"
     cellar_bin = f"{cellar_dir}/keeper"
     link_path = f"{brew_root}/bin/keeper"
     dirs = {
@@ -169,7 +169,7 @@ def test_darwin_homebrew_0775_admin_accepted_and_linux_rejected(
         f"{brew_root}/bin": (0o775, owner_uid, 80),
         f"{brew_root}/Cellar": (0o775, owner_uid, 80),
         f"{brew_root}/Cellar/keeper-cli": (0o775, owner_uid, 80),
-        f"{brew_root}/Cellar/keeper-cli/18.2.1": (0o775, owner_uid, 80),
+        f"{brew_root}/Cellar/keeper-cli/18.2.2": (0o775, owner_uid, 80),
         cellar_dir: (0o775, owner_uid, 80),
     }
     files = {cellar_bin: (0o775, owner_uid, 80)}
@@ -515,8 +515,8 @@ def test_hints_and_doctor_diagnostics_are_tool_accurate(
         "build_commander_capability_profile",
         lambda provider="commander": CapabilityProfile(
             provider="commander",
-            package_version="18.2.1",
-            version_tuple=(18, 2, 1),
+            package_version="18.2.2",
+            version_tuple=(18, 2, 2),
             sdk_capabilities=frozenset({"sdk_installed"}),
             binary_version=None,
         ),

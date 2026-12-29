@@ -82,6 +82,21 @@ def test_km37_exec_child_missing_executable_scrubs_extra_secrets(tmp_path: Path)
     assert low_canary not in exc_info.value.reason
 
 
+def _allow_stub_writable_parent(monkeypatch: pytest.MonkeyPatch, stub: Path) -> None:
+    """Exempt only *stub* from ancestor-writability refusal when tmp_path lives under /tmp."""
+    from keeper_manifest.core import safe_subprocess
+
+    allowed = os.path.realpath(str(stub))
+    real_writable = safe_subprocess._check_writable_untrusted_parent
+
+    def _check(name: str, resolved: str) -> None:
+        if os.path.realpath(resolved) == allowed:
+            return
+        real_writable(name, resolved)
+
+    monkeypatch.setattr(safe_subprocess, "_check_writable_untrusted_parent", _check)
+
+
 def test_km37_exec_child_oserror_scrubs_extra_secrets_keeping_path_and_home_readable(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -96,6 +111,7 @@ def test_km37_exec_child_oserror_scrubs_extra_secrets_keeping_path_and_home_read
     fake_bin = bin_dir / "worker-cmd"
     fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     fake_bin.chmod(0o755)
+    _allow_stub_writable_parent(monkeypatch, fake_bin)
 
     high_canary = "kmEx3cOsErrHighEntr0py8mK4wL1v"  # pragma: allowlist secret
     low_canary = "correct-horse-battery-staple-oserror-passphrase-2026"
@@ -184,6 +200,7 @@ def test_km37_broker_exec_child_error_scrubs_acquired_secrets_without_post_exec_
 
     monkeypatch.setattr(os, "execvpe", fail_os_execvpe)
     monkeypatch.setattr("keeper_manifest.core.safe_subprocess._collect_temp_roots", lambda: ())
+    _allow_stub_writable_parent(monkeypatch, fake_bin)
 
     with pytest.raises(CapabilityError) as exc_info:
         run_agent_identity(

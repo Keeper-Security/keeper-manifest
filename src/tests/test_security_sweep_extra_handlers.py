@@ -186,7 +186,7 @@ def test_sec27_7_compliance_writes_0600_and_rejects_symlinks(tmp_path: Path) -> 
 
     real_manifest = tmp_path / "real.yaml"
     real_manifest.write_text("schema: compliance-bundle.v1\nname: c\n", encoding="utf-8")
-    os.chmod(real_manifest, 0o644)
+    os.chmod(real_manifest, 0o640)
 
     ev_dir = tmp_path / "compliance-evidence"
     ev_dir.mkdir()

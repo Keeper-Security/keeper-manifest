@@ -73,6 +73,11 @@ def test_main_passes_timeout_and_parses_bounded_stdout(
         )
 
     monkeypatch.setattr(keeper_manifest_tf_bridge.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        keeper_manifest_tf_bridge,
+        "_resolve_safe_km_bin",
+        lambda _name: "/usr/local/bin/keeper-manifest",
+    )
 
     keeper_manifest_tf_bridge.main()
 

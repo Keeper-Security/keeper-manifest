@@ -398,7 +398,7 @@ def test_open_confined_refuses_root_and_ancestor_symlink_swap(
     swapped = {"done": False}
     former_root = parent / "former_root"
 
-    def _swap_root(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+    def _swap_root(path: Any, flags: int, mode: int = 0o600, *, dir_fd: int | None = None) -> int:
         if not swapped["done"] and os.fspath(path) == "root" and dir_fd is not None:
             swapped["done"] = True
             root.rename(former_root)
@@ -424,7 +424,7 @@ def test_open_confined_refuses_root_and_ancestor_symlink_swap(
     former_parent = tmp_path / "former_holder"
 
     def _swap_ancestor(
-        path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+        path: Any, flags: int, mode: int = 0o600, *, dir_fd: int | None = None
     ) -> int:
         if not swapped_anc["done"] and os.fspath(path) == "holder" and dir_fd is not None:
             swapped_anc["done"] = True

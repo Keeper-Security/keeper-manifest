@@ -220,6 +220,11 @@ def test_pulumi_strips_ambient_keeper_env_and_rejects_leading_dash(
         return types.SimpleNamespace(returncode=0, stdout="{}", stderr="")
 
     with patch.object(mod.subprocess, "run", side_effect=fake_run):
+        monkeypatch.setattr(
+            mod,
+            "_resolve_keeper_manifest_executable",
+            lambda _path: ("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+        )
         mod._execute_keeper_manifest_raw(
             "plan", "manifest.yaml", {"KEEPER_EMAIL": "bot@example.com"}
         )
@@ -471,6 +476,16 @@ def test_langchain_plan_fails_closed_without_summary_and_sanitizes_env(
             os.write(stdout_fd, b'{"not_summary": true}')
         return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
+    monkeypatch.setattr(langchain, "_resolve_km_bin", lambda: "/usr/local/bin/keeper-manifest")
+    monkeypatch.setattr(
+        langchain.UserCommandExec,
+        "resolve_and_audit",
+        lambda argv, *, cwd=None, search_path=None: types.SimpleNamespace(
+            executable=argv[0],
+            args=tuple(argv[1:]),
+            cwd=str(cwd) if cwd is not None else None,
+        ),
+    )
     monkeypatch.setattr(langchain.UserCommandExec, "run", fake_run)
     plan_tool = langchain.KeeperManifestPlanTool()
     out = plan_tool._run(str(mf))

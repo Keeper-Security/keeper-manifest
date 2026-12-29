@@ -514,7 +514,7 @@ def test_km21_run_bounded_enforces_5mib_cap_and_records_truncation_telemetry(
 
     monkeypatch.setattr(runner_mod.subprocess, "run", fake_spool_run)
 
-    with telemetry_scope() as tel:
+    with _patch_keeper_bin("/usr/bin/keeper"), telemetry_scope() as tel:
         cp = runner_mod._run_bounded(["keeper", "list"], timeout=10, env={})
         snap = tel.snapshot()
 
