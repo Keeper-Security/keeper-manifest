@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,34 @@ _rotation_policy_apply_order = cli_main._rotation_policy_apply_order
 _rotation_policy_missing_targets = cli_main._rotation_policy_missing_targets
 _jit_apply_order = cli_main._jit_apply_order
 
+_COMMANDER_FOLDER_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+_COMMANDER_ROOT_TEST_UID_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def _validate_commander_folder_uid(
+    ctx: click.Context,
+    *,
+    folder_uid_override: str | None,
+    provider_name: str,
+) -> None:
+    if provider_name not in ("commander", "service"):
+        return
+    if folder_uid_override is not None and folder_uid_override != "":
+        if not _COMMANDER_FOLDER_UID_RE.fullmatch(folder_uid_override):
+            raise click.UsageError(
+                "--folder-uid must be a canonical 22-character Keeper UID ([A-Za-z0-9_-]{22})"
+            )
+        return
+    root_folder_uid = ctx.obj.get("folder_uid")
+    if isinstance(root_folder_uid, str) and root_folder_uid != "":
+        if not (
+            _COMMANDER_FOLDER_UID_RE.fullmatch(root_folder_uid)
+            or _COMMANDER_ROOT_TEST_UID_RE.fullmatch(root_folder_uid)
+        ):
+            raise click.UsageError(
+                "--folder-uid must be a canonical 22-character Keeper UID ([A-Za-z0-9_-]{22})"
+            )
+
 
 def _make_provider(*args: Any, **kwargs: Any) -> Any:
     return cli_main._make_provider(*args, **kwargs)
@@ -81,6 +110,19 @@ def CommanderCliProvider(*args: Any, **kwargs: Any) -> Any:  # type: ignore[no-r
         "MSP discover+diff; keeper-enterprise.v1 enterprise-info discover+diff"
     ),
 )
+@click.option(
+    "--provider",
+    "provider_override",
+    type=click.Choice(["mock", "commander", "service"]),
+    default=None,
+    help="Override the configured provider",
+)
+@click.option(
+    "--folder-uid",
+    "folder_uid_override",
+    default=None,
+    help="Keeper folder UID scope (for commander/service provider)",
+)
 @click.pass_context
 def validate(
     ctx: click.Context,
@@ -89,6 +131,8 @@ def validate(
     emit_canonical: bool,
     as_json: bool,
     online: bool,
+    provider_override: str | None = None,
+    folder_uid_override: str | None = None,
 ) -> None:
     """Validate JSON Schema for any packaged family; typed graph / online checks where wired.
 
@@ -100,6 +144,16 @@ def validate(
       3  reference error
       5  capability/provider error
     """
+    ctx.ensure_object(dict)
+    if provider_override is not None:
+        ctx.obj["provider"] = provider_override
+    _validate_commander_folder_uid(
+        ctx,
+        folder_uid_override=folder_uid_override,
+        provider_name=str(ctx.obj.get("provider", "mock")),
+    )
+    if folder_uid_override is not None:
+        ctx.obj["folder_uid"] = folder_uid_override
     manifest_path = _prepare_validate_manifest_path(
         ctx, manifest_path, include_paths, as_json=as_json
     )

@@ -11,6 +11,8 @@ No PAM vendor has shipped this. Keeper Manifest is first.
 from __future__ import annotations
 
 import hashlib
+import importlib.machinery
+import importlib.metadata
 import json
 import logging
 import math
@@ -18,6 +20,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
@@ -714,12 +717,60 @@ def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
         return False
 
 
+def _resolve_plan_command(repo_dir: str | None) -> list[str]:
+    """Resolve the matching ``keeper-manifest`` command for ``plan --json``.
+
+    Prefer the sibling ``keeper-manifest`` next to the active interpreter so
+    unrelated/stale PATH binaries cannot hijack the envelope version; if that
+    sibling is rejected (for example inside a temp-root test venv) or absent,
+    invoke the active interpreter with ``-P -m keeper_manifest.cli`` instead of
+    falling back to a different PATH installation.
+    """
+    if os.environ.get("PATH"):
+        try:
+            # Fail closed when PATH resolves an untrusted (temp/cwd/writable) binary.
+            resolve_safe_keeper_executable("keeper-manifest", cwd=repo_dir)
+        except FileNotFoundError as exc:
+            if "not found on PATH" not in str(exc):
+                raise
+    if sys.executable:
+        sibling_dir = str(Path(sys.executable).parent)
+        try:
+            km_bin = resolve_safe_keeper_executable(
+                "keeper-manifest",
+                cwd=repo_dir,
+                search_path=sibling_dir,
+            )
+            return [km_bin]
+        except (FileNotFoundError, ValueError):
+            try:
+                importlib.metadata.distribution("keeper-manifest")
+                return [sys.executable, "-P", "-m", "keeper_manifest.cli"]
+            except importlib.metadata.PackageNotFoundError:
+                pass
+            repo_abs = os.path.abspath(repo_dir) if repo_dir else ""
+            cwd_abs = os.getcwd()
+            safe_search_paths = [
+                p
+                for p in sys.path
+                if p not in ("", ".")
+                and os.path.abspath(p) != cwd_abs
+                and (not repo_abs or os.path.abspath(p) != repo_abs)
+            ]
+            if (
+                importlib.machinery.PathFinder.find_spec("keeper_manifest", safe_search_paths)
+                is not None
+            ):
+                return [sys.executable, "-P", "-m", "keeper_manifest.cli"]
+    km_bin = resolve_safe_keeper_executable("keeper-manifest", cwd=repo_dir)
+    return [km_bin]
+
+
 def _run_keeper_manifest_plan(manifest_path: str, *, repo_dir: str | None = None) -> DriftResult:
     """Run keeper-manifest plan --json and return structured result."""
     try:
         safe_manifest_path = _validate_manifest_path_arg(manifest_path)
-        km_bin = resolve_safe_keeper_executable("keeper-manifest", cwd=repo_dir)
-        cmd = [km_bin, "plan", safe_manifest_path, "--json"]
+        cmd = [*_resolve_plan_command(repo_dir), "plan", safe_manifest_path, "--json"]
         proc = _exec_and_capture(
             cmd,
             cwd=repo_dir,

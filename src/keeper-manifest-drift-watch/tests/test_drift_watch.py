@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
 
@@ -1052,6 +1053,89 @@ def test_km27_plan_to_dict_structured_recreate_warnings_round_trip_and_invalid_w
         bad_doc["warnings"] = bad_warnings
         with pytest.raises(ValueError):
             _validate_plan_envelope(bad_doc, returncode=2, manifest_path=mf)
+
+
+def test_drift_watch_accepts_acme_pam_baseline_plan_and_avoids_stale_path_binary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression for Rocky QA: drift-watch must handle acme-pam-baseline and temp-root venvs."""
+    import json
+    import sys
+    from pathlib import Path
+
+    from click.testing import CliRunner
+    from keeper_manifest.cli.main import main as km_cli
+
+    from keeper_manifest_drift_watch import drift_watch
+    from keeper_manifest_drift_watch.drift_watch import (
+        _resolve_plan_command,
+        _run_keeper_manifest_plan,
+    )
+
+    repo_root = Path(__file__).resolve().parents[3]
+    baseline = repo_root / "examples/use-cases/pam-administrator/acme-pam-baseline.yaml"
+    cli_res = CliRunner().invoke(km_cli, ["plan", str(baseline), "--provider", "mock", "--json"])
+    assert cli_res.exit_code == 2, cli_res.output
+    envelope = json.loads(cli_res.stdout)
+
+    # When the active sibling keeper-manifest is rejected (e.g. inside /tmp venv),
+    # _resolve_plan_command must use active Python -P -m keeper_manifest.cli,
+    # never an unrelated/stale keeper-manifest on PATH.
+    def _reject_sibling(name: str, **kwargs: object) -> str:
+        if kwargs.get("search_path") is not None:
+            raise FileNotFoundError("Executable 'keeper-manifest' resides inside temp directory")
+        return "/stale/path/keeper-manifest"
+
+    monkeypatch.setattr(drift_watch, "resolve_safe_keeper_executable", _reject_sibling)
+    cmd = _resolve_plan_command(str(repo_root))
+    assert cmd == [sys.executable, "-P", "-m", "keeper_manifest.cli"]
+
+    with patch(
+        "subprocess.run",
+        return_value=MagicMock(returncode=2, stdout=json.dumps(envelope), stderr=cli_res.stderr),
+    ):
+        res = _run_keeper_manifest_plan(str(baseline), repo_dir=str(repo_root))
+
+    assert res.error is None
+    assert res.has_drift is True
+    assert res.plan_summary["create"] >= 1
+    assert res.plan_fingerprint is not None
+
+
+def test_resolve_plan_command_ignores_repo_cwd_shadow_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.metadata
+    import sys
+
+    from keeper_manifest_drift_watch import drift_watch
+    from keeper_manifest_drift_watch.drift_watch import _resolve_plan_command
+
+    shadow_pkg = tmp_path / "keeper_manifest"
+    shadow_pkg.mkdir()
+    (shadow_pkg / "__init__.py").write_text("# shadow\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(sys, "path", [str(tmp_path), ""])
+    monkeypatch.setattr(
+        importlib.metadata,
+        "distribution",
+        lambda _name: (_ for _ in ()).throw(importlib.metadata.PackageNotFoundError(_name)),
+    )
+
+    seen_calls: list[dict[str, object]] = []
+
+    def _fake_resolve(name: str, **kwargs: object) -> str:
+        seen_calls.append({"name": name, **kwargs})
+        if kwargs.get("search_path") is not None:
+            raise FileNotFoundError("no sibling binary")
+        return "/usr/local/bin/keeper-manifest"
+
+    monkeypatch.setattr(drift_watch, "resolve_safe_keeper_executable", _fake_resolve)
+    cmd = _resolve_plan_command(str(tmp_path))
+    assert cmd == ["/usr/local/bin/keeper-manifest"]
+    assert len(seen_calls) == 2
 
 
 @pytest.fixture(autouse=True)

@@ -1165,6 +1165,56 @@ class _PamCoreDiscoverMixin:
             if rotation_settings:
                 live.payload["rotation_settings"] = rotation_settings
 
+    def enrich_pam_profile_links(self, records: list[LiveRecord]) -> None:
+        """Attach linked router-side ``RFT_PAM_PROFILE`` UIDs onto PAM live records."""
+        pam_types = frozenset(
+            {"pamDatabase", "pamDirectory", "pamMachine", "pamUser", "pamRemoteBrowser"}
+        )
+        if not any(live.resource_type in pam_types for live in records):
+            return
+        try:
+            from keeper_manifest.providers._commander_handlers import (
+                pam_core as _pam_core_mod,
+            )
+
+            get_keeper_tokens = _pam_core_mod.tunnel_get_keeper_tokens()
+            tunnel_dag_cls = tunnel_dag_class()
+        except CapabilityError:
+            return
+        params = self._get_cached_keeper_params()
+        if params is None:
+            return
+        session_token = getattr(params, "session_token", None)
+        if not isinstance(session_token, str) or not session_token.strip():
+            return
+        encrypted_session_token, encrypted_transmission_key, transmission_key = get_keeper_tokens(
+            params
+        )
+        tdag_cache: dict[str, Any] = {}
+        for live in records:
+            if live.resource_type not in pam_types:
+                continue
+            cfg_uid = self._resolve_pam_configuration_keeper_uid(live, records)
+            if not cfg_uid:
+                continue
+            if cfg_uid not in tdag_cache:
+                tdag_cache[cfg_uid] = tunnel_dag_cls(
+                    params,
+                    encrypted_session_token,
+                    encrypted_transmission_key,
+                    cfg_uid,
+                    transmission_key=transmission_key,
+                )
+            tdag = tdag_cache[cfg_uid]
+            get_profile_uid_fn = getattr(tdag, "get_profile_uid", None)
+            if tdag is None or not callable(get_profile_uid_fn):
+                continue
+            if not getattr(getattr(tdag, "linking_dag", None), "has_graph", False):
+                continue
+            profile_uid = get_profile_uid_fn(str(live.keeper_uid))
+            if isinstance(profile_uid, str) and profile_uid:
+                live.payload["pam_profile_uid_ref"] = profile_uid
+
     def get_pam_rotation_state(self, uid: str) -> dict[str, Any]:
         """Return Commander rotation settings for a PAM user record."""
         if not self._supports_rotation_info_json():

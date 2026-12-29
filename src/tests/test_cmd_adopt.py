@@ -386,3 +386,30 @@ def test_km19_adopt_missing_signature_refuses_before_artifact_consumers(
 
     assert result.exit_code == 5, result.output
     assert "signature" in result.output.lower()
+
+
+def test_adopt_commander_config_uses_keeper_config_envvar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    import keeper_manifest.cli.cmd_adopt as mod
+    from keeper_manifest.cli.main import main
+
+    run_dir = tmp_path / "run-dir"
+    run_dir.mkdir()
+    cfg = tmp_path / "keeper-config.json"
+    cfg.write_text(json.dumps({"server": "keepersecurity.com"}), encoding="utf-8")
+
+    seen: list[Path] = []
+    monkeypatch.setattr(mod, "_validate_commander_config", lambda p: seen.append(p))
+
+    monkeypatch.delenv("KEEPER_CONFIG", raising=False)
+    monkeypatch.setenv("KEEPER_MANIFEST_KEEPER_CONFIG", str(cfg))
+    CliRunner().invoke(main, ["adopt", str(run_dir), "--dry-run"])
+    assert seen == []
+
+    monkeypatch.delenv("KEEPER_MANIFEST_KEEPER_CONFIG", raising=False)
+    monkeypatch.setenv("KEEPER_CONFIG", str(cfg))
+    CliRunner().invoke(main, ["adopt", str(run_dir), "--dry-run"])
+    assert seen == [cfg]

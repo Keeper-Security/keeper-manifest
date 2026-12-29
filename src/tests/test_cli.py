@@ -145,7 +145,18 @@ def test_validate_enterprise_online_json_smoke(
     )
     live = {
         "schema": "keeper-enterprise.v1",
-        "nodes": [{"uid_ref": "node.root", "keeper_uid": "1", "name": "Root"}],
+        "nodes": [
+            {
+                "uid_ref": "node.root",
+                "keeper_uid": "1",
+                "name": "Root",
+                "marker": encode_marker(
+                    uid_ref="node.root",
+                    manifest="enterprise",
+                    resource_type="enterprise_node",
+                ),
+            }
+        ],
         "users": [
             {
                 "uid_ref": "user.alice",
@@ -153,6 +164,11 @@ def test_validate_enterprise_online_json_smoke(
                 "email": "alice@example.com",
                 "node_uid_ref": "keeper-enterprise:nodes:node.root",
                 "status": "active",
+                "marker": encode_marker(
+                    uid_ref="user.alice",
+                    manifest="enterprise",
+                    resource_type="enterprise_user",
+                ),
             }
         ],
         "roles": [],

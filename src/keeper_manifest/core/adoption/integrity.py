@@ -563,6 +563,22 @@ def _iter_sha256sum_entries(run_dir: Path, sha_file: Path) -> list[tuple[str, st
     return entries
 
 
+def _status_glyph(glyph: str, fallback: str, *, console: Console | None = None) -> str:
+    """Return *glyph* when the target stream can encode it, otherwise ASCII *fallback*."""
+    stream = console.file if console is not None else sys.stdout
+    encoding = (
+        getattr(stream, "encoding", None)
+        or (console.encoding if console is not None else None)
+        or getattr(sys.stdout, "encoding", None)
+        or "ascii"
+    )
+    try:
+        glyph.encode(encoding, errors="strict")
+    except (UnicodeEncodeError, LookupError):
+        return fallback
+    return glyph
+
+
 def _sha256_python_fallback(
     run_dir: Path,
     sha_file: Path,
@@ -587,7 +603,8 @@ def _sha256_python_fallback(
             failures.append(f"{file_path}: {exc}")
             continue
         if actual != expected_hash:
-            failures.append(f"{file_path}: hash mismatch (expected {expected_hash[:12]}…)")
+            ellipsis = _status_glyph("…", "...", console=console)
+            failures.append(f"{file_path}: hash mismatch (expected {expected_hash[:12]}{ellipsis})")
     if failures:
         for msg in failures:
             km_output.emit_rich_segments(
@@ -626,11 +643,12 @@ def _verify_manifest_csv_sidecar(run_dir: Path, console: Console, verbose: bool)
         )
         return False
     if live_digest != stored_digest:
+        ellipsis = _status_glyph("…", "...", console=console)
         km_output.emit_rich_segments(
             [
                 ("error: ", "red"),
                 (
-                    f"manifest.csv.sha256 mismatch - stored={stored_digest[:12]}… live={live_digest[:12]}… manifest.csv may have been tampered with after the migration tool wrote it",
+                    f"manifest.csv.sha256 mismatch - stored={stored_digest[:12]}{ellipsis} live={live_digest[:12]}{ellipsis} manifest.csv may have been tampered with after the migration tool wrote it",
                     None,
                 ),
             ],
@@ -638,8 +656,13 @@ def _verify_manifest_csv_sidecar(run_dir: Path, console: Console, verbose: bool)
         )
         return False
     if verbose:
+        ellipsis = _status_glyph("…", "...", console=console)
+        ok_glyph = _status_glyph("✓", "[OK]", console=console)
         km_output.emit_rich_segments(
-            [("manifest.csv.sha256: ", "green"), (f"{stored_digest[:16]}… ✓", None)],
+            [
+                ("manifest.csv.sha256: ", "green"),
+                (f"{stored_digest[:16]}{ellipsis} {ok_glyph}", None),
+            ],
             console=console,
         )
     return True
@@ -847,11 +870,12 @@ def _verify_signed_inventory_hash(run_dir: Path, console: Console) -> bool:
             )
             return False
         if actual != expected_hash:
+            ellipsis = _status_glyph("…", "...", console=console)
             km_output.emit_rich_segments(
                 [
                     ("signature error: ", "red"),
                     (
-                        f"inventory.json hash mismatch under signed SHA256SUMS.txt (expected {expected_hash[:12]}…, got {actual[:12]}…)",
+                        f"inventory.json hash mismatch under signed SHA256SUMS.txt (expected {expected_hash[:12]}{ellipsis}, got {actual[:12]}{ellipsis})",
                         None,
                     ),
                 ],

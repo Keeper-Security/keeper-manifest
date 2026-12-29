@@ -54,6 +54,9 @@ from keeper_manifest.providers._commander_mixins._workflow_epm_workflow_helpers 
     _parse_verified_desired_approvers as _parse_verified_desired_approvers,
 )
 from keeper_manifest.providers._commander_mixins._workflow_epm_workflow_helpers import (
+    _preflight_pam_profile_unconfigured as _preflight_pam_profile_unconfigured,
+)
+from keeper_manifest.providers._commander_mixins._workflow_epm_workflow_helpers import (
     _preflight_workflow_gate_changes as _preflight_workflow_gate_changes,
 )
 from keeper_manifest.providers._commander_mixins._workflow_epm_workflow_helpers import (
@@ -723,6 +726,13 @@ def apply_connection_profile_m_plan(
                 family="pam-connection-profile.v1",
                 change=change,
             )
+            if kwargs.get("pam_profile"):
+                _preflight_pam_profile_unconfigured(
+                    verified_params,
+                    record_uid=conn_rec_uid,
+                    config_uid=str(kwargs.get("config") or "") or None,
+                    change=change,
+                )
             _run_commander_verb(
                 lambda fn: fn(),
                 lambda verified_params=verified_params: verified_params,

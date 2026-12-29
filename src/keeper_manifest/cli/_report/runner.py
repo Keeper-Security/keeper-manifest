@@ -416,9 +416,12 @@ def _assert_config_matches_requested_email(cfg: str | None) -> None:
     requested_email = os.environ.get("KEEPER_EMAIL", "").strip()
     if not requested_email:
         return
+    from keeper_manifest.auth._config_probe import normalize_commander_config_path  # noqa: PLC0415
+
+    norm_cfg = normalize_commander_config_path(cfg)
     config_path = (
-        os.path.abspath(os.path.expanduser(cfg))
-        if cfg
+        os.path.abspath(os.path.expanduser(norm_cfg))
+        if norm_cfg
         else os.path.abspath(os.path.expanduser("~/.keeper/config.json"))
     )
     if not os.path.isfile(config_path):
@@ -492,11 +495,9 @@ def run_keeper_batch(
                 next_action="install Keeper Commander in a trusted directory or set KEEPER_BIN",
             ) from exc
         base = [os.path.abspath(keeper_exe), "--batch-mode"]
-        cfg = (
-            config_file
-            or os.environ.get("KEEPER_COMMANDER_CONFIG")
-            or os.environ.get("KEEPER_CONFIG")
-        )
+        from keeper_manifest.auth._config_probe import resolve_commander_config_env  # noqa: PLC0415
+
+        cfg = resolve_commander_config_env(config_file)
         _assert_config_matches_requested_email(cfg)
         if cfg:
             base += ["--config", os.path.abspath(os.path.expanduser(cfg))]
@@ -526,6 +527,18 @@ def run_keeper_batch(
         assert result is not None
         if result.returncode != 0:
             _obs.record_metric("errors_count", 1, stage="report", outcome="error")
+            from keeper_manifest.auth._config_probe import (  # noqa: PLC0415
+                format_missing_commander_config_hint,
+                resolve_missing_commander_config_path,
+            )
+
+            missing_cfg = resolve_missing_commander_config_path(config_file)
+            next_action = "inspect Commander stderr; ensure session is logged in"
+            if missing_cfg is not None:
+                next_action = (
+                    f"{next_action} | [keeper-manifest] "
+                    f"{format_missing_commander_config_hint(missing_cfg)}"
+                )
             raise CapabilityError(
                 reason=f"keeper {' '.join(_redact_argv(argv))} failed (rc={result.returncode})",
                 context={
@@ -536,7 +549,7 @@ def run_keeper_batch(
                         argv, (result.stderr or "")[-4000:], extra_secrets=(pwd,)
                     ),
                 },
-                next_action="inspect Commander stderr; ensure session is logged in",
+                next_action=next_action,
             )
         return (result.stdout or "").strip()
 
@@ -568,19 +581,45 @@ def run_keeper_passthrough(
             next_action="install Keeper Commander in a trusted directory or set KEEPER_BIN",
         ) from exc
     base = [os.path.abspath(keeper_exe), "--batch-mode"]
-    cfg = (
-        config_file or os.environ.get("KEEPER_COMMANDER_CONFIG") or os.environ.get("KEEPER_CONFIG")
+    from keeper_manifest.auth._config_probe import (  # noqa: PLC0415
+        format_missing_commander_config_hint,
+        resolve_commander_config_env,
+        resolve_missing_commander_config_path,
     )
-    if cfg:
-        base += ["--config", os.path.abspath(os.path.expanduser(cfg))]
-    env = os.environ.copy()
+
+    cfg = resolve_commander_config_env(config_file)
+    resolved_cfg = os.path.abspath(os.path.expanduser(cfg)) if cfg else None
+    if resolved_cfg:
+        base += ["--config", resolved_cfg]
+    if argv and argv[0].startswith("-"):
+        allowed_top_flags = (["--help"], ["-h"], ["--version"], ["-v"])
+        if argv not in allowed_top_flags and not (argv[0] == "--" and len(argv) >= 2):
+            raise CapabilityError(
+                reason=(
+                    f"keeper-run refuses top-level Commander flag override {argv[0]!r}; "
+                    "pass a subcommand instead"
+                ),
+                next_action=(
+                    "configure credentials via KEEPER_CONFIG / keeper-manifest options "
+                    "instead of top-level Commander flags"
+                ),
+            )
+    from keeper_manifest.core.child_cwd import child_env_for_private_cwd  # noqa: PLC0415
+
+    env = child_env_for_private_cwd(os.environ.copy())
     pwd = password or os.environ.get("KEEPER_PASSWORD")
     if pwd:
         env["KEEPER_PASSWORD"] = pwd
+    # Separate Commander top-level flags from subcommand flags with `--` when
+    # invoking a subcommand so options like `ls -l` are never parsed as
+    # abbreviations of `--launched-with-shortcut`/`-lwsc` by Commander.
+    passthrough_argv = ["--", *argv] if argv and not argv[0].startswith("-") else list(argv)
     result: _BoundedResult | None = None
     try:
         for attempt in range(2):
-            result = _run_bounded(base + argv, timeout=_KEEPER_REPORT_TIMEOUT_SECONDS, env=env)
+            result = _run_bounded(
+                base + passthrough_argv, timeout=_KEEPER_REPORT_TIMEOUT_SECONDS, env=env
+            )
             if result.returncode == 0 or attempt == 1:
                 break
             if not _is_retryable_keeper_session_text(result.stdout, result.stderr):
@@ -591,4 +630,28 @@ def run_keeper_passthrough(
             next_action="inspect Commander session health and retry the report",
         ) from None
     assert result is not None
+    missing_cfg = (
+        resolve_missing_commander_config_path(config_file) if result.returncode != 0 else None
+    )
+    if missing_cfg is not None and any(
+        marker in f"{result.stdout or ''}\n{result.stderr or ''}".casefold()
+        for marker in (
+            "email:",
+            "not logged in",
+            "not authenticated",
+            "no such file",
+            "cannot find",
+            "cannot open",
+            "unable to open",
+            "does not exist",
+            "missing",
+        )
+    ):
+        hint = f"\n[keeper-manifest] note: {format_missing_commander_config_hint(missing_cfg)}\n"
+        result = _BoundedResult(
+            args=result.args,
+            returncode=result.returncode,
+            stdout=result.stdout,
+            stderr=(result.stderr or "") + hint,
+        )
     return cast("subprocess.CompletedProcess[str]", result)

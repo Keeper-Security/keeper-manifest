@@ -15,7 +15,12 @@ from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
-from keeper_manifest.auth._config_probe import discover_commander_config, has_saved_login
+from keeper_manifest.auth._config_probe import (
+    discover_commander_config,
+    format_missing_commander_config_hint,
+    has_saved_login,
+    resolve_missing_commander_config_path,
+)
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.resource_limits import positive_int_env, read_json_file_limited
 from keeper_manifest.secrets import KSM_CONFIG_ENV, load_keeper_login_from_ksm
@@ -353,22 +358,30 @@ def _perform_commander_login(
     except CapabilityError:
         raise
     except Exception as exc:
+        missing_cfg = resolve_missing_commander_config_path(config_path)
+        next_action = (
+            "verify the Keeper admin login, password, and TOTP secret, then re-run. "
+            "If the tenant requires device approval, switch to a custom helper that "
+            "consents to the approval queue."
+        )
+        if missing_cfg is not None:
+            next_action = f"{format_missing_commander_config_hint(missing_cfg)} | {next_action}"
         raise CapabilityError(
             reason=f"Commander login failed: {type(exc).__name__}: {exc}",
-            next_action=(
-                "verify the Keeper admin login, password, and TOTP secret, then re-run. "
-                "If the tenant requires device approval, switch to a custom helper that "
-                "consents to the approval queue."
-            ),
+            next_action=next_action,
         ) from exc
     finally:
         if biometric_mod is not None and orig_check_biometric is not None:
             setattr(biometric_mod, "check_biometric_previously_used", orig_check_biometric)
 
     if not getattr(params, "session_token", None):
+        missing_cfg = resolve_missing_commander_config_path(config_path)
+        next_action = "retry; if persistent, inspect ~/.keeper/ config state and purge stale tokens"
+        if missing_cfg is not None:
+            next_action = f"{format_missing_commander_config_hint(missing_cfg)} | {next_action}"
         raise CapabilityError(
             reason="Commander login returned no session token",
-            next_action="retry; if persistent, inspect ~/.keeper/ config state and purge stale tokens",
+            next_action=next_action,
         )
     return params
 
@@ -501,6 +514,21 @@ class EnvLoginHelper:
             if not os.environ.get(var)
         ]
         if missing:
+            missing_cfg = resolve_missing_commander_config_path()
+            if missing_cfg is not None:
+                hint = format_missing_commander_config_hint(missing_cfg)
+                raise CapabilityError(
+                    reason=(
+                        f"EnvLoginHelper missing env vars ({', '.join(missing)}) and "
+                        f"configured KEEPER_CONFIG path does not exist: {missing_cfg}"
+                    ),
+                    next_action=(
+                        f"{hint} | "
+                        "Or unset KEEPER_CONFIG and sign in once with `keeper shell` -> "
+                        "`this-device register` -> `this-device persistent-login on`, "
+                        "or export KEEPER_EMAIL / KEEPER_PASSWORD / KEEPER_TOTP_SECRET"
+                    ),
+                )
             raise CapabilityError(
                 reason=f"EnvLoginHelper missing env vars: {', '.join(missing)}",
                 next_action=(
@@ -634,8 +662,14 @@ class KsmLoginHelper:
                     "KsmLoginHelper, or unset KEEPER_MANIFEST_LOGIN_HELPER"
                 ),
             )
-        keeper_config = os.environ.get("KEEPER_CONFIG", "").strip()
-        commander_config = os.environ.get("KEEPER_COMMANDER_CONFIG", "").strip()
+        from keeper_manifest.auth._config_probe import (  # noqa: PLC0415
+            normalize_commander_config_path,
+        )
+
+        keeper_config = normalize_commander_config_path(os.environ.get("KEEPER_CONFIG")) or ""
+        commander_config = (
+            normalize_commander_config_path(os.environ.get("KEEPER_COMMANDER_CONFIG")) or ""
+        )
         if (
             keeper_config
             and commander_config
@@ -899,6 +933,6 @@ def load_helper_from_path(path: str | Path) -> LoginHelper:
             reason=(
                 f"login helper at {candidate} does not expose load_keeper_creds + keeper_login"
             ),
-            next_action="see docs/LOGIN.md for the minimal contract (~30 lines)",
+            next_action="see docs/start/LOGIN.md for the minimal contract (~30 lines)",
         )
     return helper

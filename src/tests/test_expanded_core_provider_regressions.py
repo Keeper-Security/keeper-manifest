@@ -177,6 +177,54 @@ def test_admin_bootstrap_discovery_extracts_mapping_target_mc() -> None:
     assert targets == ["customer"]
 
 
+def _attach_ent_sidecar(
+    params: Any,
+    *,
+    block: str,
+    keeper_uid: str,
+    uid_ref: str,
+    resource_type: str,
+    manifest_name: str = "keeper-enterprise",
+) -> Any:
+    import json
+
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
+    params.record_cache = {
+        "SC_1": {
+            "data_unencrypted": json.dumps(
+                {
+                    "type": "general",
+                    "title": ent_mod._enterprise_sidecar_title(params, manifest_name),
+                    "notes": json.dumps(
+                        {
+                            "kind": "km_sidecar_index",
+                            "family": "keeper-enterprise.v1",
+                            "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+                            "manifest": manifest_name,
+                            "managed": {
+                                block: {
+                                    keeper_uid: {
+                                        "uid_ref": uid_ref,
+                                        "keeper_uid": keeper_uid,
+                                        "marker": encode_marker(
+                                            uid_ref=uid_ref,
+                                            manifest=manifest_name,
+                                            resource_type=resource_type,
+                                        ),
+                                    }
+                                }
+                            },
+                        }
+                    ),
+                }
+            )
+        }
+    }
+    params.record_owner_cache = {"SC_1": SimpleNamespace(owner=True, account="self")}
+    return params
+
+
 @pytest.mark.parametrize("kind", ["team", "user", "role", "node"])
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_enterprise_delete_has_explicit_delete_semantics(
@@ -202,6 +250,13 @@ def test_enterprise_delete_has_explicit_delete_semantics(
     )
     if kind != "node":
         params.enterprise[collection] = [{id_field: 123}]
+    _attach_ent_sidecar(
+        params,
+        block=collection,
+        keeper_uid="123",
+        uid_ref="declared",
+        resource_type=f"enterprise_{kind}",
+    )
 
     def execute(params, **kwargs):
         calls.append(kwargs)
@@ -532,11 +587,16 @@ def test_node_delta_update_uses_keeper_uid_and_native_displayname(monkeypatch):
         "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
         lambda: SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
     )
+    params_node = _attach_ent_sidecar(
+        SimpleNamespace(enterprise={"nodes": [{"node_id": 123, "data": {"displayname": "Old"}}]}),
+        block="nodes",
+        keeper_uid="123",
+        uid_ref="logical",
+        resource_type="enterprise_node",
+    )
     ctx = _EnterpriseApplyCtx(
         None,
-        lambda: SimpleNamespace(
-            enterprise={"nodes": [{"node_id": 123, "data": {"displayname": "Old"}}]}
-        ),
+        lambda: params_node,
         False,
         set(),
         set(),
@@ -586,17 +646,23 @@ def test_team_membership_reconciles_actual_ids_after_new_entities_exist(monkeypa
     import keeper_manifest.providers._commander_handlers.enterprise as module
 
     handler = EnterpriseHandler.__new__(EnterpriseHandler)
-    params = SimpleNamespace(
-        enterprise={
-            "teams": [{"team_uid": "TEAM_NATIVE", "name": "Team"}],
-            "users": [
-                {"enterprise_user_id": 101, "username": "new@example.test"},
-                {"enterprise_user_id": 102, "username": "old@example.test"},
-            ],
-            "roles": [{"role_id": 201, "data": {"displayname": "Role"}}],
-            "team_users": [{"team_uid": "TEAM_NATIVE", "enterprise_user_id": 102}],
-            "role_teams": [],
-        }
+    params = _attach_ent_sidecar(
+        SimpleNamespace(
+            enterprise={
+                "teams": [{"team_uid": "TEAM_NATIVE", "name": "Team"}],
+                "users": [
+                    {"enterprise_user_id": 101, "username": "new@example.test"},
+                    {"enterprise_user_id": 102, "username": "old@example.test"},
+                ],
+                "roles": [{"role_id": 201, "data": {"displayname": "Role"}}],
+                "team_users": [{"team_uid": "TEAM_NATIVE", "enterprise_user_id": 102}],
+                "role_teams": [],
+            }
+        ),
+        block="teams",
+        keeper_uid="TEAM_NATIVE",
+        uid_ref="team.logical",
+        resource_type="enterprise_team",
     )
     calls = []
 
@@ -794,7 +860,13 @@ def test_enterprise_delete_requires_authoritative_exact_uid_absence(
 ):
     import keeper_manifest.providers._commander_handlers.enterprise as module
 
-    params = SimpleNamespace(enterprise={"teams": [], "users": [], "roles": [], "nodes": []})
+    params = _attach_ent_sidecar(
+        SimpleNamespace(enterprise={"teams": [], "users": [], "roles": [], "nodes": []}),
+        block=collection,
+        keeper_uid="123",
+        uid_ref="ref",
+        resource_type=f"enterprise_{kind}",
+    )
     params.enterprise[collection] = [{id_field: "123", "parent_id": 99}]
     calls = []
     removes = [False]
@@ -839,9 +911,16 @@ def test_enterprise_update_native_failed_batch_is_not_success(monkeypatch):
     handler = EnterpriseHandler.__new__(EnterpriseHandler)
     handler._ensure_keepercommander_version_for_apply = lambda: None
     handler._with_keeper_session_refresh = lambda fn: fn()
+    team_params = _attach_ent_sidecar(
+        SimpleNamespace(enterprise={"teams": [{"team_uid": "UID", "name": "Team"}]}),
+        block="teams",
+        keeper_uid="UID",
+        uid_ref="ref",
+        resource_type="enterprise_team",
+    )
     ctx = _EnterpriseApplyCtx(
         None,
-        lambda: SimpleNamespace(enterprise={"teams": [{"team_uid": "UID", "name": "Team"}]}),
+        lambda: team_params,
         False,
         set(),
         set(),

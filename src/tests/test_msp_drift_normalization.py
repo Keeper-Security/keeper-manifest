@@ -272,6 +272,7 @@ class TestManagedCompanyDocumentationFields:
                 "seats": 25,
                 "file_plan": "STORAGE_1TB",
                 "addons": [],
+                "manager": "msp-demo",
             }
         ]
 

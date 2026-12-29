@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import secrets
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -48,7 +48,7 @@ from keeper_manifest.providers._commander_cli_helpers import (
     _secret_str_unmask_default,
     _uses_reference_existing,
 )
-from keeper_manifest.providers._commander_facade import keeper_vault_module
+from keeper_manifest.providers._commander_facade import commander_attr, keeper_vault_module
 from keeper_manifest.providers._commander_handlers._pam_core_helpers import (
     _VAULT_UID_22_RE,
     _disambiguate_post_apply_matches,
@@ -166,6 +166,493 @@ _SIDECAR_RESOURCE_TYPES = frozenset(
         "pam_tunnel_settings",
     }
 )
+
+PAM_PROFILE_RECORD_TYPES = frozenset(
+    {
+        "pamDatabase",
+        "pamDirectory",
+        "pamMachine",
+        "pamUser",
+        "pamRemoteBrowser",
+    }
+)
+
+
+def _coerce_revision_int(value: Any) -> int | None:
+    """Return a non-negative integer revision, rejecting booleans and non-numeric values."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isascii() and text.isdigit():
+            return int(text)
+    return None
+
+
+def _sync_pam_profile_vault(params: Any) -> None:
+    """Sync vault state from backend before revision checks or post-link readback."""
+    api = _runtime_pam_core().keeper_api_module()
+    sync_down = getattr(api, "sync_down", None)
+    if not callable(sync_down):
+        raise CapabilityError(
+            reason=(
+                "keeper api sync_down unavailable; refusing pam profile link/unlink "
+                "without fresh vault state"
+            ),
+            next_action="verify keepercommander installation and session before retrying",
+        )
+    sync_down(params)
+
+
+def _require_canonical_pam_profile_uid(value: Any, *, field_name: str, uid_ref: str = "") -> str:
+    uid = str(value or "").strip()
+    if not uid or not _VAULT_UID_22_RE.match(uid):
+        raise CapabilityError(
+            reason=(
+                f"pam profile {field_name} must be a canonical 22-character vault UID "
+                f"(refusing titles, paths, or selectors), got {uid!r}"
+            ),
+            uid_ref=uid_ref,
+            next_action=f"pass the exact 22-character Keeper record UID for {field_name}",
+        )
+    return uid
+
+
+def build_pam_profile_link_argv(record_uid: str, profile_uid: str | None) -> list[str]:
+    """Build a strictly UID-only Commander 18.2.2+ ``pam profile link|unlink`` argv.
+
+    Never emits ``--folder``, titles, or path selectors.
+    """
+    checked_record = _require_canonical_pam_profile_uid(record_uid, field_name="record_uid")
+    if profile_uid is None:
+        return ["pam", "profile", "unlink", checked_record]
+    checked_profile = _require_canonical_pam_profile_uid(profile_uid, field_name="profile_uid")
+    if checked_profile == checked_record:
+        raise CapabilityError(
+            reason=f"pam profile cannot link record {checked_record!r} to itself",
+            next_action="specify a distinct configured PAM profile record UID",
+        )
+    return ["pam", "profile", "link", "--profile", checked_profile, checked_record]
+
+
+def _extract_cached_record_json(params: Any, record_uid: str) -> Mapping[str, Any]:
+    cache = getattr(params, "record_cache", None)
+    entry = cache.get(record_uid) if isinstance(cache, Mapping) else None
+    if not isinstance(entry, Mapping):
+        return {}
+    raw = entry.get("data_unencrypted")
+    if isinstance(raw, Mapping):
+        return raw
+    if isinstance(raw, (str, bytes)):
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, Mapping) else {}
+    return {}
+
+
+def _inspect_live_pam_record(
+    params: Any,
+    record_uid: str,
+) -> tuple[bool, str | None, int | None, bool]:
+    """Return ``(exists, record_type, revision, has_nonempty_pam_settings)`` for a live UID."""
+    cache = getattr(params, "record_cache", None)
+    cached = cache.get(record_uid) if isinstance(cache, Mapping) else None
+    loaded: Any = None
+    try:
+        vault = keeper_vault_module()
+        loaded = vault.KeeperRecord.load(params, record_uid)
+    except Exception:
+        loaded = None
+
+    if loaded is None and not isinstance(cached, Mapping):
+        return False, None, None, False
+
+    record_type: str | None = None
+    revision: int | None = None
+    has_pam_settings = False
+
+    if loaded is not None:
+        rt = getattr(loaded, "record_type", None) or getattr(loaded, "type", None)
+        if rt:
+            record_type = str(rt)
+        rev = getattr(loaded, "revision", None)
+        if rev is not None:
+            with_rev = int(rev) if isinstance(rev, int) and not isinstance(rev, bool) else None
+            if with_rev is not None:
+                revision = with_rev
+        get_typed_field = getattr(loaded, "get_typed_field", None)
+        if callable(get_typed_field):
+            field = get_typed_field("pamSettings")
+            if field is not None and bool(getattr(field, "value", None)):
+                has_pam_settings = True
+
+    if isinstance(cached, Mapping):
+        if revision is None:
+            raw_rev = cached.get("revision")
+            if isinstance(raw_rev, int) and not isinstance(raw_rev, bool):
+                revision = raw_rev
+        parsed = _extract_cached_record_json(params, record_uid)
+        if not record_type:
+            raw_rt = parsed.get("type") or cached.get("type") or cached.get("record_type")
+            if raw_rt:
+                record_type = str(raw_rt)
+        if not has_pam_settings and loaded is None:
+            for block_name in ("fields", "custom", "custom_fields"):
+                block = parsed.get(block_name)
+                if not isinstance(block, list):
+                    continue
+                for field in block:
+                    if (
+                        isinstance(field, Mapping)
+                        and field.get("type") == "pamSettings"
+                        and bool(field.get("value"))
+                    ):
+                        has_pam_settings = True
+                        break
+
+    return True, record_type, revision, has_pam_settings
+
+
+def _parse_pam_profile_command_rows(raw_output: Any) -> list[dict[str, Any]]:
+    if isinstance(raw_output, list):
+        return [dict(r) for r in raw_output if isinstance(r, Mapping)]
+    if isinstance(raw_output, Mapping):
+        return [dict(raw_output)]
+    if isinstance(raw_output, (str, bytes)):
+        text = (
+            raw_output.decode("utf-8", errors="replace")
+            if isinstance(raw_output, bytes)
+            else raw_output
+        )
+        text = text.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return []
+        if isinstance(parsed, list):
+            return [dict(r) for r in parsed if isinstance(r, Mapping)]
+        if isinstance(parsed, Mapping):
+            return [dict(parsed)]
+    return []
+
+
+def apply_pam_profile_link(
+    params: Any,
+    *,
+    record_uid: str,
+    profile_uid: str | None,
+    expected_revision: int | None,
+    tdag: Any,
+    command_cls: Any = None,
+    uid_ref: str = "",
+    resource_type: str = "",
+    sync_vault_fn: Any = None,
+    post_readback_tdag_fn: Any = None,
+    post_readback_params_fn: Any = None,
+) -> ApplyOutcome:
+    """Apply a single UID-only ``pam profile link`` or ``unlink`` with strict guards.
+
+    Pre-mutation guards:
+    - Canonical 22-char UIDs only (never ``--folder``, titles, or path selectors).
+    - Target record exists and has type in ``PAM_PROFILE_RECORD_TYPES``.
+    - Current live ``revision`` strictly matches ``expected_revision``.
+    - For ``link``: target ``profile_uid`` is distinct, exists, supported type, and
+      is configured as a PAM profile (``tdag.is_pam_profile(profile_uid)``).
+
+    Post-mutation checks:
+    - Parses structured per-record status (``PLS_OK`` required).
+    - Syncs vault state and builds a fresh ``TunnelDAG`` via
+      ``post_readback_tdag_fn`` (never reuses the pre-link ``tdag``).
+    - Re-reads ``readback_tdag.get_profile_uid(record_uid)`` and live
+      ``pamSettings`` field.
+    - Surfaces ANY partial or mixed outcome (e.g. ``PLS_OK`` while ``pamSettings``
+      remained populated, clear failed, or readback DAG unavailable/stale) as
+      ``action="conflict"`` with ``partial_failure=True`` — never clean success.
+    """
+    action = "unlink" if profile_uid is None else "link"
+    argv = build_pam_profile_link_argv(record_uid, profile_uid)
+    checked_record = argv[-1]
+    checked_profile = argv[4] if profile_uid is not None else None
+
+    if callable(sync_vault_fn):
+        sync_vault_fn(params)
+
+    exists, rec_type, live_rev, _has_settings_before = _inspect_live_pam_record(
+        params, checked_record
+    )
+    if not exists:
+        raise CapabilityError(
+            reason=f"pam profile {action} target record {checked_record!r} not found in live cache",
+            uid_ref=uid_ref,
+            resource_type=resource_type or str(rec_type or ""),
+            next_action="sync vault cache and verify the record UID exists",
+        )
+    if rec_type not in PAM_PROFILE_RECORD_TYPES:
+        raise CapabilityError(
+            reason=(
+                f"pam profile {action} unsupported record type {rec_type!r} on {checked_record!r}; "
+                f"expected one of {sorted(PAM_PROFILE_RECORD_TYPES)}"
+            ),
+            uid_ref=uid_ref,
+            resource_type=str(rec_type or resource_type),
+            next_action="target a supported PAM record type",
+        )
+    if expected_revision is None or live_rev is None or live_rev != expected_revision:
+        raise CapabilityError(
+            reason=(
+                f"pam profile {action} revision mismatch on {checked_record!r}: "
+                f"planned expected_revision={expected_revision!r}, live revision={live_rev!r} "
+                "(Commander pam profile link/unlink has no --expected-revision flag)"
+            ),
+            uid_ref=uid_ref,
+            resource_type=str(rec_type),
+            next_action="re-run plan against current live record revision before applying",
+        )
+
+    if checked_profile is not None:
+        prof_exists, prof_type, _prof_rev, _prof_has_settings = _inspect_live_pam_record(
+            params, checked_profile
+        )
+        if not prof_exists:
+            raise CapabilityError(
+                reason=f"pam profile link target profile {checked_profile!r} not found in live cache",
+                uid_ref=uid_ref,
+                resource_type=str(rec_type),
+                next_action="create and configure the PAM profile record before linking",
+            )
+        if prof_type not in PAM_PROFILE_RECORD_TYPES:
+            raise CapabilityError(
+                reason=(
+                    f"pam profile link target profile {checked_profile!r} has unsupported type "
+                    f"{prof_type!r}"
+                ),
+                uid_ref=uid_ref,
+                resource_type=str(rec_type),
+                next_action="target a supported PAM profile record type",
+            )
+        is_profile_fn = getattr(tdag, "is_pam_profile", None)
+        if not callable(is_profile_fn) or not bool(is_profile_fn(checked_profile)):
+            raise CapabilityError(
+                reason=(
+                    f"pam profile link target {checked_profile!r} is not configured as a "
+                    "PAM profile (RFT_PAM_PROFILE)"
+                ),
+                uid_ref=uid_ref,
+                resource_type=str(rec_type),
+                next_action="configure the profile record with --pam-profile on first setup",
+            )
+
+    if command_cls is None:
+        command_cls = commander_attr(
+            "keepercommander.commands.pam.pam_profile",
+            "PAMProfileUnlinkCommand" if checked_profile is None else "PAMProfileLinkCommand",
+        )
+
+    cmd_kwargs: dict[str, Any] = {"records": [checked_record], "format": "json"}
+    if checked_profile is not None:
+        cmd_kwargs["profile"] = checked_profile
+
+    # Commander `pam profile link/unlink` exposes no server CAS flag
+    # (--expected-revision), so a narrow check-then-act window remains
+    # between the pre-check above and the router call below.
+    raw_result = command_cls().execute(params, **cmd_kwargs)
+    rows = _parse_pam_profile_command_rows(raw_result)
+    matching = [row for row in rows if str(row.get("record_uid") or "") == checked_record]
+    if len(matching) != 1:
+        return ApplyOutcome(
+            uid_ref=uid_ref,
+            keeper_uid=checked_record,
+            action="conflict",
+            details={
+                "partial_failure": True,
+                "action": action,
+                "argv": argv,
+                "reason": (
+                    f"pam profile {action} did not return a unique structured status row "
+                    f"for {checked_record!r} (got {len(matching)} row(s))"
+                ),
+            },
+        )
+
+    row = matching[0]
+    status = str(row.get("status") or "").strip()
+    message = str(row.get("message") or "").strip()
+    if status != "PLS_OK":
+        return ApplyOutcome(
+            uid_ref=uid_ref,
+            keeper_uid=checked_record,
+            action="conflict",
+            details={
+                "partial_failure": False,
+                "action": action,
+                "argv": argv,
+                "router_status": status or "UNKNOWN",
+                "reason": message
+                or f"pam profile {action} failed with status {status or 'UNKNOWN'}",
+            },
+        )
+
+    if not callable(post_readback_tdag_fn):
+        return ApplyOutcome(
+            uid_ref=uid_ref,
+            keeper_uid=checked_record,
+            action="conflict",
+            details={
+                "partial_failure": True,
+                "action": action,
+                "argv": argv,
+                "router_status": status,
+                "reason": (
+                    "post-mutation TunnelDAG readback factory missing; "
+                    "refusing to trust stale pre-link TunnelDAG"
+                ),
+            },
+        )
+
+    try:
+        readback_params = post_readback_params_fn() if callable(post_readback_params_fn) else params
+        if callable(sync_vault_fn):
+            sync_vault_fn(readback_params)
+        readback_tdag = post_readback_tdag_fn()
+    except Exception as exc:
+        return ApplyOutcome(
+            uid_ref=uid_ref,
+            keeper_uid=checked_record,
+            action="conflict",
+            details={
+                "partial_failure": True,
+                "action": action,
+                "argv": argv,
+                "router_status": status,
+                "reason": f"post-mutation readback failed after {status}: {exc}",
+            },
+        )
+
+    if readback_tdag is None or readback_tdag is tdag:
+        return ApplyOutcome(
+            uid_ref=uid_ref,
+            keeper_uid=checked_record,
+            action="conflict",
+            details={
+                "partial_failure": True,
+                "action": action,
+                "argv": argv,
+                "router_status": status,
+                "reason": (
+                    "post-mutation readback did not return a fresh TunnelDAG instance; "
+                    "refusing to trust stale pre-link graph"
+                ),
+            },
+        )
+
+    get_profile_uid_fn = getattr(readback_tdag, "get_profile_uid", None)
+    if not callable(get_profile_uid_fn):
+        return ApplyOutcome(
+            uid_ref=uid_ref,
+            keeper_uid=checked_record,
+            action="conflict",
+            details={
+                "partial_failure": True,
+                "action": action,
+                "argv": argv,
+                "router_status": status,
+                "reason": "fresh post-mutation TunnelDAG is missing get_profile_uid()",
+            },
+        )
+
+    observed_profile = get_profile_uid_fn(checked_record)
+    _rb_exists, _rb_type, _rb_rev, has_pam_settings_after = _inspect_live_pam_record(
+        readback_params, checked_record
+    )
+
+    if checked_profile is not None:
+        link_ok = observed_profile == checked_profile
+        clear_error_in_msg = "not cleared" in message.lower()
+        settings_cleared = _rb_exists and (not has_pam_settings_after) and (not clear_error_in_msg)
+        if not link_ok or not settings_cleared:
+            reasons: list[str] = []
+            if not _rb_exists:
+                reasons.append("target record missing from synced vault cache after link")
+            if not link_ok:
+                reasons.append(
+                    f"readback profile UID {observed_profile!r} != expected {checked_profile!r}"
+                )
+            if clear_error_in_msg:
+                reasons.append(f"Commander reported pamSettings clear failure: {message}")
+            elif has_pam_settings_after:
+                reasons.append("live pamSettings field remained populated after link")
+            return ApplyOutcome(
+                uid_ref=uid_ref,
+                keeper_uid=checked_record,
+                action="conflict",
+                details={
+                    "partial_failure": True,
+                    "action": action,
+                    "argv": argv,
+                    "router_status": status,
+                    "profile_linked": link_ok,
+                    "pam_settings_cleared": settings_cleared,
+                    "observed_profile_uid": observed_profile,
+                    "reason": "; ".join(reasons),
+                },
+            )
+        return ApplyOutcome(
+            uid_ref=uid_ref,
+            keeper_uid=checked_record,
+            action="link",
+            details={
+                "argv": argv,
+                "router_status": status,
+                "profile_uid": checked_profile,
+                "profile_linked": True,
+                "pam_settings_cleared": True,
+                "verified": True,
+            },
+        )
+
+    if not _rb_exists:
+        return ApplyOutcome(
+            uid_ref=uid_ref,
+            keeper_uid=checked_record,
+            action="conflict",
+            details={
+                "partial_failure": True,
+                "action": action,
+                "argv": argv,
+                "router_status": status,
+                "reason": "target record missing from synced vault cache after unlink",
+            },
+        )
+    if observed_profile:
+        return ApplyOutcome(
+            uid_ref=uid_ref,
+            keeper_uid=checked_record,
+            action="conflict",
+            details={
+                "partial_failure": True,
+                "action": action,
+                "argv": argv,
+                "router_status": status,
+                "profile_linked": True,
+                "observed_profile_uid": observed_profile,
+                "reason": f"record {checked_record!r} still linked to profile {observed_profile!r} after unlink",
+            },
+        )
+    return ApplyOutcome(
+        uid_ref=uid_ref,
+        keeper_uid=checked_record,
+        action="unlink",
+        details={
+            "argv": argv,
+            "router_status": status,
+            "profile_linked": False,
+            "verified": True,
+        },
+    )
 
 
 def _make_inline_workflow_verifier(
@@ -2022,3 +2509,436 @@ class _PamCoreApplyMixin:
                     next_action=exc.next_action,
                     context={**exc.context, "partial_outcomes": list(outcomes)},
                 ) from exc
+
+            created_uids_for_links: dict[str, str] = dict(fast_batch_created_uids)
+            written_uid_refs_for_links: set[str] = set()
+            failed_link_uid_refs: set[str] = set()
+            adopted_marker_uid_refs: set[str] = set()
+            post_write_revisions_for_links: dict[str, int] = {}
+            link_candidate_refs = {
+                ch.uid_ref
+                for ch in plan.changes
+                if ch.uid_ref
+                and ch.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+                and ch.resource_type in PAM_PROFILE_RECORD_TYPES
+                and (
+                    "pam_profile_uid_ref" in (ch.after or {})
+                    or "pam_profile_uid_ref" in (ch.before or {})
+                )
+                and (ch.after or {}).get("pam_profile_uid_ref")
+                != (ch.before or {}).get("pam_profile_uid_ref")
+            }
+            if link_candidate_refs:
+                post_write_params = self._get_keeper_params()
+                pam_link_outcomes = outcomes[
+                    pam_outcomes_start : pam_outcomes_start + len(pam_creates_updates)
+                ]
+                for ch, out in zip(pam_creates_updates, pam_link_outcomes, strict=True):
+                    if not ch.uid_ref or ch.uid_ref not in link_candidate_refs:
+                        continue
+                    out_failed = bool(
+                        out.details.get("apply_failed")
+                        or out.details.get("error")
+                        or str(out.action or "").lower() in {"conflict", "error", "failed"}
+                    )
+                    if out_failed:
+                        failed_link_uid_refs.add(ch.uid_ref)
+                        continue
+                    out_uid = str(out.keeper_uid or "").strip()
+                    if ch.kind is ChangeKind.CREATE and out_uid:
+                        if out.uid_ref != ch.uid_ref:
+                            raise OwnershipError(
+                                reason=(
+                                    f"CREATE outcome uid_ref {out.uid_ref!r} does not match "
+                                    f"change uid_ref {ch.uid_ref!r} for PAM profile link"
+                                ),
+                                uid_ref=ch.uid_ref,
+                                resource_type=ch.resource_type,
+                            )
+                        prior_uid = created_uids_for_links.get(ch.uid_ref)
+                        if prior_uid and prior_uid != out_uid:
+                            raise OwnershipError(
+                                reason=(
+                                    f"conflicting created UIDs for {ch.uid_ref!r}: "
+                                    f"{prior_uid!r} vs {out_uid!r}"
+                                ),
+                                uid_ref=ch.uid_ref,
+                                resource_type=ch.resource_type,
+                            )
+                        created_uids_for_links[ch.uid_ref] = out_uid
+                    if ch.kind is ChangeKind.UPDATE and out.details.get("marker_written"):
+                        adopted_marker_uid_refs.add(ch.uid_ref)
+                    if (
+                        ch.kind is ChangeKind.CREATE
+                        or out.details.get("marker_written")
+                        or out.details.get("rbi_url_updated")
+                        or out.details.get("post_import_tuning_executed")
+                        or any(
+                            (ch.before or {}).get(k) != (ch.after or {}).get(k)
+                            for k in (set(ch.before or {}) | set(ch.after or {}))
+                            if k != "pam_profile_uid_ref"
+                        )
+                    ):
+                        written_uid_refs_for_links.add(ch.uid_ref)
+                        if out_uid and (
+                            out.details.get("marker_written")
+                            or out.details.get("rbi_url_updated")
+                            or out.details.get("post_import_tuning_executed")
+                        ):
+                            _exists, _rt, cache_rev, _has_ps = _inspect_live_pam_record(
+                                post_write_params, out_uid
+                            )
+                            if cache_rev is not None:
+                                post_write_revisions_for_links[ch.uid_ref] = cache_rev
+
+            if adopted_marker_uid_refs:
+                adopted_by_uid = {
+                    str(out.keeper_uid or "").strip(): ch.uid_ref
+                    for ch, out in zip(
+                        pam_creates_updates,
+                        outcomes[
+                            pam_outcomes_start : pam_outcomes_start + len(pam_creates_updates)
+                        ],
+                        strict=True,
+                    )
+                    if ch.uid_ref and ch.uid_ref in adopted_marker_uid_refs and out.keeper_uid
+                }
+                live_records = [
+                    replace(
+                        rec,
+                        marker={
+                            "uid_ref": adopted_by_uid[rec.keeper_uid],
+                            "manifest": plan.manifest_name,
+                        },
+                    )
+                    if not rec.marker and rec.keeper_uid in adopted_by_uid
+                    else rec
+                    for rec in live_records
+                ]
+
+            try:
+                outcomes.extend(
+                    self._apply_pam_profile_links(
+                        plan,
+                        live_records,
+                        created_uids_by_ref=created_uids_for_links,
+                        post_write_revisions_by_ref=post_write_revisions_for_links,
+                        written_uid_refs=written_uid_refs_for_links,
+                        failed_uid_refs=failed_link_uid_refs,
+                    )
+                )
+            except CapabilityError as exc:
+                raise CapabilityError.from_command(
+                    family="pam-environment.v1",
+                    exc=exc,
+                    reason=f"pam profile link/unlink apply failed: {exc.reason}",
+                    next_action=exc.next_action,
+                    context={**exc.context, "partial_outcomes": list(outcomes)},
+                ) from exc
+
+    def _apply_pam_profile_links(
+        self,
+        plan: Plan,
+        live_records: Sequence[LiveRecord],
+        *,
+        created_uids_by_ref: Mapping[str, str] | None = None,
+        post_write_revisions_by_ref: Mapping[str, int] | None = None,
+        written_uid_refs: Collection[str] | None = None,
+        failed_uid_refs: Collection[str] | None = None,
+    ) -> list[ApplyOutcome]:
+        """Apply declarative ``pam_profile_uid_ref`` links/unlinks after resource writes."""
+        link_changes = [
+            ch
+            for ch in plan.changes
+            if ch.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+            and ch.resource_type in PAM_PROFILE_RECORD_TYPES
+            and (
+                "pam_profile_uid_ref" in (ch.after or {})
+                or "pam_profile_uid_ref" in (ch.before or {})
+            )
+            and (ch.after or {}).get("pam_profile_uid_ref")
+            != (ch.before or {}).get("pam_profile_uid_ref")
+        ]
+        if not link_changes:
+            return []
+
+        params = self._get_keeper_params()
+        from keeper_manifest.providers._commander_facade import tunnel_dag_class  # noqa: PLC0415
+
+        pam_core_mod = _runtime_pam_core()
+        tdag_cls = tunnel_dag_class()
+        by_ref = {
+            str(r.marker.get("uid_ref")): r
+            for r in live_records
+            if isinstance(r.marker, Mapping) and r.marker.get("uid_ref")
+        }
+        by_uid = {r.keeper_uid: r for r in live_records if r.keeper_uid}
+        created_map = dict(created_uids_by_ref or {})
+        rev_map = dict(post_write_revisions_by_ref or {})
+
+        # Reject duplicate created UIDs claimed by more than one uid_ref in the same apply.
+        seen_created_uids: dict[str, str] = {}
+        for ref, uid in created_map.items():
+            clean_uid = str(uid or "").strip()
+            if not clean_uid:
+                continue
+            prior_ref = seen_created_uids.get(clean_uid)
+            if prior_ref is not None and prior_ref != ref:
+                raise CapabilityError(
+                    reason=(
+                        f"created UID {clean_uid!r} is mapped to multiple uid_refs: "
+                        f"{prior_ref!r} and {ref!r}"
+                    ),
+                    uid_ref=ref,
+                    next_action="ensure CREATE outcome mapping assigns a unique UID per uid_ref",
+                )
+            seen_created_uids[clean_uid] = ref
+
+        def _build_fresh_tdag(target_cfg_uid: str, target_params: Any) -> Any:
+            enc_tok, enc_key, tx_key = pam_core_mod.tunnel_get_keeper_tokens()(target_params)
+            return tdag_cls(
+                target_params, enc_tok, enc_key, target_cfg_uid, transmission_key=tx_key
+            )
+
+        results: list[ApplyOutcome] = []
+        failed_refs = {str(r).strip() for r in (failed_uid_refs or ()) if str(r).strip()}
+        for ch in link_changes:
+            uid_ref = str(ch.uid_ref or "").strip()
+            if uid_ref and uid_ref in failed_refs:
+                continue
+            before_map = ch.before or {}
+            after_map = ch.after or {}
+            live = by_ref.get(uid_ref) if uid_ref else None
+
+            if ch.kind is ChangeKind.CREATE:
+                if not uid_ref:
+                    raise CapabilityError(
+                        reason="pam profile link for CREATE requires a non-empty uid_ref",
+                        resource_type=ch.resource_type,
+                        next_action="assign a unique uid_ref to the CREATE resource before applying",
+                    )
+                mapped_uid = str(created_map.get(uid_ref) or "").strip()
+                if not mapped_uid:
+                    raise CapabilityError(
+                        reason=(
+                            f"pam profile link for CREATE {uid_ref!r} missing verified "
+                            "created keeper_uid from the same apply"
+                        ),
+                        uid_ref=uid_ref,
+                        resource_type=ch.resource_type,
+                        next_action="ensure CREATE completed and passed its created UID mapping",
+                    )
+                rec_uid = _require_canonical_pam_profile_uid(
+                    mapped_uid, field_name="record_uid", uid_ref=uid_ref
+                )
+                if ch.keeper_uid and str(ch.keeper_uid).strip() != rec_uid:
+                    raise OwnershipError(
+                        reason=(
+                            f"CREATE {uid_ref!r} keeper_uid {ch.keeper_uid!r} conflicts with "
+                            f"verified created UID {rec_uid!r}"
+                        ),
+                        uid_ref=uid_ref,
+                        resource_type=ch.resource_type,
+                    )
+                if live is not None and live.keeper_uid != rec_uid:
+                    raise OwnershipError(
+                        reason=(
+                            f"CREATE {uid_ref!r} verified created UID {rec_uid!r} conflicts with "
+                            f"live record {live.keeper_uid!r} carrying the same uid_ref marker"
+                        ),
+                        uid_ref=uid_ref,
+                        resource_type=ch.resource_type,
+                    )
+                if live is None:
+                    live = by_uid.get(rec_uid)
+                if live is not None and isinstance(live.marker, Mapping):
+                    marker_ref = str(live.marker.get("uid_ref") or "").strip()
+                    marker_manifest = str(live.marker.get("manifest") or "").strip()
+                    if marker_ref and marker_ref != uid_ref:
+                        raise OwnershipError(
+                            reason=(
+                                f"created UID {rec_uid!r} carries foreign marker uid_ref "
+                                f"{marker_ref!r} (expected {uid_ref!r})"
+                            ),
+                            uid_ref=uid_ref,
+                            resource_type=ch.resource_type,
+                        )
+                    if (
+                        plan.manifest_name
+                        and marker_manifest
+                        and marker_manifest != plan.manifest_name
+                    ):
+                        raise OwnershipError(
+                            reason=(
+                                f"created UID {rec_uid!r} carries foreign manifest marker "
+                                f"{marker_manifest!r} (expected {plan.manifest_name!r})"
+                            ),
+                            uid_ref=uid_ref,
+                            resource_type=ch.resource_type,
+                        )
+            else:
+                if not uid_ref:
+                    raise CapabilityError(
+                        reason="pam profile link for UPDATE requires a non-empty uid_ref",
+                        resource_type=ch.resource_type,
+                        next_action="assign a unique uid_ref to the UPDATE resource before applying",
+                    )
+                raw_rec_uid = str(ch.keeper_uid or (live.keeper_uid if live else "") or "").strip()
+                rec_uid = _require_canonical_pam_profile_uid(
+                    raw_rec_uid, field_name="record_uid", uid_ref=uid_ref
+                )
+                if ch.keeper_uid and live is not None and live.keeper_uid != rec_uid:
+                    raise OwnershipError(
+                        reason=(
+                            f"UPDATE {uid_ref!r} keeper_uid {rec_uid!r} conflicts with "
+                            f"live record {live.keeper_uid!r} carrying the same uid_ref marker"
+                        ),
+                        uid_ref=uid_ref,
+                        resource_type=ch.resource_type,
+                    )
+                if live is None:
+                    live = by_uid.get(rec_uid)
+                if live is None:
+                    raise OwnershipError(
+                        reason=(
+                            f"refusing pam profile link for UPDATE {uid_ref!r} on {rec_uid!r}: "
+                            "target record is not present in verified live_records"
+                        ),
+                        uid_ref=uid_ref,
+                        resource_type=ch.resource_type,
+                    )
+                if live.owned is not True:
+                    raise OwnershipError(
+                        reason=(
+                            f"refusing pam profile link for UPDATE {uid_ref!r} on {rec_uid!r}: "
+                            f"native ownership is unverified (owned={live.owned!r})"
+                        ),
+                        uid_ref=uid_ref,
+                        resource_type=ch.resource_type,
+                    )
+                marker_data = live.marker if isinstance(live.marker, Mapping) else {}
+                marker_ref = str(marker_data.get("uid_ref") or "").strip()
+                marker_manifest = str(marker_data.get("manifest") or "").strip()
+                if marker_ref != uid_ref:
+                    raise OwnershipError(
+                        reason=(
+                            f"target UID {rec_uid!r} carries marker uid_ref "
+                            f"{marker_ref!r} (expected {uid_ref!r})"
+                        ),
+                        uid_ref=uid_ref,
+                        resource_type=ch.resource_type,
+                    )
+                if plan.manifest_name and marker_manifest != plan.manifest_name:
+                    raise OwnershipError(
+                        reason=(
+                            f"target UID {rec_uid!r} carries marker manifest "
+                            f"{marker_manifest!r} (expected {plan.manifest_name!r})"
+                        ),
+                        uid_ref=uid_ref,
+                        resource_type=ch.resource_type,
+                    )
+
+            target_prof = after_map.get("pam_profile_uid_ref")
+            raw_cfg_uid = str(
+                after_map.get("pam_configuration_uid_ref")
+                or before_map.get("pam_configuration_uid_ref")
+                or ""
+            ).strip()
+            if not raw_cfg_uid:
+                raise CapabilityError(
+                    reason=f"pam_profile_uid_ref on {uid_ref!r} requires a PAM configuration UID",
+                    uid_ref=uid_ref,
+                    resource_type=ch.resource_type,
+                    next_action="set pam_configuration_uid_ref before linking/unlinking a PAM profile",
+                )
+            cfg_uid = _require_canonical_pam_profile_uid(
+                raw_cfg_uid,
+                field_name="pam_configuration_uid_ref",
+                uid_ref=uid_ref,
+            )
+
+            has_non_link_diff = any(
+                before_map.get(k) != after_map.get(k)
+                for k in (set(before_map) | set(after_map))
+                if k != "pam_profile_uid_ref"
+            )
+            record_was_written = (
+                ch.kind is ChangeKind.CREATE
+                or (
+                    uid_ref in written_uid_refs
+                    if written_uid_refs is not None
+                    else has_non_link_diff
+                )
+                or (uid_ref in rev_map)
+            )
+            if record_was_written:
+                # An earlier write ran in this apply: use the verified post-write
+                # revision (never the stale pre-write planned revision).
+                expected_rev = _coerce_revision_int(rev_map.get(uid_ref))
+                if expected_rev is None and post_write_revisions_by_ref is None:
+                    if live is not None:
+                        expected_rev = _coerce_revision_int(live.revision)
+                    if (
+                        expected_rev is None
+                        and live is not None
+                        and isinstance(live.payload, Mapping)
+                    ):
+                        expected_rev = _coerce_revision_int(live.payload.get("revision"))
+                if expected_rev is None:
+                    raise CapabilityError(
+                        reason=(
+                            f"pam profile link for {uid_ref!r} refused after record write: "
+                            "no verified post-write revision was captured"
+                        ),
+                        uid_ref=uid_ref,
+                        resource_type=ch.resource_type,
+                        next_action="sync vault cache and re-run plan/apply",
+                    )
+            else:
+                # UPDATE-only link: prefer planned revision from Change.revision /
+                # before['revision'] so concurrent edits fail closed.
+                expected_rev = _coerce_revision_int(ch.revision)
+                if expected_rev is None:
+                    expected_rev = _coerce_revision_int(before_map.get("revision"))
+                if expected_rev is None and live is not None:
+                    expected_rev = _coerce_revision_int(live.revision)
+                if expected_rev is None and live is not None and isinstance(live.payload, Mapping):
+                    expected_rev = _coerce_revision_int(live.payload.get("revision"))
+
+            # Re-sync right before pre-mutation inspection so concurrent edits are seen.
+            params = self._get_keeper_params()
+            _sync_pam_profile_vault(params)
+            pre_tdag = _build_fresh_tdag(cfg_uid, params)
+
+            readback_params_holder: dict[str, Any] = {}
+
+            def _post_readback_params(
+                _holder: dict[str, Any] = readback_params_holder,
+            ) -> Any:
+                rb_params = self._get_keeper_params()
+                _sync_pam_profile_vault(rb_params)
+                _holder["params"] = rb_params
+                return rb_params
+
+            def _post_readback_tdag(
+                _cfg_uid: str = cfg_uid,
+                _holder: dict[str, Any] = readback_params_holder,
+                _refresh: Any = _post_readback_params,
+            ) -> Any:
+                rb_params = _holder.get("params") or _refresh()
+                return _build_fresh_tdag(_cfg_uid, rb_params)
+
+            results.append(
+                apply_pam_profile_link(
+                    params,
+                    record_uid=rec_uid,
+                    profile_uid=str(target_prof) if target_prof not in (None, "") else None,
+                    expected_revision=expected_rev,
+                    tdag=pre_tdag,
+                    uid_ref=uid_ref,
+                    resource_type=ch.resource_type,
+                    post_readback_params_fn=_post_readback_params,
+                    post_readback_tdag_fn=_post_readback_tdag,
+                )
+            )
+        return results

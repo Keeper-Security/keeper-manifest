@@ -218,8 +218,87 @@
           },
           "default": []
         },
+        "property_groups": {
+          "type": "array",
+          "description": "Declarative variable groups for propertyFile records (keyValuePairs). Valid only when type is 'propertyFile'. All pair values are treated as secret-bearing and redacted in plan diffs.",
+          "items": {
+            "$ref": "#/$defs/property_group"
+          }
+        },
         "keeper_uid": {
           "$ref": "#/$defs/keeper_uid"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "property_groups"
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "propertyFile"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "property_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "pairs"
+      ],
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^#]+$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional immutable group ID preserved across updates for Desktop mounts."
+        },
+        "name": {
+          "type": "string",
+          "description": "Group display name (may be empty for an unnamed default group)."
+        },
+        "pairs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/property_pair"
+          },
+          "default": []
+        }
+      }
+    },
+    "property_pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "value"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "type": "string",
+          "description": "Secret-bearing variable value, or env:<VAR> / ksm:<ref> reference resolved at apply time."
+        },
+        "notes": {
+          "type": "string",
+          "default": ""
         }
       }
     },

@@ -187,10 +187,150 @@ def doctor() -> None:
             ]
         )
 
+    from keeper_manifest.auth._config_probe import (  # noqa: PLC0415
+        format_missing_commander_config_hint,
+        has_saved_login,
+        resolve_commander_config_env,
+    )
+
+    missing_config_diag: str | None = None
+    explicit_cfg = resolve_commander_config_env()
+    if explicit_cfg:
+        resolved_cfg = os.path.abspath(os.path.expanduser(explicit_cfg))
+        cfg_file = Path(resolved_cfg)
+        if not cfg_file.is_file():
+            missing_config_diag = format_missing_commander_config_hint(resolved_cfg)
+            rows.append(
+                [
+                    "KEEPER_CONFIG",
+                    f"{opt_g} missing",
+                    f"{resolved_cfg} does not exist (see fix below)",
+                ]
+            )
+        else:
+            try:
+                cfg_data = read_json_file_limited(
+                    cfg_file,
+                    max_bytes=1 * 1024 * 1024,
+                    max_depth=64,
+                    label="Commander config",
+                    byte_limit_name="KEEPER_MANIFEST_AUTH_MAX_COMMANDER_CONFIG_BYTES",
+                    depth_limit_name="KEEPER_MANIFEST_AUTH_MAX_COMMANDER_CONFIG_DEPTH",
+                )
+            except (
+                OSError,
+                ResourceLimitError,
+                json.JSONDecodeError,
+                UnicodeDecodeError,
+                ValueError,
+            ):
+                rows.append(
+                    [
+                        "KEEPER_CONFIG",
+                        f"{opt_g} warning",
+                        f"{resolved_cfg} could not be parsed as Commander JSON",
+                    ]
+                )
+            else:
+                if isinstance(cfg_data, dict) and has_saved_login(cfg_data):
+                    rows.append(["KEEPER_CONFIG", f"{ok_g} ok", f"{resolved_cfg} (saved login)"])
+                elif (
+                    isinstance(cfg_data, dict)
+                    and cfg_data.get("config_storage", "file") != "file"
+                    and cfg_data.get("user")
+                ):
+                    rows.append(
+                        ["KEEPER_CONFIG", f"{ok_g} ok", f"{resolved_cfg} (protected storage)"]
+                    )
+                else:
+                    rows.append(
+                        [
+                            "KEEPER_CONFIG",
+                            f"{opt_g} no saved login",
+                            f"{resolved_cfg}; run `keeper shell` -> log in -> "
+                            "`this-device persistent-login on` -> `quit`",
+                        ]
+                    )
+    else:
+        default_cfg = Path.home() / ".keeper" / "config.json"
+        if default_cfg.is_file():
+            try:
+                cfg_data = read_json_file_limited(
+                    default_cfg,
+                    max_bytes=1 * 1024 * 1024,
+                    max_depth=64,
+                    label="Commander config",
+                    byte_limit_name="KEEPER_MANIFEST_AUTH_MAX_COMMANDER_CONFIG_BYTES",
+                    depth_limit_name="KEEPER_MANIFEST_AUTH_MAX_COMMANDER_CONFIG_DEPTH",
+                )
+            except (
+                OSError,
+                ResourceLimitError,
+                json.JSONDecodeError,
+                UnicodeDecodeError,
+                ValueError,
+            ):
+                cfg_data = {}
+            if isinstance(cfg_data, dict) and has_saved_login(cfg_data):
+                rows.append(["KEEPER_CONFIG", f"{ok_g} ok", f"{default_cfg} (saved login)"])
+            elif (
+                isinstance(cfg_data, dict)
+                and cfg_data.get("config_storage", "file") != "file"
+                and cfg_data.get("user")
+            ):
+                rows.append(["KEEPER_CONFIG", f"{ok_g} ok", f"{default_cfg} (protected storage)"])
+            else:
+                rows.append(
+                    [
+                        "KEEPER_CONFIG",
+                        f"{opt_g} no saved login",
+                        f"{default_cfg} lacks saved login; run `keeper shell` -> log in -> "
+                        "`this-device persistent-login on` -> `quit` (note: `keeper shell` "
+                        "may save config.json in cwd instead of ~/.keeper/config.json)",
+                    ]
+                )
+        else:
+            rows.append(
+                [
+                    "KEEPER_CONFIG",
+                    f"{opt_g} unset",
+                    "not found at ~/.keeper/config.json; run `keeper shell` -> log in -> "
+                    "`this-device persistent-login on` -> `quit` (note: `keeper shell` "
+                    "may save config.json in cwd instead of ~/.keeper/config.json)",
+                ]
+            )
+
+    folder_env = (os.environ.get("KEEPER_DECLARATIVE_FOLDER") or "").strip()
+    if folder_env:
+        if re.fullmatch(r"[A-Za-z0-9_-]{22}", folder_env):
+            rows.append(
+                ["KEEPER_DECLARATIVE_FOLDER", f"{ok_g} set", f"{folder_env} (vault folder scope)"]
+            )
+        else:
+            rows.append(
+                [
+                    "KEEPER_DECLARATIVE_FOLDER",
+                    f"{opt_g} warning",
+                    f"{folder_env!r} is not a 22-char UID; run `mkdir -uf my-first-project` -> "
+                    "`ls -l -f` -> `export KEEPER_DECLARATIVE_FOLDER=<22-char-uid>`",
+                ]
+            )
+    else:
+        rows.append(
+            [
+                "KEEPER_DECLARATIVE_FOLDER",
+                f"{opt_g} unset",
+                "optional for mock; for vault apply run `mkdir -uf my-first-project` -> "
+                "`ls -l -f` -> `export KEEPER_DECLARATIVE_FOLDER=<22-char-uid>`",
+            ]
+        )
+
     if os.environ.get("KEEPER_EMAIL"):
         rows.append(["KEEPER_EMAIL", f"{ok_g} set", "commander provider usable"])
     else:
-        rows.append(["KEEPER_EMAIL", f"{opt_g} unset", "optional; use docs/LOGIN.md patterns"])
+        rows.append(
+            ["KEEPER_EMAIL", f"{opt_g} unset", "optional; use docs/start/LOGIN.md patterns"]
+        )
 
     if os.environ.get("KEEPER_TOTP_SECRET"):
         rows.append(["KEEPER_TOTP_SECRET", f"{ok_g} set", "TOTP auth available"])
@@ -288,6 +428,9 @@ def doctor() -> None:
         show_header=True,
         header_style="bold",
     )
+    if missing_config_diag is not None:
+        for diag_line in missing_config_diag.splitlines():
+            km_output.emit_terminal(diag_line)
     sys.exit(EXIT_OK if critical_ok else EXIT_GENERIC)
 
 
@@ -376,6 +519,11 @@ def orient() -> None:
                 "keeper-manifest import env.yaml --dry-run",
             ],
             ["doctor", "Deps + env snapshot", "keeper-manifest doctor"],
+            [
+                "keeper-run",
+                "Run Commander CLI command",
+                "keeper-manifest --provider commander keeper-run ls -l",
+            ],
         ],
         console=console,
         show_header=True,
@@ -387,6 +535,20 @@ def orient() -> None:
     console.print("  2. keeper-manifest doctor")
     console.print("  3. keeper-manifest validate examples/…  (see repo)")
     console.print("  4. keeper-manifest --provider mock plan …")
+    console.print()
+    console.print("[bold]Live tenant first-run hints[/]")
+    console.print(
+        "  - Session: keeper shell -> log in -> this-device persistent-login on -> "
+        "mkdir -uf my-first-project -> ls -l -f -> quit"
+    )
+    console.print(
+        '  - Config outside ~/.keeper/config.json: set KEEPER_CONFIG="/abs/path/to/config.json" '
+        "(Windows: D:\\path\\to\\config.json)"
+    )
+    console.print(
+        "  - Vault folder scope: set KEEPER_DECLARATIVE_FOLDER=<22-char-uid> "
+        "(or pass --folder-uid <22-char-uid>)"
+    )
     console.print()
     km_output.emit_rich_table(
         None,
@@ -401,7 +563,7 @@ def orient() -> None:
         header_style="bold",
     )
     console.print()
-    console.print("Full agent runbook: docs/AGENT_RUNBOOK.md")
+    console.print("Full agent runbook: docs/start/AGENT_RUNBOOK.md")
 
 
 # ---------------------------------------------------------------------------
@@ -1091,8 +1253,16 @@ def _dispatch_run_commander(
     as_json: bool,
     command: tuple[str, ...],
 ) -> None:
-    """Extracted body of the ``run`` command; monkeypatchable by tests."""
+    """Extracted body of the ``keeper-run`` command; monkeypatchable by tests."""
     if ctx.obj.get("provider") != "commander":
+        if any(tok == "--provider" or tok.startswith("--provider=") for tok in command):
+            click.echo(
+                "capability error: --provider must appear BEFORE 'keeper-run' "
+                "(arguments after 'keeper-run' are forwarded directly to Commander); "
+                "next_action: keeper-manifest --provider commander keeper-run <commander-command>",
+                err=True,
+            )
+            sys.exit(EXIT_CAPABILITY)
         click.echo(
             "capability error: keeper-manifest keeper-run requires --provider commander; "
             "mock provider has no Commander session; "
@@ -1151,11 +1321,70 @@ def _dispatch_run_commander(
     sys.exit(rc)
 
 
+def _split_windows_cmdline(text: str) -> list[str]:
+    """Split a Windows command string using CommandLineToArgvW-style quoting rules.
+
+    Preserves Windows backslashes (e.g. ``D:\\path\\file.txt``), handles embedded
+    quoted values such as ``--flag="a b"``, and handles escaped ``\\"`` quotes.
+    Raises ``ValueError`` on an unclosed quotation mark.
+    """
+    args: list[str] = []
+    buf: list[str] = []
+    has_token = False
+    in_quotes = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            bs_count = 0
+            while i < n and text[i] == "\\":
+                bs_count += 1
+                i += 1
+            if i < n and text[i] == '"':
+                buf.extend("\\" * (bs_count // 2))
+                has_token = True
+                if bs_count % 2 == 1:
+                    buf.append('"')
+                else:
+                    in_quotes = not in_quotes
+                i += 1
+            else:
+                buf.extend("\\" * bs_count)
+                has_token = True
+            continue
+        if ch == '"':
+            has_token = True
+            in_quotes = not in_quotes
+            i += 1
+            continue
+        if not in_quotes and ch in {" ", "\t", "\r", "\n"}:
+            if has_token:
+                args.append("".join(buf))
+                buf = []
+                has_token = False
+            i += 1
+            continue
+        buf.append(ch)
+        has_token = True
+        i += 1
+    if in_quotes:
+        raise ValueError("No closing quotation")
+    if has_token:
+        args.append("".join(buf))
+    return args
+
+
 def _run_argv_from_command(command: tuple[str, ...]) -> list[str]:
     if not command:
         raise click.UsageError("missing Commander command")
     if len(command) == 1:
-        return shlex.split(command[0])
+        try:
+            if os.name == "nt":
+                return _split_windows_cmdline(command[0])
+            return shlex.split(command[0], posix=True)
+        except ValueError as exc:
+            raise click.UsageError(str(exc)) from exc
     return list(command)
 
 

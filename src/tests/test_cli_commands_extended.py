@@ -257,7 +257,7 @@ def test_orient_prints_commands_and_agent_runbook() -> None:
     assert result.exit_code == EXIT_OK, result.output
     assert "validate" in result.output
     assert "plan" in result.output
-    assert "AGENT_RUNBOOK.md" in result.output
+    assert "docs/start/AGENT_RUNBOOK.md" in result.output
 
 
 # ---------------------------------------------------------------------------

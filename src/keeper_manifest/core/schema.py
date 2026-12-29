@@ -189,7 +189,7 @@ def _friendly_jsonschema_required_reason(first: Any, *, document: dict[str, Any]
     field_display = f"{loc}/{field_name}" if loc != "<root>" else field_name
     return (
         f"manifest {manifest_name!r}: field {field_display!r} is required but missing - "
-        "see docs/VALIDATION_STAGES.md"
+        "see docs/reference/VALIDATION_STAGES.md"
     )
 
 
@@ -197,7 +197,24 @@ def _jsonschema_error_location(error: Any) -> str:
     return "/".join(str(part) for part in getattr(error, "absolute_path", ())) or "<root>"
 
 
-def _safe_jsonschema_error_message(error: Any, *, document: dict[str, Any]) -> str:
+_VAULT_FOLDER_REF_HINT = (
+    "records[].folder_ref is a cross-family reference ('keeper-vault-sharing:folders:<uid_ref>'), "
+    "not a Keeper folder UID or folder name. To target an existing Keeper folder, remove "
+    "folder_ref from the manifest and pass --folder-uid <22-char-uid> or set "
+    "KEEPER_DECLARATIVE_FOLDER=<22-char-uid>."
+)
+
+
+def _is_vault_folder_ref_error(error: Any, *, family: str | None) -> bool:
+    if family != "keeper-vault.v1":
+        return False
+    path = tuple(getattr(error, "absolute_path", ()))
+    return bool(path) and path[-1] == "folder_ref"
+
+
+def _safe_jsonschema_error_message(
+    error: Any, *, document: dict[str, Any], family: str | None = None
+) -> str:
     """Summarize a schema error without embedding the failing manifest value."""
 
     friendly = _friendly_jsonschema_required_reason(error, document=document)
@@ -205,8 +222,12 @@ def _safe_jsonschema_error_message(error: Any, *, document: dict[str, Any]) -> s
         return friendly
     validator = str(getattr(error, "validator", "schema") or "schema")
     if validator == "minLength":
-        return f"value at {_jsonschema_error_location(error)} must be non-empty"
-    return f"value at {_jsonschema_error_location(error)} failed {validator} validation"
+        msg = f"value at {_jsonschema_error_location(error)} must be non-empty"
+    else:
+        msg = f"value at {_jsonschema_error_location(error)} failed {validator} validation"
+    if _is_vault_folder_ref_error(error, family=family):
+        return f"{msg} - {_VAULT_FOLDER_REF_HINT}"
+    return msg
 
 
 def resolve_manifest_family(document: dict[str, Any]) -> str:
@@ -438,7 +459,13 @@ def validate_manifest(document: dict[str, Any]) -> str:
             raise enterprise_stub_error
         first = errors[0]
         location = _jsonschema_error_location(first)
-        reason_text = _safe_jsonschema_error_message(first, document=document)
+        reason_text = _safe_jsonschema_error_message(first, document=document, family=family)
+        next_action = "fix the reported fields then re-run `keeper-manifest validate`"
+        if _is_vault_folder_ref_error(first, family=family):
+            next_action = (
+                "remove folder_ref from the manifest and pass --folder-uid <22-char-uid> or set "
+                "KEEPER_DECLARATIVE_FOLDER=<22-char-uid>, or use 'keeper-vault-sharing:folders:<uid_ref>'"
+            )
         raise SchemaError(
             reason=f"manifest failed schema: {reason_text}",
             context={
@@ -448,12 +475,14 @@ def validate_manifest(document: dict[str, Any]) -> str:
                 "additional": [
                     {
                         "path": _jsonschema_error_location(extra),
-                        "message": _safe_jsonschema_error_message(extra, document=document),
+                        "message": _safe_jsonschema_error_message(
+                            extra, document=document, family=family
+                        ),
                     }
                     for extra in errors[1:5]
                 ],
             },
-            next_action="fix the reported fields then re-run `keeper-manifest validate`",
+            next_action=next_action,
         )
 
     apply_semantic_rules(document)
@@ -513,7 +542,7 @@ def _validate_with_pydantic(document: dict[str, Any]) -> None:
             raise SchemaError(
                 reason=(
                     f"manifest {manifest_name!r}: field {loc!r} is required but missing - "
-                    "see docs/VALIDATION_STAGES.md"
+                    "see docs/reference/VALIDATION_STAGES.md"
                 ),
                 context={"errors": errors[:5], "error_count": len(errors)},
                 next_action="fix the reported fields then re-run `keeper-sdk validate`",

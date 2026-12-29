@@ -139,7 +139,12 @@ def test_foreign_managed_mc_absent_never_deleted() -> None:
 
 
 def test_update_when_seats_drift() -> None:
-    row = _only(compute_msp_diff(_manifest(_mc("Acme", seats=7)), [_mc("Acme", seats=5)]))
+    row = _only(
+        compute_msp_diff(
+            _manifest(_mc("Acme", seats=7)),
+            [_mc("Acme", seats=5, manager="msp-diff-test")],
+        )
+    )
 
     assert row.kind is ChangeKind.UPDATE
     assert row.before["seats"] == 5
@@ -150,7 +155,7 @@ def test_update_when_plan_drift() -> None:
     row = _only(
         compute_msp_diff(
             _manifest(_mc("Acme", plan="enterprise")),
-            [_mc("Acme", plan="business")],
+            [_mc("Acme", plan="business", manager="msp-diff-test")],
         )
     )
 
@@ -163,7 +168,7 @@ def test_file_plan_none_and_empty_string_are_noop() -> None:
     row = _only(
         compute_msp_diff(
             _manifest(_mc("Acme", file_plan=None)),
-            [_mc("Acme", file_plan="")],
+            [_mc("Acme", file_plan="", manager="msp-diff-test")],
         )
     )
 
@@ -190,6 +195,7 @@ def test_addons_order_ignored_but_seat_drift_updates() -> None:
                 {"name": "connection_manager", "seats": 1},
                 {"name": "remote_browser_isolation", "seats": 2},
             ],
+            manager="msp-diff-test",
         )
     ]
     changed_live = [
@@ -199,6 +205,7 @@ def test_addons_order_ignored_but_seat_drift_updates() -> None:
                 {"name": "connection_manager", "seats": 1},
                 {"name": "remote_browser_isolation", "seats": 1},
             ],
+            manager="msp-diff-test",
         )
     ]
 
@@ -216,7 +223,12 @@ def test_addons_order_ignored_but_seat_drift_updates() -> None:
 
 
 def test_case_insensitive_name_match_preserves_manifest_casing() -> None:
-    row = _only(compute_msp_diff(_manifest(_mc("Acme")), [_mc("acme")]))
+    row = _only(
+        compute_msp_diff(
+            _manifest(_mc("Acme")),
+            [_mc("acme", manager="msp-diff-test")],
+        )
+    )
 
     assert row.kind is ChangeKind.NOOP
     assert row.title == "Acme"
@@ -285,8 +297,8 @@ def test_seat_unlimited_sentinels_canonicalise() -> None:
     rows = compute_msp_diff(
         manifest,
         [
-            _mc("Minus", seats=-1),
-            _mc("Huge", seats=999_999_999_999),
+            _mc("Minus", seats=-1, manager="msp-diff-test"),
+            _mc("Huge", seats=999_999_999_999, manager="msp-diff-test"),
         ],
     )
 
@@ -306,8 +318,8 @@ def test_mixed_scenario_orders_create_update_noop_skip() -> None:
             _mc("Stable"),
         ),
         [
-            _mc("Update", seats=5),
-            _mc("Stable"),
+            _mc("Update", seats=5, manager="msp-diff-test"),
+            _mc("Stable", manager="msp-diff-test"),
             _mc("Old"),
         ],
     )

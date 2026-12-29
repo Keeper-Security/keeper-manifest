@@ -215,7 +215,7 @@ def _load_drift_watch() -> tuple[type[Any], Callable[[Any], None]]:
     default=300,
     show_default=True,
     type=click.IntRange(min=10),
-    help="Poll interval in seconds (≥ 10s; lower values would saturate the API)",
+    help="Poll interval in seconds (>= 10s; lower values would saturate the API)",
 )
 @click.option(
     "--github-repo",

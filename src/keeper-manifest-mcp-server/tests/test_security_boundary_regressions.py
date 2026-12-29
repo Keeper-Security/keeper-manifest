@@ -248,18 +248,20 @@ def _reap_stray_pids(pids: list[int]) -> None:
 
     self_pid = os.getpid()
     safe_pids = [pid for pid in set(pids) if pid > 1 and pid != self_pid]
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
     for pid in safe_pids:
         try:
-            os.kill(pid, signal.SIGKILL)
+            os.kill(pid, sigkill)
         except OSError:
             pass
     deadline = time.monotonic() + 0.4
     for pid in safe_pids:
         while _pid_alive(pid) and time.monotonic() < deadline:
-            try:
-                os.waitpid(pid, os.WNOHANG)
-            except ChildProcessError:
-                pass
+            if hasattr(os, "WNOHANG"):
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except (ChildProcessError, OSError):
+                    pass
             time.sleep(0.02)
 
 

@@ -279,6 +279,12 @@
           "description": "Keeper record UID of the PAM resource this connection profile attaches to",
           "title": "Record Uid Ref"
         },
+        "pam_profile": {
+          "default": false,
+          "description": "Opt-in Commander 18.2.2+ flag: emit --pam-profile on first configuration via pam connection edit (rejected on already-configured records).",
+          "title": "Pam Profile",
+          "type": "boolean"
+        },
         "launch_credentials": {
           "anyOf": [
             {

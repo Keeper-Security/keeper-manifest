@@ -116,8 +116,8 @@ def test_dry_run_create_returns_outcome_without_changing_discover() -> None:
 
 def test_update_seeded_mc_then_round_trips_to_noop() -> None:
     provider = MockProvider()
-    provider.seed_managed_companies([_mc("Acme", seats=5)])
     manifest = _manifest(_mc("Acme", seats=9))
+    provider.seed_managed_companies([_mc("Acme", seats=5, manager=manifest.name)])
 
     outcomes = provider.apply_msp_plan(_plan(manifest, provider))
 
@@ -217,8 +217,8 @@ def test_missing_delete_target_skips_without_creating() -> None:
 
 def test_case_insensitive_identity_updates_existing_row() -> None:
     provider = MockProvider()
-    provider.seed_managed_companies([_mc("acme", seats=5)])
     manifest = _manifest(_mc("Acme", seats=7))
+    provider.seed_managed_companies([_mc("acme", seats=5, manager=manifest.name)])
 
     outcomes = provider.apply_msp_plan(_plan(manifest, provider))
 
@@ -262,8 +262,36 @@ def test_no_marker_field_written_for_managed_company() -> None:
 def _commander_provider_for_msp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[CommanderCliProvider, object]:
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander.msp_ownership import msp_sidecar_title
+
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    params = object()
+    params = types.SimpleNamespace(
+        enterprise={"enterprise_id": "1"},
+        record_cache={},
+        record_owner_cache={},
+    )
+    notes = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "msp-environment.v1",
+            "managed_companies": {
+                "123": encode_marker(
+                    uid_ref="123",
+                    manifest="msp-mock-test",
+                    resource_type="managed_company",
+                )
+            },
+        }
+    )
+    params.record_cache["MSP_SC"] = {
+        "data_unencrypted": json.dumps(
+            {"type": "general", "title": msp_sidecar_title(params), "notes": notes}
+        )
+    }
+    params.record_owner_cache["MSP_SC"] = types.SimpleNamespace(owner=True, account="self")
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda operation: operation())
     return provider, params

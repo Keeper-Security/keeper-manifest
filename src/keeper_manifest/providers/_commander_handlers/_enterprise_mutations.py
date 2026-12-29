@@ -19,6 +19,7 @@ from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
     _build_enterprise_role_command_kwargs,
     _EnterpriseApplyCtx,
     _live_role_displayname,
+    _require_enterprise_ownership,
     _resolve_and_verify_enterprise_node_target,
     _resolve_and_verify_enterprise_role_target,
     _resolve_node_ref_to_display_name,
@@ -26,6 +27,8 @@ from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
     _strip_role_ref,
     _verify_enterprise_team_target,
     _verify_enterprise_user_target,
+    _verify_role_live_identity_and_placement,
+    _verify_role_users_for_admin_grant,
 )
 
 
@@ -275,6 +278,21 @@ class EnterpriseMutationMixin:
                 identifier=identifier,
                 uid_ref=change.uid_ref,
             )
+            block_for_delete = {
+                "node": "nodes",
+                "role": "roles",
+                "team": "teams",
+                "user": "users",
+            }.get(kind)
+            if block_for_delete:
+                _require_enterprise_ownership(
+                    params,
+                    ctx,
+                    block=block_for_delete,
+                    keeper_uid=identifier,
+                    change=change,
+                    allow_adoption=False,
+                )
             started = True
             self._execute_enterprise_checked(
                 params,
@@ -346,6 +364,14 @@ class EnterpriseMutationMixin:
                 uid_ref=change.uid_ref,
             )
         _verify_enterprise_team_target(enterprise, target_team_uid, uid_ref=change.uid_ref)
+        _require_enterprise_ownership(
+            params,
+            ctx,
+            block="teams",
+            keeper_uid=target_team_uid,
+            change=change,
+            allow_adoption=True,
+        )
         team_uid = target_team_uid
         kwargs: dict[str, Any] = {"team": [team_uid], "force": True}
         expected: dict[str, set[str]] = {}
@@ -472,6 +498,14 @@ class EnterpriseMutationMixin:
             kwargs["hide_shared_folders"] = "on" if payload["hide_shared_folders"] else "off"
         if len(kwargs) == 2:
             return
+        if team_uid in ctx.adopted_ids_by_block.get("teams", set()):
+            raise CapabilityError(
+                reason=(
+                    "adoption of an unmanaged enterprise_team is marker-only; "
+                    "refusing membership mutations during adoption"
+                ),
+                uid_ref=change.uid_ref,
+            )
         command = enterprise_team_command_class()()
         # The apply loop wraps reconciliation in one session-refresh attempt.
         # Do not nest a second retry after target verification on this params.
@@ -624,6 +658,111 @@ class EnterpriseMutationMixin:
 
         add_admin_targets = [_resolve_node_target(ref) for ref in add_node_refs]
         remove_admin_targets = [_resolve_node_target(ref) for ref in remove_node_refs]
+
+        grant_admin_or_privs = bool(add_admin_targets)
+        if not grant_admin_or_privs and desired_node_set:
+            _preview_des_privs = [
+                str(p).strip().lower()
+                for p in (
+                    (payload_after.get("privileges") or [])
+                    if has_privs_delta
+                    else (
+                        (_row_field(manifest_role, "privileges") or [])
+                        if add_node_refs and manifest_role is not None
+                        else []
+                    )
+                )
+                if p
+            ]
+            _preview_bef_privs = {
+                str(p).strip().lower() for p in ((change.before or {}).get("privileges") or []) if p
+            }
+            _new_nodes = set(desired_node_set - before_node_set)
+            grant_admin_or_privs = any(
+                (
+                    bool(_preview_des_privs)
+                    if n_ref in _new_nodes
+                    else bool(set(_preview_des_privs) - _preview_bef_privs)
+                )
+                for n_ref in sorted(desired_node_set)
+            )
+
+        if add_admin_targets or remove_admin_targets or grant_admin_or_privs:
+            _ent_check_params = ctx.active_params()
+            _ent_check_snap = getattr(_ent_check_params, "enterprise", None)
+            if not isinstance(_ent_check_snap, Mapping):
+                raise CapabilityError(
+                    reason="enterprise role native ID readback is unavailable",
+                    uid_ref=change.uid_ref,
+                )
+            _require_enterprise_ownership(
+                _ent_check_params,
+                ctx,
+                block="roles",
+                keeper_uid=role_target,
+                change=change,
+                allow_adoption=False,
+            )
+            _verify_role_live_identity_and_placement(
+                _ent_check_snap,
+                target_role_id=role_target,
+                change=change,
+                ctx=ctx,
+                payload_after=payload_after,
+            )
+            if grant_admin_or_privs:
+                if ctx.manifest is None:
+                    raise CapabilityError(
+                        reason=(
+                            "refusing admin/privilege grant without an authoritative manifest binding"
+                        ),
+                        uid_ref=change.uid_ref,
+                    )
+                if manifest_role is None:
+                    raise CapabilityError(
+                        reason="refusing admin/privilege grant for role missing from manifest",
+                        uid_ref=change.uid_ref,
+                    )
+                declared_managed_refs = [
+                    str(ref)
+                    for ref in (_row_field(manifest_role, "managed_node_uid_refs") or [])
+                    if ref
+                ]
+                declared_managed_ids = {_resolve_node_target(ref) for ref in declared_managed_refs}
+                for target_nid in add_admin_targets:
+                    if target_nid not in declared_managed_ids:
+                        raise CapabilityError(
+                            reason=(
+                                f"refusing unplanned add_admin on node_id {target_nid!r} "
+                                f"for role {role_target!r}"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+                declared_privs = {
+                    str(p).strip().lower()
+                    for p in (_row_field(manifest_role, "privileges") or [])
+                    if p
+                }
+                requested_privs = {
+                    str(p).strip().lower() for p in (payload_after.get("privileges") or []) if p
+                }
+                if not requested_privs and add_node_refs:
+                    requested_privs = declared_privs
+                unplanned_privs = sorted(requested_privs - declared_privs)
+                if unplanned_privs:
+                    raise CapabilityError(
+                        reason=(
+                            f"refusing unplanned add_privilege {unplanned_privs} "
+                            f"for role {role_target!r}"
+                        ),
+                        uid_ref=change.uid_ref,
+                    )
+                _verify_role_users_for_admin_grant(
+                    _ent_check_snap,
+                    target_role_id=role_target,
+                    change=change,
+                    ctx=ctx,
+                )
 
         if add_admin_targets or remove_admin_targets:
             admin_kwargs: dict[str, Any] = {
@@ -919,6 +1058,21 @@ class EnterpriseMutationMixin:
                     reason=f"enterprise role native ID {target_id!r} collides with another role displayname",
                     uid_ref=change.uid_ref,
                 )
+            _require_enterprise_ownership(
+                _params,
+                ctx,
+                block="roles",
+                keeper_uid=target_id,
+                change=change,
+                allow_adoption=True,
+            )
+            _verify_role_live_identity_and_placement(
+                ent,
+                target_role_id=target_id,
+                change=change,
+                ctx=ctx,
+                payload_after=payload_after,
+            )
             new_name_raw = str(payload_after.get("name") or "").strip()
             if new_name_raw:
                 new_name_cf = new_name_raw.casefold()
@@ -949,6 +1103,49 @@ class EnterpriseMutationMixin:
             self._with_keeper_session_refresh(
                 lambda: _preflight_role_update_target(update_target_id)
             )
+            if update_target_id in ctx.adopted_ids_by_block.get("roles", set()):
+                before_map = change.before if isinstance(change.before, Mapping) else {}
+                before_enfs = before_map.get("enforcements") or {}
+                after_enfs = payload_after.get("enforcements") or {}
+                has_enf_delta = bool(_build_enforcement_flags(after_enfs, before_enfs))
+                has_priv_or_node_delta = (
+                    set(str(r) for r in (payload_after.get("managed_node_uid_refs") or []))
+                    != set(str(r) for r in (before_map.get("managed_node_uid_refs") or []))
+                    or set(str(p).strip().lower() for p in (payload_after.get("privileges") or []))
+                    != set(str(p).strip().lower() for p in (before_map.get("privileges") or []))
+                    or (
+                        "cascade_node_management" in payload_after
+                        and bool(payload_after.get("cascade_node_management"))
+                        != bool(before_map.get("cascade_node_management"))
+                    )
+                )
+                has_attr_delta = (
+                    "name" in role_kwargs
+                    or (
+                        "visible_below" in payload_after
+                        and bool(payload_after.get("visible_below"))
+                        != bool(before_map.get("visible_below"))
+                    )
+                    or (
+                        "new_user_inherit" in payload_after
+                        and bool(payload_after.get("new_user_inherit"))
+                        != bool(before_map.get("new_user_inherit"))
+                    )
+                )
+                if has_enf_delta or has_priv_or_node_delta or has_attr_delta:
+                    raise CapabilityError(
+                        reason=(
+                            "adoption of an unmanaged enterprise_role is marker-only; "
+                            "refusing privilege, enforcement, or attribute mutations during adoption"
+                        ),
+                        uid_ref=change.uid_ref,
+                    )
+                return outcome(
+                    change,
+                    "update",
+                    {"adoption": True, "role_name": role_name},
+                    keeper_uid=update_target_id,
+                )
 
         if has_core_role_mutation:
 
@@ -1090,6 +1287,7 @@ class EnterpriseMutationMixin:
                 )
             if change.uid_ref:
                 ctx.role_uid_to_keeper_uid[_strip_role_ref(str(change.uid_ref))] = new_role_id
+            ctx.created_ids_by_block.setdefault("roles", set()).add(new_role_id)
             role_target = new_role_id
         self._apply_enterprise_role_managed_nodes_and_privileges_inline(
             change,

@@ -79,7 +79,7 @@ class KeeperRestProvider:
         except Exception as exc:
             raise CapabilityError(
                 reason=f"in-process Commander login failed: {type(exc).__name__}: {exc}",
-                next_action="verify credentials are reachable; see docs/LOGIN.md",
+                next_action="verify credentials are reachable; see docs/start/LOGIN.md",
             ) from exc
         return self._keeper_params
 

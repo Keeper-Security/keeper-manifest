@@ -58,12 +58,49 @@ def _with_protected_storage(config: dict[str, Any]) -> dict[str, Any]:
     return params.config if isinstance(params.config, dict) else config
 
 
+def normalize_commander_config_path(raw: str | None) -> str | None:
+    """Strip surrounding whitespace and one matching pair of outer quotes from a config path.
+
+    Handles common Windows ``cmd.exe`` footguns such as
+    ``set KEEPER_CONFIG="D:\\path\\config.json"`` (literal quotes) or
+    ``set KEEPER_CONFIG=D:\\path\\config.json && ...`` (trailing space).
+    """
+    if raw is None:
+        return None
+    val = raw.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
+        val = val[1:-1].strip()
+    return val or None
+
+
 def resolve_commander_config_env(explicit_config: str | None = None) -> str | None:
     """Resolve Commander config path from explicit arg, KEEPER_COMMANDER_CONFIG, or KEEPER_CONFIG."""
     return (
-        explicit_config
-        or os.environ.get("KEEPER_COMMANDER_CONFIG")
-        or os.environ.get("KEEPER_CONFIG")
+        normalize_commander_config_path(explicit_config)
+        or normalize_commander_config_path(os.environ.get("KEEPER_COMMANDER_CONFIG"))
+        or normalize_commander_config_path(os.environ.get("KEEPER_CONFIG"))
+    )
+
+
+def resolve_missing_commander_config_path(explicit_config: str | None = None) -> str | None:
+    """Return the resolved path if Commander config is explicitly set to a missing file."""
+    cfg = resolve_commander_config_env(explicit_config)
+    if not cfg:
+        return None
+    resolved = os.path.abspath(os.path.expanduser(cfg))
+    if os.path.isfile(resolved):
+        return None
+    return resolved
+
+
+def format_missing_commander_config_hint(resolved_path: str) -> str:
+    """Return a cross-platform diagnostic hint for a non-existent KEEPER_CONFIG path."""
+    return (
+        f"configured KEEPER_CONFIG path does not exist: {resolved_path}\n"
+        '  POSIX (leading / required): export KEEPER_CONFIG="/abs/path/to/config.json"\n'
+        '  Windows (drive letter C:\\ or D:\\): set "KEEPER_CONFIG=D:\\path\\to\\config.json"'
+        "  (cmd.exe)  or  "
+        '$env:KEEPER_CONFIG = "D:\\path\\to\\config.json"  (PowerShell)'
     )
 
 

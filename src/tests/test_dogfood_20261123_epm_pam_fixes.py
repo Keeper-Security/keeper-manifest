@@ -531,6 +531,7 @@ def test_msp_flat_rate_addons_zero_live_seats_produce_zero_drift() -> None:
             "seats": 25,
             "file_plan": None,
             "addons": live_addons,
+            "manager": "msp-test",
             "mc_enterprise_id": 999001,
         }
     ]

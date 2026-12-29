@@ -196,7 +196,7 @@ _COMMANDER_SESSION: Any = None
 @click.option(
     "--commander-config",
     default=None,
-    envvar="KEEPER_MANIFEST_KEEPER_CONFIG",
+    envvar="KEEPER_CONFIG",
     help="Path to Keeper Commander config (e.g. ~/.keeper/config.json). When provided, resolves custom record type field schemas from the live vault.",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )

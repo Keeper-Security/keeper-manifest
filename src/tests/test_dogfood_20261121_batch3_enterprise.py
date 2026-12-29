@@ -77,11 +77,49 @@ def test_py08_partial_node_update_preserves_display_name_in_node_uid_to_name(
         "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
         lambda: fake_api,
     )
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
+    params = SimpleNamespace(
+        enterprise={"nodes": [{"node_id": 1001, "data": {"displayname": "Engineering"}}]},
+        record_cache={},
+        record_owner_cache={},
+    )
+    params.record_cache["SC"] = {
+        "data_unencrypted": json.dumps(
+            {
+                "type": "general",
+                "title": ent_mod._enterprise_sidecar_title(params, "keeper-enterprise"),
+                "notes": json.dumps(
+                    {
+                        "kind": "km_sidecar_index",
+                        "family": "keeper-enterprise.v1",
+                        "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+                        "manifest": "keeper-enterprise",
+                        "managed": {
+                            "nodes": {
+                                "1001": {
+                                    "uid_ref": "node.eng",
+                                    "keeper_uid": "1001",
+                                    "marker": encode_marker(
+                                        uid_ref="node.eng",
+                                        manifest="keeper-enterprise",
+                                        resource_type="enterprise_node",
+                                    ),
+                                }
+                            }
+                        },
+                    }
+                ),
+            }
+        )
+    }
+    params.record_owner_cache["SC"] = SimpleNamespace(owner=True, account="self")
     ctx = _EnterpriseApplyCtx(
         manifest=manifest,
-        active_params=lambda: SimpleNamespace(
-            enterprise={"nodes": [{"node_id": 1001, "data": {"displayname": "Engineering"}}]}
-        ),
+        active_params=lambda: params,
         dry_run=False,
         external_role_uids=set(),
         external_node_uids=set(),
@@ -141,6 +179,8 @@ def test_py09_root_node_parent_ref_and_omitted_parent_do_not_drift() -> None:
             ],
         }
     )
+    from keeper_manifest.core.metadata import encode_marker
+
     live = {
         "nodes": [
             {
@@ -153,6 +193,11 @@ def test_py09_root_node_parent_ref_and_omitted_parent_do_not_drift() -> None:
                 "name": "Engineering",
                 "keeper_uid": "1538427220656131",
                 "parent_uid_ref": "keeper-enterprise:nodes:node.1538427220656130",
+                "marker": encode_marker(
+                    uid_ref="node.1538427220656131",
+                    manifest="ent",
+                    resource_type="enterprise_node",
+                ),
             },
         ],
         "roles": [
@@ -161,6 +206,11 @@ def test_py09_root_node_parent_ref_and_omitted_parent_do_not_drift() -> None:
                 "name": "Developers",
                 "keeper_uid": "99",
                 "node_uid_ref": "keeper-enterprise:nodes:node.1538427220656130",
+                "marker": encode_marker(
+                    uid_ref="role.99",
+                    manifest="ent",
+                    resource_type="enterprise_role",
+                ),
             }
         ],
     }

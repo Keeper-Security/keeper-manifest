@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
@@ -27,6 +28,8 @@ from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
 )
 from keeper_manifest.providers._gateway.executor import parse_json_object_output
 from keeper_manifest.providers.commander_cli import _ref_leaf, _source_dict
+
+_LOGGER = logging.getLogger(__name__)
 
 _WORKFLOW_GATE_RESOURCE_TYPES = {
     "workflow_gate",
@@ -295,6 +298,227 @@ def _connection_profile_command_kwargs(change: Change) -> dict[str, Any]:
     for key, value in field_map:
         if value not in (None, ""):
             kwargs[key] = value
+    if payload.get("pam_profile"):
+        before = change.before if isinstance(change.before, Mapping) else {}
+        is_already_profile = before.get("is_pam_profile") is True
+        already_configured = not is_already_profile and any(
+            bool(before.get(k))
+            for k in (
+                "pam_configuration_uid_ref",
+                "pam_config_uid_ref",
+                "configuration_uid",
+                "configuration",
+                "pam_configured",
+                "pam_settings",
+                "pamSettings",
+            )
+        )
+        if already_configured:
+            raise CapabilityError(
+                reason=(
+                    "pam-connection-profile.v1 cannot apply --pam-profile to an "
+                    "already-configured PAM resource; Commander 18.2.2+ only allows "
+                    "profile creation on first configuration"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="target an unconfigured record or omit pam_profile: true",
+            )
+        if not kwargs.get("config"):
+            raise CapabilityError(
+                reason=(
+                    "pam-connection-profile.v1 pam_profile: true requires "
+                    "pam_configuration_uid_ref (--configuration) on first configuration"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="set pam_configuration_uid_ref on the profile entry",
+            )
+        kwargs["pam_profile"] = True
+    return kwargs
+
+
+def _preflight_pam_profile_unconfigured(
+    params: Any,
+    *,
+    record_uid: str,
+    config_uid: str | None,
+    change: Change,
+) -> None:
+    """Refuse ``--pam-profile`` on live records that are already configured for PAM."""
+    from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+        keeper_vault_module,
+        tunnel_dag_class,
+    )
+
+    try:
+        vault = keeper_vault_module()
+        record = vault.KeeperRecord.load(params, record_uid)
+    except Exception:
+        record = None
+
+    has_pam_settings = False
+    inspected_record = False
+    if record is not None:
+        get_typed_field = getattr(record, "get_typed_field", None)
+        if callable(get_typed_field):
+            inspected_record = True
+            pam_settings_field = get_typed_field("pamSettings")
+            has_pam_settings = bool(
+                pam_settings_field is not None and getattr(pam_settings_field, "value", None)
+            )
+
+    if not inspected_record:
+        cache = getattr(params, "record_cache", None)
+        cached = cache.get(record_uid) if isinstance(cache, Mapping) else None
+        parsed_cache: Mapping[str, Any] | None = None
+        if isinstance(cached, Mapping):
+            raw_data = cached.get("data_unencrypted")
+            if isinstance(raw_data, Mapping):
+                parsed_cache = raw_data
+            elif isinstance(raw_data, (str, bytes)):
+                try:
+                    decoded = json.loads(raw_data)
+                except (TypeError, ValueError):
+                    decoded = None
+                if isinstance(decoded, Mapping):
+                    parsed_cache = decoded
+        if not isinstance(parsed_cache, Mapping):
+            raise CapabilityError(
+                reason=(
+                    f"cannot verify whether record '{record_uid}' is unconfigured for "
+                    "--pam-profile (neither KeeperRecord.load nor record_cache payload "
+                    "could be inspected)"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="sync vault cache and verify record state before applying --pam-profile",
+            )
+        for block_name in ("fields", "custom", "custom_fields"):
+            block = parsed_cache.get(block_name)
+            if not isinstance(block, list):
+                continue
+            for field in block:
+                if (
+                    isinstance(field, Mapping)
+                    and field.get("type") == "pamSettings"
+                    and bool(field.get("value"))
+                ):
+                    has_pam_settings = True
+                    break
+            if has_pam_settings:
+                break
+
+    is_already_profile = False
+    has_existing_config = False
+    if config_uid:
+        try:
+            from keeper_manifest.providers._commander_handlers import (  # noqa: PLC0415
+                pam_core as _pam_core_mod,
+            )
+
+            tdag_cls = tunnel_dag_class()
+            enc_tok, enc_key, tx_key = _pam_core_mod.tunnel_get_keeper_tokens()(params)
+            tdag = tdag_cls(params, enc_tok, enc_key, config_uid, transmission_key=tx_key)
+            if tdag is None:
+                raise CapabilityError(
+                    reason=(
+                        f"pam_profile TunnelDAG preflight returned None for record "
+                        f"'{record_uid}' (config '{config_uid}')"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action=(
+                        "verify PAM configuration access and session state before "
+                        "applying --pam-profile"
+                    ),
+                )
+            is_pam_profile_fn = getattr(tdag, "is_pam_profile", None)
+            if callable(is_pam_profile_fn):
+                is_already_profile = bool(is_pam_profile_fn(record_uid))
+            get_cfg_fn = getattr(tdag, "get_record_pam_config", None)
+            if callable(get_cfg_fn):
+                has_existing_config = bool(get_cfg_fn(record_uid))
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError(
+                reason=(
+                    f"pam_profile TunnelDAG preflight failed for record '{record_uid}' "
+                    f"(config '{config_uid}'): {exc}"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action=(
+                    "verify PAM configuration access and session state before applying --pam-profile"
+                ),
+            ) from exc
+
+    if not is_already_profile and (has_pam_settings or has_existing_config):
+        raise CapabilityError(
+            reason=(
+                f"record '{record_uid}' is already configured for PAM; "
+                "Commander 18.2.2+ refuses --pam-profile on already-configured records"
+            ),
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="target an unconfigured record or omit pam_profile: true",
+        )
+
+
+def build_pam_rotation_profile_kwargs(
+    *,
+    record_uid: str,
+    record_type: str,
+    pam_profile: bool = False,
+    rotation_profile: str | None = None,
+    resource_uid: str | None = None,
+    config_uid: str | None = None,
+    iam_aad_config_uid: str | None = None,
+    is_already_configured: bool = False,
+    is_already_profile: bool = False,
+) -> dict[str, Any]:
+    """Build ``pam rotation edit`` kwargs with Commander 18.2.2+ ``--pam-profile`` guards."""
+    kwargs: dict[str, Any] = {"record": record_uid}
+    if config_uid:
+        kwargs["config"] = config_uid
+    if resource_uid:
+        kwargs["resource"] = resource_uid
+    if rotation_profile:
+        kwargs["rotation_profile"] = rotation_profile
+    if iam_aad_config_uid:
+        kwargs["iam_aad_config_uid"] = iam_aad_config_uid
+    if pam_profile:
+        if record_type != "pamUser":
+            raise CapabilityError(
+                reason=(
+                    f"--pam-profile on pam rotation edit applies to pamUser records only, "
+                    f"got {record_type!r} for '{record_uid}'"
+                ),
+                next_action="use pam connection edit --pam-profile for non-user PAM resources",
+            )
+        if iam_aad_config_uid or rotation_profile not in (None, "general"):
+            raise CapabilityError(
+                reason=(
+                    "--pam-profile on pam rotation edit only supports the general rotation "
+                    "profile of a pamUser with --resource"
+                ),
+                next_action="set rotation_profile='general' and remove iam_aad_config_uid",
+            )
+        if not resource_uid:
+            raise CapabilityError(
+                reason="--pam-profile on pam rotation edit requires --resource",
+                next_action="specify resource_uid_ref before enabling pam_profile",
+            )
+        if is_already_configured and not is_already_profile:
+            raise CapabilityError(
+                reason=(
+                    f"pamUser '{record_uid}' is already configured for PAM; "
+                    "Commander 18.2.2+ only allows --pam-profile on first configuration"
+                ),
+                next_action="target an unconfigured pamUser record or omit pam_profile: true",
+            )
+        kwargs["pam_profile"] = True
     return kwargs
 
 

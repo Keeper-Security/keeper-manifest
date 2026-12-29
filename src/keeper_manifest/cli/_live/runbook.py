@@ -312,9 +312,11 @@ def _run(
     """
     resolved = km_exec.UserCommandExec.resolve_and_audit(cmd, cwd=cwd)
     with tempfile.TemporaryFile(mode="w+b") as out_f, tempfile.TemporaryFile(mode="w+b") as err_f:
+        from keeper_manifest.core.child_cwd import child_env_for_private_cwd  # noqa: PLC0415
+
         proc = km_exec.UserCommandExec.run(
             resolved,
-            env=env if env is not None else os.environ.copy(),
+            env=child_env_for_private_cwd(env),
             stdout=out_f.fileno(),
             stderr=err_f.fileno(),
             timeout=timeout,

@@ -101,6 +101,7 @@ _SECRET_TOKENS = (
     "private_key",
     "private_pem_key",
     "pem_key",
+    "property_groups",
     "ssh_key",
     # OTP / 2FA
     "otp",
@@ -247,6 +248,10 @@ REDACTED = "***redacted***"
 _INLINE_REDACTED = "***"
 _ARGV_REDACTED = "<redacted>"
 REDACTION_SENTINELS: frozenset[str] = frozenset({REDACTED, _ARGV_REDACTED, _INLINE_REDACTED})
+_PROPERTY_GROUP_REDACTION_SENTINELS: frozenset[str] = REDACTION_SENTINELS | frozenset(
+    {"<redacted:set>", "<redacted:changed>"}
+)
+_PROPERTY_GROUPS_JSON_KEY_RE = re.compile(r'"property_?[Gg]roups"\s*:\s*')
 _PARTIAL_BASE32_MASK_RE = re.compile(r"^[A-Z2-7]{2}\*\*\*[A-Z2-7]{2}$")
 
 
@@ -702,10 +707,83 @@ def _redact_unicode_assignments(value: str) -> str:
     return _UNICODE_ASSIGNMENT_RE.sub(_replace, value)
 
 
-def _redact_string(value: str) -> str:
+def _redact_string_patterns_only(value: str) -> str:
     for pattern, replacement in _PATTERNS:
         value = pattern.sub(replacement, value)
     return _redact_unicode_assignments(value)
+
+
+def _redact_property_groups_value(value: Any, string_fn: Callable[[str], str]) -> Any:
+    """Redact every ``pair['value']`` inside ``property_groups`` while preserving structure."""
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return _redact_secret_value(value)
+    out_groups: list[Any] = []
+    for group in value:
+        if not isinstance(group, Mapping):
+            out_groups.append(_redact_tree(group, string_fn))
+            continue
+        out_group: dict[Any, Any] = {}
+        for gk, gv in group.items():
+            if gk == "pairs" and isinstance(gv, Sequence) and not isinstance(gv, (str, bytes)):
+                out_pairs: list[Any] = []
+                for pair in gv:
+                    if not isinstance(pair, Mapping):
+                        out_pairs.append(_redact_tree(pair, string_fn))
+                        continue
+                    out_pair: dict[Any, Any] = {}
+                    for pk, pv in pair.items():
+                        if pk == "value":
+                            if pv is None or pv == "":
+                                out_pair[pk] = pv
+                            elif isinstance(pv, str) and pv in _PROPERTY_GROUP_REDACTION_SENTINELS:
+                                out_pair[pk] = pv
+                            else:
+                                out_pair[pk] = _redact_field_value(pv)
+                        elif isinstance(pk, str) and _is_secret(pk):
+                            out_pair[pk] = _redact_secret_value(pv)
+                        else:
+                            out_pair[pk] = _redact_tree(pv, string_fn)
+                    out_pairs.append(out_pair)
+                out_group[gk] = out_pairs
+            elif isinstance(gk, str) and _is_secret(gk):
+                out_group[gk] = _redact_secret_value(gv)
+            else:
+                out_group[gk] = _redact_tree(gv, string_fn)
+        out_groups.append(out_group)
+    return out_groups
+
+
+def _redact_embedded_property_groups_json(value: str) -> str:
+    """Redact JSON-encoded ``property_groups`` arrays embedded inside string payloads."""
+    if "property" not in value.lower() or not _PROPERTY_GROUPS_JSON_KEY_RE.search(value):
+        return value
+    decoder = json.JSONDecoder()
+    parts: list[str] = []
+    cursor = 0
+    for match in _PROPERTY_GROUPS_JSON_KEY_RE.finditer(value):
+        if match.start() < cursor:
+            continue
+        val_start = match.end()
+        try:
+            decoded, end_idx = decoder.raw_decode(value, val_start)
+        except ValueError:
+            continue
+        parts.append(value[cursor:val_start])
+        if isinstance(decoded, list):
+            redacted = _redact_property_groups_value(decoded, _redact_string_patterns_only)
+            parts.append(json.dumps(redacted))
+        else:
+            parts.append(json.dumps(_redact_secret_value(decoded)))
+        cursor = end_idx
+    if not parts:
+        return value
+    parts.append(value[cursor:])
+    return "".join(parts)
+
+
+def _redact_string(value: str) -> str:
+    value = _redact_embedded_property_groups_json(value)
+    return _redact_string_patterns_only(value)
 
 
 _JSON_PAYLOAD_ARG_FLAGS: frozenset[str] = frozenset({"--data", "--json"})
@@ -784,6 +862,45 @@ def _try_extract_json_or_b64_secrets(raw: str, out: set[str]) -> None:
                 break
 
 
+def _collect_property_groups_secrets(value: Any, out: set[str]) -> None:
+    """Collect plaintext ``pair['value']`` secrets from ``property_groups`` payloads."""
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        for group in value:
+            if not isinstance(group, Mapping):
+                out.update(extract_structured_secrets(group))
+                continue
+            for gk, gv in group.items():
+                if gk == "pairs" and isinstance(gv, Sequence) and not isinstance(gv, (str, bytes)):
+                    for pair in gv:
+                        if not isinstance(pair, Mapping):
+                            out.update(extract_structured_secrets(pair))
+                            continue
+                        if "value" in pair:
+                            raw_val = pair["value"]
+                            if isinstance(raw_val, str):
+                                if raw_val and raw_val not in _PROPERTY_GROUP_REDACTION_SENTINELS:
+                                    out.add(raw_val)
+                                    _try_extract_json_or_b64_secrets(raw_val, out)
+                            else:
+                                extracted_leaf: set[str] = set()
+                                _collect_leaf_strings(raw_val, extracted_leaf)
+                                out.update(extracted_leaf - _PROPERTY_GROUP_REDACTION_SENTINELS)
+                        for pk, pv in pair.items():
+                            if pk not in ("key", "value", "notes"):
+                                out.update(extract_structured_secrets({pk: pv}))
+                elif gk not in ("id", "name", "pairs"):
+                    out.update(extract_structured_secrets({gk: gv}))
+        return
+    if isinstance(value, str):
+        if value and value not in _PROPERTY_GROUP_REDACTION_SENTINELS:
+            out.add(value)
+            _try_extract_json_or_b64_secrets(value, out)
+        return
+    extracted_leaf = set()
+    _collect_leaf_strings(value, extracted_leaf)
+    out.update(extracted_leaf - _PROPERTY_GROUP_REDACTION_SENTINELS)
+
+
 def extract_structured_secrets(value: Any) -> set[str]:
     """Extract known secret string values structurally from dicts/lists (no entropy guessing)."""
     secrets: set[str] = set()
@@ -792,7 +909,9 @@ def extract_structured_secrets(value: Any) -> set[str]:
         if _is_secret_typed_field(as_dict) and "value" in as_dict:
             _collect_leaf_strings(as_dict["value"], secrets)
         for k, v in as_dict.items():
-            if isinstance(k, str) and _is_secret(k) and not isinstance(v, bool):
+            if isinstance(k, str) and _key_token(k) == "propertygroups":
+                _collect_property_groups_secrets(v, secrets)
+            elif isinstance(k, str) and _is_secret(k) and not isinstance(v, bool):
                 _collect_leaf_strings(v, secrets)
                 if isinstance(v, str):
                     _try_extract_json_or_b64_secrets(v, secrets)
@@ -1028,6 +1147,14 @@ def redact_command_output(
     while preserving existing redaction sentinels.
     """
     inferred_secrets = extract_command_secrets(argv)
+    if "property" in text.lower() and _PROPERTY_GROUPS_JSON_KEY_RE.search(text):
+        decoder = json.JSONDecoder()
+        for match in _PROPERTY_GROUPS_JSON_KEY_RE.finditer(text):
+            try:
+                decoded, _end = decoder.raw_decode(text, match.end())
+            except ValueError:
+                continue
+            _collect_property_groups_secrets(decoded, inferred_secrets)
     explicit_secrets: set[str] = set()
     for item in extra_secrets:
         if isinstance(item, str) and item and item not in REDACTION_SENTINELS:
@@ -1076,6 +1203,8 @@ def _redact_tree(value: Any, string_fn: Callable[[str], str]) -> Any:
         for k, v in value.items():
             if is_secret_typed and k == "value":
                 result[k] = _redact_field_value(v)
+            elif isinstance(k, str) and _key_token(k) == "propertygroups":
+                result[k] = _redact_property_groups_value(v, string_fn)
             elif isinstance(k, str) and _is_secret(k):
                 result[k] = _redact_secret_value(v)
             elif isinstance(k, str) and _key_token(k) == "keeperdeclarativemanager":

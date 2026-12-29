@@ -254,6 +254,15 @@ def test_py_new_02_discover_enterprise_hydrates_role_managed_nodes_and_privilege
     )
 
     live = prov.discover_enterprise()
+    from keeper_manifest.core.metadata import encode_marker
+
+    for blk, rt in (("nodes", "enterprise_node"), ("roles", "enterprise_role")):
+        for row in live.get(blk) or []:
+            row["marker"] = encode_marker(
+                uid_ref=str(row["uid_ref"]),
+                manifest="keeper-enterprise",
+                resource_type=rt,
+            )
     manifest = load_enterprise_manifest(
         {
             "schema": "keeper-enterprise.v1",
@@ -293,6 +302,8 @@ def test_py_new_02_apply_role_dispatches_managed_nodes_privileges_and_checks_pos
     enterprise_state: dict[str, Any] = {
         "nodes": [{"node_id": 1002, "data": {"displayname": "Engineering"}}],
         "roles": [],
+        "role_users": [],
+        "role_teams": [],
         "managed_nodes": [],
         "role_privileges": [],
         "role_enforcements": [],
@@ -309,7 +320,7 @@ def test_py_new_02_apply_role_dispatches_managed_nodes_privileges_and_checks_pos
                     else (role_arg or "Platform Admin")
                 )
                 enterprise_state["roles"].append(
-                    {"role_id": 5001, "data": {"displayname": str(role_display)}}
+                    {"role_id": 5001, "node_id": 1002, "data": {"displayname": str(role_display)}}
                 )
             if kwargs.get("add_admin"):
                 enterprise_state["managed_nodes"].append(
@@ -359,7 +370,40 @@ def test_py_new_02_apply_role_dispatches_managed_nodes_privileges_and_checks_pos
             ],
         }
     )
-    params = SimpleNamespace(enterprise=enterprise_state)
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
+    params = SimpleNamespace(enterprise=enterprise_state, record_cache={}, record_owner_cache={})
+    params.record_cache["SC_1"] = {
+        "data_unencrypted": json.dumps(
+            {
+                "type": "general",
+                "title": ent_mod._enterprise_sidecar_title(params, "keeper-enterprise"),
+                "notes": json.dumps(
+                    {
+                        "kind": "km_sidecar_index",
+                        "family": "keeper-enterprise.v1",
+                        "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+                        "manifest": "keeper-enterprise",
+                        "managed": {
+                            "roles": {
+                                "5001": {
+                                    "uid_ref": "role.platform-admin",
+                                    "keeper_uid": "5001",
+                                    "marker": encode_marker(
+                                        uid_ref="role.platform-admin",
+                                        manifest="keeper-enterprise",
+                                        resource_type="enterprise_role",
+                                    ),
+                                }
+                            }
+                        },
+                    }
+                ),
+            }
+        )
+    }
+    params.record_owner_cache["SC_1"] = SimpleNamespace(owner=True, account="self")
     ctx = _EnterpriseApplyCtx(
         manifest=manifest,
         active_params=lambda: params,
@@ -1002,6 +1046,8 @@ def test_py_new_02_apply_json_includes_mismatch_outcome_on_exit_5(
             )
 
         def discover_enterprise(self) -> dict[str, Any]:
+            from keeper_manifest.core.metadata import encode_marker
+
             return {
                 "nodes": [{"uid_ref": "node.1001", "keeper_uid": "1001", "name": "Root"}],
                 "roles": [
@@ -1010,6 +1056,11 @@ def test_py_new_02_apply_json_includes_mismatch_outcome_on_exit_5(
                         "keeper_uid": "2001",
                         "name": "Reval22 Platform Admin",
                         "node_uid_ref": "keeper-enterprise:nodes:node.1001",
+                        "marker": encode_marker(
+                            uid_ref="role.2001",
+                            manifest="02_reval22_ent",
+                            resource_type="enterprise_role",
+                        ),
                     }
                 ],
                 "users": [],
@@ -1070,7 +1121,51 @@ def test_py_11_apply_enterprise_deletes_roles_before_parent_node_even_when_node_
         "teams": [],
         "users": [],
     }
-    params = SimpleNamespace(enterprise=ent_state, record_cache={})
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
+    params = SimpleNamespace(enterprise=ent_state, record_cache={}, record_owner_cache={})
+    params.record_cache["SC_1"] = {
+        "data_unencrypted": json.dumps(
+            {
+                "type": "general",
+                "title": ent_mod._enterprise_sidecar_title(params, "02_reval22_ent"),
+                "notes": json.dumps(
+                    {
+                        "kind": "km_sidecar_index",
+                        "family": "keeper-enterprise.v1",
+                        "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+                        "manifest": "02_reval22_ent",
+                        "managed": {
+                            "nodes": {
+                                "1002": {
+                                    "uid_ref": "node.1002",
+                                    "keeper_uid": "1002",
+                                    "marker": encode_marker(
+                                        uid_ref="node.1002",
+                                        manifest="02_reval22_ent",
+                                        resource_type="enterprise_node",
+                                    ),
+                                }
+                            },
+                            "roles": {
+                                "2001": {
+                                    "uid_ref": "role.2001",
+                                    "keeper_uid": "2001",
+                                    "marker": encode_marker(
+                                        uid_ref="role.2001",
+                                        manifest="02_reval22_ent",
+                                        resource_type="enterprise_role",
+                                    ),
+                                }
+                            },
+                        },
+                    }
+                ),
+            }
+        )
+    }
+    params.record_owner_cache["SC_1"] = SimpleNamespace(owner=True, account="self")
     delete_sequence: list[tuple[str, str]] = []
 
     class _FakeRoleCmd:

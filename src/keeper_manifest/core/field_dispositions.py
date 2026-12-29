@@ -111,6 +111,7 @@ FIELD_DISPOSITIONS: dict[str, dict[str, FieldDispositionEntry]] = {
         "enabled": _DIFFED,
         "schedule": _DIFFED,
         "password_complexity": _DIFFED,
+        "pam_profile": _DIFFED,
     },
     "Script": {
         "file": _s("pam_rotation_script"),
@@ -412,6 +413,7 @@ FIELD_DISPOSITIONS: dict[str, dict[str, FieldDispositionEntry]] = {
         "saas_plugins": _DIFFED,
         "rotation_scripts": _s("pam_rotation_script", "legacy fail-closed conflict"),
         "script_archive_record_uid": _s("pam_rotation_script"),
+        "pam_profile_uid_ref": _DIFFED,
         "aal_binding": _POLICY,
     },
     "LoginRecord": {
@@ -431,6 +433,7 @@ FIELD_DISPOSITIONS: dict[str, dict[str, FieldDispositionEntry]] = {
         "title": _DIFFED,
         "notes": _DIFFED,
         "pam_configuration_uid_ref": _META,
+        "pam_profile_uid_ref": _DIFFED,
         "shared_folder": _META,
         "subfolder_path": _META,
         "otp": _DIFFED,
@@ -494,6 +497,7 @@ FIELD_DISPOSITIONS: dict[str, dict[str, FieldDispositionEntry]] = {
         "url": _DIFFED,
         "otp": _DIFFED,
         "pam_configuration_uid_ref": _META,
+        "pam_profile_uid_ref": _DIFFED,
         "shared_folder": _META,
         "subfolder_path": _META,
         "attachments": _s("pam_resource_attachment"),

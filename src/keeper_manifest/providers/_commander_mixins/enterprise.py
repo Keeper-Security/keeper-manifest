@@ -70,8 +70,10 @@ class _EnterpriseMixin:
             with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
             with_mc_context=lambda mc, fn: self._with_mc_context(mc, fn),
             apply_enterprise_plan_inner=(
-                lambda plan, manifest, mc_params, *, dry_run=False: (
-                    self._apply_enterprise_plan_inner(plan, manifest, mc_params, dry_run=dry_run)
+                lambda plan, manifest, mc_params, *, dry_run=False, adopt=False: (
+                    self._apply_enterprise_plan_inner(
+                        plan, manifest, mc_params, dry_run=dry_run, adopt=adopt
+                    )
                 )
             ),
             apply_role_enforcements=(
@@ -98,6 +100,7 @@ class _EnterpriseMixin:
         manifest: EnterpriseManifestV1 | None = None,
         *,
         dry_run: bool = False,
+        adopt: bool = False,
     ) -> list[ApplyOutcome]:
         """Apply ``keeper-enterprise.v1`` through Commander enterprise commands.
 
@@ -106,7 +109,9 @@ class _EnterpriseMixin:
         verb runs against the managed-company tenant via switched session params.
         Dry-run short-circuits the switch - no live Commander state is touched.
         """
-        return self._enterprise_handler().apply_enterprise_plan(plan, manifest, dry_run=dry_run)
+        return self._enterprise_handler().apply_enterprise_plan(
+            plan, manifest, dry_run=dry_run, adopt=adopt
+        )
 
     def _apply_enterprise_plan_inner(
         self,
@@ -115,10 +120,11 @@ class _EnterpriseMixin:
         mc_params: Any,
         *,
         dry_run: bool = False,
+        adopt: bool = False,
     ) -> list[ApplyOutcome]:
         """Inner body of :meth:`apply_enterprise_plan` - see the handler docstring."""
         return self._enterprise_handler().apply_enterprise_plan_inner(
-            plan, manifest, mc_params, dry_run=dry_run
+            plan, manifest, mc_params, dry_run=dry_run, adopt=adopt
         )
 
     def discover_governance_transfer(self, manifest_source: Any) -> dict[str, Any]:

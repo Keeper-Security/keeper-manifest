@@ -930,10 +930,11 @@ class _TransportMixin(_TransportExecMixin):
         from keeper_manifest.auth._config_probe import (  # noqa: PLC0415
             discover_commander_config,
             has_saved_login,
+            resolve_commander_config_env,
         )
 
         _config_path, config_dict = discover_commander_config(
-            self._config or os.environ.get("KEEPER_CONFIG")
+            resolve_commander_config_env(self._config)
         )
 
         return has_saved_login(config_dict)
@@ -1278,7 +1279,7 @@ class _TransportMixin(_TransportExecMixin):
             raise CapabilityError(
                 reason=f"in-process Commander login failed: {type(exc).__name__}: {exc}",
                 next_action=(
-                    "verify credentials are reachable; see docs/LOGIN.md for the "
+                    "verify credentials are reachable; see docs/start/LOGIN.md for the "
                     "helper contract + a 30-line skeleton"
                 ),
             ) from exc

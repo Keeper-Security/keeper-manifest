@@ -56,7 +56,15 @@ from keeper_manifest.core.metadata import (
     MARKER_VERSION,
     is_accepted_manager,
 )
-from keeper_manifest.core.vault_models import VaultManifestV1, normalize_vault_record_type
+from keeper_manifest.core.vault_models import (
+    PROPERTY_FILE_RECORD_TYPE,
+    VaultManifestV1,
+    has_key_value_pairs_field,
+    normalize_property_groups,
+    normalize_vault_record_type,
+    parse_property_groups_from_record_item,
+    strip_key_value_pairs_fields,
+)
 
 _RECORD_TYPE_RESOURCE = "record_type"
 _RECORD_TYPE_WRAPPER_KEYS = frozenset({"keeper_uid", "title", "resource_type", "payload", "marker"})
@@ -93,6 +101,8 @@ def _desired_vault_records(
             payload.pop("custom", None)
         record_type = normalize_vault_record_type(rec.type)
         payload["type"] = record_type
+        if rec.property_groups is not None:
+            payload["property_groups"] = normalize_property_groups(rec.property_groups)
         out.append((rec.uid_ref, record_type, rec.title, payload))
     return out
 
@@ -109,6 +119,29 @@ def _normalise_live_vault_record_types(live_records: list[LiveRecord]) -> list[L
             if normalized_payload_type != payload_type:
                 next_payload = dict(payload)
                 next_payload["type"] = normalized_payload_type
+        if resource_type == PROPERTY_FILE_RECORD_TYPE:
+            has_kv_fields = has_key_value_pairs_field(next_payload.get("fields"))
+            has_kv_custom = has_key_value_pairs_field(next_payload.get("custom"))
+            if (
+                "property_groups" not in next_payload or next_payload.get("property_groups") is None
+            ) and (has_kv_fields or has_kv_custom):
+                next_payload = dict(next_payload)
+                next_payload["property_groups"] = parse_property_groups_from_record_item(
+                    next_payload
+                )
+            elif "property_groups" in next_payload and next_payload["property_groups"] is not None:
+                next_payload = dict(next_payload)
+                next_payload["property_groups"] = normalize_property_groups(
+                    next_payload["property_groups"]
+                )
+            if has_kv_fields:
+                if next_payload is payload:
+                    next_payload = dict(next_payload)
+                next_payload["fields"] = strip_key_value_pairs_fields(next_payload.get("fields"))
+            if has_kv_custom:
+                if next_payload is payload:
+                    next_payload = dict(next_payload)
+                next_payload["custom"] = strip_key_value_pairs_fields(next_payload.get("custom"))
         if resource_type != live.resource_type or next_payload is not payload:
             out.append(replace(live, resource_type=resource_type, payload=next_payload))
         else:

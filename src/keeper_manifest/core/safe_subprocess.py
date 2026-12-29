@@ -74,6 +74,7 @@ _BLOCKED_ENV_KEYS: frozenset[str] = frozenset(
         "GIT_SSH_COMMAND",
         "IFS",
         "NODE_OPTIONS",
+        "PROMPT_COMMAND",
         "PYTHONHOME",
         "PYTHONINSPECT",
         "PYTHONOPT",
@@ -82,7 +83,14 @@ _BLOCKED_ENV_KEYS: frozenset[str] = frozenset(
         "PYTHONUSERBASE",
     }
 )
-_BLOCKED_ENV_PREFIXES: tuple[str, ...] = ("DYLD_", "KEEPER_", "KSM_", "LD_", "TF_CLI_ARGS")
+_BLOCKED_ENV_PREFIXES: tuple[str, ...] = (
+    "BASH_FUNC_",
+    "DYLD_",
+    "KEEPER_",
+    "KSM_",
+    "LD_",
+    "TF_CLI_ARGS",
+)
 
 
 def _is_blocked_env_key(key: str) -> bool:

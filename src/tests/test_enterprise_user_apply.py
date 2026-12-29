@@ -25,6 +25,46 @@ from keeper_manifest.providers import commander_cli
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
 
+def _with_user_sidecar(params: Any, *, user_id: str = "1001", uid_ref: str = "1001") -> Any:
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
+    if not hasattr(params, "record_cache"):
+        params.record_cache = {}
+    if not hasattr(params, "record_owner_cache"):
+        params.record_owner_cache = {}
+    mname = "enterprise-user-apply-test"
+    title = ent_mod._enterprise_sidecar_title(params, mname)
+    notes = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "keeper-enterprise.v1",
+            "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+            "manifest": mname,
+            "managed": {
+                "users": {
+                    user_id: {
+                        "uid_ref": uid_ref,
+                        "keeper_uid": user_id,
+                        "marker": encode_marker(
+                            uid_ref=uid_ref,
+                            manifest=mname,
+                            resource_type="enterprise_user",
+                        ),
+                    }
+                }
+            },
+        }
+    )
+    params.record_cache["SC_1"] = {
+        "data_unencrypted": json.dumps({"type": "general", "title": title, "notes": notes})
+    }
+    params.record_owner_cache["SC_1"] = types.SimpleNamespace(owner=True, account="self")
+    return params
+
+
 def _plan(*changes: Change) -> Plan:
     plan = Plan(
         manifest_name="enterprise-user-apply-test",
@@ -275,16 +315,18 @@ def test_create_user_dry_run_does_not_invoke_command(monkeypatch: pytest.MonkeyP
 
 def test_update_user_adds_roles_from_diff(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, Any]] = []
-    params = types.SimpleNamespace(
-        enterprise={
-            "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
-            "roles": [
-                {"role_id": 2001, "data": {"displayname": "Base"}},
-                {"role_id": 2002, "data": {"displayname": "MSP Admin"}},
-            ],
-            "role_users": [{"enterprise_user_id": 1001, "role_id": 2001}],
-            "managed_nodes": [],
-        }
+    params = _with_user_sidecar(
+        types.SimpleNamespace(
+            enterprise={
+                "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
+                "roles": [
+                    {"role_id": 2001, "data": {"displayname": "Base"}},
+                    {"role_id": 2002, "data": {"displayname": "MSP Admin"}},
+                ],
+                "role_users": [{"enterprise_user_id": 1001, "role_id": 2001}],
+                "managed_nodes": [],
+            }
+        )
     )
 
     class FakeUserCmd:
@@ -338,19 +380,21 @@ def test_update_user_adds_roles_from_diff(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_update_user_removes_roles_from_diff(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, Any]] = []
-    params = types.SimpleNamespace(
-        enterprise={
-            "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
-            "roles": [
-                {"role_id": 2001, "data": {"displayname": "Base"}},
-                {"role_id": 2002, "data": {"displayname": "MSP Admin"}},
-            ],
-            "role_users": [
-                {"enterprise_user_id": 1001, "role_id": 2001},
-                {"enterprise_user_id": 1001, "role_id": 2002},
-            ],
-            "managed_nodes": [],
-        }
+    params = _with_user_sidecar(
+        types.SimpleNamespace(
+            enterprise={
+                "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
+                "roles": [
+                    {"role_id": 2001, "data": {"displayname": "Base"}},
+                    {"role_id": 2002, "data": {"displayname": "MSP Admin"}},
+                ],
+                "role_users": [
+                    {"enterprise_user_id": 1001, "role_id": 2001},
+                    {"enterprise_user_id": 1001, "role_id": 2002},
+                ],
+                "managed_nodes": [],
+            }
+        )
     )
 
     class FakeUserCmd:
@@ -402,16 +446,18 @@ def test_update_user_removes_roles_from_diff(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_update_user_adds_and_removes_teams(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, Any]] = []
-    params = types.SimpleNamespace(
-        enterprise={
-            "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
-            "teams": [
-                {"team_uid": "TEAM_ENG", "name": "Eng"},
-                {"team_uid": "TEAM_PLAT", "name": "Platform"},
-                {"team_uid": "TEAM_SEC", "name": "Security"},
-            ],
-            "team_users": [{"enterprise_user_id": 1001, "team_uid": "TEAM_ENG"}],
-        }
+    params = _with_user_sidecar(
+        types.SimpleNamespace(
+            enterprise={
+                "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
+                "teams": [
+                    {"team_uid": "TEAM_ENG", "name": "Eng"},
+                    {"team_uid": "TEAM_PLAT", "name": "Platform"},
+                    {"team_uid": "TEAM_SEC", "name": "Security"},
+                ],
+                "team_users": [{"enterprise_user_id": 1001, "team_uid": "TEAM_ENG"}],
+            }
+        )
     )
 
     class FakeUserCmd:
@@ -487,7 +533,10 @@ def test_update_user_lock_unlock_transitions(monkeypatch: pytest.MonkeyPatch) ->
             captured.append(dict(kwargs))
 
     _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
-    provider = _provider(monkeypatch, object())
+    provider = _provider(
+        monkeypatch,
+        _with_user_sidecar(types.SimpleNamespace(enterprise={}), user_id="u1", uid_ref="u1"),
+    )
 
     lock_change = _update_change(
         before={
@@ -530,7 +579,10 @@ def test_update_user_expire_master_password(monkeypatch: pytest.MonkeyPatch) -> 
             captured.append(dict(kwargs))
 
     _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
-    provider = _provider(monkeypatch, object())
+    provider = _provider(
+        monkeypatch,
+        _with_user_sidecar(types.SimpleNamespace(enterprise={}), user_id="u1", uid_ref="u1"),
+    )
     change = _update_change(
         before={"uid_ref": "u1", "email": "alice@example.com", "expire_master_password": False},
         after={"uid_ref": "u1", "email": "alice@example.com", "expire_master_password": True},
@@ -549,7 +601,10 @@ def test_update_user_disable_2fa(monkeypatch: pytest.MonkeyPatch) -> None:
             captured.append(dict(kwargs))
 
     _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
-    provider = _provider(monkeypatch, object())
+    provider = _provider(
+        monkeypatch,
+        _with_user_sidecar(types.SimpleNamespace(enterprise={}), user_id="u1", uid_ref="u1"),
+    )
     change = _update_change(
         before={"uid_ref": "u1", "email": "alice@example.com", "disable_2fa": False},
         after={"uid_ref": "u1", "email": "alice@example.com", "disable_2fa": True},
@@ -660,11 +715,13 @@ def test_update_user_aliases_calls_add_and_delete_alias(
     )
     provider = _provider(
         monkeypatch,
-        types.SimpleNamespace(
-            enterprise={
-                "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
-                "user_aliases": [],
-            }
+        _with_user_sidecar(
+            types.SimpleNamespace(
+                enterprise={
+                    "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
+                    "user_aliases": [],
+                }
+            )
         ),
     )
     change = _update_change(
