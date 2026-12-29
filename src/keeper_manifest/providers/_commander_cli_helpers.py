@@ -26,7 +26,11 @@ from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.field_names import field_name_matches, norm_field_name
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.metadata import decode_marker, is_primary_marker_label
-from keeper_manifest.core.normalize import normalize_rbi_connection_dict_inplace
+from keeper_manifest.core.normalize import (
+    PAM_MULTICONFIG_NEXT_ACTION,
+    normalize_rbi_connection_dict_inplace,
+    pam_multiconfiguration_gap_reason,
+)
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     positive_int_env,
@@ -251,6 +255,12 @@ def _pam_configuration_uid_ref(manifest: dict[str, Any]) -> str | None:
     configs = manifest.get("pam_configurations")
     if not isinstance(configs, list) or not configs:
         return None
+    if (multi_cfg_gap := pam_multiconfiguration_gap_reason(manifest)) is not None:
+        raise CapabilityError(
+            reason=multi_cfg_gap,
+            resource_type="pam_configuration",
+            next_action=PAM_MULTICONFIG_NEXT_ACTION,
+        )
     first = configs[0]
     if not isinstance(first, dict):
         return None

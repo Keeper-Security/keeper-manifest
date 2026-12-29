@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from keeper_manifest.core.boundaries import env_export as km_env_export
+from keeper_manifest.core.path_guard import is_symlink_or_junction
 from keeper_manifest.migrate.transformers._base import BaseTransformer, _read_lines_limited
 
 if TYPE_CHECKING:
@@ -30,7 +31,7 @@ class DotenvTransformer(BaseTransformer):
 
         source_lines = (
             _read_lines_limited(file_path, label="dotenv source file")
-            if file_path.is_symlink() or file_path.exists()
+            if is_symlink_or_junction(file_path) or file_path.exists()
             else None
         )
         by_line: dict[int, list[CredentialCandidate]] = defaultdict(list)

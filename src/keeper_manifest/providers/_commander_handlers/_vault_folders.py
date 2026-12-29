@@ -203,8 +203,9 @@ class _VaultFoldersMixin:
 
         - A pinned UID (``--folder-uid`` / ``KEEPER_DECLARATIVE_FOLDER``) is used as given.
           Its type and owner are logged on every plan and apply.
-        - ``live=True`` (apply) never selects a folder by name. With no pin it refuses,
-          so the operator runs ``plan`` first, reads the UID it prints, and pins it.
+        - ``live=True`` (apply) never selects a folder by name. With no pin it refuses
+          until the operator pins an owned folder UID via ``--folder-uid`` or
+          ``KEEPER_DECLARATIVE_FOLDER``.
         - ``live=False`` (plan/discover) looks up ``KEEPER_MANIFEST_PROJECT_FOLDER_NAME``
           (default ``keeper-manifest``) at vault root. It refuses when more than one folder
           matches, when the match is a shared folder, or when it is not a user folder the
@@ -223,8 +224,8 @@ class _VaultFoldersMixin:
                     f"no folder UID is pinned (name lookup would pick {name!r})"
                 ),
                 next_action=(
-                    "run `plan` to see the folder UID it resolves, then set "
-                    "KEEPER_DECLARATIVE_FOLDER=<uid> or pass --folder-uid"
+                    "create/pick an owned folder UID in Commander via `keeper shell` -> `ls -l`, "
+                    "then pass `--folder-uid <uid>` or set `KEEPER_DECLARATIVE_FOLDER=<uid>`"
                 ),
             )
         try:

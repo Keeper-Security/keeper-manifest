@@ -20,6 +20,7 @@ import configparser
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import stat
@@ -39,6 +40,7 @@ from keeper_manifest.core.path_guard import (
     reject_symlink_ancestors,
     reject_virtualenv_ancestors,
     validate_repo_write_target,
+    write_text_exclusive,
 )
 from keeper_manifest.core.resource_limits import (
     json_loads_limited,
@@ -50,6 +52,7 @@ from keeper_manifest.core.safe_text import safe_text
 from keeper_manifest.migrate.plan import PRESERVE_SOURCE_LINE_SENTINEL
 
 _PLAN_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_logger = logging.getLogger(__name__)
 
 
 def compute_rewrite_plan_sha256(plan_data: Mapping[str, Any]) -> str:
@@ -444,7 +447,7 @@ def apply_plan(
             raise ValueError("rewrite plan changed before mutation (expected_plan_sha256 mismatch)")
 
     changes: list[str] = []
-    mutated_files: list[tuple[Path, Path | None, str, int]] = []
+    mutated_files: list[tuple[Path, Path | None, bool, str, int, str | None, str | None]] = []
     written_extras: list[Path] = []
 
     try:
@@ -464,16 +467,41 @@ def apply_plan(
                     suffix = f" ({note})" if note else ""
                     changes.append(f"  line {rw['line_number']}: {preview}{suffix}")
             else:
-                orig_mode = stat.S_IMODE(source.stat().st_mode)
+                src_lstat = source.lstat()
+                if stat.S_ISLNK(src_lstat.st_mode) or is_symlink_or_junction(source):
+                    raise ValueError(f"rewrite source_file is a symlink or junction: {source}")
+                orig_mode = stat.S_IMODE(src_lstat.st_mode)
+                orig_sddl: str | None = None
+                orig_owner_sid: str | None = None
+                if os.name == "nt":
+                    from keeper_manifest.core.boundaries import _win_ntfs  # noqa: PLC0415
+
+                    if _win_ntfs.is_available():
+                        orig_dacl_state = _win_ntfs.capture_protected_dacl_with_owner(source)
+                        if orig_dacl_state is not None:
+                            orig_sddl, orig_owner_sid = orig_dacl_state
                 backup_path = source.with_name(source.name + ".ksm-backup") if backup else None
-                _apply_file_rewrites(
+                backup_created_in_run = _apply_file_rewrites(
                     source,
                     line_rewrites,
                     backup=backup,
                     source_text=verified_text,
                     project_root=project_root,
+                    orig_mode=orig_mode,
+                    explicit_sddl=orig_sddl,
+                    explicit_owner_sid=orig_owner_sid,
                 )
-                mutated_files.append((source, backup_path, verified_text, orig_mode))
+                mutated_files.append(
+                    (
+                        source,
+                        backup_path,
+                        backup_created_in_run,
+                        verified_text,
+                        orig_mode,
+                        orig_sddl,
+                        orig_owner_sid,
+                    )
+                )
                 changes.append(f"[DONE] Rewrote {source} ({len(line_rewrites)} line(s))")
 
         # Write extra files (ksm-env.sh, ksm_init.py, etc.) relative to project_root.
@@ -507,35 +535,60 @@ def apply_plan(
                     created_extra.parent, label="rewriter rollback"
                 ) as cleanup_root:
                     km_fs.unlink_if_exists(cleanup_root, created_extra.name, label="rewriter extra")
-            except OSError:
+            except (OSError, ValueError, RuntimeError):
                 pass
         restored_paths: list[str] = []
         unrestored_details: list[str] = []
-        for mutated_src, bak_path, fallback_text, orig_mode in reversed(mutated_files):
+        for (
+            mutated_src,
+            bak_path,
+            bak_created_in_run,
+            fallback_text,
+            orig_mode,
+            orig_sddl,
+            orig_owner_sid,
+        ) in reversed(mutated_files):
             try:
-                restore_body = (
-                    read_text_limited(
-                        bak_path,
-                        max_bytes=10 * 1024 * 1024,
-                        label="migration backup file",
-                        limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
+                restore_body = fallback_text
+                if os.name == "nt" and orig_sddl is not None:
+                    atomic_write_text(
+                        mutated_src,
+                        restore_body,
+                        mode=0o666,
+                        root=project_root,
+                        explicit_sddl=orig_sddl,
+                        explicit_owner_sid=orig_owner_sid,
                     )
-                    if (bak_path is not None and not bak_path.is_symlink() and bak_path.is_file())
-                    else fallback_text
-                )
-                atomic_write_text(mutated_src, restore_body, mode=orig_mode, root=project_root)
-                if bak_path is not None:
+                else:
+                    atomic_write_text(
+                        mutated_src,
+                        restore_body,
+                        mode=orig_mode,
+                        root=project_root,
+                    )
+                if bak_path is not None and bak_created_in_run:
                     try:
+                        backup_allow = (
+                            frozenset({bak_path.name})
+                            if bak_path.name.endswith(".ksm-backup")
+                            else frozenset()
+                        )
                         with km_fs.WorkspaceRoot(
                             bak_path.parent, label="rewriter backup cleanup"
                         ) as cleanup_root:
                             km_fs.unlink_if_exists(
-                                cleanup_root, bak_path.name, label="rewriter backup"
+                                cleanup_root,
+                                bak_path.name,
+                                label="rewriter backup",
+                                allow_dot_filenames=backup_allow,
                             )
-                    except OSError:
-                        pass
+                    except (OSError, ValueError, RuntimeError) as cleanup_exc:
+                        _logger.warning(
+                            "Failed to remove temporary migration backup (%s)",
+                            type(cleanup_exc).__name__,
+                        )
                 restored_paths.append(str(mutated_src))
-            except OSError as restore_exc:
+            except (OSError, ValueError, RuntimeError) as restore_exc:
                 backup_hint = str(bak_path) if bak_path is not None else "<no-backup>"
                 unrestored_details.append(
                     f"{mutated_src} (recovery backup: {backup_hint}; restore error: {restore_exc})"
@@ -1925,7 +1978,10 @@ def _apply_file_rewrites(
     backup: bool,
     source_text: str | None = None,
     project_root: Path | None = None,
-) -> None:
+    orig_mode: int | None = None,
+    explicit_sddl: str | None = None,
+    explicit_owner_sid: str | None = None,
+) -> bool:
     current_text = (
         source_text
         if source_text is not None
@@ -1936,15 +1992,51 @@ def _apply_file_rewrites(
             limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
         )
     )
+    backup_created = False
     created_backup: Path | None = None
     if backup:
         backup_path = source.with_name(source.name + ".ksm-backup")
         if is_symlink_or_junction(backup_path):
             raise ValueError("rewrite backup path is a symlink")
-        existed_backup = backup_path.exists()
-        atomic_write_text(backup_path, current_text, mode=0o600, root=project_root)
-        if not existed_backup:
-            created_backup = backup_path
+        if project_root is not None:
+            reject_symlink_ancestors(backup_path, project_root, label="rewrite backup")
+        backup_exists = False
+        if os.name == "nt":
+            from keeper_manifest.core.boundaries import _win_ntfs  # noqa: PLC0415
+
+            if not _win_ntfs.is_available():
+                raise PermissionError(
+                    "Windows NT handle helpers are unavailable; refusing to create backup "
+                    "without a protected private DACL"
+                )
+            _canon_parent, parent_handle, _parent_st = _win_ntfs.open_dir_handle_no_follow(
+                backup_path.parent, label="rewrite backup"
+            )
+            try:
+                _win_ntfs.write_child_bytes_exclusive(
+                    parent_handle,
+                    backup_path.name,
+                    current_text.encode("utf-8"),
+                    label="rewrite backup",
+                    private=True,
+                )
+                backup_created = True
+                created_backup = backup_path
+            except FileExistsError:
+                backup_exists = True
+            finally:
+                _win_ntfs.close_handle(parent_handle)
+        else:
+            try:
+                write_text_exclusive(backup_path, current_text, mode=0o600)
+                backup_created = True
+                created_backup = backup_path
+            except FileExistsError:
+                backup_exists = True
+        if backup_exists:
+            if is_symlink_or_junction(backup_path):
+                raise ValueError("rewrite backup path is a symlink")
+            atomic_write_text(backup_path, current_text, mode=0o600, root=project_root)
 
     lines = current_text.splitlines(keepends=True)
     rewrite_map: dict[int, dict[str, Any]] = {}
@@ -1967,26 +2059,55 @@ def _apply_file_rewrites(
             new_lines.append(line)
 
     try:
-        atomic_write_text(
-            source,
-            "".join(new_lines),
-            mode=stat.S_IMODE(source.stat().st_mode),
-            root=project_root,
-        )
+        if orig_mode is None:
+            src_lstat = source.lstat()
+            if stat.S_ISLNK(src_lstat.st_mode) or is_symlink_or_junction(source):
+                raise ValueError(f"rewrite source_file is a symlink or junction: {source}")
+            effective_mode = stat.S_IMODE(src_lstat.st_mode)
+        else:
+            effective_mode = orig_mode
+        if os.name == "nt" and explicit_sddl is not None:
+            atomic_write_text(
+                source,
+                "".join(new_lines),
+                mode=0o666,
+                root=project_root,
+                explicit_sddl=explicit_sddl,
+                explicit_owner_sid=explicit_owner_sid,
+            )
+        else:
+            atomic_write_text(
+                source,
+                "".join(new_lines),
+                mode=effective_mode,
+                root=project_root,
+            )
     except BaseException:
         if created_backup is not None:
             # Use module-level km_fs.
 
             try:
+                backup_allow = (
+                    frozenset({created_backup.name})
+                    if created_backup.name.endswith(".ksm-backup")
+                    else frozenset()
+                )
                 with km_fs.WorkspaceRoot(
                     created_backup.parent, label="rewriter backup cleanup"
                 ) as cleanup_root:
                     km_fs.unlink_if_exists(
-                        cleanup_root, created_backup.name, label="rewriter backup"
+                        cleanup_root,
+                        created_backup.name,
+                        label="rewriter backup",
+                        allow_dot_filenames=backup_allow,
                     )
-            except OSError:
-                pass
+            except (OSError, ValueError, RuntimeError) as cleanup_exc:
+                _logger.warning(
+                    "Failed to remove temporary migration backup (%s)",
+                    type(cleanup_exc).__name__,
+                )
         raise
+    return backup_created
 
 
 def _substitute_uids(

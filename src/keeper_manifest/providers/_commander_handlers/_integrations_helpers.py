@@ -18,6 +18,7 @@ from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import Request
 
+from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.boundaries.net import (
     require_safe_url,
     safe_urlopen,
@@ -31,7 +32,7 @@ from keeper_manifest.core.outcome_helpers import (
     outcome,
     reason_conflict_outcome,
 )
-from keeper_manifest.core.path_guard import confined_path
+from keeper_manifest.core.path_guard import confined_path, is_symlink_or_junction
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
@@ -362,10 +363,23 @@ def _resolve_sso_metadata_path(
                 next_action="use a reachable public https:// metadata_url or a workspace-relative file path",
             ) from None
         handle = tempfile.NamedTemporaryFile(delete=False, suffix=".xml")
-        handle.write(data)
-        handle.flush()
-        handle.close()
-        return Path(handle.name), True
+        tmp_path = Path(handle.name)
+        try:
+            handle.write(data)
+            handle.flush()
+            handle.close()
+        except BaseException:
+            try:
+                handle.close()
+            except OSError:
+                pass
+            try:
+                with km_fs.WorkspaceRoot(tmp_path.parent, label="SSO metadata temp") as tmp_root:
+                    km_fs.unlink_if_exists(tmp_root, tmp_path.name, label="SSO metadata temp")
+            except (OSError, ValueError):
+                pass
+            raise
+        return tmp_path, True
 
     if parsed.scheme:
         raise CapabilityError.from_command(
@@ -398,7 +412,7 @@ def _resolve_sso_metadata_path(
         if part in ("", "."):
             continue
         cursor = cursor / part
-        if cursor.is_symlink():
+        if is_symlink_or_junction(cursor):
             raise CapabilityError.from_command(
                 family="integrations-identity.v1",
                 command="SsoCloudUploadMetadataCommand",
@@ -407,7 +421,7 @@ def _resolve_sso_metadata_path(
                 resource_type=change.resource_type,
                 next_action="replace the symbolic link with a regular XML file inside the manifest directory",
             )
-    if path.is_symlink() or not path.is_file():
+    if is_symlink_or_junction(path) or not path.is_file():
         raise CapabilityError.from_command(
             family="integrations-identity.v1",
             command="SsoCloudUploadMetadataCommand",

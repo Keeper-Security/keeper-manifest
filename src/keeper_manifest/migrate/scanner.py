@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 
 from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.path_guard import is_symlink_or_junction
@@ -194,10 +195,13 @@ _BENIGN_VALUES = frozenset(
 # ── File type detection ───────────────────────────────────────────────────────
 
 
-def detect_file_type(path: Path) -> str:
+def detect_file_type(path: Path | PurePath | str) -> str:
     """Return a canonical file-type string for routing to the right transformer."""
-    name = path.name.lower()
-    suffix = path.suffix.lower()
+    raw = os.fspath(path)
+    win_path = PureWindowsPath(raw)
+    name = win_path.name.lower()
+    suffix = win_path.suffix.lower()
+    dir_parts = tuple(part.lower() for part in win_path.parts[:-1])
 
     # .env files (all variants)
     if name in (".env", ".envrc") or name.startswith(".env."):
@@ -206,10 +210,13 @@ def detect_file_type(path: Path) -> str:
     if name in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"):
         return "docker_compose"
     # GitHub Actions
-    if ".github/workflows" in str(path) and suffix in (".yml", ".yaml"):
+    if suffix in (".yml", ".yaml") and any(
+        dir_parts[i : i + 2] == (".github", "workflows") for i in range(len(dir_parts) - 1)
+    ):
         return "github_actions"
     # Kubernetes (best-effort: kind: Secret check happens in scanner)
-    if suffix in (".yml", ".yaml") and _looks_like_k8s(path):
+    fs_path = path if isinstance(path, Path) else (Path(path) if isinstance(path, str) else None)
+    if fs_path is not None and suffix in (".yml", ".yaml") and _looks_like_k8s(fs_path):
         return "kubernetes_secret"
     # Terraform
     if suffix in (".tf", ".tfvars"):
@@ -980,7 +987,7 @@ def _should_ignore(path: Path, root: Path, patterns: tuple[str, ...]) -> bool:
         rel_path = path.relative_to(root)
     except ValueError:
         return False
-    rel = str(rel_path)
+    rel = rel_path.as_posix()
     for part in rel_path.parts:
         for pattern in patterns:
             if pattern.endswith("/") and part == pattern.rstrip("/"):

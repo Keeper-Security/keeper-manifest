@@ -5,6 +5,7 @@ Private implementation module. Re-exported by ``enterprise.py`` for backward com
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -29,7 +30,33 @@ class _EnterpriseApplyCtx:
     external_role_uids: set[str]
     external_node_uids: set[str]
     node_uid_to_name: dict[str, str] = field(default_factory=dict)
+    node_uid_to_keeper_uid: dict[str, str] = field(default_factory=dict)
     created_team_uids: dict[str, str] = field(default_factory=dict)
+    team_uid_to_keeper_uid: dict[str, str] = field(default_factory=dict)
+    role_uid_to_keeper_uid: dict[str, str] = field(default_factory=dict)
+    role_uid_to_planned_admin: dict[str, bool] = field(default_factory=dict)
+
+
+def _reject_file_enforcement_value(value: Any, *, key: str) -> None:
+    if isinstance(value, str) and value.lstrip("\ufeff \t\r\n").upper().startswith("$FILE="):
+        raise CapabilityError(
+            reason=f"enforcement {key!r} must not use '$FILE=' local file expansion prefix"
+        )
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _reject_file_enforcement_value(item, key=key)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _reject_enforcement_flag_key(str(k))
+            _reject_file_enforcement_value(v, key=f"{key}.{k}")
+
+
+def _reject_enforcement_flag_key(key: str) -> None:
+    text = str(key or "").lstrip("\ufeff \t\r\n").strip()
+    if ":" in text:
+        raise CapabilityError(reason=f"enforcement key {key!r} must not contain ':'")
+    if text.upper().startswith("$FILE="):
+        raise CapabilityError(reason=f"enforcement key {key!r} must not use '$FILE=' prefix")
 
 
 def _build_enforcement_flags(
@@ -39,6 +66,8 @@ def _build_enforcement_flags(
     """Build Commander ``--enforcement`` flag strings from desired/before maps."""
     flags: list[str] = []
     for key, value in desired.items():
+        _reject_enforcement_flag_key(str(key))
+        _reject_file_enforcement_value(value, key=str(key))
         if value is True:
             flags.append(f"{key}:true")
         elif value is False:
@@ -46,6 +75,7 @@ def _build_enforcement_flags(
         elif value is not None:
             flags.append(f"{key}:{value}")
     for key in before:
+        _reject_enforcement_flag_key(str(key))
         if key not in desired:
             flags.append(f"{key}:")
     return flags
@@ -96,6 +126,475 @@ def _team_update_execute_kwargs(
     if "node_uid_ref" in payload_after:
         upd_kwargs["node"] = _strip_node_ref(str(payload_after["node_uid_ref"]))
     return upd_kwargs
+
+
+_EMAIL_RE = re.compile(r"^[!-?A-~]+@[!-?A-~]+$")
+
+
+def _live_node_displayname(row: Mapping[str, Any]) -> str:
+    raw_data = row.get("data")
+    if isinstance(raw_data, Mapping) and raw_data.get("displayname") is not None:
+        return str(raw_data.get("displayname") or "").strip()
+    return str(row.get("name") or "").strip()
+
+
+def _resolve_and_verify_enterprise_node_target(
+    enterprise: Any,
+    node_ref: str,
+    *,
+    manifest: Any,
+    node_uid_to_keeper_uid: Mapping[str, str],
+    uid_ref: str | None,
+) -> str:
+    """Resolve a manifest node reference to a verified native ``node_id``."""
+    slug = _strip_node_ref(node_ref)
+    if not slug:
+        raise CapabilityError(reason=f"empty node reference {node_ref!r}", uid_ref=uid_ref)
+    if not isinstance(enterprise, Mapping) or not isinstance(enterprise.get("nodes"), list):
+        raise CapabilityError(
+            reason="enterprise node native ID readback is unavailable",
+            uid_ref=uid_ref,
+        )
+    live_nodes = enterprise["nodes"]
+    if any(
+        not isinstance(n, Mapping)
+        or (n.get("data") is not None and not isinstance(n.get("data"), Mapping))
+        for n in live_nodes
+    ):
+        raise CapabilityError(
+            reason="enterprise node native ID readback is malformed",
+            uid_ref=uid_ref,
+        )
+
+    nodes_iter: Any = None
+    if manifest is not None:
+        if hasattr(manifest, "nodes"):
+            nodes_iter = getattr(manifest, "nodes", None)
+        elif isinstance(manifest, Mapping):
+            nodes_iter = manifest.get("nodes")
+    declared_row: Any = None
+    if nodes_iter:
+        matches = [n for n in nodes_iter if str(_row_field(n, "uid_ref") or "") == slug]
+        if len(matches) == 1:
+            declared_row = matches[0]
+        elif len(matches) > 1:
+            raise CapabilityError(
+                reason=f"node reference {node_ref!r} is duplicated in manifest nodes",
+                uid_ref=uid_ref,
+            )
+
+    is_external = (
+        bool(_row_field(declared_row, "external", False)) if declared_row is not None else False
+    )
+    declared_name = (
+        str(_row_field(declared_row, "name") or "").strip() if declared_row is not None else ""
+    )
+    planned_node_id = str(node_uid_to_keeper_uid.get(slug) or "").strip()
+
+    if is_external or (not planned_node_id and declared_name):
+        if not declared_name:
+            raise CapabilityError(
+                reason=f"external node {slug!r} requires a non-empty display name",
+                uid_ref=uid_ref,
+            )
+        folded = declared_name.casefold()
+        found = [n for n in live_nodes if _live_node_displayname(n).casefold() == folded]
+        if len(found) != 1:
+            raise CapabilityError(
+                reason=(
+                    f"node {declared_name!r} matched {len(found)} live nodes by displayname "
+                    "(expected exactly 1)"
+                ),
+                uid_ref=uid_ref,
+            )
+        target_id = str(found[0].get("node_id") or "").strip()
+        if not target_id:
+            raise CapabilityError(
+                reason=f"node {declared_name!r} has empty native node_id",
+                uid_ref=uid_ref,
+            )
+        if any(
+            str(n.get("node_id") or "").strip() != target_id
+            and str(n.get("node_id") or "").strip().casefold() == folded
+            for n in live_nodes
+        ):
+            raise CapabilityError(
+                reason=f"node name {declared_name!r} collides with another node's node_id",
+                uid_ref=uid_ref,
+            )
+        if planned_node_id and planned_node_id != target_id:
+            raise CapabilityError(
+                reason=(
+                    f"node {slug!r} resolved to node_id {target_id!r}, "
+                    f"expected planned {planned_node_id!r}"
+                ),
+                uid_ref=uid_ref,
+            )
+    else:
+        if not planned_node_id:
+            # Allow direct native node_id only if it uniquely exists without collision.
+            if sum(
+                str(n.get("node_id") or "").strip() == slug for n in live_nodes
+            ) == 1 and not any(
+                str(n.get("node_id") or "").strip() != slug
+                and _live_node_displayname(n).casefold() == slug.casefold()
+                for n in live_nodes
+            ):
+                return slug
+            raise CapabilityError(
+                reason=f"node {slug!r} has no verified native node_id from plan/create",
+                uid_ref=uid_ref,
+            )
+        target_id = planned_node_id
+        exact = [n for n in live_nodes if str(n.get("node_id") or "").strip() == target_id]
+        if len(exact) != 1:
+            raise CapabilityError(
+                reason=f"enterprise node native ID {target_id!r} is missing or ambiguous",
+                uid_ref=uid_ref,
+            )
+        if (
+            declared_name
+            and _live_node_displayname(exact[0]).casefold() != declared_name.casefold()
+        ):
+            raise CapabilityError(
+                reason=(
+                    f"enterprise node native ID {target_id!r} displayname does not match "
+                    f"manifest name {declared_name!r}"
+                ),
+                uid_ref=uid_ref,
+            )
+    if any(
+        str(n.get("node_id") or "").strip() != target_id
+        and _live_node_displayname(n).casefold() == target_id.casefold()
+        for n in live_nodes
+    ):
+        raise CapabilityError(
+            reason=f"enterprise node native ID {target_id!r} collides with another node displayname",
+            uid_ref=uid_ref,
+        )
+    return target_id
+
+
+def _resolve_and_verify_enterprise_team_target(
+    enterprise: Any,
+    team_ref: str,
+    *,
+    manifest: Any,
+    team_uid_to_keeper_uid: Mapping[str, str],
+    uid_ref: str | None,
+) -> str:
+    """Resolve a manifest team reference to a verified native ``team_uid``."""
+    slug = _strip_team_ref(team_ref)
+    if not slug:
+        raise CapabilityError(reason=f"empty team reference {team_ref!r}", uid_ref=uid_ref)
+    teams_iter: Any = None
+    if manifest is not None:
+        if hasattr(manifest, "teams"):
+            teams_iter = getattr(manifest, "teams", None)
+        elif isinstance(manifest, Mapping):
+            teams_iter = manifest.get("teams")
+    declared_row: Any = None
+    if teams_iter:
+        matches = [t for t in teams_iter if str(_row_field(t, "uid_ref") or "") == slug]
+        if len(matches) != 1:
+            raise CapabilityError(
+                reason=f"team reference {team_ref!r} is not uniquely declared in manifest teams",
+                uid_ref=uid_ref,
+            )
+        declared_row = matches[0]
+    declared_name = (
+        str(_row_field(declared_row, "name") or "").strip() if declared_row is not None else ""
+    )
+    target_team_uid = str(team_uid_to_keeper_uid.get(slug) or "").strip()
+    if not target_team_uid:
+        raise CapabilityError(
+            reason=f"team {slug!r} has no verified native team_uid from plan/create",
+            uid_ref=uid_ref,
+        )
+    _verify_enterprise_team_target(enterprise, target_team_uid, uid_ref=uid_ref)
+    rows = [*enterprise.get("teams", []), *enterprise.get("queued_teams", [])]
+    matched = [r for r in rows if str(r.get("team_uid") or "").strip() == target_team_uid]
+    if len(matched) != 1:
+        raise CapabilityError(
+            reason=f"enterprise team native UID {target_team_uid!r} is missing or ambiguous",
+            uid_ref=uid_ref,
+        )
+    live_name = str(matched[0].get("name") or "").strip()
+    if declared_name and live_name.casefold() != declared_name.casefold():
+        raise CapabilityError(
+            reason=(
+                f"enterprise team native UID {target_team_uid!r} name {live_name!r} "
+                f"does not match manifest name {declared_name!r}"
+            ),
+            uid_ref=uid_ref,
+        )
+    return target_team_uid
+
+
+def _live_role_displayname(row: Mapping[str, Any]) -> str:
+    raw_data = row.get("data")
+    if isinstance(raw_data, Mapping) and raw_data.get("displayname") is not None:
+        return str(raw_data.get("displayname") or "").strip()
+    return str(row.get("name") or "").strip()
+
+
+def _verify_enterprise_user_target(
+    enterprise: Any,
+    email: str,
+    *,
+    keeper_uid: str | None = None,
+    is_create: bool,
+    uid_ref: str | None,
+) -> dict[str, Any] | None:
+    """Reject pseudo-users like ``@all`` and verify exact live user identity."""
+    candidate = str(email or "")
+    if not candidate or candidate.startswith("@") or not _EMAIL_RE.fullmatch(candidate):
+        raise CapabilityError(
+            reason=f"invalid enterprise user email {candidate!r}: must match local@domain with no whitespace or leading '@'",
+            uid_ref=uid_ref,
+        )
+    if not isinstance(enterprise, Mapping):
+        return None
+    users = enterprise.get("users")
+    if not isinstance(users, list):
+        return None
+    if any(not isinstance(row, Mapping) for row in users):
+        raise CapabilityError(
+            reason="enterprise user native readback is malformed",
+            uid_ref=uid_ref,
+        )
+    aliases = enterprise.get("user_aliases", [])
+    if not isinstance(aliases, list) or any(not isinstance(row, Mapping) for row in aliases):
+        raise CapabilityError(
+            reason="enterprise user alias readback is malformed",
+            uid_ref=uid_ref,
+        )
+    folded = candidate.casefold()
+    if is_create:
+        if any(
+            str(row.get("enterprise_user_id") or "").strip().casefold() == folded for row in users
+        ):
+            raise CapabilityError(
+                reason=f"enterprise user email {candidate!r} collides with an existing enterprise_user_id",
+                uid_ref=uid_ref,
+            )
+        return None
+    matches = [row for row in users if str(row.get("username") or "").strip().casefold() == folded]
+    if len(matches) != 1:
+        raise CapabilityError(
+            reason=f"enterprise user {candidate!r} matched {len(matches)} live users (expected exactly 1)",
+            uid_ref=uid_ref,
+        )
+    matched = dict(matches[0])
+    matched_id = str(matched.get("enterprise_user_id") or "").strip()
+    if not matched_id:
+        raise CapabilityError(
+            reason=f"enterprise user {candidate!r} has missing enterprise_user_id",
+            uid_ref=uid_ref,
+        )
+    if keeper_uid is not None and str(keeper_uid).strip() and str(keeper_uid).strip() != matched_id:
+        # Allow legacy tests/plans where keeper_uid is only populated from real native IDs.
+        raise CapabilityError(
+            reason=f"enterprise user {candidate!r} resolved to enterprise_user_id {matched_id!r}, expected planned {str(keeper_uid).strip()!r}",
+            uid_ref=uid_ref,
+        )
+    if any(
+        str(row.get("enterprise_user_id") or "").strip() != matched_id
+        and str(row.get("enterprise_user_id") or "").strip().casefold() == folded
+        for row in users
+    ):
+        raise CapabilityError(
+            reason=f"enterprise user {candidate!r} collides with another user's enterprise_user_id",
+            uid_ref=uid_ref,
+        )
+    if any(
+        str(row.get("enterprise_user_id") or "").strip() != matched_id
+        and str(row.get("username") or "").strip().casefold() == matched_id.casefold()
+        for row in [*users, *aliases]
+    ):
+        raise CapabilityError(
+            reason=f"enterprise user native ID {matched_id!r} collides with another username or alias",
+            uid_ref=uid_ref,
+        )
+    return matched
+
+
+def _resolve_and_verify_enterprise_role_target(
+    enterprise: Any,
+    role_ref: str,
+    *,
+    manifest: Any,
+    role_uid_to_keeper_uid: Mapping[str, str],
+    role_uid_to_planned_admin: Mapping[str, bool],
+    is_add: bool,
+    uid_ref: str | None,
+) -> str:
+    """Resolve a manifest role reference to a verified native ``role_id``."""
+    slug = _strip_role_ref(role_ref)
+    if not slug:
+        raise CapabilityError(
+            reason=f"empty role reference {role_ref!r}",
+            uid_ref=uid_ref,
+        )
+
+    roles_iter: Any = None
+    if manifest is not None:
+        if hasattr(manifest, "roles"):
+            roles_iter = getattr(manifest, "roles", None)
+        elif isinstance(manifest, Mapping):
+            roles_iter = manifest.get("roles")
+
+    declared_row: Any = None
+    if roles_iter:
+        declared_matches = [
+            row for row in roles_iter if str(_row_field(row, "uid_ref") or "") == slug
+        ]
+        if len(declared_matches) != 1:
+            raise CapabilityError(
+                reason=f"role reference {role_ref!r} is not uniquely declared in manifest roles",
+                uid_ref=uid_ref,
+            )
+        declared_row = declared_matches[0]
+
+    is_external = (
+        bool(_row_field(declared_row, "external", False)) if declared_row is not None else False
+    )
+    declared_name = (
+        str(_row_field(declared_row, "name") or "").strip() if declared_row is not None else ""
+    )
+
+    if not isinstance(enterprise, Mapping):
+        raise CapabilityError(
+            reason="enterprise role native ID readback is unavailable",
+            uid_ref=uid_ref,
+        )
+    live_roles = enterprise.get("roles")
+    if not isinstance(live_roles, list) or any(
+        not isinstance(r, Mapping)
+        or (r.get("data") is not None and not isinstance(r.get("data"), Mapping))
+        for r in live_roles
+    ):
+        raise CapabilityError(
+            reason="enterprise role native ID readback is unavailable",
+            uid_ref=uid_ref,
+        )
+
+    planned_role_id = str(role_uid_to_keeper_uid.get(slug) or "").strip()
+
+    if is_external:
+        if not declared_name:
+            raise CapabilityError(
+                reason=f"external role {slug!r} requires a non-empty display name",
+                uid_ref=uid_ref,
+            )
+        folded_name = declared_name.casefold()
+        matches = [r for r in live_roles if _live_role_displayname(r).casefold() == folded_name]
+        if len(matches) != 1:
+            raise CapabilityError(
+                reason=(
+                    f"external role {declared_name!r} matched {len(matches)} live roles "
+                    "by displayname (expected exactly 1)"
+                ),
+                uid_ref=uid_ref,
+            )
+        target_role_id = str(matches[0].get("role_id") or "").strip()
+        if not target_role_id:
+            raise CapabilityError(
+                reason=f"external role {declared_name!r} has empty native role_id",
+                uid_ref=uid_ref,
+            )
+        if any(
+            str(r.get("role_id") or "").strip() != target_role_id
+            and str(r.get("role_id") or "").strip().casefold() == folded_name
+            for r in live_roles
+        ):
+            raise CapabilityError(
+                reason=(
+                    f"external role name {declared_name!r} collides with another role's "
+                    "native role_id"
+                ),
+                uid_ref=uid_ref,
+            )
+        if planned_role_id and planned_role_id != target_role_id:
+            raise CapabilityError(
+                reason=(
+                    f"external role {slug!r} resolved to role_id {target_role_id!r}, "
+                    f"expected planned {planned_role_id!r}"
+                ),
+                uid_ref=uid_ref,
+            )
+        if any(
+            str(r.get("role_id") or "").strip() != target_role_id
+            and _live_role_displayname(r).casefold() == target_role_id.casefold()
+            for r in live_roles
+        ):
+            raise CapabilityError(
+                reason=(
+                    f"external role native ID {target_role_id!r} collides with another "
+                    "role displayname"
+                ),
+                uid_ref=uid_ref,
+            )
+    else:
+        if not planned_role_id:
+            raise CapabilityError(
+                reason=(
+                    f"non-external role {slug!r} has no verified native role_id from plan/create"
+                ),
+                uid_ref=uid_ref,
+            )
+        target_role_id = planned_role_id
+        exact = [r for r in live_roles if str(r.get("role_id") or "").strip() == target_role_id]
+        if len(exact) != 1:
+            raise CapabilityError(
+                reason=f"enterprise role native ID {target_role_id!r} is missing or ambiguous",
+                uid_ref=uid_ref,
+            )
+        if declared_name:
+            live_name = _live_role_displayname(exact[0])
+            if live_name.casefold() != declared_name.casefold():
+                raise CapabilityError(
+                    reason=(
+                        f"enterprise role native ID {target_role_id!r} displayname {live_name!r} "
+                        f"does not match manifest name {declared_name!r}"
+                    ),
+                    uid_ref=uid_ref,
+                )
+        if any(
+            str(r.get("role_id") or "").strip() != target_role_id
+            and _live_role_displayname(r).casefold() == target_role_id.casefold()
+            for r in live_roles
+        ):
+            raise CapabilityError(
+                reason=(
+                    f"enterprise role native ID {target_role_id!r} collides with another "
+                    "role displayname"
+                ),
+                uid_ref=uid_ref,
+            )
+
+    if is_add:
+        managed_nodes = enterprise.get("managed_nodes")
+        if not isinstance(managed_nodes, list) or any(
+            not isinstance(mn, Mapping) for mn in managed_nodes
+        ):
+            raise CapabilityError(
+                reason="enterprise managed_nodes readback is unavailable for role grant",
+                uid_ref=uid_ref,
+            )
+        live_is_managed = any(
+            str(mn.get("role_id") or "").strip() == target_role_id for mn in managed_nodes
+        )
+        if live_is_managed and not role_uid_to_planned_admin.get(slug, False):
+            raise CapabilityError(
+                reason=(
+                    "refusing unplanned admin/managed role grant that would transfer "
+                    f"enterprise key (role_id={target_role_id}, uid_ref={slug})"
+                ),
+                uid_ref=uid_ref,
+            )
+
+    return target_role_id
 
 
 def _verify_enterprise_team_target(enterprise: Any, team_uid: str, *, uid_ref: str | None) -> None:
@@ -181,7 +680,12 @@ def _build_scim_role_command_kwargs(
             role_kwargs["new_user"] = "on" if new_user else "off"
         return role_kwargs
     before_name = str((change.before or {}).get("name") or "").strip()
-    role_id = before_name if before_name else role_name
+    role_id = str(change.keeper_uid or "").strip()
+    if not role_id:
+        raise CapabilityError(
+            reason="SCIM role update requires a verified native role_id (keeper_uid)",
+            uid_ref=change.uid_ref,
+        )
     role_kwargs["role"] = [role_id]
     new_role_name = payload_after.get("name")
     if new_role_name and new_role_name != before_name:
@@ -326,9 +830,11 @@ def _enterprise_user_update_plan(
     ):
         if source in payload_after:
             value = payload_after[source]
-            user_update_kwargs[dest] = (
-                _strip_node_ref(str(value)) if source == "node_uid_ref" else value
-            )
+            if source == "node_uid_ref":
+                if value is not None and str(value).strip():
+                    user_update_kwargs[dest] = _strip_node_ref(str(value))
+            else:
+                user_update_kwargs[dest] = value
     _apply_enterprise_user_account_state_kwargs(user_update_kwargs, payload_after, payload_before)
     add_user_aliases, delete_user_aliases = _enterprise_user_alias_diff(
         payload_before, payload_after
@@ -460,7 +966,7 @@ def _row_field(row: Any, field: str, default: Any = None) -> Any:
 
 
 def _resolve_role_label(ref: str, manifest: Any) -> str:
-    """Resolve a ``role_uid_ref`` to the value Commander's ``--add-role`` expects."""
+    """Resolve a ``role_uid_ref`` to its declared display name when present."""
     slug = _strip_role_ref(ref)
     if manifest is None:
         return slug
@@ -470,10 +976,9 @@ def _resolve_role_label(ref: str, manifest: Any) -> str:
     for row in roles:
         row_uid = _row_field(row, "uid_ref")
         if row_uid == slug:
-            if bool(_row_field(row, "external", False)):
-                name = _row_field(row, "name")
-                if name:
-                    return str(name)
+            name = _row_field(row, "name")
+            if name:
+                return str(name)
             return slug
     return slug
 

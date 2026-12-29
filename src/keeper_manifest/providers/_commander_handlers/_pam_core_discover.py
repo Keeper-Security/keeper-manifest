@@ -230,6 +230,12 @@ def _parse_trashed_list_payload(raw: Any) -> list[Mapping[str, Any]]:
     return list(candidate)
 
 
+def _has_non_empty_session_token(params: Any) -> bool:
+    """Return True when *params* carries a non-empty string ``session_token``."""
+    session_token = getattr(params, "session_token", None)
+    return isinstance(session_token, str) and bool(session_token.strip())
+
+
 def _discover_trashed_records_in_process_fallback_guard(
     deleted: Any, orphaned: Any, shared_folders: Any
 ) -> tuple[Any, Any, Any] | None:
@@ -256,6 +262,7 @@ class _PamCoreDiscoverMixin:
     _gateway_bound_app_name: Any
     _get_cached_keeper_params: Any
     _get_keeper_params: Any
+    _refresh_tokenless_keeper_params: Any
     _get_manifest_name: Any
     _get_manifest_source: Any
     _get_pam_rotation_state: Any
@@ -301,19 +308,26 @@ class _PamCoreDiscoverMixin:
             if _manifest_source_is_sharing(self._get_manifest_source()):
                 return self._discover_sharing_rows()
 
+            source = _manifest_source_dict(self._get_manifest_source())
             folder_uids = self._discover_folder_uids()
             if not folder_uids:
-                raise CapabilityError.from_command(
-                    family="pam-environment.v1",
-                    reason=(
-                        "CommanderCliProvider has no folder_uid for discover(); "
-                        "pass an explicit folder_uid or run apply_plan() first so "
-                        "the provider can resolve the project Resources folder"
-                    ),
-                    next_action="pass --folder-uid (or KEEPER_DECLARATIVE_FOLDER), or call apply_plan() first",
+                family = (
+                    str(source.get("schema") or "pam-environment.v1")
+                    if isinstance(source, Mapping)
+                    else "pam-environment.v1"
                 )
-
-            source = _manifest_source_dict(self._get_manifest_source())
+                raise CapabilityError.from_command(
+                    family=family,
+                    reason=(
+                        f"live discovery for {family} requires an explicit owned folder UID "
+                        "(no folder_uid is pinned)"
+                    ),
+                    next_action=(
+                        "create/find an owned folder UID via `keeper shell` -> `mkdir -uf <name>` "
+                        '-> `ls -l`, then pass `--folder-uid "<22-char-folder-uid>"` or '
+                        '`export KEEPER_DECLARATIVE_FOLDER="<22-char-folder-uid>"`'
+                    ),
+                )
             if folder_uids == ["/"] and _manifest_source_is_vault(source):
                 return self._discover_vault_root(source)
             pam_scope = (
@@ -578,15 +592,19 @@ class _PamCoreDiscoverMixin:
                     if ref_marker_uid:
                         existing_uid_refs.add(ref_marker_uid)
             if any(r.resource_type == "pamRemoteBrowser" for r in records):
-                if (
-                    self._get_cached_keeper_params() is None
-                    and self._manifest_has_resource_entries()
+                cached = self._get_cached_keeper_params()
+                if not _has_non_empty_session_token(cached) and (
+                    cached is not None or self._manifest_has_resource_entries()
                 ):
                     try:
-                        self._get_keeper_params()
+                        if cached is not None:
+                            self._refresh_tokenless_keeper_params()
+                        else:
+                            self._get_keeper_params()
                     except CapabilityError:
+                        if cached is not None:
+                            raise
                         # Subprocess-only discover remains valid; TunnelDAG merge is best-effort.
-                        pass
                 if self._get_cached_keeper_params() is not None:
                     self._enrich_pam_remote_browser_dag_options(records)
             self._enrich_pam_user_rotation_settings(records)
