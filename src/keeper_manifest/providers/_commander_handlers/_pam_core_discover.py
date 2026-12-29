@@ -587,8 +587,8 @@ class _PamCoreDiscoverMixin:
                     except CapabilityError:
                         # Subprocess-only discover remains valid; TunnelDAG merge is best-effort.
                         pass
-            if self._get_cached_keeper_params() is not None:
-                self._enrich_pam_remote_browser_dag_options(records)
+                if self._get_cached_keeper_params() is not None:
+                    self._enrich_pam_remote_browser_dag_options(records)
             self._enrich_pam_user_rotation_settings(records)
             return records
 
@@ -1072,6 +1072,8 @@ class _PamCoreDiscoverMixin:
         records are present and ``manifest_source`` lists resources so
         ``pam_configuration_uid_ref`` can resolve for TunnelDAG.
         """
+        if not any(live.resource_type == "pamRemoteBrowser" for live in records):
+            return
         try:
             # Historical ``from ... import`` raised ImportError both for a
             # missing module and a missing attribute; the facade raises
@@ -1087,6 +1089,16 @@ class _PamCoreDiscoverMixin:
         params = self._get_cached_keeper_params()
         if params is None:
             return
+        session_token = getattr(params, "session_token", None)
+        if not isinstance(session_token, str) or not session_token.strip():
+            raise CapabilityError(
+                reason=redact(
+                    "remote browser DAG enrichment requires a non-empty Keeper session token"
+                ),
+                next_action=(
+                    "authenticate the Commander session before discovering pamRemoteBrowser records"
+                ),
+            )
         encrypted_session_token, encrypted_transmission_key, transmission_key = get_keeper_tokens(
             params
         )

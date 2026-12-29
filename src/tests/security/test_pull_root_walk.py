@@ -32,7 +32,7 @@ def test_pull_rejects_ancestor_swap_before_root_walk(
     real_open = os.open
     swapped = False
 
-    def _swap_parent(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+    def _swap_parent(path: Any, flags: int, mode: int = 0o600, *, dir_fd: int | None = None) -> int:
         nonlocal swapped
         if not swapped and os.fspath(path) == "parent" and dir_fd is not None:
             swapped = True
@@ -66,7 +66,7 @@ def test_pull_rejects_root_swap_before_root_open(
     real_open = os.open
     swapped = False
 
-    def _swap_root(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+    def _swap_root(path: Any, flags: int, mode: int = 0o600, *, dir_fd: int | None = None) -> int:
         nonlocal swapped
         if not swapped and os.fspath(path) == "ws" and dir_fd is not None:
             swapped = True
@@ -100,7 +100,7 @@ def test_ensure_private_dir_rejects_root_ancestor_swap(
     real_open = os.open
     swapped = False
 
-    def _swap_parent(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+    def _swap_parent(path: Any, flags: int, mode: int = 0o600, *, dir_fd: int | None = None) -> int:
         nonlocal swapped
         if not swapped and os.fspath(path) == "parent" and dir_fd is not None:
             swapped = True

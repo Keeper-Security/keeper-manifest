@@ -203,16 +203,18 @@ def test_discover_rejects_non_object_get_json(monkeypatch: pytest.MonkeyPatch) -
 def test_discover_calls_enrichment_when_keeper_params_cached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """covers L274 (cached KeeperParams triggers RBI DAG enrichment hook)."""
+    """Empty discover result skips RBI DAG enrichment even with cached KeeperParams."""
     provider = _provider(monkeypatch)
-    provider._keeper_params = object()
+    provider._keeper_params = types.SimpleNamespace(
+        session_token="session-tok"
+    )  # pragma: allowlist secret
     seen: list[list[LiveRecord]] = []
 
     monkeypatch.setattr(provider, "_run_cmd", lambda _args: "[]")
     monkeypatch.setattr(provider, "_enrich_pam_remote_browser_dag_options", seen.append)
 
     assert provider.discover() == []
-    assert seen == [[]]
+    assert seen == []
 
 
 def test_resolve_pam_configuration_keeper_uid_all_branches(
@@ -376,7 +378,9 @@ def test_enrich_pam_remote_browser_dag_options_branches(
     provider._keeper_params = None
     provider._enrich_pam_remote_browser_dag_options(records)
 
-    provider._keeper_params = object()
+    provider._keeper_params = types.SimpleNamespace(
+        session_token="session-tok"  # pragma: allowlist secret
+    )
     provider._manifest_source = {
         "resources": [
             {"uid_ref": "res.off", "pam_configuration_uid_ref": "cfg.off"},

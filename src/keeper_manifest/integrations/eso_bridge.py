@@ -71,17 +71,27 @@ def _configured_scoped_tokens() -> tuple[str, ...]:
     return tuple(tokens)
 
 
-def _scrub_secret_values(raw_text: str, candidates: tuple[str, ...]) -> str:
-    """Replace known secret values (longest first) before generic regex redaction."""
-    scrubbed = raw_text
-    for secret_val in sorted(
-        {s for s in candidates if s and len(s) >= 8},
+def _mask_configured_values(raw_text: str, candidates: tuple[str, ...]) -> str:
+    """Replace known configured values (longest first) before generic regex redaction."""
+    masked = raw_text
+    for candidate in sorted(
+        {item for item in candidates if item and len(item) >= 8},
         key=len,
         reverse=True,
     ):
-        if secret_val in scrubbed:
-            scrubbed = scrubbed.replace(secret_val, "***REDACTED***")
-    return scrubbed
+        if candidate in masked:
+            masked = masked.replace(candidate, "***REDACTED***")
+    return masked
+
+
+def _format_exception_log(exc: BaseException) -> str:
+    """Format an exception as error class plus safe numeric status/errno fields only."""
+    parts = [type(exc).__name__]
+    for attr in ("errno", "returncode", "status_code"):
+        attr_val = getattr(exc, attr, None)
+        if isinstance(attr_val, int) and not isinstance(attr_val, bool):
+            parts.append(f"{attr}={attr_val}")
+    return " ".join(parts)
 
 
 def _sanitize_log(
@@ -93,6 +103,7 @@ def _sanitize_log(
     """Strip control/bidi/escape chars, redact secrets, and truncate values before logging."""
     from keeper_manifest.core.safe_text import safe_text  # noqa: PLC0415
 
+    target = _format_exception_log(value) if isinstance(value, BaseException) else str(value)
     candidates = (
         *(
             os.environ.get(secret_env, "")
@@ -106,7 +117,7 @@ def _sanitize_log(
         *_configured_scoped_tokens(),
         *extra_secrets,
     )
-    redacted_raw = redact(_scrub_secret_values(str(value), candidates))
+    redacted_raw = redact(_mask_configured_values(target, candidates))
     raw = redacted_raw[:max_len].replace("\n", "\\n").replace("\r", "\\r")
     return safe_text(raw, mode="log", allow_newlines=False)
 
@@ -119,8 +130,9 @@ def _sanitize_prefetch_log(
     extra_secrets: tuple[str, ...] = (),
 ) -> str:
     """Sanitize pre-fetch log values without reading backend credential env vars."""
+    target = _format_exception_log(value) if isinstance(value, BaseException) else str(value)
     candidates = (os.environ.get(_TOKEN_ENV, ""), extra_secret, *extra_secrets)
-    redacted_raw = redact(_scrub_secret_values(str(value), candidates))
+    redacted_raw = redact(_mask_configured_values(target, candidates))
     raw = redacted_raw[:max_len].replace("\n", "\\n").replace("\r", "\\r")
     return "".join(ch if (32 <= ord(ch) < 127 or ord(ch) > 159) else "?" for ch in raw)
 

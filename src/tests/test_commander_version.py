@@ -84,6 +84,11 @@ def test_keeper_binary_version_uses_five_second_probe_timeout(
     monkeypatch.setattr(
         commander_version, "resolve_safe_keeper_executable", lambda _name: "/usr/local/bin/keeper"
     )
+    monkeypatch.setattr(
+        commander_version.km_exec,
+        "resolve_safe_keeper_executable",
+        lambda _name, **_kwargs: "/usr/local/bin/keeper",
+    )
     captured: dict[str, object] = {}
 
     def _fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:

@@ -259,6 +259,17 @@ def test_permission_error_opening_lock_becomes_apply_lock_error(
 
     monkeypatch.setattr("keeper_manifest.core.boundaries.fs.os.open", deny_os_open)
     monkeypatch.setattr(pathlib.Path, "open", deny_path_open)
+    if os.name == "nt":
+        from keeper_manifest.core.boundaries import _win_ntfs
+
+        orig_win_open = _win_ntfs.open_child_rw_fd
+
+        def deny_win_open(parent_handle: int, name: str, **kwargs: object) -> int:
+            if name == lock_path.name:
+                raise PermissionError("denied")
+            return orig_win_open(parent_handle, name, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(_win_ntfs, "open_child_rw_fd", deny_win_open)
 
     with pytest.raises(ApplyLockError, match="Could not open apply lock"):
         FileLock(str(manifest)).acquire()
@@ -313,11 +324,16 @@ def test_lock_read_info_os_error_becomes_apply_lock_error(
     lock_path = tmp_path / "lock"
     lock_path.write_text("{}", encoding="utf-8")
 
-    def broken_fstat(_fd: int) -> object:
-        raise OSError("fstat failed")
-
-    monkeypatch.setattr(lock_module.os, "fstat", broken_fstat)
     with lock_path.open("rb") as fh:
+        orig_fstat = os.fstat
+        target_fd = fh.fileno()
+
+        def broken_fstat(fd: int) -> object:
+            if fd == target_fd:
+                raise OSError("fstat failed")
+            return orig_fstat(fd)
+
+        monkeypatch.setattr(lock_module.os, "fstat", broken_fstat)
         with pytest.raises(ApplyLockError, match="metadata"):
             lock_module._read_lock_info_from_handle(fh)
 
@@ -675,6 +691,7 @@ def test_p3a_public_spec_route_persists_before_native_write_and_checks_fresh_con
 
     import click
 
+    monkeypatch.setenv("KEEPER_MANIFEST_STATE_DIR", str(tmp_path / "operator-state"))
     monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: params)
     monkeypatch.setattr(spec, "record_add_command_class", lambda: Add)
     monkeypatch.setattr(native_api, "sync_down", fresh_sync)

@@ -57,7 +57,7 @@ def test_c141_2_report_write_blocks_ancestor_swap_before_open(
     real_open = os.open
     swapped = False
 
-    def swap_then_open(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+    def swap_then_open(path: Any, flags: int, mode: int = 0o600, **kwargs: Any) -> int:
         nonlocal swapped
         if not swapped and path == "reports":
             swapped = True

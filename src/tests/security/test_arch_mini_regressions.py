@@ -386,7 +386,7 @@ def test_atomic_write_text_root_blocks_real_directory_swap(
     swapped = {"done": False}
 
     def _swap_root_before_open(
-        p: object, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+        p: object, flags: int, mode: int = 0o600, *, dir_fd: int | None = None
     ) -> int:
         if not swapped["done"] and os.fspath(p) == "reviewed-root" and dir_fd is not None:
             swapped["done"] = True
@@ -421,7 +421,7 @@ def test_atomic_write_text_root_blocks_real_directory_swap(
     swapped2 = {"done": False}
 
     def _swap_root_after_root_open(
-        p: object, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+        p: object, flags: int, mode: int = 0o600, *, dir_fd: int | None = None
     ) -> int:
         if not swapped2["done"] and os.fspath(p) == "sub" and dir_fd is not None:
             swapped2["done"] = True
@@ -485,7 +485,7 @@ def test_atomic_write_text_root_rejects_untrusted_or_nonsticky_parent_and_allows
     swapped = {"done": False}
 
     def _swap_after_root_open(
-        p: object, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+        p: object, flags: int, mode: int = 0o600, *, dir_fd: int | None = None
     ) -> int:
         if not swapped["done"] and os.fspath(p) == "sub" and dir_fd is not None:
             swapped["done"] = True

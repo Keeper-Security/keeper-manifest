@@ -93,6 +93,11 @@ def test_pulumi_subprocess_scrubs_poisoned_env(monkeypatch: pytest.MonkeyPatch) 
     _poison_ambient(monkeypatch)
     monkeypatch.setenv("KEEPER_AMBIENT_LEAK", "sentinel-keeper-ambient")
     mod = _load_file_module("w3_pulumi_holdout", "integrations/pulumi/keeper_pam/__init__.py")
+    monkeypatch.setattr(
+        mod,
+        "_resolve_keeper_manifest_executable",
+        lambda _path: ("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+    )
     fake = MagicMock(returncode=0, stdout='{"summary": {}}', stderr="")
     with patch("subprocess.run", return_value=fake) as mock_run:
         rc, _out, _err, timed_out = mod._execute_keeper_manifest_raw(
@@ -821,66 +826,68 @@ def test_windows_system_dirs_ignore_spoofed_sysroot_env(
 
     from keeper_manifest.core import safe_subprocess
 
-    monkeypatch.setattr(safe_subprocess.os, "name", "nt")
-    monkeypatch.setattr(safe_subprocess, "Path", PosixPath)
-    monkeypatch.setattr(safe_subprocess, "_euid", lambda: None)
-    monkeypatch.setattr(safe_subprocess, "is_symlink_or_junction", lambda _p: False)
-    checked_trust: list[tuple[str, bool]] = []
-
-    def _fake_win_trust(
-        _name: str, resolved: str, *, treat_drive_root_as_ancestor: bool = False
-    ) -> None:
-        checked_trust.append((resolved, treat_drive_root_as_ancestor))
-
-    monkeypatch.setattr(safe_subprocess, "_check_windows_executable_trust", _fake_win_trust)
-    assert safe_subprocess.trusted_system_path_dirs() == expected
-    assert checked_trust == [(str(clean_sys32), True), (str(clean_win), True)]
-    core_env = safe_subprocess.scrubbed_env()
-    assert core_env["PATH"] == expected_path
-    assert str(spoof_root) not in core_env["PATH"]
-    with pytest.raises(FileNotFoundError):
-        safe_subprocess.resolve_trusted_executable("git")
-    assert not marker.exists()
-
+    # Import all modules before mutating process-global os.name so Python 3.11
+    # on Linux does not attempt to instantiate WindowsPath at module import time.
     mitigate = _load_file_module(
         "w3_mitigate_win_spoof", "scripts/security/mitigate_dependency_cves.py"
     )
-    monkeypatch.setattr(mitigate.os, "name", "nt")
-    monkeypatch.setattr(mitigate, "_euid", lambda: None)
-    assert mitigate._trusted_system_path_dirs() == expected
-    mc_env = mitigate._scrubbed_subprocess_env()
-    assert mc_env["PATH"] == expected_path
-    assert str(spoof_root) not in mc_env["PATH"]
-    with pytest.raises(FileNotFoundError):
-        mitigate._resolve_trusted_executable("git")
-    with pytest.raises(FileNotFoundError):
-        mitigate._run_git_head_sha(repo)
-    assert not marker.exists()
-
     tf_mod = _load_file_module(
         "w3_tf_bridge_win_spoof",
         "integrations/terraform/modules/keeper_pam_environment/scripts/keeper_manifest_tf_bridge.py",
     )
-    monkeypatch.setattr(tf_mod.os, "name", "nt")
-    monkeypatch.setattr(tf_mod, "_euid", lambda: None)
-    assert tf_mod._trusted_system_path_dirs() == expected
-    tf_env = tf_mod._build_scrubbed_child_env(os.environ)
-    assert tf_env["PATH"] == expected_path
-    assert str(spoof_root) not in tf_env["PATH"]
-
+    from scripts.coverage import release_artifact_audit
     from scripts.release import automate_release_pr as bot
 
-    monkeypatch.setattr(bot.os, "name", "nt")
-    monkeypatch.setattr(bot, "_euid", lambda: None)
-    assert bot._trusted_system_path_dirs() == expected
-    assert bot._scrubbed_gh_env()["PATH"] == expected_path
-    assert str(spoof_root) not in bot._scrubbed_gh_env()["PATH"]
+    with monkeypatch.context() as mp:
+        mp.setattr(safe_subprocess.os, "name", "nt")
+        mp.setattr(safe_subprocess, "Path", PosixPath)
+        mp.setattr(safe_subprocess, "_euid", lambda: None)
+        mp.setattr(safe_subprocess, "is_symlink_or_junction", lambda _p: False)
+        checked_trust: list[tuple[str, bool]] = []
 
-    from scripts.coverage import release_artifact_audit
+        def _fake_win_trust(
+            _name: str, resolved: str, *, treat_drive_root_as_ancestor: bool = False
+        ) -> None:
+            checked_trust.append((resolved, treat_drive_root_as_ancestor))
 
-    monkeypatch.setattr(release_artifact_audit.os, "name", "nt")
-    assert release_artifact_audit._trusted_system_path() == expected_path
-    assert str(spoof_root) not in release_artifact_audit._trusted_system_path()
+        mp.setattr(safe_subprocess, "_check_windows_executable_trust", _fake_win_trust)
+        assert safe_subprocess.trusted_system_path_dirs() == expected
+        assert checked_trust == [(str(clean_sys32), True), (str(clean_win), True)]
+        core_env = safe_subprocess.scrubbed_env()
+        assert core_env["PATH"] == expected_path
+        assert str(spoof_root) not in core_env["PATH"]
+        with pytest.raises(FileNotFoundError):
+            safe_subprocess.resolve_trusted_executable("git")
+        assert not marker.exists()
+
+        mp.setattr(mitigate.os, "name", "nt")
+        mp.setattr(mitigate, "_euid", lambda: None)
+        assert mitigate._trusted_system_path_dirs() == expected
+        mc_env = mitigate._scrubbed_subprocess_env()
+        assert mc_env["PATH"] == expected_path
+        assert str(spoof_root) not in mc_env["PATH"]
+        with pytest.raises(FileNotFoundError):
+            mitigate._resolve_trusted_executable("git")
+        with pytest.raises(FileNotFoundError):
+            mitigate._run_git_head_sha(repo)
+        assert not marker.exists()
+
+        mp.setattr(tf_mod.os, "name", "nt")
+        mp.setattr(tf_mod, "_euid", lambda: None)
+        assert tf_mod._trusted_system_path_dirs() == expected
+        tf_env = tf_mod._build_scrubbed_child_env(os.environ)
+        assert tf_env["PATH"] == expected_path
+        assert str(spoof_root) not in tf_env["PATH"]
+
+        mp.setattr(bot.os, "name", "nt")
+        mp.setattr(bot, "_euid", lambda: None)
+        assert bot._trusted_system_path_dirs() == expected
+        assert bot._scrubbed_gh_env()["PATH"] == expected_path
+        assert str(spoof_root) not in bot._scrubbed_gh_env()["PATH"]
+
+        mp.setattr(release_artifact_audit.os, "name", "nt")
+        assert release_artifact_audit._trusted_system_path() == expected_path
+        assert str(spoof_root) not in release_artifact_audit._trusted_system_path()
 
 
 def test_windows_system_dirs_fail_closed_on_invalid_os_api(

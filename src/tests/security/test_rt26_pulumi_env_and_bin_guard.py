@@ -93,7 +93,14 @@ def test_rt26_rejects_evil_keeper_manifest_in_temp_and_cwd_and_relative_path(
 def test_rt26_normal_safe_path_invokes_resolved_binary() -> None:
     mod = _load_pulumi_mod("keeper_pam_rt26_ok")
     fake = MagicMock(returncode=0, stdout='{"summary": {}}', stderr="")
-    with patch("subprocess.run", return_value=fake) as mock_run:
+    with (
+        patch.object(
+            mod,
+            "_resolve_keeper_manifest_executable",
+            return_value=("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+        ),
+        patch("subprocess.run", return_value=fake) as mock_run,
+    ):
         rc, _out, _err, timed_out = mod._execute_keeper_manifest_raw(
             "plan",
             "manifest.yaml",

@@ -93,7 +93,15 @@ themselves. Default behaviour (env unset / ``"0"``) extracts the
 ``secret`` query param so the value drops straight into ``pyotp.TOTP``.
 """
 
-DEFAULT_CONFIG_PROBES: tuple[Path, ...] = (Path.home() / ".keeper" / "ksm-config.json",)
+
+def _default_config_probes() -> tuple[Path, ...]:
+    try:
+        return (Path.home() / ".keeper" / "ksm-config.json",)
+    except RuntimeError:
+        return ()
+
+
+DEFAULT_CONFIG_PROBES: tuple[Path, ...] = _default_config_probes()
 """Standard locations checked when no explicit ``config_path`` is given.
 
 Production adopters should drop their KSM client config under

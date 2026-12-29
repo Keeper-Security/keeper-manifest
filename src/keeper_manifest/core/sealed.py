@@ -114,6 +114,7 @@ _SENSITIVE_VAULT_FIELD_TYPES = frozenset(
         "securityquestion",
         "secretquestion",
         "keypair",
+        "keyvaluepairs",
         "sshkey",
         "bankaccount",
         "paymentcard",

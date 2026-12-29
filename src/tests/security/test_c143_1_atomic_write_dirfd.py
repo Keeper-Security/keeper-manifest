@@ -61,7 +61,7 @@ def test_c143_1_atomic_write_text_root_blocks_swap_before_open(
     real_open = os.open
     swapped = False
 
-    def swap_then_open(p: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+    def swap_then_open(p: Any, flags: int, mode: int = 0o600, **kwargs: Any) -> int:
         nonlocal swapped
         if not swapped and p == "sub":
             swapped = True
@@ -99,7 +99,7 @@ def test_c143_1_ksm_ref_inject_blocks_ancestor_swap(
     real_open = os.open
     swapped = False
 
-    def swap_then_open(p: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+    def swap_then_open(p: Any, flags: int, mode: int = 0o600, **kwargs: Any) -> int:
         nonlocal swapped
         if not swapped and p == "sub":
             swapped = True
@@ -144,7 +144,7 @@ def test_c143_1_generate_workflow_blocks_ancestor_swap(
     real_open = os.open
     swapped = False
 
-    def swap_then_open(p: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+    def swap_then_open(p: Any, flags: int, mode: int = 0o600, **kwargs: Any) -> int:
         nonlocal swapped
         if not swapped and p == "sub":
             swapped = True
