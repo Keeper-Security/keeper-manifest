@@ -398,7 +398,7 @@ def _ensure_keepercommander_version_for_apply() -> None:
             ),
             next_action=(
                 "upgrade with pip install -U 'keepercommander>=18.0.0,<19' "
-                "and read docs/COMMANDER.md for the pin rationale"
+                "and read docs/capabilities/COMMANDER.md for the pin rationale"
             ),
             context={"installed": installed, "required": _MIN_KEEPERCOMMANDER_VERSION},
         )
@@ -766,11 +766,11 @@ class CommanderCliProvider(
         self._folder_uid = folder_uid or os.environ.get("KEEPER_DECLARATIVE_FOLDER")
         self.last_resolved_folder_uid: str | None = None
         self.last_resolved_users_folder_uid: str | None = None
-        self._config = (
-            config_file
-            or os.environ.get("KEEPER_COMMANDER_CONFIG")
-            or os.environ.get("KEEPER_CONFIG")
+        from keeper_manifest.auth._config_probe import (  # noqa: PLC0415
+            resolve_commander_config_env,
         )
+
+        self._config = resolve_commander_config_env(config_file)
         if self._config:
             self._config = os.path.abspath(os.path.expanduser(self._config))
         # Commander's persistent-login still needs the master password on

@@ -431,12 +431,20 @@ class _AdoptionMixin:
         self, plan: Plan, *, target_mc: str | int | None = None
     ) -> list[ApplyOutcome]:
         from keeper_manifest.providers._commander.enterprise import (  # noqa: PLC0415
+            _enterprise_sidecar_enterprise_id,
+            _is_valid_enterprise_sidecar_entry,
             _load_enterprise_ownership_index,
+            _other_manifest_claims_enterprise_id,
             _save_enterprise_ownership_index,
         )
+        from keeper_manifest.providers._commander_handlers._enterprise_helpers import (  # noqa: PLC0415
+            _live_node_displayname,
+            _live_role_displayname,
+        )
+        from keeper_manifest.providers._write_leases import params_tenant_context  # noqa: PLC0415
 
         rows = _adoption_rows(plan)
-        manifest = plan.manifest_name or "keeper-enterprise"
+        manifest = (plan.manifest_name or "").strip() or "keeper-enterprise"
 
         def write(params: Any) -> None:
             api = keeper_api_module()
@@ -444,6 +452,8 @@ class _AdoptionMixin:
             api.sync_down(params)
             enterprise = getattr(params, "enterprise", None) or {}
             managed = _load_enterprise_ownership_index(params, manifest)
+            eid = _enterprise_sidecar_enterprise_id(params)
+            tenant_id, mc_context_id = params_tenant_context(params)
             for change in rows:
                 if change.resource_type not in _ENTERPRISE_ID_FIELDS:
                     raise CapabilityError(
@@ -451,16 +461,85 @@ class _AdoptionMixin:
                         next_action="adopt the user or role it belongs to",
                     )
                 block, id_field = _ENTERPRISE_ID_FIELDS[change.resource_type]
-                uid = str(change.keeper_uid or "")
+                uid = str(change.keeper_uid or "").strip()
                 found = [r for r in enterprise.get(block) or [] if str(r.get(id_field)) == uid]
                 if not uid or len(found) != 1:
                     raise CapabilityError(
                         reason=f"{change.title!r} no longer matches exactly one live object",
                         next_action="run the import again to rebuild the list",
                     )
+                before = change.before if isinstance(change.before, Mapping) else {}
+                if before.get("manager") not in (None, "") or before.get("marker") not in (
+                    None,
+                    {},
+                ):
+                    raise CapabilityError(
+                        reason=(
+                            f"{change.resource_type} {uid!r} already carries ownership metadata; "
+                            "refusing adoption"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                    )
+                other_manifest = _other_manifest_claims_enterprise_id(params, manifest, block, uid)
+                if other_manifest is not None:
+                    raise CapabilityError(
+                        reason=(
+                            f"{change.resource_type} {uid!r} is owned by other manifest "
+                            f"{other_manifest!r}; refusing adoption"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                    )
+                existing_entry = (managed.get(block) or {}).get(uid)
+                if existing_entry is not None and not _is_valid_enterprise_sidecar_entry(
+                    uid,
+                    existing_entry,
+                    block=block,
+                    params=params,
+                    manifest_name=manifest,
+                ):
+                    raise CapabilityError(
+                        reason=(
+                            f"{change.resource_type} {uid!r} has incompatible existing sidecar "
+                            "ownership metadata; refusing adoption"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                    )
+                live_row = found[0]
+                if change.resource_type == "enterprise_node":
+                    expected_label = str(before.get("name") or "").strip()
+                    live_label = _live_node_displayname(live_row)
+                elif change.resource_type == "enterprise_role":
+                    expected_label = str(before.get("name") or "").strip()
+                    live_label = _live_role_displayname(live_row)
+                elif change.resource_type == "enterprise_team":
+                    expected_label = str(before.get("name") or "").strip()
+                    live_label = str(live_row.get("name") or "").strip()
+                else:
+                    expected_label = str(before.get("email") or "").strip()
+                    live_label = str(
+                        live_row.get("username") or live_row.get("email") or ""
+                    ).strip()
+                if expected_label and live_label.casefold() != expected_label.casefold():
+                    raise CapabilityError(
+                        reason=(
+                            f"{change.resource_type} {uid!r} live identity {live_label!r} "
+                            f"does not match planned {expected_label!r}"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                    )
                 managed.setdefault(block, {})[uid] = {
                     "uid_ref": str(change.uid_ref or uid),
                     "keeper_uid": uid,
+                    "native_id": uid,
+                    "resource_type": change.resource_type,
+                    "manifest": manifest,
+                    "enterprise_id": eid,
+                    "tenant_id": tenant_id,
+                    "mc_context_id": mc_context_id,
                     "name": change.title,
                     "marker": encode_marker(
                         uid_ref=str(change.uid_ref or uid),
@@ -481,6 +560,9 @@ class _AdoptionMixin:
         return [_adopted(change, "vault_note") for change in rows]
 
     def adopt_managed_companies(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        from keeper_manifest.core.domains.vault._diff_helpers import (  # noqa: PLC0415
+            _owned_by_current_manifest,
+        )
         from keeper_manifest.providers._commander.msp_ownership import (  # noqa: PLC0415
             load_msp_markers,
             msp_marker,
@@ -492,18 +574,42 @@ class _AdoptionMixin:
             raise CapabilityError(reason="MSP adoption accepts managed companies only")
         if dry_run or not rows:
             return [outcome(change, "update", {"dry_run": True}) for change in rows]
+        manifest_name = (plan.manifest_name or "").strip()
+        if not manifest_name:
+            raise CapabilityError(reason="MSP adoption requires a non-empty manifest_name")
         live = {str(row.get("mc_enterprise_id")): row for row in self.discover_managed_companies()}
         params = self._synced_params()
         markers = load_msp_markers(params)
         for change in rows:
-            uid = str(change.keeper_uid or "")
-            if not uid or str((live.get(uid) or {}).get("name")) != str(change.before.get("name")):
+            uid = str(change.keeper_uid or "").strip()
+            before = change.before if isinstance(change.before, Mapping) else {}
+            if not uid or str((live.get(uid) or {}).get("name")) != str(before.get("name")):
                 raise CapabilityError(
                     reason=f"managed company {change.title!r} changed since the list was built",
                     next_action="run the import again",
                 )
-            owner = str((change.after or {}).get("manager") or plan.manifest_name)
-            markers[uid] = msp_marker(name=change.title, manifest=owner)
+            if before.get("manager") not in (None, "") or before.get("marker") not in (None, {}):
+                raise CapabilityError(
+                    reason=f"managed company {change.title!r} ({uid}) already carries ownership metadata; refusing adoption",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                )
+            existing_marker = markers.get(uid)
+            if existing_marker is not None and not _owned_by_current_manifest(
+                existing_marker,
+                uid_ref=change.uid_ref or change.title,
+                manifest_name=manifest_name,
+                resource_type="managed_company",
+            ):
+                raise CapabilityError(
+                    reason=(
+                        f"managed company {change.title!r} ({uid}) is owned by another manifest; "
+                        "refusing adoption"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                )
+            markers[uid] = msp_marker(name=change.title, manifest=manifest_name)
         if not save_msp_markers(params, markers):
             raise CapabilityError(
                 reason="the MSP ownership note could not be saved and read back",

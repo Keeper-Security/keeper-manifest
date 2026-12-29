@@ -71,7 +71,7 @@ _LIBRARY_LIVE_ENV = "KEEPER_MANIFEST_LIBRARY_PROVIDER_LIVE"
 _SCAFFOLD_ERROR = (
     "CommanderLibraryProvider scaffold not yet promoted to live default. "
     "Set KEEPER_MANIFEST_LIBRARY_PROVIDER_LIVE=1 to enable (operator nod required first; "
-    "see docs/CAPABILITY_STATUS.md)."
+    "see docs/capabilities/CAPABILITY_STATUS.md)."
 )
 
 
@@ -495,8 +495,12 @@ class CommanderLibraryProvider(Provider):
         self.api_key = api_key
         self.timeout = timeout
         self._manifest_source = manifest_source or {}
+        from keeper_manifest.auth._config_probe import (  # noqa: PLC0415
+            resolve_commander_config_env,
+        )
+
         self._adapter: Any = client or _CommanderSdkAdapter(
-            config_file=os.environ.get("KEEPER_CONFIG"),
+            config_file=resolve_commander_config_env(),
             timeout=timeout,
         )
 

@@ -31,7 +31,16 @@ from keeper_manifest.core.redact import (
     redact_command_output,
 )
 from keeper_manifest.core.vault_models import (
+    PROPERTY_FILE_FIELD_TYPE,
+    PROPERTY_FILE_RECORD_TYPE,
+    collect_property_group_secrets,
     commander_vault_record_type,
+    has_key_value_pairs_field,
+    parse_property_groups_from_record_item,
+    property_groups_contain_redacted_sentinel,
+    reconcile_property_group_ids,
+    resolve_property_groups_secret_refs,
+    strip_key_value_pairs_fields,
 )
 from keeper_manifest.providers._commander_cli_helpers import (
     _cached_record_revision,
@@ -2916,6 +2925,22 @@ def _require_canonical_vault_uid(
     return str(uid)
 
 
+def _enrich_property_file_live_record(
+    record: LiveRecord,
+    item: Mapping[str, Any],
+) -> LiveRecord:
+    """Attach parsed ``property_groups`` and strip raw ``keyValuePairs`` fields."""
+    if record.resource_type != PROPERTY_FILE_RECORD_TYPE:
+        return record
+    payload = dict(record.payload)
+    payload["property_groups"] = parse_property_groups_from_record_item(item)
+    if "fields" in payload:
+        payload["fields"] = strip_key_value_pairs_fields(payload.get("fields"))
+    if "custom" in payload:
+        payload["custom"] = strip_key_value_pairs_fields(payload.get("custom"))
+    return replace(record, payload=payload)
+
+
 class _VaultRecordsMixin:
     """Record operations and rotation/attachment methods for VaultHandler."""
 
@@ -3141,12 +3166,16 @@ class _VaultRecordsMixin:
 
             return [
                 replace(
-                    row,
-                    revision=_cached_record_revision(params, row.keeper_uid),
-                    payload={**row.payload, "_vault_owner_verified": row.owned},
+                    enriched,
+                    revision=_cached_record_revision(params, enriched.keeper_uid),
+                    payload={
+                        **enriched.payload,
+                        "_vault_owner_verified": enriched.owned,
+                    },
                 )
                 for row in root_records(params)
                 if row.marker
+                for enriched in (_enrich_property_file_live_record(row, row.payload),)
             ]
         payload = _gw_list_vault_folder_json(self._run_cmd, folder_uid)
         entries = _load_json(payload, command="ls --format json")
@@ -3174,6 +3203,7 @@ class _VaultRecordsMixin:
                 continue
             record = _record_from_get(item, listing_entry={**entry, "folder_uid": folder_uid})
             if record is not None and record.marker:
+                record = _enrich_property_file_live_record(record, item)
                 # Overwrite any same-named custom field; this is provider evidence.
                 owner_verified = self._vault_record_owner_verified(params, str(keeper_uid))
                 records.append(
@@ -3245,10 +3275,58 @@ class _VaultRecordsMixin:
             resource_type="record_type",
         )
 
-    def vault_apply_login_body_update(self, keeper_uid: str, patch: dict[str, Any]) -> None:
-        """Push manifest field drift onto an existing v3 ``login`` via RecordEditCommand."""
+    def vault_apply_login_body_update(
+        self,
+        keeper_uid: str,
+        patch: dict[str, Any],
+        *,
+        expected_revision: int | str | None = None,
+    ) -> None:
+        """Push manifest field drift onto an existing v3 record via RecordEditCommand."""
         if not patch:
             return
+        has_raw_kv_patch = has_key_value_pairs_field(patch.get("fields")) or (
+            has_key_value_pairs_field(patch.get("custom"))
+        )
+        if has_raw_kv_patch:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="record-update",
+                reason=(
+                    "refusing raw keyValuePairs write in patch; "
+                    "propertyFile updates must declare property_groups"
+                ),
+                resource_type=PROPERTY_FILE_RECORD_TYPE,
+                next_action="declare property_groups instead of raw keyValuePairs fields",
+            )
+        is_property_file_patch = "property_groups" in patch
+        if is_property_file_patch:
+            keeper_uid = _require_canonical_vault_uid(
+                keeper_uid,
+                label="vault_apply_login_body_update keeper_uid",
+                resource_type=PROPERTY_FILE_RECORD_TYPE,
+            )
+            if expected_revision is None or (
+                isinstance(expected_revision, str) and not expected_revision.strip()
+            ):
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="record-update",
+                    reason=(
+                        f"propertyFile update requires a non-null expected_revision "
+                        f"for {keeper_uid}"
+                    ),
+                    resource_type=PROPERTY_FILE_RECORD_TYPE,
+                    next_action="re-run plan to capture the live record revision before apply",
+                )
+            if property_groups_contain_redacted_sentinel(patch.get("property_groups")):
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="record-update",
+                    reason="refusing to apply redacted property_groups sentinel to Vault",
+                    resource_type=PROPERTY_FILE_RECORD_TYPE,
+                    next_action="hydrate property_groups from the manifest source before applying",
+                )
         try:
             # Probe the parent package first: the historical code used
             # ``from keepercommander import api`` whose failure mode keyed
@@ -3266,6 +3344,8 @@ class _VaultRecordsMixin:
             ) from exc
 
         known_secrets: set[str] = extract_structured_secrets(patch)
+        if is_property_file_patch:
+            known_secrets.update(collect_property_group_secrets(patch.get("property_groups")))
 
         def run_edit() -> None:
             params = self._get_keeper_params()
@@ -3280,6 +3360,24 @@ class _VaultRecordsMixin:
                     next_action="confirm the record uid and folder scope, then retry",
                 )
             rec = cache[keeper_uid]
+            cached_rev_check = _cached_record_revision(params, keeper_uid)
+            raw_rev_check = _valid_record_revision(rec.get("revision"))
+            live_rev_check = cached_rev_check if cached_rev_check is not None else raw_rev_check
+            if expected_revision is not None and (
+                live_rev_check is None or str(live_rev_check) != str(expected_revision)
+            ):
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="record-update",
+                    reason=(
+                        f"vault update revision precondition failed for {keeper_uid}: "
+                        f"expected revision {expected_revision!r}, live revision {live_rev_check!r}"
+                    ),
+                    resource_type=(
+                        PROPERTY_FILE_RECORD_TYPE if is_property_file_patch else "record"
+                    ),
+                    next_action="re-run plan to inspect concurrent edits before retrying apply",
+                )
             version = int(rec.get("version") or 0)
             # Commander ``RecordEditCommand`` only accepts ``rv == 3`` for the
             # ``--data`` JSON path we use (see keepercommander ``recordv3.py``).
@@ -3304,7 +3402,65 @@ class _VaultRecordsMixin:
             raw_str = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
             existing = json.loads(raw_str or "{}")
             known_secrets.update(extract_structured_secrets(existing))
-            merged = self._patch_login_record_data(existing, patch)
+            is_property_file_record = (
+                is_property_file_patch or existing.get("type") == PROPERTY_FILE_RECORD_TYPE
+            )
+            if is_property_file_record:
+                _require_canonical_vault_uid(
+                    keeper_uid,
+                    label="vault_apply_login_body_update keeper_uid",
+                    resource_type=PROPERTY_FILE_RECORD_TYPE,
+                )
+                if expected_revision is None or (
+                    isinstance(expected_revision, str) and not expected_revision.strip()
+                ):
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        command="record-update",
+                        reason=(
+                            f"propertyFile update requires a non-null expected_revision "
+                            f"for {keeper_uid}"
+                        ),
+                        resource_type=PROPERTY_FILE_RECORD_TYPE,
+                        next_action="re-run plan to capture the live record revision before apply",
+                    )
+            effective_patch = dict(patch)
+            merged_property_groups: list[dict[str, Any]] | None = None
+            if is_property_file_patch:
+                if existing.get("type") != PROPERTY_FILE_RECORD_TYPE:
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        command="record-update",
+                        reason=(
+                            f"property_groups patch requires record type "
+                            f"{PROPERTY_FILE_RECORD_TYPE!r}, got {existing.get('type')!r}"
+                        ),
+                        resource_type=PROPERTY_FILE_RECORD_TYPE,
+                        next_action="only declare property_groups on propertyFile records",
+                    )
+                existing_groups = parse_property_groups_from_record_item(existing)
+                known_secrets.update(collect_property_group_secrets(existing_groups))
+                raw_desired_groups = effective_patch.pop("property_groups")
+                resolved_groups, resolved_secrets = resolve_property_groups_secret_refs(
+                    raw_desired_groups
+                )
+                known_secrets.update(resolved_secrets)
+                merged_property_groups = reconcile_property_group_ids(
+                    existing_groups,
+                    resolved_groups,
+                    generate_id=True,
+                )
+                known_secrets.update(collect_property_group_secrets(merged_property_groups))
+            merged = self._patch_login_record_data(existing, effective_patch)
+            if merged_property_groups is not None:
+                merged.pop("property_groups", None)
+                other_fields = strip_key_value_pairs_fields(merged.get("fields"))
+                merged["fields"] = [
+                    {"type": PROPERTY_FILE_FIELD_TYPE, "value": merged_property_groups},
+                    *other_fields,
+                ]
+                if isinstance(merged.get("custom"), list):
+                    merged["custom"] = strip_key_value_pairs_fields(merged.get("custom"))
             known_secrets.update(extract_structured_secrets(merged))
             expected_custom_json: str | None = None
             has_preserved_reserved_markers = False
@@ -3483,7 +3639,7 @@ class _VaultRecordsMixin:
                 ),
                 expected_fields_json=(
                     json.dumps(merged.get("fields", []), sort_keys=True, separators=(",", ":"))
-                    if "fields" in patch
+                    if "fields" in patch or merged_property_groups is not None
                     else None
                 ),
                 expected_custom_json=expected_custom_json,
@@ -3556,16 +3712,45 @@ class _VaultRecordsMixin:
         should_generate = (
             bool(after.get("generate")) or _has_field_generate(fields)
         ) and not _has_explicit_password(fields)
+        record_type = commander_vault_record_type(after.get("type") or "login")
+        known_secrets = extract_structured_secrets(after)
+        custom_entries = list(after.get("custom") or [])
+        clean_fields = _strip_field_generate(fields)
+        if record_type == PROPERTY_FILE_RECORD_TYPE:
+            raw_groups = after.get("property_groups")
+            if raw_groups is not None:
+                if property_groups_contain_redacted_sentinel(raw_groups):
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        command="record-add",
+                        reason="refusing to create propertyFile with redacted sentinel value",
+                        resource_type=PROPERTY_FILE_RECORD_TYPE,
+                        next_action="hydrate property_groups from the manifest source before apply",
+                    )
+                known_secrets.update(collect_property_group_secrets(raw_groups))
+                resolved_groups, resolved_secrets = resolve_property_groups_secret_refs(raw_groups)
+                known_secrets.update(resolved_secrets)
+                materialized_groups = reconcile_property_group_ids(
+                    [], resolved_groups, generate_id=True
+                )
+            else:
+                materialized_groups = reconcile_property_group_ids([], [], generate_id=True)
+            known_secrets.update(collect_property_group_secrets(materialized_groups))
+            clean_fields = [
+                {"type": PROPERTY_FILE_FIELD_TYPE, "value": materialized_groups},
+                *strip_key_value_pairs_fields(clean_fields),
+            ]
+            custom_entries = strip_key_value_pairs_fields(custom_entries)
         record_data: dict[str, Any] = {
-            "type": commander_vault_record_type(after.get("type") or "login"),
+            "type": record_type,
             "title": str(after.get("title") or ""),
-            "fields": _strip_field_generate(fields),
-            "custom": list(after.get("custom") or []),
+            "fields": clean_fields,
+            "custom": custom_entries,
         }
         notes = after.get("notes")
         if isinstance(notes, str) and notes.strip():
             record_data["notes"] = notes
-        known_secrets = extract_structured_secrets(after) | extract_structured_secrets(record_data)
+        known_secrets |= extract_structured_secrets(record_data)
 
         folder_uid = _require_canonical_vault_uid(
             self._get_folder_uid(),
