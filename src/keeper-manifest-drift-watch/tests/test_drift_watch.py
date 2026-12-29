@@ -1076,7 +1076,7 @@ def test_drift_watch_accepts_acme_pam_baseline_plan_and_avoids_stale_path_binary
     baseline = repo_root / "examples/use-cases/pam-administrator/acme-pam-baseline.yaml"
     cli_res = CliRunner().invoke(km_cli, ["plan", str(baseline), "--provider", "mock", "--json"])
     assert cli_res.exit_code == 2, cli_res.output
-    envelope = json.loads(cli_res.output)
+    envelope = json.loads(cli_res.stdout)
 
     # When the active sibling keeper-manifest is rejected (e.g. inside /tmp venv),
     # _resolve_plan_command must use active Python -P -m keeper_manifest.cli,
@@ -1092,7 +1092,7 @@ def test_drift_watch_accepts_acme_pam_baseline_plan_and_avoids_stale_path_binary
 
     with patch(
         "subprocess.run",
-        return_value=MagicMock(returncode=2, stdout=json.dumps(envelope), stderr=""),
+        return_value=MagicMock(returncode=2, stdout=json.dumps(envelope), stderr=cli_res.stderr),
     ):
         res = _run_keeper_manifest_plan(str(baseline), repo_dir=str(repo_root))
 
