@@ -59,6 +59,7 @@ class RotationSettings(_Model):
     enabled: OnOff = "on"
     schedule: RotationSchedule | None = None
     password_complexity: str | None = None
+    pam_profile: bool = False
 
 
 class Script(_Model):
@@ -511,6 +512,7 @@ class PamUser(_Model):
     saas_plugins: list[SaasPluginConfig] = Field(default_factory=list)
     rotation_scripts: list[RotationScript] = Field(default_factory=list)
     script_archive_record_uid: str | None = None
+    pam_profile_uid_ref: str | None = None
     aal_binding: AalBinding | None = None
 
     @model_validator(mode="after")
@@ -545,6 +547,7 @@ class _ResourceBase(_Model):
     title: str
     notes: str | None = None
     pam_configuration_uid_ref: str | None = None
+    pam_profile_uid_ref: str | None = None
     shared_folder: SharedFolderSection | None = None
     subfolder_path: str | None = None
     otp: str | None = None
@@ -660,6 +663,7 @@ class PamRemoteBrowser(_Model):
     url: str
     otp: str | None = None
     pam_configuration_uid_ref: str | None = None
+    pam_profile_uid_ref: str | None = None
     shared_folder: SharedFolderSection | None = None
     subfolder_path: str | None = None
     attachments: list[str] | None = None

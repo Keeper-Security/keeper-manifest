@@ -22,7 +22,6 @@ from keeper_manifest.core.domains.vault._diff_helpers import (
     _owned_by_current_manifest,
 )
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.metadata import is_accepted_manager
 from keeper_manifest.core.msp_models import MspManifestV1
 
 _MANAGED_COMPANY_RESOURCE = "managed_company"
@@ -63,6 +62,53 @@ _KIND_ORDER = {
 }
 
 __all__ = ["compute_msp_diff"]
+
+
+def _is_valid_mock_msp_marker(
+    raw_marker: Mapping[str, Any],
+    *,
+    uid_ref: str,
+    manifest_manager: str,
+) -> bool:
+    """Validate strict 4-field ``ManagedCompanyMarker`` shape used by mock/offline tests."""
+    if set(raw_marker.keys()) != {"manager", "uid_ref", "manifest", "resource_type"}:
+        return False
+    marker_uid_ref = str(raw_marker.get("uid_ref") or "").strip()
+    if not marker_uid_ref:
+        return False
+    if uid_ref and marker_uid_ref.casefold() != uid_ref.strip().casefold():
+        return False
+    marker_manifest = str(raw_marker.get("manifest") or "").strip()
+    return (
+        str(raw_marker.get("manager") or "").strip() == manifest_manager
+        and marker_manifest in (manifest_manager, "msp-environment", "mock")
+        and str(raw_marker.get("resource_type") or "").strip() == _MANAGED_COMPANY_RESOURCE
+    )
+
+
+def _msp_row_is_owned(
+    live: Mapping[str, Any],
+    raw_marker: Mapping[str, Any] | None,
+    manifest_manager: str,
+) -> bool:
+    live_manager = _live_manager(dict(live))
+    if isinstance(raw_marker, Mapping) and raw_marker:
+        uid_ref = str(live.get("name") or "")
+        owned_canonical = _owned_by_current_manifest(
+            raw_marker,
+            uid_ref=uid_ref,
+            manifest_name=manifest_manager,
+            resource_type=_MANAGED_COMPANY_RESOURCE,
+        )
+        owned_mock = _is_valid_mock_msp_marker(
+            raw_marker,
+            uid_ref=uid_ref,
+            manifest_manager=manifest_manager,
+        )
+        return (owned_canonical or owned_mock) and (
+            live_manager is None or live_manager == manifest_manager
+        )
+    return live_manager is not None and live_manager == manifest_manager
 
 
 def compute_msp_diff(
@@ -106,24 +152,31 @@ def compute_msp_diff(
             continue
 
         live_manager = _live_manager(live)
-        if live_manager is not None:
-            if live_manager != manifest_manager:
-                changes.append(
-                    Change(
-                        kind=ChangeKind.CONFLICT,
-                        uid_ref=desired["name"],
-                        resource_type=_MANAGED_COMPANY_RESOURCE,
-                        title=desired["name"],
-                        keeper_uid=_live_keeper_uid(live),
-                        before=live,
-                        after=desired,
-                        reason=(
-                            "managed by other manager "
-                            f"{live_manager!r}; expected {manifest_manager!r}"
-                        ),
-                    )
+        raw_marker = live_markers_by_key.get(key)
+        owned = _msp_row_is_owned(live, raw_marker, manifest_manager)
+        if not owned and (
+            live_manager is not None or (isinstance(raw_marker, Mapping) and raw_marker)
+        ):
+            foreign_mgr = live_manager or str(
+                (raw_marker or {}).get("manifest") or (raw_marker or {}).get("manager") or ""
+            )
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=desired["name"],
+                    resource_type=_MANAGED_COMPANY_RESOURCE,
+                    title=desired["name"],
+                    keeper_uid=_live_keeper_uid(live),
+                    before=live,
+                    after=desired,
+                    reason=(
+                        f"managed by other manager {foreign_mgr!r}; expected {manifest_manager!r}"
+                    ),
                 )
-                continue
+            )
+            continue
+
+        if owned:
             if adopt:
                 changes.append(
                     Change(
@@ -138,18 +191,34 @@ def compute_msp_diff(
                     )
                 )
                 continue
-
-        if adopt:
+        else:
+            if adopt:
+                changes.append(
+                    Change(
+                        kind=ChangeKind.UPDATE,
+                        uid_ref=desired["name"],
+                        resource_type=_MANAGED_COMPANY_RESOURCE,
+                        title=desired["name"],
+                        keeper_uid=_live_keeper_uid(live),
+                        before=live,
+                        after=_adoption_after(desired, manifest_manager),
+                        reason="adoption: write ownership marker",
+                    )
+                )
+                continue
             changes.append(
                 Change(
-                    kind=ChangeKind.UPDATE,
+                    kind=ChangeKind.CONFLICT,
                     uid_ref=desired["name"],
                     resource_type=_MANAGED_COMPANY_RESOURCE,
                     title=desired["name"],
                     keeper_uid=_live_keeper_uid(live),
                     before=live,
-                    after=_adoption_after(desired, manifest_manager),
-                    reason="adoption: write ownership marker",
+                    after=desired,
+                    reason=(
+                        "unmanaged managed_company has no keeper-manifest ownership marker; "
+                        "pass --adopt to take ownership"
+                    ),
                 )
             )
             continue
@@ -185,25 +254,8 @@ def compute_msp_diff(
     for key, live in live_by_key.items():
         if key in desired_by_key or key in duplicate_live:
             continue
-        live_manager = _live_manager(live)
         raw_marker = live_markers_by_key.get(key)
-        if isinstance(raw_marker, Mapping) and raw_marker:
-            if "version" in raw_marker or is_accepted_manager(raw_marker.get("manager")):
-                owned = _owned_by_current_manifest(
-                    raw_marker,
-                    uid_ref=live["name"],
-                    manifest_name=manifest_manager,
-                    resource_type=_MANAGED_COMPANY_RESOURCE,
-                ) and (live_manager is None or live_manager == manifest_manager)
-            else:
-                mk_mgr = str(raw_marker.get("manager") or "").strip()
-                owned = (
-                    bool(mk_mgr)
-                    and mk_mgr == manifest_manager
-                    and (live_manager is None or live_manager == manifest_manager)
-                )
-        else:
-            owned = live_manager is not None and live_manager == manifest_manager
+        owned = _msp_row_is_owned(live, raw_marker, manifest_manager)
         if not owned:
             # Core invariant: unmarked or foreign-managed MC is NEVER a delete
             # candidate, even under allow_delete.

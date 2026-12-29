@@ -1164,32 +1164,147 @@ def _change_for_desired_with_live(
     node_ref_remap: dict[str, str],
     live_root_refs: frozenset[str] = frozenset(),
 ) -> Change:
+    live_marker = live_obj.marker
     live_manager = live_obj.manager
-    if live_manager is not None:
-        if not is_accepted_manager(live_manager):
+    marker_manager = live_marker.get("manager") if isinstance(live_marker, Mapping) else None
+    effective_manager = (
+        live_manager
+        if live_manager is not None
+        else (
+            str(marker_manager).strip()
+            if marker_manager is not None and str(marker_manager).strip()
+            else None
+        )
+    )
+    if effective_manager is not None and not is_accepted_manager(effective_manager):
+        return Change(
+            kind=ChangeKind.CONFLICT,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            keeper_uid=live_obj.keeper_uid,
+            before={**live_obj.payload, "manager": effective_manager},
+            after=desired_obj.payload,
+            reason=(f"managed by other manager {effective_manager!r}; expected {MANAGER_NAME!r}"),
+            manifest_name=manifest_name,
+        )
+
+    owned = _owned_by_current_manifest(
+        live_marker,
+        uid_ref=live_obj.uid_ref,
+        manifest_name=manifest_name,
+        resource_type=live_obj.resource_type,
+    )
+    if not owned:
+        marker_manifest = live_marker.get("manifest") if isinstance(live_marker, Mapping) else None
+        if (
+            isinstance(live_marker, Mapping)
+            and isinstance(marker_manifest, str)
+            and marker_manifest.strip()
+        ):
             return Change(
                 kind=ChangeKind.CONFLICT,
                 uid_ref=desired_obj.uid_ref,
                 resource_type=desired_obj.resource_type,
                 title=desired_obj.title,
                 keeper_uid=live_obj.keeper_uid,
-                before={**live_obj.payload, "manager": live_manager},
+                before={**live_obj.payload, "marker": dict(live_marker)},
                 after=desired_obj.payload,
-                reason=(f"managed by other manager {live_manager!r}; expected {MANAGER_NAME!r}"),
+                reason=(
+                    f"owned by other manifest {marker_manifest.strip()!r}; "
+                    f"expected {manifest_name!r}"
+                ),
                 manifest_name=manifest_name,
             )
-        if adopt:
+        if live_marker is not None or effective_manager is not None:
             return Change(
-                kind=ChangeKind.NOOP,
+                kind=ChangeKind.CONFLICT,
                 uid_ref=desired_obj.uid_ref,
                 resource_type=desired_obj.resource_type,
                 title=desired_obj.title,
                 keeper_uid=live_obj.keeper_uid,
-                before={**live_obj.payload, "manager": live_manager},
+                before=live_obj.payload,
                 after=desired_obj.payload,
-                reason="already managed by manifest manager",
+                reason=(
+                    "enterprise object has an incomplete ownership marker without a matching "
+                    f"manifest ({manifest_name!r}); resolve ownership before updating"
+                ),
                 manifest_name=manifest_name,
             )
+
+    live_payload = _apply_node_ref_remap(
+        live_obj.payload,
+        node_ref_remap,
+        desired_payload=desired_obj.payload,
+        live_root_refs=live_root_refs,
+    )
+
+    if not desired_obj.is_external and (not adopt or not owned):
+        if desired_obj.block == "roles":
+            live_node_ref = live_payload.get("node_uid_ref")
+            desired_node_ref = desired_obj.payload.get("node_uid_ref")
+            if live_node_ref != desired_node_ref:
+                return Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=desired_obj.uid_ref,
+                    resource_type=desired_obj.resource_type,
+                    title=desired_obj.title,
+                    keeper_uid=live_obj.keeper_uid,
+                    before=live_payload,
+                    after=desired_obj.payload,
+                    reason=(
+                        f"role placement mismatch: live node_uid_ref {live_node_ref!r} differs "
+                        f"from declared {desired_node_ref!r}; refusing cross-node role hijack"
+                    ),
+                    manifest_name=manifest_name,
+                )
+        elif desired_obj.block == "nodes":
+            live_parent_ref = live_payload.get("parent_uid_ref")
+            desired_parent_ref = desired_obj.payload.get("parent_uid_ref")
+            if live_parent_ref != desired_parent_ref:
+                return Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=desired_obj.uid_ref,
+                    resource_type=desired_obj.resource_type,
+                    title=desired_obj.title,
+                    keeper_uid=live_obj.keeper_uid,
+                    before=live_payload,
+                    after=desired_obj.payload,
+                    reason=(
+                        f"node parent mismatch: live parent_uid_ref {live_parent_ref!r} differs "
+                        f"from declared {desired_parent_ref!r}; refusing cross-parent node move"
+                    ),
+                    manifest_name=manifest_name,
+                )
+
+    if not owned and not adopt:
+        return Change(
+            kind=ChangeKind.CONFLICT,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            keeper_uid=live_obj.keeper_uid,
+            before=live_obj.payload,
+            after=desired_obj.payload,
+            reason=(
+                "unmanaged enterprise object has no keeper-manifest ownership marker; "
+                "pass --adopt to take ownership or mark external: true for reference-only use"
+            ),
+            manifest_name=manifest_name,
+        )
+
+    if owned and adopt:
+        return Change(
+            kind=ChangeKind.NOOP,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            keeper_uid=live_obj.keeper_uid,
+            before={**live_obj.payload, "manager": effective_manager},
+            after=desired_obj.payload,
+            reason="already managed by manifest manager",
+            manifest_name=manifest_name,
+        )
 
     if adopt:
         return Change(
@@ -1204,12 +1319,6 @@ def _change_for_desired_with_live(
             manifest_name=manifest_name,
         )
 
-    live_payload = _apply_node_ref_remap(
-        live_obj.payload,
-        node_ref_remap,
-        desired_payload=desired_obj.payload,
-        live_root_refs=live_root_refs,
-    )
     before, after = _field_delta(live_payload, desired_obj.payload)
     if before or after:
         return Change(

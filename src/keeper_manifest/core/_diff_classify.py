@@ -310,6 +310,64 @@ def _classify_desired_records(
     return changes, protected
 
 
+def _redact_property_file_payload(
+    payload: dict[str, Any],
+    *,
+    compare_to: dict[str, Any] | None = None,
+    is_create: bool = False,
+) -> dict[str, Any]:
+    """Return a copy of *payload* with ``property_groups`` and ``keyValuePairs`` redacted."""
+    from keeper_manifest.core.vault_models import (
+        has_key_value_pairs_field,
+        parse_property_groups_from_record_item,
+        redact_property_groups,
+        strip_key_value_pairs_fields,
+    )
+
+    out = dict(payload)
+    has_pg = "property_groups" in out and out["property_groups"] is not None
+    has_kv_fields = has_key_value_pairs_field(out.get("fields"))
+    has_kv_custom = has_key_value_pairs_field(out.get("custom"))
+    if has_pg or has_kv_fields or has_kv_custom:
+        source_groups = (
+            out["property_groups"] if has_pg else parse_property_groups_from_record_item(out)
+        )
+        base_groups = None
+        if compare_to is not None:
+            base_has_pg = (
+                "property_groups" in compare_to and compare_to["property_groups"] is not None
+            )
+            if base_has_pg:
+                base_groups = compare_to["property_groups"]
+            elif has_key_value_pairs_field(compare_to.get("fields")) or has_key_value_pairs_field(
+                compare_to.get("custom")
+            ):
+                base_groups = parse_property_groups_from_record_item(compare_to)
+        out["property_groups"] = redact_property_groups(
+            source_groups,
+            compare_to=base_groups,
+            is_create=is_create,
+        )
+    if has_kv_fields:
+        out["fields"] = strip_key_value_pairs_fields(out.get("fields"))
+    if has_kv_custom:
+        out["custom"] = strip_key_value_pairs_fields(out.get("custom"))
+    return out
+
+
+def _is_property_file_payload(resource_type: str, *payloads: Mapping[str, Any]) -> bool:
+    if resource_type == "propertyFile":
+        return True
+    from keeper_manifest.core.vault_models import has_key_value_pairs_field
+
+    return any(
+        "property_groups" in p
+        or has_key_value_pairs_field(p.get("fields"))
+        or has_key_value_pairs_field(p.get("custom"))
+        for p in payloads
+    )
+
+
 def _classify_create_change(
     *,
     uid_ref: str,
@@ -317,12 +375,17 @@ def _classify_create_change(
     title: str,
     payload: dict[str, Any],
 ) -> Change:
+    after = (
+        _redact_property_file_payload(payload, is_create=True)
+        if _is_property_file_payload(resource_type, payload)
+        else payload
+    )
     return Change(
         kind=ChangeKind.CREATE,
         uid_ref=uid_ref or None,
         resource_type=resource_type,
         title=title,
-        after=payload,
+        after=after,
     )
 
 
@@ -394,14 +457,24 @@ def _classify_adoption_or_title_conflict(
         candidate is live for candidate in by_title.get((resource_type, title), [])
     ):
         if pre_marker_uid_refs and uid_ref and uid_ref in pre_marker_uid_refs:
+            before_val = (
+                _redact_property_file_payload(live.payload)
+                if _is_property_file_payload(resource_type, live.payload, payload)
+                else live.payload
+            )
+            after_val = (
+                _redact_property_file_payload(payload, compare_to=live.payload)
+                if _is_property_file_payload(resource_type, live.payload, payload)
+                else payload
+            )
             return Change(
                 kind=ChangeKind.UPDATE,
                 uid_ref=uid_ref,
                 resource_type=resource_type,
                 title=title,
                 keeper_uid=live.keeper_uid,
-                before=live.payload,
-                after=payload,
+                before=before_val,
+                after=after_val,
                 reason="retry: attach missing ownership marker from incomplete apply",
                 revision=live.revision,
             )
@@ -414,14 +487,24 @@ def _classify_adoption_or_title_conflict(
                 keeper_uid=live.keeper_uid,
                 reason="unmanaged record with matching title; pass --adopt or use an import workflow to claim it",
             )
+        before_val = (
+            _redact_property_file_payload(live.payload)
+            if _is_property_file_payload(resource_type, live.payload, payload)
+            else live.payload
+        )
+        after_val = (
+            _redact_property_file_payload(payload, compare_to=live.payload)
+            if _is_property_file_payload(resource_type, live.payload, payload)
+            else payload
+        )
         return Change(
             kind=ChangeKind.UPDATE,
             uid_ref=uid_ref or None,
             resource_type=resource_type,
             title=title,
             keeper_uid=live.keeper_uid,
-            before=live.payload,
-            after=payload,
+            before=before_val,
+            after=after_val,
             reason="adoption: write ownership marker",
             revision=live.revision,
         )
@@ -478,6 +561,41 @@ class PamConfigurationDiffStrategy:
         return _field_diff_pam_configuration(live, desired)
 
 
+class PropertyFileDiffStrategy:
+    def compute_fields(
+        self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
+    ) -> list[str]:
+        from keeper_manifest.core.vault_models import (
+            has_key_value_pairs_field,
+            parse_property_groups_from_record_item,
+            property_groups_equal,
+            strip_key_value_pairs_fields,
+        )
+
+        live_cmp = dict(live)
+        desired_cmp = dict(desired)
+        live_groups = live_cmp.pop("property_groups", None)
+        desired_groups = desired_cmp.pop("property_groups", None)
+        if live_groups is None and (
+            has_key_value_pairs_field(live_cmp.get("fields"))
+            or has_key_value_pairs_field(live_cmp.get("custom"))
+        ):
+            live_groups = parse_property_groups_from_record_item(live_cmp)
+        if has_key_value_pairs_field(live_cmp.get("fields")):
+            live_cmp["fields"] = strip_key_value_pairs_fields(live_cmp.get("fields"))
+        if has_key_value_pairs_field(live_cmp.get("custom")):
+            live_cmp["custom"] = strip_key_value_pairs_fields(live_cmp.get("custom"))
+        if has_key_value_pairs_field(desired_cmp.get("fields")):
+            desired_cmp["fields"] = strip_key_value_pairs_fields(desired_cmp.get("fields"))
+        if has_key_value_pairs_field(desired_cmp.get("custom")):
+            desired_cmp["custom"] = strip_key_value_pairs_fields(desired_cmp.get("custom"))
+
+        changed = _field_diff_vault_login(live_cmp, desired_cmp)
+        if desired_groups is not None and not property_groups_equal(live_groups, desired_groups):
+            changed.append("property_groups")
+        return sorted(set(changed))
+
+
 class DefaultDiffStrategy:
     def compute_fields(
         self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
@@ -492,6 +610,7 @@ _RESOURCE_DIFF_STRATEGIES: dict[str, type[DiffStrategy]] = {
     "pamDirectory": PamSettingsResourceDiffStrategy,
     "pamUser": PamUserDiffStrategy,
     "pam_configuration": PamConfigurationDiffStrategy,
+    "propertyFile": PropertyFileDiffStrategy,
 }
 
 
@@ -649,6 +768,9 @@ def _classify_desired(
         )
     before = {k: live.payload.get(k) for k in diff_fields}
     after = {k: payload.get(k) for k in diff_fields}
+    if _is_property_file_payload(resource_type, before, after):
+        before = _redact_property_file_payload(before)
+        after = _redact_property_file_payload(after, compare_to=live.payload)
     if vault_login_diff and resource_type == "login":
         _normalize_vault_login_custom_before_after(before, after)
     return Change(
@@ -735,6 +857,11 @@ def _classify_orphans(
             )
             continue
         if allow_delete:
+            delete_before = (
+                _redact_property_file_payload(live.payload)
+                if _is_property_file_payload(live.resource_type, live.payload)
+                else live.payload
+            )
             out.append(
                 Change(
                     kind=ChangeKind.DELETE,
@@ -742,7 +869,7 @@ def _classify_orphans(
                     resource_type=live.resource_type,
                     title=live.title,
                     keeper_uid=live.keeper_uid,
-                    before=live.payload,
+                    before=delete_before,
                     revision=live.revision,
                 )
             )

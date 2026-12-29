@@ -85,6 +85,8 @@ def _desired_readback(payload: Mapping[str, Any]) -> dict[str, Any]:
             )
     if payload.get("launch_credentials"):
         out["launch_user_uid_ref"] = _ref_leaf(payload["launch_credentials"])
+    if payload.get("pam_profile") is True:
+        out["pam_profile"] = True
     return out
 
 

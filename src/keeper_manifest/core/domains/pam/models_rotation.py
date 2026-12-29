@@ -102,6 +102,13 @@ class RotationPolicy(BaseModel):
         None,
         description="PAM resource UID/ref for Commander pam rotation edit --resource",
     )
+    pam_profile: bool = Field(
+        default=False,
+        description=(
+            "Opt-in Commander 18.2.2+ flag: emit --pam-profile on first configuration "
+            "of a general pamUser rotation profile with --resource."
+        ),
+    )
     password_complexity: str | None = Field(
         None,
         pattern=r"^\d+,\d+,\d+,\d+,\d+(?:,[^,]*)?$",

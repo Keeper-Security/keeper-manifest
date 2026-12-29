@@ -116,6 +116,13 @@ class PamConnectionProfile(BaseModel):
         None,
         description="Keeper record UID of the PAM resource this connection profile attaches to",
     )
+    pam_profile: bool = Field(
+        default=False,
+        description=(
+            "Opt-in Commander 18.2.2+ flag: emit --pam-profile on first configuration "
+            "via pam connection edit (rejected on already-configured records)."
+        ),
+    )
 
 
 class PamConnectionProfileManifestV1(BaseModel):

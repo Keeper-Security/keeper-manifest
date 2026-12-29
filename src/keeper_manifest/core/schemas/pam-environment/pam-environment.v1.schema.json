@@ -1136,6 +1136,10 @@
           "pattern": "^[A-Za-z0-9_-]{22}$",
           "description": "Optional canonical 22-character UID of an operator-owned private, unshared v3 record used to retain replaced rotation script FileRecords before unlinking from this pamUser."
         },
+        "pam_profile_uid_ref": {
+          "$ref": "#/$defs/uid_ref",
+          "description": "Optional PAM profile record UID linked via Commander 18.2.2+ pam profile link/unlink (RFT_PAM_PROFILE)."
+        },
         "rotation_settings": {
           "type": "object",
           "additionalProperties": false,
@@ -1156,6 +1160,11 @@
             },
             "password_complexity": {
               "type": "string"
+            },
+            "pam_profile": {
+              "type": "boolean",
+              "default": false,
+              "description": "Opt-in Commander 18.2.2+ flag: emit --pam-profile on first configuration of a general pamUser rotation profile with --resource."
             }
           }
         }
@@ -1247,6 +1256,10 @@
         },
         "pam_configuration_uid_ref": {
           "$ref": "#/$defs/uid_ref"
+        },
+        "pam_profile_uid_ref": {
+          "$ref": "#/$defs/uid_ref",
+          "description": "Optional PAM profile record UID linked via Commander 18.2.2+ pam profile link/unlink (RFT_PAM_PROFILE)."
         },
         "shared_folder": {
           "type": "string",
@@ -1497,6 +1510,10 @@
         },
         "pam_configuration_uid_ref": {
           "$ref": "#/$defs/uid_ref"
+        },
+        "pam_profile_uid_ref": {
+          "$ref": "#/$defs/uid_ref",
+          "description": "Optional PAM profile record UID linked via Commander 18.2.2+ pam profile link/unlink (RFT_PAM_PROFILE)."
         },
         "shared_folder": {
           "type": "string",

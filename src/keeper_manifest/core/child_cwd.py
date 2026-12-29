@@ -84,6 +84,7 @@ _DANGEROUS_LOADER_ENV_KEYS: frozenset[str] = frozenset(
         "IFS",
         "NODE_OPTIONS",
         "OPENSSL_CONF",
+        "PROMPT_COMMAND",
         "PYTHONHOME",
         "PYTHONINSPECT",
         "PYTHONOPT",
@@ -91,7 +92,7 @@ _DANGEROUS_LOADER_ENV_KEYS: frozenset[str] = frozenset(
         "PYTHONUSERBASE",
     }
 )
-_DANGEROUS_LOADER_ENV_PREFIXES: tuple[str, ...] = ("DYLD_", "LD_", "TF_CLI_ARGS")
+_DANGEROUS_LOADER_ENV_PREFIXES: tuple[str, ...] = ("BASH_FUNC_", "DYLD_", "LD_", "TF_CLI_ARGS")
 
 
 def _is_dangerous_loader_env_key(key: str) -> bool:
@@ -101,12 +102,19 @@ def _is_dangerous_loader_env_key(key: str) -> bool:
 
 def child_env_for_private_cwd(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """Copy *env*, drop loader/injection vars, and sanitize ``PYTHONPATH`` and ``PATH``."""
+    from keeper_manifest.auth._config_probe import normalize_commander_config_path  # noqa: PLC0415
+
     source = os.environ if env is None else env
     result = {k: v for k, v in source.items() if not _is_dangerous_loader_env_key(k)}
     for name in _PATH_ENV_VARS:
-        value = result.get(name)
-        if value and value.strip():
-            result[name] = os.path.abspath(os.path.expanduser(value))
+        if name in result:
+            raw_val = result.get(name)
+            if raw_val and raw_val.strip():
+                normalized = normalize_commander_config_path(raw_val)
+                if normalized:
+                    result[name] = os.path.abspath(os.path.expanduser(normalized))
+                else:
+                    result.pop(name, None)
     if "PYTHONPATH" in result:
         cleaned_pp = sanitize_pythonpath(result["PYTHONPATH"])
         if cleaned_pp:

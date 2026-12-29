@@ -181,6 +181,11 @@
         "resource_uid_ref": {
           "$ref": "#/$defs/non_empty_string"
         },
+        "pam_profile": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt-in Commander 18.2.2+ flag: emit --pam-profile on first configuration of a general pamUser rotation profile with --resource."
+        },
         "password_complexity": {
           "type": "string",
           "pattern": "^\\d+,\\d+,\\d+,\\d+,\\d+(?:,[^,]*)?$"
