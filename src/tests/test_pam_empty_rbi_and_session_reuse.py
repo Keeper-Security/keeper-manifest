@@ -854,3 +854,523 @@ def test_first_manifest_target_mc_skips_empty_candidates() -> None:
         )
         is None
     )
+
+
+def test_discover_rbi_no_manifest_refreshes_tokenless_cached_params_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scoped CLI discover exercises real _get_keeper_params() to refresh tokenless cache once."""
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin, **_kw: "/usr/bin/keeper",
+    )
+    monkeypatch.delenv("KEEPER_MANIFEST_LOGIN_HELPER", raising=False)
+    login_calls = 0
+    seen_tokens: list[str] = []
+
+    class _FakeLoginHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("admin@example.com", "pw", "totp")
+
+        def keeper_login(self, email: str, _password: str, _totp_secret: str, **_extra: Any) -> Any:
+            nonlocal login_calls
+            login_calls += 1
+            return types.SimpleNamespace(session_token="fresh-token", user=email)
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _FakeLoginHelper)
+    provider = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider._keeper_params = types.SimpleNamespace(session_token="", user="admin@example.com")
+    provider._keeper_login_attempted = True
+    monkeypatch.setattr(
+        provider,
+        "_run_cmd",
+        lambda args: (
+            '[{"type": "record", "uid": "RBI1", "name": "browser-1", '
+            '"details": "Type: pamRemoteBrowser"}]'
+            if args and args[0] == "ls"
+            else '{"record_uid": "RBI1", "type": "pamRemoteBrowser", "title": "browser-1", "fields": []}'
+        ),
+    )
+    monkeypatch.setattr(
+        provider,
+        "_enrich_pam_remote_browser_dag_options",
+        lambda _recs: seen_tokens.append(
+            str(getattr(provider._keeper_params, "session_token", ""))
+        ),
+    )
+    monkeypatch.setattr(provider, "_enrich_pam_user_rotation_settings", lambda _recs: None)
+
+    records = provider.discover()
+    assert len(records) == 1
+    assert records[0].resource_type == "pamRemoteBrowser"
+    assert login_calls == 1
+    assert seen_tokens == ["fresh-token"]
+
+
+def test_discover_rbi_no_manifest_still_tokenless_after_refresh_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real _get_keeper_params() returning tokenless params after one refresh raises CapabilityError."""
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin, **_kw: "/usr/bin/keeper",
+    )
+    monkeypatch.delenv("KEEPER_MANIFEST_LOGIN_HELPER", raising=False)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers._pam_core_discover.tunnel_dag_class",
+        lambda: object,
+    )
+    monkeypatch.setattr(
+        pam_core_mod,
+        "tunnel_get_keeper_tokens",
+        lambda: lambda _p: (_ for _ in ()).throw(AssertionError("must not call get_keeper_tokens")),
+    )
+    login_calls = 0
+
+    class _TokenlessLoginHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("admin@example.com", "pw", "totp")
+
+        def keeper_login(self, email: str, _password: str, _totp_secret: str, **_extra: Any) -> Any:
+            nonlocal login_calls
+            login_calls += 1
+            return types.SimpleNamespace(session_token="", user=email)
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _TokenlessLoginHelper)
+    provider = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider._keeper_params = types.SimpleNamespace(session_token="", user="admin@example.com")
+    provider._keeper_login_attempted = True
+    monkeypatch.setattr(
+        provider,
+        "_run_cmd",
+        lambda args: (
+            '[{"type": "record", "uid": "RBI1", "name": "browser-1", '
+            '"details": "Type: pamRemoteBrowser"}]'
+            if args and args[0] == "ls"
+            else '{"record_uid": "RBI1", "type": "pamRemoteBrowser", "title": "browser-1", "fields": []}'
+        ),
+    )
+    monkeypatch.setattr(provider, "_enrich_pam_user_rotation_settings", lambda _recs: None)
+
+    with pytest.raises(CapabilityError, match="non-empty Keeper session token"):
+        provider.discover()
+    assert login_calls == 1
+    assert provider._keeper_params is None
+
+
+def test_discover_rbi_no_manifest_auth_failure_and_identity_switch_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real auth errors propagate and identity mismatch during tokenless refresh fails closed."""
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin, **_kw: "/usr/bin/keeper",
+    )
+    monkeypatch.delenv("KEEPER_MANIFEST_LOGIN_HELPER", raising=False)
+
+    class _FailingLoginHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("admin@example.com", "pw", "totp")
+
+        def keeper_login(
+            self, _email: str, _password: str, _totp_secret: str, **_extra: Any
+        ) -> Any:
+            raise CapabilityError(reason="mfa denied", next_action="approve MFA and retry")
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _FailingLoginHelper)
+    provider = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider._keeper_params = types.SimpleNamespace(session_token="", user="admin@example.com")
+    provider._keeper_login_attempted = True
+    monkeypatch.setattr(
+        provider,
+        "_run_cmd",
+        lambda args: (
+            '[{"type": "record", "uid": "RBI1", "name": "browser-1", '
+            '"details": "Type: pamRemoteBrowser"}]'
+            if args and args[0] == "ls"
+            else '{"record_uid": "RBI1", "type": "pamRemoteBrowser", "title": "browser-1", "fields": []}'
+        ),
+    )
+    with pytest.raises(CapabilityError, match="mfa denied"):
+        provider.discover()
+    assert provider._keeper_params is None
+
+    class _WrongUserLoginHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("other@example.com", "pw", "totp")
+
+        def keeper_login(self, email: str, _password: str, _totp_secret: str, **_extra: Any) -> Any:
+            return types.SimpleNamespace(session_token="fresh-token", user=email)
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _WrongUserLoginHelper)
+    provider2 = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider2._keeper_params = types.SimpleNamespace(session_token="", user="admin@example.com")
+    provider2._keeper_login_attempted = True
+    monkeypatch.setattr(
+        provider2,
+        "_run_cmd",
+        lambda args: (
+            '[{"type": "record", "uid": "RBI1", "name": "browser-1", '
+            '"details": "Type: pamRemoteBrowser"}]'
+            if args and args[0] == "ls"
+            else '{"record_uid": "RBI1", "type": "pamRemoteBrowser", "title": "browser-1", "fields": []}'
+        ),
+    )
+    with pytest.raises(CapabilityError, match="switched identity"):
+        provider2.discover()
+    assert provider2._keeper_params is None
+
+
+def test_discover_rbi_no_manifest_invalidates_caches_and_rejects_tenant_or_mc_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tokenless refresh resets read cache/_last_in_process_params/_session_generation and rejects tenant/MC drift."""
+    import sys
+
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin, **_kw: "/usr/bin/keeper",
+    )
+    monkeypatch.delenv("KEEPER_MANIFEST_LOGIN_HELPER", raising=False)
+
+    def _run_ls_get(args: list[str]) -> str:
+        if args and args[0] == "ls":
+            return (
+                '[{"type": "record", "uid": "RBI1", "name": "browser-1", '
+                '"details": "Type: pamRemoteBrowser"}]'
+            )
+        return (
+            '{"record_uid": "RBI1", "type": "pamRemoteBrowser", "title": "browser-1", "fields": []}'
+        )
+
+    # 1. Populated read cache, _last_in_process_params, and _session_generation all reset cleanly on refresh.
+    class _MatchingTenantHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("admin@example.com", "pw", "totp")
+
+        def keeper_login(self, email: str, _password: str, _totp_secret: str, **_extra: Any) -> Any:
+            return types.SimpleNamespace(session_token="fresh-tok", user=email, enterprise_id=42)
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _MatchingTenantHelper)
+    provider = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    stale = types.SimpleNamespace(session_token="", user="admin@example.com", enterprise_id=42)
+    provider._keeper_params = stale
+    provider._last_in_process_params = stale
+    provider._keeper_login_attempted = True
+    gen_before = int(getattr(provider, "_session_generation", 0))
+    rc = provider._get_read_cache()
+    assert rc.get_or_load("scope", "k", lambda: [{"stale": True}], namespace="test") == [
+        {"stale": True}
+    ]
+    inv_before = rc.stats()["invalidations"]
+    monkeypatch.setattr(provider, "_run_cmd", _run_ls_get)
+    monkeypatch.setattr(provider, "_enrich_pam_remote_browser_dag_options", lambda _recs: None)
+    monkeypatch.setattr(provider, "_enrich_pam_user_rotation_settings", lambda _recs: None)
+
+    provider.discover()
+    assert provider._last_in_process_params is None
+    assert int(getattr(provider, "_session_generation", 0)) == gen_before + 1
+    assert rc.stats()["invalidations"] > inv_before
+    assert rc.get_or_load("scope", "k", lambda: [{"fresh": True}], namespace="test") == [
+        {"fresh": True}
+    ]
+    assert provider._keeper_params.session_token == "fresh-tok"
+
+    # 2. Changed enterprise_id (tenant drift) fails closed.
+    class _WrongTenantHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("admin@example.com", "pw", "totp")
+
+        def keeper_login(self, email: str, _password: str, _totp_secret: str, **_extra: Any) -> Any:
+            return types.SimpleNamespace(session_token="fresh-tok", user=email, enterprise_id=99)
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _WrongTenantHelper)
+    provider_tenant = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider_tenant._keeper_params = types.SimpleNamespace(
+        session_token="", user="admin@example.com", enterprise_id=42
+    )
+    provider_tenant._keeper_login_attempted = True
+    monkeypatch.setattr(provider_tenant, "_run_cmd", _run_ls_get)
+    with pytest.raises(CapabilityError, match="switched tenant"):
+        provider_tenant.discover()
+    assert provider_tenant._keeper_params is None
+
+    # 3. Active managed-company context cleared by invalidation fails closed instead of silently switching to MSP parent.
+    fake_msp = types.SimpleNamespace(current_mc_id=777, mc_params_dict={"777": object()})
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.msp", fake_msp)
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _MatchingTenantHelper)
+    provider_mc = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider_mc._keeper_params = types.SimpleNamespace(
+        session_token="", user="admin@example.com", enterprise_id=42
+    )
+    provider_mc._keeper_login_attempted = True
+    monkeypatch.setattr(provider_mc, "_run_cmd", _run_ls_get)
+    with pytest.raises(CapabilityError, match="managed-company"):
+        provider_mc.discover()
+    assert provider_mc._keeper_params is None
+
+
+def test_discover_rbi_tokenless_refresh_rejects_tenant_id_drift(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real _get_keeper_params() rejects tenant_id drift when enterprise_id is absent."""
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin, **_kw: "/usr/bin/keeper",
+    )
+    monkeypatch.delenv("KEEPER_MANIFEST_LOGIN_HELPER", raising=False)
+
+    def _run_ls_get(args: list[str]) -> str:
+        if args and args[0] == "ls":
+            return (
+                '[{"type": "record", "uid": "RBI1", "name": "browser-1", '
+                '"details": "Type: pamRemoteBrowser"}]'
+            )
+        return (
+            '{"record_uid": "RBI1", "type": "pamRemoteBrowser", "title": "browser-1", "fields": []}'
+        )
+
+    class _TenantBHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("admin@example.com", "pw", "totp")
+
+        def keeper_login(self, email: str, _password: str, _totp_secret: str, **_extra: Any) -> Any:
+            return types.SimpleNamespace(
+                session_token="fresh-tok", user=email, tenant_id="TENANT_B"
+            )
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _TenantBHelper)
+    provider = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider._keeper_params = types.SimpleNamespace(
+        session_token="", user="admin@example.com", tenant_id="TENANT_A"
+    )
+    provider._keeper_login_attempted = True
+    monkeypatch.setattr(provider, "_run_cmd", _run_ls_get)
+    with pytest.raises(CapabilityError, match="switched tenant"):
+        provider.discover()
+    assert provider._keeper_params is None
+
+
+@pytest.mark.parametrize("refreshed_user", ["", None])
+def test_discover_rbi_tokenless_refresh_rejects_missing_or_empty_user(
+    monkeypatch: pytest.MonkeyPatch,
+    refreshed_user: str | None,
+) -> None:
+    """Real _get_keeper_params() fails closed if refreshed user is empty or None."""
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin, **_kw: "/usr/bin/keeper",
+    )
+    monkeypatch.delenv("KEEPER_MANIFEST_LOGIN_HELPER", raising=False)
+
+    def _run_ls_get(args: list[str]) -> str:
+        if args and args[0] == "ls":
+            return (
+                '[{"type": "record", "uid": "RBI1", "name": "browser-1", '
+                '"details": "Type: pamRemoteBrowser"}]'
+            )
+        return (
+            '{"record_uid": "RBI1", "type": "pamRemoteBrowser", "title": "browser-1", "fields": []}'
+        )
+
+    class _MissingUserHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("admin@example.com", "pw", "totp")
+
+        def keeper_login(
+            self, _email: str, _password: str, _totp_secret: str, **_extra: Any
+        ) -> Any:
+            return types.SimpleNamespace(session_token="fresh-tok", user=refreshed_user)
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _MissingUserHelper)
+    provider = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider._keeper_params = types.SimpleNamespace(session_token="", user="admin@example.com")
+    provider._keeper_login_attempted = True
+    monkeypatch.setattr(provider, "_run_cmd", _run_ls_get)
+    with pytest.raises(CapabilityError, match="switched identity"):
+        provider.discover()
+    assert provider._keeper_params is None
+
+
+def test_discover_rbi_tokenless_refresh_rejects_mc_id_none_to_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real _get_keeper_params() rejects None -> <mc_id> managed-company transition on refresh."""
+    import sys
+
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin, **_kw: "/usr/bin/keeper",
+    )
+    monkeypatch.delenv("KEEPER_MANIFEST_LOGIN_HELPER", raising=False)
+    monkeypatch.delitem(sys.modules, "keepercommander.commands.msp", raising=False)
+
+    def _run_ls_get(args: list[str]) -> str:
+        if args and args[0] == "ls":
+            return (
+                '[{"type": "record", "uid": "RBI1", "name": "browser-1", '
+                '"details": "Type: pamRemoteBrowser"}]'
+            )
+        return (
+            '{"record_uid": "RBI1", "type": "pamRemoteBrowser", "title": "browser-1", "fields": []}'
+        )
+
+    class _SwitchingMcHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("admin@example.com", "pw", "totp")
+
+        def keeper_login(self, email: str, _password: str, _totp_secret: str, **_extra: Any) -> Any:
+            monkeypatch.setitem(
+                sys.modules,
+                "keepercommander.commands.msp",
+                types.SimpleNamespace(current_mc_id=123),
+            )
+            return types.SimpleNamespace(session_token="fresh-tok", user=email)
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _SwitchingMcHelper)
+    provider = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider._keeper_params = types.SimpleNamespace(session_token="", user="admin@example.com")
+    provider._keeper_login_attempted = True
+    monkeypatch.setattr(provider, "_run_cmd", _run_ls_get)
+    with pytest.raises(CapabilityError, match="managed-company"):
+        provider.discover()
+    assert provider._keeper_params is None
+
+
+@pytest.mark.parametrize(
+    ("previous_mc", "refreshed_mc"),
+    [
+        ("MC_A", "MC_B"),
+        ("MC_A", None),
+        (None, "MC_B"),
+    ],
+)
+def test_discover_rbi_tokenless_refresh_rejects_mc_enterprise_id_drift(
+    monkeypatch: pytest.MonkeyPatch,
+    previous_mc: str | None,
+    refreshed_mc: str | None,
+) -> None:
+    """Real discover() fails closed when mc_enterprise_id drifts with global current_mc_id=None."""
+    import sys
+
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin, **_kw: "/usr/bin/keeper",
+    )
+    monkeypatch.delenv("KEEPER_MANIFEST_LOGIN_HELPER", raising=False)
+    fake_msp = types.SimpleNamespace(current_mc_id=None, mc_params_dict={})
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.msp", fake_msp)
+
+    def _run_ls_get(args: list[str]) -> str:
+        if args and args[0] == "ls":
+            return (
+                '[{"type": "record", "uid": "RBI1", "name": "browser-1", '
+                '"details": "Type: pamRemoteBrowser"}]'
+            )
+        return (
+            '{"record_uid": "RBI1", "type": "pamRemoteBrowser", "title": "browser-1", "fields": []}'
+        )
+
+    class _DriftingMcHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("admin@example.com", "pw", "totp")
+
+        def keeper_login(self, email: str, _password: str, _totp_secret: str, **_extra: Any) -> Any:
+            return types.SimpleNamespace(
+                session_token="fresh-tok",
+                user=email,
+                mc_enterprise_id=refreshed_mc,
+            )
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _DriftingMcHelper)
+    provider = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider._keeper_params = types.SimpleNamespace(
+        session_token="",
+        user="admin@example.com",
+        mc_enterprise_id=previous_mc,
+    )
+    provider._keeper_login_attempted = True
+    monkeypatch.setattr(provider, "_run_cmd", _run_ls_get)
+    with pytest.raises(CapabilityError, match="managed-company"):
+        provider.discover()
+    assert provider._keeper_params is None
+
+
+def test_discover_rbi_tokenless_refresh_accepts_matching_mc_enterprise_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real discover() succeeds when mc_enterprise_id stays consistent across tokenless refresh."""
+    import sys
+
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin, **_kw: "/usr/bin/keeper",
+    )
+    monkeypatch.delenv("KEEPER_MANIFEST_LOGIN_HELPER", raising=False)
+    fake_msp = types.SimpleNamespace(current_mc_id=None, mc_params_dict={})
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.msp", fake_msp)
+
+    def _run_ls_get(args: list[str]) -> str:
+        if args and args[0] == "ls":
+            return (
+                '[{"type": "record", "uid": "RBI1", "name": "browser-1", '
+                '"details": "Type: pamRemoteBrowser"}]'
+            )
+        return (
+            '{"record_uid": "RBI1", "type": "pamRemoteBrowser", "title": "browser-1", "fields": []}'
+        )
+
+    class _MatchingMcHelper:
+        def load_keeper_creds(self) -> tuple[str, str, str]:
+            return ("admin@example.com", "pw", "totp")
+
+        def keeper_login(self, email: str, _password: str, _totp_secret: str, **_extra: Any) -> Any:
+            return types.SimpleNamespace(
+                session_token="fresh-tok",
+                user=email,
+                mc_enterprise_id="MC_A",
+            )
+
+    monkeypatch.setattr("keeper_manifest.auth.EnvLoginHelper", _MatchingMcHelper)
+    provider = CommanderCliProvider(folder_uid="FLD_RBI", manifest_source=None)
+    provider._keeper_params = types.SimpleNamespace(
+        session_token="",
+        user="admin@example.com",
+        mc_enterprise_id="MC_A",
+    )
+    provider._keeper_login_attempted = True
+    seen_tokens: list[str] = []
+    monkeypatch.setattr(provider, "_run_cmd", _run_ls_get)
+    monkeypatch.setattr(
+        provider,
+        "_enrich_pam_remote_browser_dag_options",
+        lambda _recs: seen_tokens.append(
+            str(getattr(provider._keeper_params, "session_token", ""))
+        ),
+    )
+    monkeypatch.setattr(provider, "_enrich_pam_user_rotation_settings", lambda _recs: None)
+
+    records = provider.discover()
+    assert len(records) == 1
+    assert records[0].resource_type == "pamRemoteBrowser"
+    assert seen_tokens == ["fresh-tok"]
+    assert provider._keeper_params is not None
+    assert provider._keeper_params.mc_enterprise_id == "MC_A"

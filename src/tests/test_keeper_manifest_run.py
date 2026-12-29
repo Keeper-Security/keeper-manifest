@@ -53,7 +53,8 @@ def test_keeper_manifest_run_with_mock_provider_exits_capability_error() -> None
     result = _run(["--provider", "mock", "keeper-run", "pam", "gateway", "list"])
 
     assert result.exit_code == 5
-    assert "requires --provider commander" in result.output
+    assert "keeper-manifest keeper-run requires --provider commander" in result.output
+    assert "keeper-manifest --provider commander keeper-run <commander-command>" in result.output
     assert "mock provider has no Commander session" in result.output
 
 

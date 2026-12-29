@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -134,7 +135,7 @@ def test_enterprise_commander_apply_team_update_wired(monkeypatch: pytest.Monkey
 
 
 def test_enterprise_commander_apply_role_create_wired(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Role CREATE should reach EnterpriseRoleCommand (no CapabilityError)."""
+    """Role CREATE should reach EnterpriseRoleCommand with verified post-CREATE role readback."""
     from keeper_manifest.core.diff import Change, ChangeKind
 
     change = Change(
@@ -155,11 +156,30 @@ def test_enterprise_commander_apply_role_create_wired(monkeypatch: pytest.Monkey
     src = manifest.model_dump(mode="python", exclude_none=True, by_alias=True)
     prov = CommanderCliProvider(folder_uid=None, manifest_source=src)
     refresh_calls: list[object] = []
+    fake_params = SimpleNamespace(enterprise={"roles": []})
 
-    def fake_refresh(self: CommanderCliProvider, operation: object) -> None:
-        refresh_calls.append(operation)
+    class _FakeRoleCmd:
+        def execute(self, p: Any, **_kwargs: Any) -> None:
+            p.enterprise["roles"].append({"role_id": 7001, "data": {"displayname": "Admins"}})
 
+    import sys as _sys
+
+    monkeypatch.setitem(
+        _sys.modules,
+        "keepercommander.commands.enterprise",
+        type("FakeMod", (), {"EnterpriseRoleCommand": _FakeRoleCmd})(),
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: fake_params)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
+
+    def fake_refresh(self: CommanderCliProvider, operation: Any) -> Any:
+        refresh_calls.append(operation)
+        return operation()
+
     monkeypatch.setattr(CommanderCliProvider, "_with_keeper_session_refresh", fake_refresh)
 
     outcomes = prov.apply_enterprise_plan(plan, manifest, dry_run=False)
@@ -167,6 +187,7 @@ def test_enterprise_commander_apply_role_create_wired(monkeypatch: pytest.Monkey
     assert refresh_calls
     assert [out.action for out in outcomes] == ["create"]
     assert outcomes[0].details["role_name"] == "Admins"
+    assert outcomes[0].keeper_uid == "7001"
 
 
 def test_enterprise_commander_apply_node_create_resolves_canonical_parent_ref(
@@ -249,16 +270,21 @@ def test_enterprise_commander_apply_node_create_resolves_canonical_parent_ref(
         operation()
 
     monkeypatch.setattr(CommanderCliProvider, "_with_keeper_session_refresh", _run_op)
-    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: object())
+    fake_params = SimpleNamespace(
+        enterprise={"nodes": [{"node_id": 100, "data": {"displayname": "Acme Demo Martin MSPlab"}}]}
+    )
+    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: fake_params)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
 
     outcomes = prov.apply_enterprise_plan(plan, manifest, dry_run=False)
 
     assert [out.action for out in outcomes] == ["create"]
     assert captured_node_kwargs, "EnterpriseNodeCommand was never invoked"
     parent_kwarg = captured_node_kwargs[0].get("parent")
-    assert parent_kwarg == "Acme Demo Martin MSPlab", (
-        f"expected resolved display name; got {parent_kwarg!r}"
-    )
+    assert parent_kwarg == "100", f"expected verified node_id; got {parent_kwarg!r}"
 
 
 def test_enterprise_commander_apply_node_create_wired(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -367,26 +393,57 @@ def test_enterprise_commander_apply_user_update_role_uses_full_email(
             # NOTE: no "email" key
         },
     )
+    role_noop = Change(
+        kind=ChangeKind.NOOP,
+        uid_ref="platform-engineer",
+        resource_type="enterprise_role",
+        title="Platform Engineer",
+        keeper_uid="9901",
+        before={},
+        after={"uid_ref": "platform-engineer", "name": "Platform Engineer"},
+        reason="external: tenant-pre-existing object adopted by reference | role_id=9901",
+    )
     from keeper_manifest.core import build_plan
     from keeper_manifest.core.enterprise_graph import enterprise_apply_order
 
     order = enterprise_apply_order(manifest_obj)
-    plan = build_plan("lab", [change], order)
+    plan = build_plan("lab", [role_noop, change], order)
     src = manifest_obj.model_dump(mode="python", exclude_none=True, by_alias=True)
     prov = CommanderCliProvider(folder_uid=None, manifest_source=src)
 
     captured_user_kwargs: list[dict[str, Any]] = []
+    fake_params = SimpleNamespace(
+        enterprise={
+            "users": [
+                {
+                    "enterprise_user_id": 1403011196780557,
+                    "username": "platform-engineer@example.com",
+                }
+            ],
+            "roles": [{"role_id": 9901, "data": {"displayname": "Platform Engineer"}}],
+            "role_users": [],
+            "managed_nodes": [],
+        }
+    )
 
     class _FakeUserCommand:
-        def execute(self, _params: object, **kwargs: Any) -> None:
+        def execute(self, params: Any, **kwargs: Any) -> None:
             captured_user_kwargs.append(dict(kwargs))
+            for rid in kwargs.get("add_role") or []:
+                params.enterprise["role_users"].append(
+                    {"enterprise_user_id": 1403011196780557, "role_id": int(rid)}
+                )
 
     import sys as _sys
 
     fake_ent_module = type("FakeMod", (), {"EnterpriseUserCommand": _FakeUserCommand})()
     monkeypatch.setitem(_sys.modules, "keepercommander.commands.enterprise", fake_ent_module)
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
-    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: object())
+    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: fake_params)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
 
     def _run_op(self: CommanderCliProvider, operation: object) -> None:
         operation()
@@ -395,13 +452,14 @@ def test_enterprise_commander_apply_user_update_role_uses_full_email(
 
     outcomes = prov.apply_enterprise_plan(plan, manifest_obj, dry_run=False)
 
-    assert [out.action for out in outcomes] == ["update"]
+    assert [out.action for out in outcomes if out.uid_ref == "platform-engineer-user"] == ["update"]
     assert captured_user_kwargs, "EnterpriseUserCommand was never invoked"
     email_kwarg = captured_user_kwargs[0].get("email") or []
     assert len(email_kwarg) == 1
     assert email_kwarg[0] == "platform-engineer@example.com", (
         f"expected full email from change.title; got {email_kwarg[0]!r}"
     )
+    assert captured_user_kwargs[0].get("add_role") == ["9901"]
 
 
 def test_enterprise_commander_apply_team_update_dry_run() -> None:
@@ -464,9 +522,16 @@ def test_enterprise_commander_apply_user_create_resolves_symbolic_node_uid_ref(
     captured_node_kwargs: list[dict[str, Any]] = []
     captured_user_kwargs: list[dict[str, Any]] = []
 
+    fake_params = SimpleNamespace(
+        enterprise={"nodes": [{"node_id": 100, "data": {"displayname": "Acme Root"}}]}
+    )
+
     class _FakeNodeCommand:
-        def execute(self, _params: object, **kwargs: Any) -> None:
+        def execute(self, p: Any, **kwargs: Any) -> None:
             captured_node_kwargs.append(dict(kwargs))
+            p.enterprise["nodes"].append(
+                {"node_id": 101, "data": {"displayname": kwargs["node"][0]}}
+            )
 
     class _FakeUserCommand:
         def execute(self, _params: object, **kwargs: Any) -> None:
@@ -482,7 +547,11 @@ def test_enterprise_commander_apply_user_create_resolves_symbolic_node_uid_ref(
     )()
     monkeypatch.setitem(_sys.modules, "keepercommander.commands.enterprise", fake_ent_module)
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
-    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: object())
+    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: fake_params)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
 
     def _run_op(self: CommanderCliProvider, operation: object) -> None:
         operation()
@@ -492,5 +561,5 @@ def test_enterprise_commander_apply_user_create_resolves_symbolic_node_uid_ref(
     outcomes = prov.apply_enterprise_plan(plan, manifest_obj, dry_run=False)
     assert any(o.action == "create" and o.uid_ref == "node.example.team" for o in outcomes)
     assert any(o.action == "create" and o.uid_ref == "user.alice" for o in outcomes)
-    assert captured_node_kwargs and captured_node_kwargs[0].get("parent") == "Acme Root"
-    assert captured_user_kwargs and captured_user_kwargs[0].get("node") == "Example Team"
+    assert captured_node_kwargs and captured_node_kwargs[0].get("parent") == "100"
+    assert captured_user_kwargs and captured_user_kwargs[0].get("node") == "101"

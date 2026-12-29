@@ -50,6 +50,7 @@ def _write_federated_config(
         doc["appOwnerPublicKey"] = owner_key
     path = tmp_path / "federated-ksm.json"
     path.write_text(json.dumps(doc), encoding="utf-8")
+    path.chmod(0o600)
     return path
 
 

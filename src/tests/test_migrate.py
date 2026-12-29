@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import textwrap
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 import yaml
 
-from keeper_manifest.migrate.plan import build_plan, save_plan
+from keeper_manifest.migrate.plan import _build_file_plan, build_plan, save_plan
 from keeper_manifest.migrate.rewriter import apply_plan, load_rewrite_plan_sha256, load_uid_map
 from keeper_manifest.migrate.scanner import (
     CredentialCandidate,
+    _should_ignore,
     deduplicate,
     detect_file_type,
     group_by_file,
@@ -61,6 +63,18 @@ class TestDetectFileType:
         wf = tmp_path / ".github" / "workflows" / "ci.yml"
         wf.parent.mkdir(parents=True)
         assert detect_file_type(wf) == "github_actions"
+
+    def test_github_actions_windows_paths(self):
+        assert detect_file_type(PureWindowsPath(r".github\workflows\ci.yml")) == "github_actions"
+        assert detect_file_type(PureWindowsPath(r".github\workflows\ci.yaml")) == "github_actions"
+        assert (
+            detect_file_type(PureWindowsPath(r"C:\repo\.github\workflows\deploy.yml"))
+            == "github_actions"
+        )
+        assert detect_file_type(r".github\workflows\ci.yml") == "github_actions"
+        assert detect_file_type(PureWindowsPath(r".GitHub\Workflows\ci.yml")) == "github_actions"
+        assert detect_file_type(PureWindowsPath(r".github\workflows_backup\ci.yml")) == "yaml"
+        assert detect_file_type(PureWindowsPath(r".github\workflows.yml")) == "yaml"
 
 
 # ── scan_file ─────────────────────────────────────────────────────────────────
@@ -249,6 +263,51 @@ class TestScanPath:
     def test_scanner_rejects_root_path(self):
         with pytest.raises(ValueError, match="refusing wide scan"):
             scan_path("/")
+
+    def test_scan_path_classifies_github_workflow_and_trailing_slash_ignore(self, tmp_path):
+        wf_dir = tmp_path / ".github" / "workflows"
+        wf_dir.mkdir(parents=True)
+        _write(wf_dir, "ci.yml", "env:\n  API_SECRET: supersecretvalue123\n")
+        ignored = tmp_path / "ignored_dir"
+        ignored.mkdir()
+        _write(
+            ignored,
+            ".env",
+            "DATABASE_PASSWORD=shouldbeignored123\n",  # pragma: allowlist secret
+        )
+        results = scan_path(tmp_path, ignore_patterns=("ignored_dir/",))
+        assert any(c.file_type == "github_actions" for c in results)
+        assert not any("ignored_dir" in c.file.parts for c in results)
+
+    def test_nested_directory_ignore_pattern_and_windows_separators(self, tmp_path):
+        nested_ignored = tmp_path / "nested" / "ignored_dir"
+        nested_ignored.mkdir(parents=True)
+        ignored_env = _write(nested_ignored, ".env", "DATABASE_PASSWORD=shouldbeignored123\n")
+        control = tmp_path / "app"
+        control.mkdir()
+        control_env = _write(control, ".env", "API_SECRET=controlsecretvalue123\n")
+
+        results = scan_path(tmp_path, ignore_patterns=("nested/ignored_dir/",))
+        resolved_files = {c.file.resolve() for c in results}
+        assert ignored_env.resolve() not in resolved_files
+        assert control_env.resolve() in resolved_files
+
+        assert (
+            _should_ignore(
+                PureWindowsPath(r"nested\ignored_dir\.env"),
+                PureWindowsPath("."),
+                ("nested/ignored_dir/",),
+            )
+            is True
+        )
+        assert (
+            _should_ignore(
+                PureWindowsPath(r"nested\ignored_other\.env"),
+                PureWindowsPath("."),
+                ("nested/ignored_dir/",),
+            )
+            is False
+        )
 
 
 # ── deduplicate / group_by_file ───────────────────────────────────────────────
@@ -536,6 +595,44 @@ class TestShellTransformer:
         assert plan.file_plans
 
 
+class TestGitHubActionsTransformer:
+    def test_job_scope_env_rejected_by_plan_guard(self, tmp_path):
+        wf_dir = tmp_path / ".github" / "workflows"
+        wf_dir.mkdir(parents=True)
+        wf = _write(
+            wf_dir,
+            "ci.yml",
+            """\
+            name: CI
+            on: [push]
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                env:
+                  API_KEY: supersecretvalue123
+                steps:
+                  - uses: actions/checkout@v4
+            """,
+        )
+        detected_type = detect_file_type(wf)
+        assert detected_type == "github_actions"
+        assert detect_file_type(PureWindowsPath(r".github\workflows\ci.yml")) == "github_actions"
+
+        candidate = CredentialCandidate(
+            file=wf,
+            line_number=7,
+            key_name="API_KEY",
+            value_preview="supe***",
+            confidence=0.9,
+            pattern_type="env_var",
+            file_type=detected_type,
+            context="API_KEY: supe***",
+            severity="HIGH",
+        )
+        with pytest.raises(ValueError, match="step env/with mappings only"):
+            _build_file_plan(wf, [candidate], {}, {}, tmp_path)
+
+
 # ── apply_plan (rewriter) ─────────────────────────────────────────────────────
 
 
@@ -640,10 +737,11 @@ class TestApplyPlan:
             backup=False,
             expected_plan_sha256=load_rewrite_plan_sha256(out),
         )
-        assert stat.S_IMODE((src / "ksm_init.py").stat().st_mode) == 0o644
-        assert not (src / "ksm_init.py").stat().st_mode & 0o111
-        # Verified ksm-env.sh is executable by owner only (0o700).
-        assert stat.S_IMODE((src / "ksm-env.sh").stat().st_mode) == 0o700
+        if os.name != "nt":
+            assert stat.S_IMODE((src / "ksm_init.py").stat().st_mode) == 0o644
+            assert not (src / "ksm_init.py").stat().st_mode & 0o111
+            # Verified ksm-env.sh is executable by owner only (0o700).
+            assert stat.S_IMODE((src / "ksm-env.sh").stat().st_mode) == 0o700
 
 
 # ── load_uid_map ─────────────────────────────────────────────────────────────
@@ -672,11 +770,97 @@ class TestLoadUidMap:
 
 class TestInjectSdk:
     def test_python_creates_ksm_init(self, tmp_path):
+        import ast
+
         written = inject_sdk(tmp_path, "python", ["DATABASE_PASSWORD", "API_KEY"])
         assert any("ksm_init.py" in str(p) for p in written)
-        content = (tmp_path / "ksm_init.py").read_text()
+        content = (tmp_path / "ksm_init.py").read_text(encoding="utf-8")
         assert "DATABASE_PASSWORD" in content
         assert "API_KEY" in content
+        for forbidden in (
+            "FileKeyValueStorage",
+            "PrivateFileKeyValueStorage",
+            "keeper_secrets_manager_core",
+            "keeper_manifest",
+            "SecretsManager",
+            "subprocess",
+        ):
+            assert forbidden not in content
+        tree = ast.parse(content)
+        imported_modules: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported_modules.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module is not None:
+                imported_modules.add(node.module)
+        assert imported_modules == {"__future__", "os", "sys"}
+
+    def test_python_ksm_init_missing_env_vars_guides_and_exits_0(self, tmp_path: Path) -> None:
+        import os
+        import subprocess
+        import sys
+
+        out_dir = tmp_path / "app"
+        out_dir.mkdir()
+        inject_sdk(out_dir, "python", ["DATABASE_PASSWORD", "API_KEY"])
+        ksm_init = out_dir / "ksm_init.py"
+
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in {"DATABASE_PASSWORD", "API_KEY", "KSM_SKIP_INIT", "PYTHONPATH"}
+        }
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", str(ksm_init)],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "DATABASE_PASSWORD" in proc.stderr
+        assert "API_KEY" in proc.stderr
+        assert "keeper-manifest run --" in proc.stderr
+        assert "not installed" not in proc.stderr
+        assert "ImportError" not in proc.stderr
+        assert "ModuleNotFoundError" not in proc.stderr
+
+    @pytest.mark.parametrize(
+        "extra_env",
+        [
+            {"DATABASE_PASSWORD": "set", "API_KEY": "set"},  # pragma: allowlist secret
+            {"KSM_SKIP_INIT": "1"},
+        ],
+    )
+    def test_python_ksm_init_env_vars_set_or_skipped_exits_0_silently(
+        self, tmp_path: Path, extra_env: dict[str, str]
+    ) -> None:
+        import os
+        import subprocess
+        import sys
+
+        out_dir = tmp_path / "app_ready"
+        out_dir.mkdir()
+        inject_sdk(out_dir, "python", ["DATABASE_PASSWORD", "API_KEY"])
+        ksm_init = out_dir / "ksm_init.py"
+
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in {"DATABASE_PASSWORD", "API_KEY", "KSM_SKIP_INIT", "PYTHONPATH"}
+        }
+        env.update(extra_env)
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", str(ksm_init)],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stderr == ""
 
     def test_shell_creates_ksm_env(self, tmp_path):
         written = inject_sdk(tmp_path, "shell", ["SECRET_KEY"])
@@ -778,7 +962,8 @@ def _assert_migration_receipt(
 
     receipt_path = out_dir / "migration-receipt.json"
     assert receipt_path.is_file(), f"missing migration-receipt.json in {out_dir}"
-    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
 
     raw_text = receipt_path.read_text(encoding="utf-8")
     for secret_str in forbidden_substrings:
@@ -878,8 +1063,9 @@ class TestKm38StagedPublicationAndRecovery:
         save_plan(plan, out)
 
         assert observed_stage_modes, "expected staging in a sibling .km-migrate-stage-* directory"
-        assert all(mode == 0o700 for _, mode in observed_stage_modes)
-        assert stat.S_IMODE(out.stat().st_mode) == 0o700
+        if os.name != "nt":
+            assert all(mode == 0o700 for _, mode in observed_stage_modes)
+            assert stat.S_IMODE(out.stat().st_mode) == 0o700
 
         expected_files = {
             "vault-import.yaml",
@@ -892,8 +1078,9 @@ class TestKm38StagedPublicationAndRecovery:
         for rel_name in expected_files:
             fpath = out / rel_name
             assert fpath.is_file(), f"missing {rel_name}"
-            expected_mode = 0o700 if fpath.suffix == ".sh" else 0o600
-            assert stat.S_IMODE(fpath.stat().st_mode) == expected_mode
+            if os.name != "nt":
+                expected_mode = 0o700 if fpath.suffix == ".sh" else 0o600
+                assert stat.S_IMODE(fpath.stat().st_mode) == expected_mode
             txt = fpath.read_text(encoding="utf-8")
             assert canary not in txt
             assert raw_env_line not in txt

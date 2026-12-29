@@ -677,3 +677,30 @@ def test_slack_gate_post_calls_raise_for_status(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(slack_gate, "safe_urlopen", _http_err)
     with pytest.raises(slack_gate.SlackGateError, match="HTTP 500"):
         slack_gate._post_approval_request("C1", "m", "g", "tok")
+
+
+def test_ksm_ref_pattern_style_cp1252_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    from keeper_manifest.cli import cmd_ksm_ref
+
+    class _Cp1252Stdout(io.StringIO):
+        encoding = "cp1252"
+
+    monkeypatch.setattr("sys.stdout", _Cp1252Stdout())
+    for pat in ("ksm_ref", "env_ref", "generate", "empty", "plain"):
+        glyph, _style = cmd_ksm_ref._pattern_style(pat)
+        glyph.encode("cp1252")  # must not raise UnicodeEncodeError
+
+
+def test_write_manifest_document_tmp_cleans_up_on_serialization_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from keeper_manifest.cli._manifest_source import write_manifest_document_tmp
+
+    created_dir = tmp_path / "km-merged-ser-err"
+    created_dir.mkdir()
+    monkeypatch.setattr("tempfile.mkdtemp", lambda prefix="": str(created_dir))
+    with pytest.raises(TypeError):
+        write_manifest_document_tmp({"bad": object()}, suffix=".json")
+    assert not created_dir.exists()

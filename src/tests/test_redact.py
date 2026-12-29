@@ -514,3 +514,81 @@ def test_traffic_encryption_seed_and_totp_seed_redacted_and_sealed() -> None:
     # Exact token match: unrelated "traffic_*" fields must not be over-redacted.
     assert redact({"traffic_direction": "inbound"}) == {"traffic_direction": "inbound"}
     assert redact({"traffic_mode": "proxy"}) == {"traffic_mode": "proxy"}
+
+
+def test_sealed_and_redact_handle_typeless_labels_and_homoglyphs() -> None:
+    from keeper_manifest.core.sealed import find_credential_values, is_secret_label
+
+    canary = "synthetic-homoglyph-val-42"  # pragma: allowlist secret
+    homoglyph_token = "t\u043eken"  # Cyrillic 'о' (U+043E)
+
+    # Redaction detects homoglyph keys.
+    assert redact({homoglyph_token: canary})[homoglyph_token] == REDACTED
+    assert redact({"type": "text", "label": homoglyph_token, "value": [canary]})["value"] == [
+        REDACTED
+    ]
+
+    # Sealed label detection folds confusables before ASCII folding.
+    assert is_secret_label(homoglyph_token) is True
+    assert is_secret_label("p\u0430ssw\u043erd") is True
+
+    # Typed fields using name or key (including homoglyph) are flagged.
+    for attr in ("label", "name", "key"):
+        findings = find_credential_values(
+            {"records": [{"fields": [{"type": "text", attr: homoglyph_token, "value": [canary]}]}]}
+        )
+        assert findings, f"missing typed finding for {attr}"
+
+    # Typeless {label, value}, {name, value}, and {key, value} are scanned.
+    for attr in ("label", "name", "key"):
+        findings = find_credential_values(
+            {"records": [{"custom": [{attr: homoglyph_token, "value": canary}]}]}
+        )
+        assert findings, f"missing typeless finding for {attr}"
+
+    # Non-secret typeless {name, value} with nested secret still recurses into value.
+    nested = find_credential_values({"items": [{"name": "wrapper", "value": {"password": canary}}]})
+    assert any(f.path.endswith(".value.password") for f in nested)
+
+
+def test_sealed_checks_all_label_name_key_attributes_without_shadowing() -> None:
+    from keeper_manifest.core.sealed import find_credential_values
+
+    shadow_cases = [
+        {"label": "display_note", "name": "api_token", "value": "SYNTHETIC_SHADOW_VAL"},
+        {
+            "type": "text",
+            "label": "display_note",
+            "name": "api_token",
+            "value": ["SYNTHETIC_SHADOW_VAL"],
+        },
+        {"label": "display_note", "key": "password", "value": "SYNTHETIC_SHADOW_VAL"},
+        {"label": "allow_mode", "name": "api_token", "value": 123456},
+    ]
+    for entry in shadow_cases:
+        findings = find_credential_values({"records": [{"custom": [entry]}]})
+        assert findings, f"benign label shadowed secret attribute in {entry!r}"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "db_pw",
+        "admin_pin",
+        "card_cvv",
+        "card_cvc",
+        "user_ssn",
+        "login_otp",
+        "pw_prod",
+        "db_\u0440w",  # Cyrillic 'р' (U+0440) -> 'p'
+        "login_\u043etp",  # Cyrillic 'о' (U+043E) -> 'o'
+    ],
+)
+def test_sealed_detects_underscore_separated_short_secret_tokens(label: str) -> None:
+    from keeper_manifest.core.sealed import find_credential_values
+
+    canary = "SYNTHETIC_SHORT_TOKEN_VAL"  # pragma: allowlist secret
+    findings = find_credential_values(
+        {"records": [{"fields": [{"type": "text", "label": label, "value": [canary]}]}]}
+    )
+    assert findings, f"missed underscore-separated short secret label {label!r}"

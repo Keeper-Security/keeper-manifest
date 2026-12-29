@@ -354,8 +354,13 @@ def test_resolve_via_ksm_with_config_file_returns_fields(monkeypatch: pytest.Mon
     ksm_storage = types.ModuleType("keeper_secrets_manager_core.storage")
     mock_sm = MagicMock()
     mock_sm.get_secrets.return_value = [mock_record]
-    ksm_pkg.SecretsManager = MagicMock(return_value=mock_sm)
-    ksm_storage.FileKeyValueStorage = MagicMock()
+    sm_ctor = MagicMock(return_value=mock_sm)
+    ksm_pkg.SecretsManager = sm_ctor
+    ksm_storage.FileKeyValueStorage = MagicMock(
+        side_effect=AssertionError("SDK FileKeyValueStorage must not be used")
+    )
+
+    from keeper_manifest.secrets.ksm import PrivateFileKeyValueStorage
 
     with patch.dict(
         pytest.importorskip("sys").modules,
@@ -368,6 +373,161 @@ def test_resolve_via_ksm_with_config_file_returns_fields(monkeypatch: pytest.Mon
 
     assert result is not None
     assert "login" in result or "password" in result
+    assert sm_ctor.call_count == 1
+    assert isinstance(sm_ctor.call_args.kwargs["config"], PrivateFileKeyValueStorage)
+    assert ksm_storage.FileKeyValueStorage.call_count == 0
+    assert "FileKeyValueStorage" not in eso_bridge._KSM_WORKER_SCRIPT
+
+
+def test_ksm_worker_script_uses_private_storage_with_config_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """_resolve_via_ksm worker subprocess uses PrivateFileKeyValueStorage when cfg is set."""
+    import sys
+
+    from keeper_manifest.integrations import eso_bridge
+
+    cfg_path = tmp_path / "ksm.json"
+    cfg_path.write_text("{}", encoding="utf-8")
+    cfg_path.chmod(0o600)
+
+    ksm_site = tmp_path / "ksm_site_priv"
+    ksm_pkg_dir = ksm_site / "keeper_secrets_manager_core"
+    ksm_pkg_dir.mkdir(parents=True)
+    (ksm_pkg_dir / "__init__.py").write_text(
+        "import json\n"
+        "from keeper_manifest.secrets.ksm import PrivateFileKeyValueStorage\n"
+        "class _Rec:\n"
+        "    def __init__(self, raw_json):\n"
+        "        self.raw_json = raw_json\n"
+        "class SecretsManager:\n"
+        "    def __init__(self, **kwargs):\n"
+        "        cfg = kwargs.get('config')\n"
+        "        assert isinstance(cfg, PrivateFileKeyValueStorage), type(cfg)\n"
+        "        self.cfg = cfg\n"
+        "    def get_secrets(self, uids):\n"
+        "        raw = json.dumps({'fields': [{'type': 'password', 'value': ['ok-priv']}]})\n"
+        "        return [_Rec(raw)]\n",
+        encoding="utf-8",
+    )
+    (ksm_pkg_dir / "storage.py").write_text(
+        "class FileKeyValueStorage:\n"
+        "    def __init__(self, path=None):\n"
+        "        raise AssertionError('SDK FileKeyValueStorage must not be used')\n",
+        encoding="utf-8",
+    )
+
+    # Run from a sibling directory so neither ksm_site nor the repo's editable src/
+    # and .venv site-packages are filtered out by the RT-51 cwd exclusion in worker_sys_path.
+    run_cwd = tmp_path / "run_cwd"
+    run_cwd.mkdir()
+    monkeypatch.chdir(run_cwd)
+    monkeypatch.syspath_prepend(str(ksm_site))
+    monkeypatch.setenv("KSM_CONFIG_FILE", str(cfg_path))
+    monkeypatch.delenv("KEEPER_CREDENTIAL", raising=False)
+    for mod_name in list(sys.modules):
+        if mod_name == "keeper_secrets_manager_core" or mod_name.startswith(
+            "keeper_secrets_manager_core."
+        ):
+            monkeypatch.delitem(sys.modules, mod_name, raising=False)
+
+    result = eso_bridge._resolve_via_ksm("uid-priv-worker")
+    assert result == {"password": "ok-priv"}  # pragma: allowlist secret
+
+
+def test_resolve_via_ksm_with_credential_uses_in_memory_storage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """credential branch passes InMemoryKeyValueStorage (never config=None) inproc and in worker."""
+    import json
+    import sys
+    import types
+    from unittest.mock import MagicMock, patch
+
+    from keeper_manifest.integrations import eso_bridge
+
+    monkeypatch.delenv("KSM_CONFIG_FILE", raising=False)
+    monkeypatch.setenv("KEEPER_CREDENTIAL", "US:fake-ott-token")  # pragma: allowlist secret
+
+    # 1. In-process path (`__file__` absent).
+    mock_record = MagicMock()
+    mock_record.raw_json = json.dumps({"fields": [{"type": "password", "value": ["ok-mem"]}]})
+    ksm_pkg = types.ModuleType("keeper_secrets_manager_core")
+    ksm_storage = types.ModuleType("keeper_secrets_manager_core.storage")
+
+    class _FakeInMemoryStorage:
+        pass
+
+    mock_sm = MagicMock()
+    mock_sm.get_secrets.return_value = [mock_record]
+    sm_ctor = MagicMock(return_value=mock_sm)
+    ksm_pkg.SecretsManager = sm_ctor
+    ksm_storage.InMemoryKeyValueStorage = _FakeInMemoryStorage
+    ksm_storage.FileKeyValueStorage = MagicMock(
+        side_effect=AssertionError("SDK FileKeyValueStorage must not be used")
+    )
+
+    with patch.dict(
+        sys.modules,
+        {
+            "keeper_secrets_manager_core": ksm_pkg,
+            "keeper_secrets_manager_core.storage": ksm_storage,
+        },
+    ):
+        assert eso_bridge._resolve_via_ksm("uid-mem-inproc") == {
+            "password": "ok-mem"  # pragma: allowlist secret
+        }
+
+    assert sm_ctor.call_count == 1
+    assert sm_ctor.call_args.kwargs["token"] == "US:fake-ott-token"
+    assert sm_ctor.call_args.kwargs["config"] is not None
+    assert isinstance(sm_ctor.call_args.kwargs["config"], _FakeInMemoryStorage)
+    assert ksm_storage.FileKeyValueStorage.call_count == 0
+
+    # 2. Disk-backed worker subprocess path (`__file__` present).
+    ksm_site = tmp_path / "ksm_site_mem"
+    ksm_pkg_dir = ksm_site / "keeper_secrets_manager_core"
+    ksm_pkg_dir.mkdir(parents=True)
+    (ksm_pkg_dir / "__init__.py").write_text(
+        "import json\n"
+        "from keeper_secrets_manager_core.storage import InMemoryKeyValueStorage\n"
+        "class _Rec:\n"
+        "    def __init__(self, raw_json):\n"
+        "        self.raw_json = raw_json\n"
+        "class SecretsManager:\n"
+        "    def __init__(self, **kwargs):\n"
+        "        cfg = kwargs.get('config')\n"
+        "        assert cfg is not None, 'config must not be None'\n"
+        "        assert isinstance(cfg, InMemoryKeyValueStorage), type(cfg)\n"
+        "        assert kwargs.get('token') == 'US:fake-ott-token'\n"
+        "        self.cfg = cfg\n"
+        "    def get_secrets(self, uids):\n"
+        "        raw = json.dumps({'fields': [{'type': 'password', 'value': ['ok-mem-worker']}]})\n"
+        "        return [_Rec(raw)]\n",
+        encoding="utf-8",
+    )
+    (ksm_pkg_dir / "storage.py").write_text(
+        "class InMemoryKeyValueStorage:\n"
+        "    pass\n"
+        "class FileKeyValueStorage:\n"
+        "    def __init__(self, path=None):\n"
+        "        raise AssertionError('SDK FileKeyValueStorage must not be used')\n",
+        encoding="utf-8",
+    )
+
+    run_cwd = tmp_path / "run_cwd_mem"
+    run_cwd.mkdir()
+    monkeypatch.chdir(run_cwd)
+    monkeypatch.syspath_prepend(str(ksm_site))
+    for mod_name in list(sys.modules):
+        if mod_name == "keeper_secrets_manager_core" or mod_name.startswith(
+            "keeper_secrets_manager_core."
+        ):
+            monkeypatch.delitem(sys.modules, mod_name, raising=False)
+
+    assert eso_bridge._resolve_via_ksm("uid-mem-worker") == {
+        "password": "ok-mem-worker"  # pragma: allowlist secret
+    }
 
 
 def test_detect_fetch_mode_returns_ksm_when_config_set(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -447,6 +607,34 @@ _TEST_BRIDGE_TOKEN = "eso-bridge-test-token-0123456789abcdef"  # pragma: allowli
 def _eso_pid_alive(pid: int) -> bool:
     import os
 
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        process_query_limited_information = 0x1000
+        still_active = 259
+        error_access_denied = 5
+        invalid_handle_value = ctypes.c_void_p(-1).value
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.GetExitCodeProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+
+        h_proc = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not h_proc or h_proc == invalid_handle_value:
+            return ctypes.get_last_error() == error_access_denied  # type: ignore[attr-defined]
+        try:
+            exit_code = ctypes.c_uint32(0)
+            if not kernel32.GetExitCodeProcess(h_proc, ctypes.byref(exit_code)):
+                return True
+            return int(exit_code.value) == still_active
+        finally:
+            kernel32.CloseHandle(h_proc)
+
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -465,7 +653,7 @@ def _eso_reap_pids(pids: list[int]) -> None:
     safe_pids = [pid for pid in set(pids) if pid > 1 and pid != self_pid]
     for pid in safe_pids:
         try:
-            os.kill(pid, signal.SIGKILL)
+            os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
         except OSError:
             pass
     deadline = time.monotonic() + 0.4
@@ -795,8 +983,11 @@ def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget
     ksm_mode_file.write_text("hang", encoding="utf-8")
     (ksm_pkg_dir / "__init__.py").write_text(
         "import json, os, pathlib, sys, time\n"
+        "from keeper_secrets_manager_core.storage import InMemoryKeyValueStorage\n"
         "class SecretsManager:\n"
         "    def __init__(self, **kwargs):\n"
+        "        assert kwargs.get('config') is not None\n"
+        "        assert isinstance(kwargs.get('config'), InMemoryKeyValueStorage)\n"
         "        self.kwargs = kwargs\n"
         "    def get_secrets(self, uids):\n"
         f"        meta = pathlib.Path({str(ksm_meta_file)!r})\n"
@@ -814,10 +1005,13 @@ def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget
         encoding="utf-8",
     )
     (ksm_pkg_dir / "storage.py").write_text(
-        "class FileKeyValueStorage:\n    def __init__(self, path):\n        self.path = path\n",
+        "class InMemoryKeyValueStorage:\n"
+        "    pass\n"
+        "class FileKeyValueStorage:\n"
+        "    def __init__(self, path=None):\n"
+        "        raise AssertionError('SDK FileKeyValueStorage must not be used')\n",
         encoding="utf-8",
     )
-
     existing_pp = os.environ.get("PYTHONPATH", "")
     monkeypatch.setenv(
         "PYTHONPATH", f"{ksm_site}{os.pathsep}{existing_pp}" if existing_pp else str(ksm_site)
@@ -1031,11 +1225,14 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
     ksm_502_mode_file.write_text("raise", encoding="utf-8")
     (ksm_pkg_dir / "__init__.py").write_text(
         "import pathlib\n"
+        "from keeper_secrets_manager_core.storage import InMemoryKeyValueStorage\n"
         "class _Rec:\n"
         "    def __init__(self, raw_json):\n"
         "        self.raw_json = raw_json\n"
         "class SecretsManager:\n"
         "    def __init__(self, **kwargs):\n"
+        "        assert kwargs.get('config') is not None\n"
+        "        assert isinstance(kwargs.get('config'), InMemoryKeyValueStorage)\n"
         "        self.kwargs = kwargs\n"
         "    def get_secrets(self, uids):\n"
         f"        mode_p = pathlib.Path({str(ksm_502_mode_file)!r})\n"
@@ -1048,7 +1245,11 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
         encoding="utf-8",
     )
     (ksm_pkg_dir / "storage.py").write_text(
-        "class FileKeyValueStorage:\n    def __init__(self, path):\n        self.path = path\n",
+        "class InMemoryKeyValueStorage:\n"
+        "    pass\n"
+        "class FileKeyValueStorage:\n"
+        "    def __init__(self, path=None):\n"
+        "        raise AssertionError('SDK FileKeyValueStorage must not be used')\n",
         encoding="utf-8",
     )
 
@@ -1149,6 +1350,7 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
         inproc_pkg = types.ModuleType("keeper_secrets_manager_core")
         inproc_storage = types.ModuleType("keeper_secrets_manager_core.storage")
         inproc_pkg.SecretsManager = MagicMock(side_effect=RuntimeError("inproc KSM boom"))
+        inproc_storage.InMemoryKeyValueStorage = type("InMemoryKeyValueStorage", (), {})
         inproc_storage.FileKeyValueStorage = MagicMock()
         with patch.dict(
             sys.modules,
@@ -1160,6 +1362,11 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
             st_inproc, _, body_inproc = _http_request(port, "GET", "/secrets/uid-inproc-err")
         assert st_inproc == 502
         assert body_inproc == {"error": "upstream secret backend error"}
+        assert inproc_pkg.SecretsManager.call_count == 1
+        assert isinstance(
+            inproc_pkg.SecretsManager.call_args.kwargs.get("config"),
+            inproc_storage.InMemoryKeyValueStorage,
+        )
 
     assert cred_canary not in caplog.text
 
@@ -1792,9 +1999,12 @@ def test_sanitize_log_redacts_raw_exception_text(
     assert "returncode=" not in cleaned_non_int
     assert "status_code=" not in cleaned_non_int
 
+    fake_in_memory = type("InMemoryKeyValueStorage", (), {})
+    captured_configs: list[object] = []
+
     class _ExplodingSM:
-        def __init__(self, **_kwargs: object) -> None:
-            pass
+        def __init__(self, **kwargs: object) -> None:
+            captured_configs.append(kwargs.get("config"))
 
         def get_secrets(self, _uids: list[str]) -> list[object]:
             raise RuntimeError(secret_msg)
@@ -1802,11 +2012,15 @@ def test_sanitize_log_redacts_raw_exception_text(
     fake_core = types.ModuleType("keeper_secrets_manager_core")
     fake_core.SecretsManager = _ExplodingSM  # type: ignore[attr-defined]
     fake_storage = types.ModuleType("keeper_secrets_manager_core.storage")
+    fake_storage.InMemoryKeyValueStorage = fake_in_memory  # type: ignore[attr-defined]
     fake_storage.FileKeyValueStorage = lambda p: p  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keeper_secrets_manager_core", fake_core)
     monkeypatch.setitem(sys.modules, "keeper_secrets_manager_core.storage", fake_storage)
 
     caplog.set_level(logging.WARNING, logger="keeper_manifest.integrations.eso_bridge")
     assert eso_bridge._resolve_via_ksm_inproc("rec-1", config_file="", credential="tok") is None
+    assert len(captured_configs) == 1
+    assert captured_configs[0] is not None
+    assert isinstance(captured_configs[0], fake_in_memory)
     assert secret_msg not in caplog.text
     assert "RuntimeError" in caplog.text

@@ -400,24 +400,54 @@ def test_diff_external_role_apply_never_calls_enterprise_role_command(
 def test_update_user_adds_external_role_passes_display_name_to_commander(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The display name (with whitespace) is forwarded verbatim, not the slug."""
+    """External role resolves strictly by unique displayname and passes native role_id."""
     captured: list[dict[str, Any]] = []
+    params = types.SimpleNamespace(
+        enterprise={
+            "users": [
+                {
+                    "enterprise_user_id": 5001,
+                    "username": "admin+acme-corp-admin@acme.com",
+                }
+            ],
+            "roles": [{"role_id": 7701, "data": {"displayname": "Keeper Administrator"}}],
+            "role_users": [],
+            "managed_nodes": [{"role_id": 7701, "managed_node_id": 1}],
+        }
+    )
 
     class FakeUserCmd:
-        def execute(self, _params: object, **kwargs: Any) -> None:
+        def execute(self, p: Any, **kwargs: Any) -> None:
             captured.append(dict(kwargs))
+            for rid in kwargs.get("add_role") or []:
+                p.enterprise["role_users"].append({"enterprise_user_id": 5001, "role_id": int(rid)})
 
     _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: types.SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
     provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
 
     manifest = load_enterprise_manifest(_doc_external_role_only())
+    role_noop = Change(
+        kind=ChangeKind.NOOP,
+        uid_ref="keeper-administrator",
+        resource_type="enterprise_role",
+        title="Keeper Administrator",
+        keeper_uid="7701",
+        before={"managed_node_uid_refs": ["keeper-enterprise:nodes:node.1"]},
+        after={"uid_ref": "keeper-administrator", "name": "Keeper Administrator"},
+        reason="external | role_id=7701",
+    )
 
     update_change = Change(
         kind=ChangeKind.UPDATE,
         uid_ref="acme-corp-admin",
         resource_type="enterprise_user",
         title="admin+acme-corp-admin@acme.com",
-        keeper_uid="acme-corp-admin",
+        keeper_uid="5001",
         before={
             "uid_ref": "acme-corp-admin",
             "email": "admin+acme-corp-admin@acme.com",
@@ -430,26 +460,43 @@ def test_update_user_adds_external_role_passes_display_name_to_commander(
         },
     )
 
-    provider.apply_enterprise_plan(_plan(update_change), manifest=manifest, dry_run=False)
+    provider.apply_enterprise_plan(
+        _plan(role_noop, update_change), manifest=manifest, dry_run=False
+    )
 
     assert captured, "EnterpriseUserCommand was not called"
     kwargs = captured[0]
-    assert kwargs.get("add_role") == ["Keeper Administrator"], kwargs
+    assert kwargs.get("add_role") == ["7701"], kwargs
     assert "remove_role" not in kwargs
 
 
 def test_update_user_adds_internal_role_still_passes_stripped_slug(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Backward compat: rows without ``external: true`` still pass the bare slug."""
+    """Internal roles pass their verified native role_id from plan/create, never the raw slug."""
     captured: list[dict[str, Any]] = []
+    params = types.SimpleNamespace(
+        enterprise={
+            "users": [{"enterprise_user_id": 6001, "username": "alice@example.com"}],
+            "roles": [{"role_id": 8801, "data": {"displayname": "MSP Admin"}}],
+            "role_users": [],
+            "managed_nodes": [],
+        }
+    )
 
     class FakeUserCmd:
-        def execute(self, _params: object, **kwargs: Any) -> None:
+        def execute(self, p: Any, **kwargs: Any) -> None:
             captured.append(dict(kwargs))
+            for rid in kwargs.get("add_role") or []:
+                p.enterprise["role_users"].append({"enterprise_user_id": 6001, "role_id": int(rid)})
 
     _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: types.SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
     provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
 
     document = {
         "schema": "keeper-enterprise.v1",
@@ -470,13 +517,22 @@ def test_update_user_adds_internal_role_still_passes_stripped_slug(
         ],
     }
     manifest = load_enterprise_manifest(document)
+    role_noop = Change(
+        kind=ChangeKind.NOOP,
+        uid_ref="msp-admin",
+        resource_type="enterprise_role",
+        title="MSP Admin",
+        keeper_uid="8801",
+        before={},
+        after={"uid_ref": "msp-admin", "name": "MSP Admin"},
+    )
 
     update_change = Change(
         kind=ChangeKind.UPDATE,
         uid_ref="u1",
         resource_type="enterprise_user",
         title="alice@example.com",
-        keeper_uid="u1",
+        keeper_uid="6001",
         before={"uid_ref": "u1", "email": "alice@example.com", "role_uid_refs": []},
         after={
             "uid_ref": "u1",
@@ -485,6 +541,8 @@ def test_update_user_adds_internal_role_still_passes_stripped_slug(
         },
     )
 
-    provider.apply_enterprise_plan(_plan(update_change), manifest=manifest, dry_run=False)
+    provider.apply_enterprise_plan(
+        _plan(role_noop, update_change), manifest=manifest, dry_run=False
+    )
 
-    assert captured and captured[0].get("add_role") == ["msp-admin"]
+    assert captured and captured[0].get("add_role") == ["8801"]

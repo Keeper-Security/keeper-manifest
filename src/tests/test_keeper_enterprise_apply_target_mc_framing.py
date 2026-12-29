@@ -91,8 +91,15 @@ def test_apply_enterprise_user_update_role_attach_with_target_mc_wraps_mc_contex
     import sys
     import types
 
-    msp_params = object()
-    mc_params_obj = object()
+    msp_params = types.SimpleNamespace(enterprise={"users": [], "roles": [], "role_users": []})
+    mc_params_obj = types.SimpleNamespace(
+        enterprise={
+            "users": [{"enterprise_user_id": 1413508096851975, "username": "u@example.invalid"}],
+            "roles": [{"role_id": 7701, "data": {"displayname": "Keeper Administrator"}}],
+            "role_users": [],
+            "managed_nodes": [{"role_id": 7701, "managed_node_id": 1}],
+        }
+    )
     captured_params: list[object] = []
 
     keepercommander_module = types.ModuleType("keepercommander")
@@ -104,13 +111,21 @@ def test_apply_enterprise_user_update_role_attach_with_target_mc_wraps_mc_contex
     commands_module.enterprise = enterprise_module  # type: ignore[attr-defined]
 
     class FakeUserCmd:
-        def execute(self, params: object, **kwargs: Any) -> None:
+        def execute(self, params: Any, **kwargs: Any) -> None:
             captured_params.append(params)
+            for rid in kwargs.get("add_role") or []:
+                params.enterprise["role_users"].append(
+                    {"enterprise_user_id": 1413508096851975, "role_id": int(rid)}
+                )
 
     enterprise_module.EnterpriseUserCommand = FakeUserCmd  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keepercommander", keepercommander_module)
     monkeypatch.setitem(sys.modules, "keepercommander.commands", commands_module)
     monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise", enterprise_module)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: types.SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
 
     provider = _provider(monkeypatch, msp_params)
     switch_calls: list[str | int] = []
@@ -124,15 +139,25 @@ def test_apply_enterprise_user_update_role_attach_with_target_mc_wraps_mc_contex
     manifest = EnterpriseManifestV1.model_validate(
         {"schema": ENTERPRISE_FAMILY, "target_mc": "acme-corp"}
     )
+    role_noop = Change(
+        kind=ChangeKind.NOOP,
+        uid_ref="keeper-administrator",
+        resource_type="enterprise_role",
+        title="Keeper Administrator",
+        keeper_uid="7701",
+        before={"managed_node_uid_refs": ["keeper-enterprise:nodes:node.1"]},
+        after={"uid_ref": "keeper-administrator", "name": "Keeper Administrator"},
+        reason="external | role_id=7701",
+    )
 
     outcomes = provider.apply_enterprise_plan(
-        _plan(_update_user_role_attach_change()),
+        _plan(role_noop, _update_user_role_attach_change()),
         manifest,
         dry_run=False,
     )
 
     assert switch_calls == ["acme-corp"]
-    assert [o.action for o in outcomes] == ["update"]
+    assert [o.action for o in outcomes if o.uid_ref == "labadmin"] == ["update"]
     assert captured_params and captured_params[0] is mc_params_obj
 
 
@@ -143,7 +168,14 @@ def test_apply_enterprise_user_update_without_target_mc_skips_mc_context(
     import sys
     import types
 
-    msp_params = object()
+    msp_params = types.SimpleNamespace(
+        enterprise={
+            "users": [{"enterprise_user_id": 1413508096851975, "username": "u@example.invalid"}],
+            "roles": [{"role_id": 7701, "data": {"displayname": "Keeper Administrator"}}],
+            "role_users": [],
+            "managed_nodes": [{"role_id": 7701, "managed_node_id": 1}],
+        }
+    )
     captured_params: list[object] = []
 
     keepercommander_module = types.ModuleType("keepercommander")
@@ -155,13 +187,21 @@ def test_apply_enterprise_user_update_without_target_mc_skips_mc_context(
     commands_module.enterprise = enterprise_module  # type: ignore[attr-defined]
 
     class FakeUserCmd:
-        def execute(self, params: object, **kwargs: Any) -> None:
+        def execute(self, params: Any, **kwargs: Any) -> None:
             captured_params.append(params)
+            for rid in kwargs.get("add_role") or []:
+                params.enterprise["role_users"].append(
+                    {"enterprise_user_id": 1413508096851975, "role_id": int(rid)}
+                )
 
     enterprise_module.EnterpriseUserCommand = FakeUserCmd  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keepercommander", keepercommander_module)
     monkeypatch.setitem(sys.modules, "keepercommander.commands", commands_module)
     monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise", enterprise_module)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: types.SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
 
     provider = _provider(monkeypatch, msp_params)
 
@@ -172,9 +212,19 @@ def test_apply_enterprise_user_update_without_target_mc_skips_mc_context(
 
     manifest = EnterpriseManifestV1.model_validate({"schema": ENTERPRISE_FAMILY})
     assert manifest.target_mc is None
+    role_noop = Change(
+        kind=ChangeKind.NOOP,
+        uid_ref="keeper-administrator",
+        resource_type="enterprise_role",
+        title="Keeper Administrator",
+        keeper_uid="7701",
+        before={"managed_node_uid_refs": ["keeper-enterprise:nodes:node.1"]},
+        after={"uid_ref": "keeper-administrator", "name": "Keeper Administrator"},
+        reason="external | role_id=7701",
+    )
 
     provider.apply_enterprise_plan(
-        _plan(_update_user_role_attach_change()),
+        _plan(role_noop, _update_user_role_attach_change()),
         manifest,
         dry_run=False,
     )

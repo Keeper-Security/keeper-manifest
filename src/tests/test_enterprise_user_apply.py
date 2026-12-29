@@ -66,9 +66,15 @@ def _install_enterprise_module(
     if user_command is not None:
         enterprise_module.EnterpriseUserCommand = user_command  # type: ignore[attr-defined]
 
+    api_module = types.ModuleType("keepercommander.api")
+    api_module.execute_batch = None  # type: ignore[attr-defined]
+    api_module.query_enterprise = lambda _p: None  # type: ignore[attr-defined]
+    keepercommander_module.api = api_module  # type: ignore[attr-defined]
+
     monkeypatch.setitem(sys.modules, "keepercommander", keepercommander_module)
     monkeypatch.setitem(sys.modules, "keepercommander.commands", commands_module)
     monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise", enterprise_module)
+    monkeypatch.setitem(sys.modules, "keepercommander.api", api_module)
     return enterprise_module
 
 
@@ -157,7 +163,26 @@ def test_create_user_with_node_uid_ref_passes_node(monkeypatch: pytest.MonkeyPat
             captured.append(dict(kwargs))
 
     _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
-    provider = _provider(monkeypatch, object())
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: types.SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
+    provider = _provider(
+        monkeypatch,
+        types.SimpleNamespace(
+            enterprise={
+                "nodes": [{"node_id": 401, "data": {"displayname": "Engineering"}}],
+                "users": [],
+            }
+        ),
+    )
+    node_noop = Change(
+        kind=ChangeKind.NOOP,
+        uid_ref="engineering",
+        resource_type="enterprise_node",
+        title="Engineering",
+        keeper_uid="401",
+    )
     change = _create_change(
         {
             "uid_ref": "u1",
@@ -166,9 +191,9 @@ def test_create_user_with_node_uid_ref_passes_node(monkeypatch: pytest.MonkeyPat
         }
     )
 
-    provider.apply_enterprise_plan(_plan(change), manifest=None, dry_run=False)
+    provider.apply_enterprise_plan(_plan(node_noop, change), manifest=None, dry_run=False)
 
-    assert captured and captured[0].get("node") == "keeper-enterprise:nodes:engineering"
+    assert captured and captured[0].get("node") == "401"
 
 
 def test_create_user_with_job_title_passes_jobtitle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -250,21 +275,47 @@ def test_create_user_dry_run_does_not_invoke_command(monkeypatch: pytest.MonkeyP
 
 def test_update_user_adds_roles_from_diff(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, Any]] = []
+    params = types.SimpleNamespace(
+        enterprise={
+            "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
+            "roles": [
+                {"role_id": 2001, "data": {"displayname": "Base"}},
+                {"role_id": 2002, "data": {"displayname": "MSP Admin"}},
+            ],
+            "role_users": [{"enterprise_user_id": 1001, "role_id": 2001}],
+            "managed_nodes": [],
+        }
+    )
 
     class FakeUserCmd:
-        def execute(self, params: object, **kwargs: Any) -> None:
+        def execute(self, p: Any, **kwargs: Any) -> None:
             captured.append(dict(kwargs))
+            for rid in kwargs.get("add_role") or []:
+                p.enterprise["role_users"].append({"enterprise_user_id": 1001, "role_id": int(rid)})
 
     _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
-    provider = _provider(monkeypatch, object())
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: types.SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
+    provider = _provider(monkeypatch, params)
+    role_noop = Change(
+        kind=ChangeKind.NOOP,
+        uid_ref="msp-admin",
+        resource_type="enterprise_role",
+        title="MSP Admin",
+        keeper_uid="2002",
+        before={},
+        after={"uid_ref": "msp-admin", "name": "MSP Admin"},
+    )
     change = _update_change(
         before={
-            "uid_ref": "u1",
+            "uid_ref": "1001",
             "email": "alice@example.com",
             "role_uid_refs": ["keeper-enterprise:roles:base"],
         },
         after={
-            "uid_ref": "u1",
+            "uid_ref": "1001",
             "email": "alice@example.com",
             "role_uid_refs": [
                 "keeper-enterprise:roles:base",
@@ -273,28 +324,63 @@ def test_update_user_adds_roles_from_diff(monkeypatch: pytest.MonkeyPatch) -> No
         },
     )
 
-    outcomes = provider.apply_enterprise_plan(_plan(change), manifest=None, dry_run=False)
+    outcomes = provider.apply_enterprise_plan(
+        _plan(role_noop, change), manifest=None, dry_run=False
+    )
 
-    assert [o.action for o in outcomes] == ["update"]
+    assert [o.action for o in outcomes if o.uid_ref == "1001"] == ["update"]
     assert captured
     kwargs = captured[0]
     assert kwargs.get("email") == ["alice@example.com"]
-    assert kwargs.get("add_role") == ["msp-admin"]
+    assert kwargs.get("add_role") == ["2002"]
     assert "remove_role" not in kwargs
 
 
 def test_update_user_removes_roles_from_diff(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, Any]] = []
+    params = types.SimpleNamespace(
+        enterprise={
+            "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
+            "roles": [
+                {"role_id": 2001, "data": {"displayname": "Base"}},
+                {"role_id": 2002, "data": {"displayname": "MSP Admin"}},
+            ],
+            "role_users": [
+                {"enterprise_user_id": 1001, "role_id": 2001},
+                {"enterprise_user_id": 1001, "role_id": 2002},
+            ],
+            "managed_nodes": [],
+        }
+    )
 
     class FakeUserCmd:
-        def execute(self, params: object, **kwargs: Any) -> None:
+        def execute(self, p: Any, **kwargs: Any) -> None:
             captured.append(dict(kwargs))
+            removed = {str(rid) for rid in (kwargs.get("remove_role") or [])}
+            p.enterprise["role_users"] = [
+                ru
+                for ru in p.enterprise["role_users"]
+                if not (ru["enterprise_user_id"] == 1001 and str(ru["role_id"]) in removed)
+            ]
 
     _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
-    provider = _provider(monkeypatch, object())
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: types.SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
+    provider = _provider(monkeypatch, params)
+    role_noop = Change(
+        kind=ChangeKind.NOOP,
+        uid_ref="msp-admin",
+        resource_type="enterprise_role",
+        title="MSP Admin",
+        keeper_uid="2002",
+        before={},
+        after={"uid_ref": "msp-admin", "name": "MSP Admin"},
+    )
     change = _update_change(
         before={
-            "uid_ref": "u1",
+            "uid_ref": "1001",
             "email": "alice@example.com",
             "role_uid_refs": [
                 "keeper-enterprise:roles:base",
@@ -302,35 +388,81 @@ def test_update_user_removes_roles_from_diff(monkeypatch: pytest.MonkeyPatch) ->
             ],
         },
         after={
-            "uid_ref": "u1",
+            "uid_ref": "1001",
             "email": "alice@example.com",
             "role_uid_refs": ["keeper-enterprise:roles:base"],
         },
     )
 
-    provider.apply_enterprise_plan(_plan(change), manifest=None, dry_run=False)
+    provider.apply_enterprise_plan(_plan(role_noop, change), manifest=None, dry_run=False)
 
-    assert captured and captured[0].get("remove_role") == ["msp-admin"]
+    assert captured and captured[0].get("remove_role") == ["2002"]
     assert "add_role" not in captured[0]
 
 
 def test_update_user_adds_and_removes_teams(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, Any]] = []
+    params = types.SimpleNamespace(
+        enterprise={
+            "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
+            "teams": [
+                {"team_uid": "TEAM_ENG", "name": "Eng"},
+                {"team_uid": "TEAM_PLAT", "name": "Platform"},
+                {"team_uid": "TEAM_SEC", "name": "Security"},
+            ],
+            "team_users": [{"enterprise_user_id": 1001, "team_uid": "TEAM_ENG"}],
+        }
+    )
 
     class FakeUserCmd:
-        def execute(self, params: object, **kwargs: Any) -> None:
+        def execute(self, p: Any, **kwargs: Any) -> None:
             captured.append(dict(kwargs))
+            for tid in kwargs.get("add_team") or []:
+                p.enterprise["team_users"].append({"enterprise_user_id": 1001, "team_uid": tid})
+            removed = set(kwargs.get("remove_team") or [])
+            p.enterprise["team_users"] = [
+                tu
+                for tu in p.enterprise["team_users"]
+                if not (tu["enterprise_user_id"] == 1001 and tu["team_uid"] in removed)
+            ]
 
     _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
-    provider = _provider(monkeypatch, object())
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: types.SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
+    provider = _provider(monkeypatch, params)
+    team_noops = [
+        Change(
+            kind=ChangeKind.NOOP,
+            uid_ref="eng",
+            resource_type="enterprise_team",
+            title="Eng",
+            keeper_uid="TEAM_ENG",
+        ),
+        Change(
+            kind=ChangeKind.NOOP,
+            uid_ref="platform",
+            resource_type="enterprise_team",
+            title="Platform",
+            keeper_uid="TEAM_PLAT",
+        ),
+        Change(
+            kind=ChangeKind.NOOP,
+            uid_ref="security",
+            resource_type="enterprise_team",
+            title="Security",
+            keeper_uid="TEAM_SEC",
+        ),
+    ]
     change = _update_change(
         before={
-            "uid_ref": "u1",
+            "uid_ref": "1001",
             "email": "alice@example.com",
             "team_uid_refs": ["keeper-enterprise:teams:eng"],
         },
         after={
-            "uid_ref": "u1",
+            "uid_ref": "1001",
             "email": "alice@example.com",
             "team_uid_refs": [
                 "keeper-enterprise:teams:platform",
@@ -339,12 +471,12 @@ def test_update_user_adds_and_removes_teams(monkeypatch: pytest.MonkeyPatch) -> 
         },
     )
 
-    provider.apply_enterprise_plan(_plan(change), manifest=None, dry_run=False)
+    provider.apply_enterprise_plan(_plan(*team_noops, change), manifest=None, dry_run=False)
 
     assert captured
     kwargs = captured[0]
-    assert sorted(kwargs.get("add_team", [])) == ["platform", "security"]
-    assert kwargs.get("remove_team") == ["eng"]
+    assert sorted(kwargs.get("add_team", [])) == ["TEAM_PLAT", "TEAM_SEC"]
+    assert kwargs.get("remove_team") == ["TEAM_ENG"]
 
 
 def test_update_user_lock_unlock_transitions(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -522,15 +654,27 @@ def test_update_user_aliases_calls_add_and_delete_alias(
             captured.append(dict(kwargs))
 
     _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
-    provider = _provider(monkeypatch, object())
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.keeper_api_module",
+        lambda: types.SimpleNamespace(execute_batch=None, query_enterprise=lambda _p: None),
+    )
+    provider = _provider(
+        monkeypatch,
+        types.SimpleNamespace(
+            enterprise={
+                "users": [{"enterprise_user_id": 1001, "username": "alice@example.com"}],
+                "user_aliases": [],
+            }
+        ),
+    )
     change = _update_change(
         before={
-            "uid_ref": "u1",
+            "uid_ref": "1001",
             "email": "alice@example.com",
             "aliases": ["old@example.com"],
         },
         after={
-            "uid_ref": "u1",
+            "uid_ref": "1001",
             "email": "alice@example.com",
             "aliases": ["new@example.com"],
         },

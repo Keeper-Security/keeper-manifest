@@ -25,6 +25,7 @@ import subprocess
 import sys
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -2265,10 +2266,25 @@ def test_t5_wb5_enterprise_issue_14_symbolic_node_uid_ref_resolution(
     prov = CommanderCliProvider(folder_uid=None, manifest_source=src)
 
     user_calls: list[dict[str, Any]] = []
+    params = SimpleNamespace(
+        enterprise={
+            "nodes": [{"node_id": 1000, "data": {"displayname": "Corp Root"}}],
+            "users": [],
+        }
+    )
 
     class _FakeNodeCmd:
-        def execute(self, _params: object, **_kwargs: Any) -> None:
-            return None
+        def execute(self, _params: object, **kwargs: Any) -> None:
+            if kwargs.get("add") is True:
+                node_arg = kwargs.get("node")
+                node_display = (
+                    node_arg[0]
+                    if isinstance(node_arg, list) and node_arg
+                    else (node_arg or "SecOps Division")
+                )
+                params.enterprise["nodes"].append(
+                    {"node_id": 1001, "data": {"displayname": str(node_display)}}
+                )
 
     class _FakeUserCmd:
         def execute(self, _params: object, **kwargs: Any) -> None:
@@ -2280,8 +2296,9 @@ def test_t5_wb5_enterprise_issue_14_symbolic_node_uid_ref_resolution(
         {"EnterpriseNodeCommand": _FakeNodeCmd, "EnterpriseUserCommand": _FakeUserCmd},
     )()
     monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise", fake_ent)
+    monkeypatch.setattr("keepercommander.api.query_enterprise", lambda _p: None)
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
-    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: object())
+    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: params)
     monkeypatch.setattr(CommanderCliProvider, "_with_keeper_session_refresh", lambda self, op: op())
     # Symbolic command routing is independent of sidecar persistence; these
     # command-only params deliberately contain no native vault snapshot.
@@ -2294,4 +2311,4 @@ def test_t5_wb5_enterprise_issue_14_symbolic_node_uid_ref_resolution(
     outcomes = prov.apply_enterprise_plan(plan, manifest_obj, dry_run=False)
     assert any(o.uid_ref == "user.seclead" and o.action == "create" for o in outcomes)
     assert len(user_calls) == 1
-    assert user_calls[0].get("node") == "SecOps Division"
+    assert user_calls[0].get("node") == "1001"

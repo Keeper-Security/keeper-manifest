@@ -100,6 +100,8 @@ def test_generate_mcp_config_suppresses_one_time_token_output() -> None:
     assert "redirect_stdout" in source
     assert "Raw token rows" not in source
     assert "token[:30]" not in source
+    assert "_private_storage_cls" in source
+    assert "FileKeyValueStorage" not in source
 
 
 def test_smoke_types_redacts_command_output_tails() -> None:

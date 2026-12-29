@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -31,8 +32,47 @@ def _stub_kubectl_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         k8s_eso_provider,
         "resolve_safe_keeper_executable",
-        lambda _name: "/usr/bin/true",
+        lambda _name: "kubectl",
     )
+
+
+def _write_fd(fd: Any, content: str | bytes | None) -> None:
+    if not isinstance(fd, int) or not content:
+        return
+    data = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        written += os.write(fd, view[written:])
+
+
+def _patch_kubectl_exec(monkeypatch: pytest.MonkeyPatch, fake_run: Any) -> list[list[str]]:
+    """Inject a fake kubectl transport through UserCommandExec on POSIX and Windows."""
+    resolved_calls: list[list[str]] = []
+
+    def fake_resolve(argv: list[str], **_kwargs: Any) -> list[str]:
+        cmd = list(argv)
+        resolved_calls.append(cmd)
+        return cmd
+
+    def fake_exec_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        result = fake_run(cmd, **kwargs)
+        stdout_fd = kwargs.get("stdout")
+        stderr_fd = kwargs.get("stderr")
+        _write_fd(stdout_fd, result.stdout)
+        _write_fd(stderr_fd, result.stderr)
+        if isinstance(stdout_fd, int) or isinstance(stderr_fd, int):
+            return subprocess.CompletedProcess(
+                result.args,
+                result.returncode,
+                stdout=None if isinstance(stdout_fd, int) else result.stdout,
+                stderr=None if isinstance(stderr_fd, int) else result.stderr,
+            )
+        return result
+
+    monkeypatch.setattr(k8s_eso_provider.km_exec.UserCommandExec, "resolve_and_audit", fake_resolve)
+    monkeypatch.setattr(k8s_eso_provider.km_exec.UserCommandExec, "run", fake_exec_run)
+    return resolved_calls
 
 
 def _manifest(
@@ -236,9 +276,8 @@ def test_plan_and_apply_refuse_same_name_object_from_different_manifest_identity
 
     calls: list[list[str]] = []
     rendered_docs: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        k8s_eso_provider.subprocess,
-        "run",
+    resolved_calls = _patch_kubectl_exec(
+        monkeypatch,
         _make_fake_kubectl(
             {"clustersecretstore": [foreign_store], "externalsecret": []},
             calls=calls,
@@ -249,6 +288,8 @@ def test_plan_and_apply_refuse_same_name_object_from_different_manifest_identity
     provider = K8sEsoProvider()
     with pytest.raises(CapabilityError, match=OWNERSHIP_MANIFEST_IDENTITY_ANNOTATION):
         provider.plan(manifest_a)
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in calls)
+    assert resolved_calls == calls
     assert not any("apply" in cmd for cmd in calls)
 
     # Even if a plan with UPDATE is supplied directly, apply() refuses before kubectl apply.
@@ -271,8 +312,11 @@ def test_plan_and_apply_refuse_same_name_object_from_different_manifest_identity
     forged_plan._k8s_eso_live_bindings = {"ClusterSecretStore:shared-store": ("uid-b-1", "77")}
 
     calls.clear()
+    resolved_calls.clear()
     with pytest.raises(CapabilityError, match=OWNERSHIP_MANIFEST_IDENTITY_ANNOTATION):
         provider.apply(forged_plan, dry_run=False)
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in calls)
+    assert resolved_calls == calls
     assert not any("apply" in cmd for cmd in calls)
     assert rendered_docs == []
 
@@ -300,14 +344,16 @@ def test_apply_refuses_when_live_binding_changes_after_plan(
     }
     calls: list[list[str]] = []
     rendered_docs: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        k8s_eso_provider.subprocess,
-        "run",
+    resolved_calls = _patch_kubectl_exec(
+        monkeypatch,
         _make_fake_kubectl(live_state, calls=calls, rendered_docs=rendered_docs),
     )
 
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in calls)
+    assert any("get" in cmd and "externalsecret" in cmd for cmd in calls)
+    assert resolved_calls == calls
     assert [(c.kind, c.uid_ref) for c in plan.changes] == [
         (ChangeKind.NOOP, "ClusterSecretStore:keeper-prod"),
         (ChangeKind.UPDATE, "ExternalSecret:apps/app-secret"),
@@ -315,8 +361,11 @@ def test_apply_refuses_when_live_binding_changes_after_plan(
 
     live_state["externalsecret"] = [live_secret_raced]
     calls.clear()
+    resolved_calls.clear()
     with pytest.raises(CapabilityError, match="changed since plan"):
         provider.apply(plan, dry_run=False)
+    assert any("get" in cmd and "externalsecret" in cmd for cmd in calls)
+    assert resolved_calls == calls
     assert not any("apply" in cmd for cmd in calls)
     assert rendered_docs == []
 
@@ -331,9 +380,8 @@ def test_apply_refuses_update_without_complete_live_binding(
 
     calls: list[list[str]] = []
     rendered_docs: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        k8s_eso_provider.subprocess,
-        "run",
+    resolved_calls = _patch_kubectl_exec(
+        monkeypatch,
         _make_fake_kubectl(
             {"clustersecretstore": [], "externalsecret": [live_secret]},
             calls=calls,
@@ -363,6 +411,8 @@ def test_apply_refuses_update_without_complete_live_binding(
         match=r"pre-apply verification failed for ExternalSecret",
     ):
         K8sEsoProvider().apply(plan, dry_run=False)
+    assert any("get" in cmd and "externalsecret" in cmd for cmd in calls)
+    assert resolved_calls == calls
     assert not any("apply" in cmd for cmd in calls)
 
 
@@ -377,14 +427,15 @@ def test_apply_refuses_create_collision_after_plan(
     }
     calls: list[list[str]] = []
     rendered_docs: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        k8s_eso_provider.subprocess,
-        "run",
+    resolved_calls = _patch_kubectl_exec(
+        monkeypatch,
         _make_fake_kubectl(live_state, calls=calls, rendered_docs=rendered_docs),
     )
 
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in calls)
+    assert resolved_calls == calls
     assert [c.kind for c in plan.changes] == [ChangeKind.CREATE, ChangeKind.CREATE]
 
     # Simulate an object appearing before apply().
@@ -396,9 +447,12 @@ def test_apply_refuses_create_collision_after_plan(
     }
     live_state["clustersecretstore"] = [colliding]
     calls.clear()
+    resolved_calls.clear()
 
     with pytest.raises(CapabilityError, match="already exists before CREATE"):
         provider.apply(plan, dry_run=False)
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in calls)
+    assert resolved_calls == calls
     assert not any("apply" in cmd for cmd in calls)
     assert rendered_docs == []
 
@@ -418,14 +472,14 @@ def test_apply_sends_only_changed_owned_resource_with_bound_resource_version(
     }
     calls: list[list[str]] = []
     rendered_docs: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        k8s_eso_provider.subprocess,
-        "run",
+    resolved_calls = _patch_kubectl_exec(
+        monkeypatch,
         _make_fake_kubectl(live_state, calls=calls, rendered_docs=rendered_docs),
     )
 
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
+    assert resolved_calls == calls
     assert [(c.kind, c.uid_ref, c.keeper_uid) for c in plan.changes] == [
         (ChangeKind.NOOP, "ClusterSecretStore:keeper-prod", "uid-store-1"),
         (ChangeKind.UPDATE, "ExternalSecret:apps/app-secret", "uid-secret-1"),
@@ -436,10 +490,12 @@ def test_apply_sends_only_changed_owned_resource_with_bound_resource_version(
     }
 
     calls.clear()
+    resolved_calls.clear()
     outcomes = provider.apply(plan, dry_run=False)
 
     apply_calls = [cmd for cmd in calls if "apply" in cmd]
     assert len(apply_calls) == 1
+    assert resolved_calls == calls
     # Expect 5 reads: clustersecretstore, externalsecret, secret (C315),
     # store re-read before ES write (C329), and post-apply ES readback (042).
     assert len([cmd for cmd in calls if "get" in cmd]) == 5
@@ -476,20 +532,23 @@ def test_apply_noop_plan_returns_empty_without_invoking_kubectl(
     }
     calls: list[list[str]] = []
     rendered_docs: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        k8s_eso_provider.subprocess,
-        "run",
+    resolved_calls = _patch_kubectl_exec(
+        monkeypatch,
         _make_fake_kubectl(live_state, calls=calls, rendered_docs=rendered_docs),
     )
 
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
+    assert resolved_calls == calls
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in calls)
     assert [c.kind for c in plan.changes] == [ChangeKind.NOOP, ChangeKind.NOOP]
 
     calls.clear()
+    resolved_calls.clear()
     assert provider.apply(plan, dry_run=False) == []
     assert provider.apply(plan, dry_run=True) == []
     assert calls == []
+    assert resolved_calls == []
     assert rendered_docs == []
 
 
@@ -508,30 +567,36 @@ def test_apply_refuses_when_owned_resource_disappears_or_loses_ownership_after_p
     }
     calls: list[list[str]] = []
     rendered_docs: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        k8s_eso_provider.subprocess,
-        "run",
+    resolved_calls = _patch_kubectl_exec(
+        monkeypatch,
         _make_fake_kubectl(live_state, calls=calls, rendered_docs=rendered_docs),
     )
 
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
+    assert resolved_calls == calls
 
     live_state["externalsecret"] = []
     calls.clear()
+    resolved_calls.clear()
     with pytest.raises(
         CapabilityError,
         match=r"pre-apply verification failed for ExternalSecret",
     ):
         provider.apply(plan, dry_run=False)
+    assert any("get" in cmd and "externalsecret" in cmd for cmd in calls)
+    assert resolved_calls == calls
     assert not any("apply" in cmd for cmd in calls)
 
     stripped = copy.deepcopy(live_secret)
     stripped["metadata"]["annotations"].pop(OWNERSHIP_MANAGED_BY_ANNOTATION, None)
     live_state["externalsecret"] = [stripped]
     calls.clear()
+    resolved_calls.clear()
     with pytest.raises(CapabilityError, match=OWNERSHIP_MANAGED_BY_ANNOTATION):
         provider.apply(plan, dry_run=False)
+    assert any("get" in cmd and "externalsecret" in cmd for cmd in calls)
+    assert resolved_calls == calls
     assert not any("apply" in cmd for cmd in calls)
 
 
@@ -653,14 +718,16 @@ def test_c314_create_race_uses_kubectl_create_and_fails_closed(
             return subprocess.CompletedProcess(cmd, 0, stdout="created", stderr="")
         raise AssertionError(f"unexpected kubectl command: {cmd}")
 
-    monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
+    resolved_calls = _patch_kubectl_exec(monkeypatch, fake_run)
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in resolved_calls)
     assert [c.kind for c in plan.changes] == [ChangeKind.CREATE, ChangeKind.CREATE]
 
     with pytest.raises(CapabilityError, match="kubectl create failed"):
         provider.apply(plan, dry_run=False)
 
+    assert any("create" in cmd for cmd in resolved_calls)
     assert [subcmd for subcmd, _ in write_calls] == ["create"]
     for doc in write_calls[0][1]:
         assert "resourceVersion" not in doc.get("metadata", {})
@@ -700,15 +767,20 @@ def test_c314_mixed_create_and_update_uses_create_then_apply_with_rv(
             return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
         raise AssertionError(f"unexpected kubectl command: {cmd}")
 
-    monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
+    resolved_calls = _patch_kubectl_exec(monkeypatch, fake_run)
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
+    assert any("get" in cmd and "externalsecret" in cmd for cmd in resolved_calls)
     assert [(c.kind, c.uid_ref) for c in plan.changes] == [
         (ChangeKind.CREATE, "ClusterSecretStore:keeper-prod"),
         (ChangeKind.UPDATE, "ExternalSecret:apps/app-secret"),
     ]
 
     outcomes = provider.apply(plan, dry_run=False)
+    assert [cmd[1] for cmd in resolved_calls if len(cmd) > 1 and cmd[1] in {"create", "apply"}] == [
+        "create",
+        "apply",
+    ]
     assert [subcmd for subcmd, _ in write_calls] == ["create", "apply"]
     create_docs = write_calls[0][1]
     apply_docs = write_calls[1][1]
@@ -760,15 +832,20 @@ def test_c319_update_store_then_create_es_preserves_plan_order_and_stops_on_fail
             return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
         raise AssertionError(f"unexpected kubectl command: {cmd}")
 
-    monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
+    resolved_calls = _patch_kubectl_exec(monkeypatch, fake_run)
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in resolved_calls)
     assert [(c.kind, c.uid_ref) for c in plan.ordered()] == [
         (ChangeKind.UPDATE, "ClusterSecretStore:keeper-prod"),
         (ChangeKind.CREATE, "ExternalSecret:apps/app-secret"),
     ]
 
     outcomes = provider.apply(plan, dry_run=False)
+    assert [cmd[1] for cmd in resolved_calls if len(cmd) > 1 and cmd[1] in {"create", "apply"}] == [
+        "apply",
+        "create",
+    ]
     assert len(write_calls) == 2
     apply_cmd, apply_docs = write_calls[0]
     create_cmd, create_docs = write_calls[1]
@@ -825,15 +902,20 @@ def test_c319_create_store_then_update_es_preserves_plan_order_with_save_config(
             return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
         raise AssertionError(f"unexpected kubectl command: {cmd}")
 
-    monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
+    resolved_calls = _patch_kubectl_exec(monkeypatch, fake_run)
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
+    assert any("get" in cmd and "externalsecret" in cmd for cmd in resolved_calls)
     assert [(c.kind, c.uid_ref) for c in plan.ordered()] == [
         (ChangeKind.CREATE, "ClusterSecretStore:keeper-prod"),
         (ChangeKind.UPDATE, "ExternalSecret:apps/app-secret"),
     ]
 
     provider.apply(plan, dry_run=False)
+    assert [cmd[1] for cmd in resolved_calls if len(cmd) > 1 and cmd[1] in {"create", "apply"}] == [
+        "create",
+        "apply",
+    ]
     assert len(write_calls) == 2
     create_cmd, create_docs = write_calls[0]
     apply_cmd, apply_docs = write_calls[1]
@@ -889,12 +971,16 @@ def test_c329_create_store_already_exists_never_creates_dependent_es(
             )
         raise AssertionError(f"unexpected kubectl command: {cmd}")
 
-    monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
+    resolved_calls = _patch_kubectl_exec(monkeypatch, fake_run)
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
     with pytest.raises(CapabilityError, match="kubectl create failed"):
         provider.apply(plan, dry_run=False)
 
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in resolved_calls)
+    assert [cmd[1] for cmd in resolved_calls if len(cmd) > 1 and cmd[1] in {"create", "apply"}] == [
+        "create"
+    ]
     assert len(write_calls) == 1
     assert write_calls[0][0] == "create"
     assert [d["kind"] for d in write_calls[0][1]] == ["ClusterSecretStore"]
@@ -933,12 +1019,16 @@ def test_c329_update_store_rv_conflict_never_updates_dependent_es(
             )
         raise AssertionError(f"unexpected kubectl command: {cmd}")
 
-    monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
+    resolved_calls = _patch_kubectl_exec(monkeypatch, fake_run)
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
     with pytest.raises(CapabilityError, match="kubectl apply failed"):
         provider.apply(plan, dry_run=False)
 
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in resolved_calls)
+    assert [cmd[1] for cmd in resolved_calls if len(cmd) > 1 and cmd[1] in {"create", "apply"}] == [
+        "apply"
+    ]
     assert len(write_calls) == 1
     assert write_calls[0][0] == "apply"
     assert [d["kind"] for d in write_calls[0][1]] == ["ClusterSecretStore"]
@@ -977,12 +1067,16 @@ def test_c329_store_swapped_after_create_blocks_dependent_es(
             return subprocess.CompletedProcess(cmd, 0, stdout="created", stderr="")
         raise AssertionError(f"unexpected kubectl command: {cmd}")
 
-    monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
+    resolved_calls = _patch_kubectl_exec(monkeypatch, fake_run)
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
     with pytest.raises(CapabilityError, match="refusing to manage ClusterSecretStore"):
         provider.apply(plan, dry_run=False)
 
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in resolved_calls)
+    assert [cmd[1] for cmd in resolved_calls if len(cmd) > 1 and cmd[1] in {"create", "apply"}] == [
+        "create"
+    ]
     assert len(write_calls) == 1
     assert [d["kind"] for d in write_calls[0][1]] == ["ClusterSecretStore"]
 
@@ -1040,11 +1134,16 @@ def test_c329_partial_success_recorded_when_es_fails_after_store_created(
             return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ES create denied")
         raise AssertionError(f"unexpected kubectl command: {cmd}")
 
-    monkeypatch.setattr(k8s_eso_provider.subprocess, "run", fake_run)
+    resolved_calls = _patch_kubectl_exec(monkeypatch, fake_run)
     provider = K8sEsoProvider()
     plan = provider.plan(manifest)
     with pytest.raises(CapabilityError, match="partial apply stopped") as exc_info:
         provider.apply(plan, dry_run=False)
+    assert any("get" in cmd and "clustersecretstore" in cmd for cmd in resolved_calls)
+    assert [cmd[1] for cmd in resolved_calls if len(cmd) > 1 and cmd[1] in {"create", "apply"}] == [
+        "create",
+        "create",
+    ]
     assert exc_info.value.context["partial_success"] is True
     assert exc_info.value.context["applied_uid_refs"] == ["ClusterSecretStore:keeper-prod"]
     assert "failed_uid_ref" in exc_info.value.context
@@ -1176,9 +1275,8 @@ def test_c398_create_refuses_duplicate_target_external_secret_when_secret_absent
         "externalsecret": [old_es],
     }
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        k8s_eso_provider.subprocess,
-        "run",
+    resolved_calls = _patch_kubectl_exec(
+        monkeypatch,
         _make_fake_kubectl(live_state, calls=calls, rendered_docs=[]),
     )
 
@@ -1189,6 +1287,8 @@ def test_c398_create_refuses_duplicate_target_external_secret_when_secret_absent
         match=r"apps/app-db-ksm \(uid=old-es-uid-99\).*apps/app-db-secret.*398",
     ):
         provider.plan(new_manifest)
+    assert any("get" in cmd and "externalsecret" in cmd for cmd in calls)
+    assert resolved_calls == calls
 
     # 2. _verify_pre_apply_state() must fail closed even on a synthetic CREATE plan.
     new_es_doc = new_desired[1]
@@ -1222,11 +1322,14 @@ def test_c398_create_refuses_duplicate_target_external_secret_when_secret_absent
     clean_plan = provider.plan(new_manifest)
     live_state["externalsecret"] = [old_es]
     calls.clear()
+    resolved_calls.clear()
     with pytest.raises(
         CapabilityError,
         match=r"apps/app-db-ksm \(uid=old-es-uid-99\).*398",
     ):
         provider.apply(clean_plan, dry_run=False)
+    assert any("get" in cmd and "externalsecret" in cmd for cmd in calls)
+    assert resolved_calls == calls
     assert not any("create" in cmd for cmd in calls)
 
     # 4. Also catches legacy ES whose spec.target.name is omitted (defaults to metadata.name).
