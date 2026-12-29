@@ -1027,12 +1027,27 @@ def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     cmd_pid_file = tmp_path / "commander.pid"
-    keeper_bin = bin_dir / "keeper"
-    keeper_bin.write_text(
-        f"#!/bin/sh\necho $$ > {str(cmd_pid_file)!r}\nexec sleep 2.0\n",
-        encoding="utf-8",
-    )
-    keeper_bin.chmod(keeper_bin.stat().st_mode | stat.S_IXUSR)
+    if os.name == "nt":
+        keeper_helper = bin_dir / "keeper_stub.py"
+        keeper_helper.write_text(
+            "import os, pathlib, time\n"
+            f"pathlib.Path({str(cmd_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+            "time.sleep(2.0)\n",
+            encoding="utf-8",
+        )
+        keeper_bin = bin_dir / "keeper.cmd"
+        keeper_bin.write_text(
+            f'@echo off\n"{sys.executable}" "{keeper_helper}" %*\n',
+            encoding="utf-8",
+            newline="\r\n",
+        )
+    else:
+        keeper_bin = bin_dir / "keeper"
+        keeper_bin.write_text(
+            f"#!/bin/sh\necho $$ > {str(cmd_pid_file)!r}\nexec sleep 2.0\n",
+            encoding="utf-8",
+        )
+        keeper_bin.chmod(keeper_bin.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setattr(
         eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: str(keeper_bin)
@@ -1616,20 +1631,35 @@ def test_commander_native_identity_checked_on_owned_subprocess(
     import stat
 
     uid = "AAAAAAAAAAAAAAAAAAAAAA"
-    keeper = tmp_path / "keeper"
     argv_file = tmp_path / "argv.json"
     payload = {
         "record_uid": returned_uid,
         "password": "subprocess-canary",  # pragma: allowlist secret
     }
-    keeper.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        f"pathlib.Path({str(argv_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
-        f"print({json.dumps(payload)!r})\n",
-        encoding="utf-8",
-    )
-    keeper.chmod(keeper.stat().st_mode | stat.S_IXUSR)
+    if os.name == "nt":
+        keeper_helper = tmp_path / "keeper_stub.py"
+        keeper_helper.write_text(
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(argv_file)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+            f"print({json.dumps(payload)!r})\n",
+            encoding="utf-8",
+        )
+        keeper = tmp_path / "keeper.cmd"
+        keeper.write_text(
+            f'@echo off\n"{sys.executable}" "{keeper_helper}" %*\n',
+            encoding="utf-8",
+            newline="\r\n",
+        )
+    else:
+        keeper = tmp_path / "keeper"
+        keeper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(argv_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            f"print({json.dumps(payload)!r})\n",
+            encoding="utf-8",
+        )
+        keeper.chmod(keeper.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setattr(
         eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: str(keeper)
     )

@@ -373,6 +373,7 @@ def test_msp_diff_omitted_file_plan_and_flat_rate_addon_are_noop() -> None:
             "file_plan": "STORAGE_100GB",
             "addons": [{"name": "secrets_manager", "seats": 0}],
             "mc_enterprise_id": 100001,
+            "manager": "test-msp",
         }
     ]
     changes = compute_msp_diff(manifest, live)

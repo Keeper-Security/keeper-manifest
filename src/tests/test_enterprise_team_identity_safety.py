@@ -145,6 +145,11 @@ def test_native_member_id_shadowed_by_foreign_display_name_refuses_before_write(
     monkeypatch: pytest.MonkeyPatch, collection: str
 ) -> None:
     """Commander resolves user/role member IDs through a name-aware lookup."""
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
     params = SimpleNamespace(
         enterprise={
             "teams": [{"team_uid": "team-native", "name": "Platform"}],
@@ -158,8 +163,36 @@ def test_native_member_id_shadowed_by_foreign_display_name_refuses_before_write(
             ],
             "team_users": [],
             "role_teams": [],
+        },
+        record_cache={},
+        record_owner_cache={},
+    )
+    sc_title = ent_mod._enterprise_sidecar_title(params, "keeper-enterprise")
+    sc_notes = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "keeper-enterprise.v1",
+            "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+            "manifest": "keeper-enterprise",
+            "managed": {
+                "teams": {
+                    "team-native": {
+                        "uid_ref": "team.logical",
+                        "keeper_uid": "team-native",
+                        "marker": encode_marker(
+                            uid_ref="team.logical",
+                            manifest="keeper-enterprise",
+                            resource_type="enterprise_team",
+                        ),
+                    }
+                }
+            },
         }
     )
+    params.record_cache["SC"] = {
+        "data_unencrypted": json.dumps({"type": "general", "title": sc_title, "notes": sc_notes})
+    }
+    params.record_owner_cache["SC"] = SimpleNamespace(owner=True, account="self")
     calls: list[dict[str, Any]] = []
 
     class TeamCommand:

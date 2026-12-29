@@ -200,3 +200,136 @@ def test_report_role_report_invokes_enterprise_info(
     payload = json.loads(result.output)
     assert payload["command"] == "role-report"
     assert payload["rows"][0]["name"] == "Admin"
+
+
+def test_keeper_run_scrubs_ambient_bash_func_and_prompt_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rocky/RHEL exports BASH_FUNC_which%% in os.environ; keeper-run must scrub it cleanly."""
+    import sys
+
+    from keeper_manifest.cli._report import runner as keeper_runner
+
+    monkeypatch.setenv("BASH_FUNC_which%%", "() {  eval `/usr/bin/which $*`;\n}")
+    monkeypatch.setenv("PROMPT_COMMAND", "echo hi")
+
+    seen_cmds: list[list[str]] = []
+    real_run_bounded = keeper_runner._run_bounded
+
+    def fake_bounded(cmd: list[str], *, timeout: int, env: dict[str, str]):
+        seen_cmds.append(list(cmd))
+        # Exercise real UserCommandExec.run + child_env_for_private_cwd via sys.executable.
+        probe_cmd = [
+            sys.executable,
+            "-c",
+            "import os, sys; "
+            "assert 'BASH_FUNC_which%%' not in os.environ; "
+            "assert 'PROMPT_COMMAND' not in os.environ; "
+            "print('ARGS=' + '|'.join(sys.argv[1:]))",
+            *cmd[1:],
+        ]
+        return real_run_bounded(probe_cmd, timeout=timeout, env=env)
+
+    monkeypatch.setattr(
+        keeper_runner, "resolve_safe_keeper_executable", lambda *_a, **_kw: sys.executable
+    )
+    monkeypatch.setattr(keeper_runner, "_run_bounded", fake_bounded)
+
+    result = _run(["--provider", "commander", "keeper-run", "ls", "-l"])
+
+    assert result.exit_code == 0, result.output
+    assert "ARGS=--batch-mode|--|ls|-l" in result.output
+    assert seen_cmds == [[sys.executable, "--batch-mode", "--", "ls", "-l"]]
+
+
+def test_keeper_run_inserts_double_dash_before_subcommand_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Subcommand flags like `ls -l` must follow `--` so Commander does not match `-lwsc`."""
+    import argparse
+
+    from keeper_manifest.cli._report import runner as keeper_runner
+
+    recorded: list[list[str]] = []
+    monkeypatch.setattr(
+        keeper_runner, "resolve_safe_keeper_executable", lambda *_a, **_kw: "/usr/bin/true"
+    )
+    monkeypatch.setattr(
+        keeper_runner,
+        "_run_bounded",
+        lambda cmd, **_kw: (
+            recorded.append(list(cmd))
+            or keeper_runner._BoundedResult(args=cmd, returncode=0, stdout="ok\n", stderr="")
+        ),
+    )
+
+    keeper_runner.run_keeper_passthrough(
+        ["ls", "-l"], keeper_bin=None, config_file=None, password=None
+    )
+    keeper_runner.run_keeper_passthrough(
+        ["--", "ls", "-l"], keeper_bin=None, config_file=None, password=None
+    )
+    keeper_runner.run_keeper_passthrough(
+        ["--help"], keeper_bin=None, config_file=None, password=None
+    )
+
+    assert recorded == [
+        ["/usr/bin/true", "--batch-mode", "--", "ls", "-l"],
+        ["/usr/bin/true", "--batch-mode", "--", "ls", "-l"],
+        ["/usr/bin/true", "--batch-mode", "--help"],
+    ]
+
+    # Verify argparse with allow_abbrev=True (Commander <18.2.2) accepts `-- ls -l` cleanly.
+    compat_parser = argparse.ArgumentParser(prog="keeper", add_help=False, allow_abbrev=True)
+    compat_parser.add_argument("--launched-with-shortcut", "-lwsc", action="store")
+    compat_parser.add_argument("--batch-mode", action="store_true")
+    compat_parser.add_argument("command", nargs="?")
+    compat_parser.add_argument("options", nargs="*")
+    opts, remaining = compat_parser.parse_known_args(["--batch-mode", "--", "ls", "-l"])
+    assert opts.batch_mode is True
+    assert opts.command == "ls"
+    assert opts.options == ["-l"]
+    assert remaining == []
+
+
+def test_run_keeper_passthrough_rejects_top_level_commander_flags_and_sanitizes_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.cli._report import runner as keeper_runner
+    from keeper_manifest.core.errors import CapabilityError
+
+    seen_envs: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        keeper_runner, "resolve_safe_keeper_executable", lambda *_a, **_kw: "/usr/bin/true"
+    )
+    monkeypatch.setattr(
+        keeper_runner,
+        "_run_bounded",
+        lambda cmd, **kw: (
+            seen_envs.append(dict(kw.get("env") or {}))
+            or keeper_runner._BoundedResult(args=cmd, returncode=0, stdout="ok\n", stderr="")
+        ),
+    )
+    monkeypatch.setenv("BASH_FUNC_evil%%", "() { echo pwned; }")
+    monkeypatch.setenv("PROMPT_COMMAND", "echo pwned")
+
+    for bad_argv in (
+        ["--config", "/tmp/evil.json", "ls"],
+        ["--config=/tmp/evil.json"],
+        ["--server", "evil.test", "ls"],
+        ["-c", "/tmp/evil.json"],
+    ):
+        with pytest.raises(CapabilityError, match="top-level Commander flag override"):
+            keeper_runner.run_keeper_passthrough(
+                bad_argv, keeper_bin=None, config_file=None, password=None
+            )
+
+    for allowed_argv in (["--help"], ["-h"], ["--version"], ["-v"], ["ls", "-l"]):
+        keeper_runner.run_keeper_passthrough(
+            allowed_argv, keeper_bin=None, config_file=None, password=None
+        )
+
+    assert len(seen_envs) == 5
+    for env in seen_envs:
+        assert "BASH_FUNC_evil%%" not in env
+        assert "PROMPT_COMMAND" not in env

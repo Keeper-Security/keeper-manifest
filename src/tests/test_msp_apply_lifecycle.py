@@ -73,8 +73,10 @@ def test_create_new_mc_business_plan_planner_create_apply_create() -> None:
 def test_update_existing_mc_planner_update_includes_field_level_diff() -> None:
     """Seeded MC + desired change → UPDATE with distinct before/after field values."""
     provider = MockProvider()
-    provider.seed_managed_companies([_mc("GammaLLC", plan="business", seats=5)])
     manifest = _manifest(_mc("GammaLLC", plan="enterprise", seats=12))
+    provider.seed_managed_companies(
+        [_mc("GammaLLC", plan="business", seats=5, manager=manifest.name)]
+    )
     changes = compute_msp_diff(manifest, provider.discover_managed_companies())
     assert len(changes) == 1
     ch = changes[0]

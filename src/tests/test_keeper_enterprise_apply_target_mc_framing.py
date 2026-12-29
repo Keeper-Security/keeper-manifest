@@ -39,6 +39,49 @@ from keeper_manifest.providers.mock import MockProvider
 cli_main_module = importlib.import_module("keeper_manifest.cli.main")
 
 
+def _attach_user_sidecar(params: Any, *, user_id: str = "1413508096851975") -> Any:
+    import json
+    import types
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
+    mname = "l083-target-mc-apply"
+    params.record_cache = {
+        "SC_1": {
+            "data_unencrypted": json.dumps(
+                {
+                    "type": "general",
+                    "title": ent_mod._enterprise_sidecar_title(params, mname),
+                    "notes": json.dumps(
+                        {
+                            "kind": "km_sidecar_index",
+                            "family": "keeper-enterprise.v1",
+                            "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+                            "manifest": mname,
+                            "managed": {
+                                "users": {
+                                    user_id: {
+                                        "uid_ref": "labadmin",
+                                        "keeper_uid": user_id,
+                                        "marker": encode_marker(
+                                            uid_ref="labadmin",
+                                            manifest=mname,
+                                            resource_type="enterprise_user",
+                                        ),
+                                    }
+                                }
+                            },
+                        }
+                    ),
+                }
+            )
+        }
+    }
+    params.record_owner_cache = {"SC_1": types.SimpleNamespace(owner=True, account="self")}
+    return params
+
+
 def _plan(*changes: Change) -> Plan:
     return Plan(
         manifest_name="l083-target-mc-apply",
@@ -92,13 +135,17 @@ def test_apply_enterprise_user_update_role_attach_with_target_mc_wraps_mc_contex
     import types
 
     msp_params = types.SimpleNamespace(enterprise={"users": [], "roles": [], "role_users": []})
-    mc_params_obj = types.SimpleNamespace(
-        enterprise={
-            "users": [{"enterprise_user_id": 1413508096851975, "username": "u@example.invalid"}],
-            "roles": [{"role_id": 7701, "data": {"displayname": "Keeper Administrator"}}],
-            "role_users": [],
-            "managed_nodes": [{"role_id": 7701, "managed_node_id": 1}],
-        }
+    mc_params_obj = _attach_user_sidecar(
+        types.SimpleNamespace(
+            enterprise={
+                "users": [
+                    {"enterprise_user_id": 1413508096851975, "username": "u@example.invalid"}
+                ],
+                "roles": [{"role_id": 7701, "data": {"displayname": "Keeper Administrator"}}],
+                "role_users": [],
+                "managed_nodes": [{"role_id": 7701, "managed_node_id": 1}],
+            }
+        )
     )
     captured_params: list[object] = []
 
@@ -168,13 +215,17 @@ def test_apply_enterprise_user_update_without_target_mc_skips_mc_context(
     import sys
     import types
 
-    msp_params = types.SimpleNamespace(
-        enterprise={
-            "users": [{"enterprise_user_id": 1413508096851975, "username": "u@example.invalid"}],
-            "roles": [{"role_id": 7701, "data": {"displayname": "Keeper Administrator"}}],
-            "role_users": [],
-            "managed_nodes": [{"role_id": 7701, "managed_node_id": 1}],
-        }
+    msp_params = _attach_user_sidecar(
+        types.SimpleNamespace(
+            enterprise={
+                "users": [
+                    {"enterprise_user_id": 1413508096851975, "username": "u@example.invalid"}
+                ],
+                "roles": [{"role_id": 7701, "data": {"displayname": "Keeper Administrator"}}],
+                "role_users": [],
+                "managed_nodes": [{"role_id": 7701, "managed_node_id": 1}],
+            }
+        )
     )
     captured_params: list[object] = []
 

@@ -401,6 +401,11 @@ def test_update_user_adds_external_role_passes_display_name_to_commander(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """External role resolves strictly by unique displayname and passes native role_id."""
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
     captured: list[dict[str, Any]] = []
     params = types.SimpleNamespace(
         enterprise={
@@ -413,8 +418,40 @@ def test_update_user_adds_external_role_passes_display_name_to_commander(
             "roles": [{"role_id": 7701, "data": {"displayname": "Keeper Administrator"}}],
             "role_users": [],
             "managed_nodes": [{"role_id": 7701, "managed_node_id": 1}],
-        }
+        },
+        record_cache={},
+        record_owner_cache={},
     )
+    params.record_cache["SC_1"] = {
+        "data_unencrypted": json.dumps(
+            {
+                "type": "general",
+                "title": ent_mod._enterprise_sidecar_title(params, "external-marker-test"),
+                "notes": json.dumps(
+                    {
+                        "kind": "km_sidecar_index",
+                        "family": "keeper-enterprise.v1",
+                        "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+                        "manifest": "external-marker-test",
+                        "managed": {
+                            "users": {
+                                "5001": {
+                                    "uid_ref": "acme-corp-admin",
+                                    "keeper_uid": "5001",
+                                    "marker": encode_marker(
+                                        uid_ref="acme-corp-admin",
+                                        manifest="external-marker-test",
+                                        resource_type="enterprise_user",
+                                    ),
+                                }
+                            }
+                        },
+                    }
+                ),
+            }
+        )
+    }
+    params.record_owner_cache["SC_1"] = types.SimpleNamespace(owner=True, account="self")
 
     class FakeUserCmd:
         def execute(self, p: Any, **kwargs: Any) -> None:
@@ -474,6 +511,11 @@ def test_update_user_adds_internal_role_still_passes_stripped_slug(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Internal roles pass their verified native role_id from plan/create, never the raw slug."""
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
     captured: list[dict[str, Any]] = []
     params = types.SimpleNamespace(
         enterprise={
@@ -481,8 +523,40 @@ def test_update_user_adds_internal_role_still_passes_stripped_slug(
             "roles": [{"role_id": 8801, "data": {"displayname": "MSP Admin"}}],
             "role_users": [],
             "managed_nodes": [],
-        }
+        },
+        record_cache={},
+        record_owner_cache={},
     )
+    params.record_cache["SC_1"] = {
+        "data_unencrypted": json.dumps(
+            {
+                "type": "general",
+                "title": ent_mod._enterprise_sidecar_title(params, "external-marker-test"),
+                "notes": json.dumps(
+                    {
+                        "kind": "km_sidecar_index",
+                        "family": "keeper-enterprise.v1",
+                        "enterprise_id": ent_mod._enterprise_sidecar_enterprise_id(params),
+                        "manifest": "external-marker-test",
+                        "managed": {
+                            "users": {
+                                "6001": {
+                                    "uid_ref": "u1",
+                                    "keeper_uid": "6001",
+                                    "marker": encode_marker(
+                                        uid_ref="u1",
+                                        manifest="external-marker-test",
+                                        resource_type="enterprise_user",
+                                    ),
+                                }
+                            }
+                        },
+                    }
+                ),
+            }
+        )
+    }
+    params.record_owner_cache["SC_1"] = types.SimpleNamespace(owner=True, account="self")
 
     class FakeUserCmd:
         def execute(self, p: Any, **kwargs: Any) -> None:

@@ -12,9 +12,31 @@ from keeper_manifest.core.enterprise_diff import compute_enterprise_diff
 from keeper_manifest.core.enterprise_graph import build_enterprise_graph, enterprise_apply_order
 from keeper_manifest.core.errors import RefError, SchemaError
 from keeper_manifest.core.manifest import load_declarative_manifest_string
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_enterprise import EnterpriseManifestV1, load_enterprise_manifest
 from keeper_manifest.core.planner import build_plan
 from keeper_manifest.core.schema import validate_manifest
+
+
+def _with_owned_markers(
+    snapshot: dict[str, Any], *, manifest_name: str = "keeper-enterprise"
+) -> dict[str, Any]:
+    block_to_rt = {
+        "nodes": "enterprise_node",
+        "users": "enterprise_user",
+        "roles": "enterprise_role",
+        "teams": "enterprise_team",
+        "enforcements": "enterprise_enforcement",
+        "aliases": "enterprise_alias",
+    }
+    for block, rt in block_to_rt.items():
+        for row in snapshot.get(block) or []:
+            row["marker"] = encode_marker(
+                uid_ref=str(row["uid_ref"]),
+                manifest=manifest_name,
+                resource_type=rt,
+            )
+    return snapshot
 
 
 def _minimal_doc() -> dict[str, Any]:
@@ -235,7 +257,7 @@ def test_enterprise_diff_creates_all_objects_when_live_empty() -> None:
 
 def test_enterprise_diff_noops_matching_snapshot() -> None:
     manifest = _manifest()
-    live = manifest.model_dump(mode="python", exclude_none=True, by_alias=True)
+    live = _with_owned_markers(manifest.model_dump(mode="python", exclude_none=True, by_alias=True))
 
     changes = compute_enterprise_diff(manifest, live)
 
@@ -244,7 +266,7 @@ def test_enterprise_diff_noops_matching_snapshot() -> None:
 
 def test_enterprise_diff_detects_user_role_change() -> None:
     desired = _manifest()
-    live = desired.model_dump(mode="python", exclude_none=True, by_alias=True)
+    live = _with_owned_markers(desired.model_dump(mode="python", exclude_none=True, by_alias=True))
     live["roles"][0]["user_uid_refs"] = []
 
     changes = compute_enterprise_diff(desired, live)
@@ -259,7 +281,7 @@ def test_enterprise_diff_detects_user_role_change() -> None:
 
 def test_enterprise_diff_detects_team_membership_change() -> None:
     desired = _manifest()
-    live = desired.model_dump(mode="python", exclude_none=True, by_alias=True)
+    live = _with_owned_markers(desired.model_dump(mode="python", exclude_none=True, by_alias=True))
     live["teams"][0]["user_uid_refs"] = ["keeper-enterprise:users:user.alice"]
 
     changes = compute_enterprise_diff(desired, live)

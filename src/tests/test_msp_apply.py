@@ -48,8 +48,36 @@ def _provider(
     monkeypatch: pytest.MonkeyPatch,
     live_rows: list[dict[str, Any]],
 ) -> tuple[CommanderCliProvider, object]:
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander.msp_ownership import msp_sidecar_title
+
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    params = object()
+    params = types.SimpleNamespace(
+        enterprise={"enterprise_id": "1"},
+        record_cache={},
+        record_owner_cache={},
+    )
+    notes = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "msp-environment.v1",
+            "managed_companies": {
+                "123": encode_marker(
+                    uid_ref="123",
+                    manifest="msp-apply-test",
+                    resource_type="managed_company",
+                )
+            },
+        }
+    )
+    params.record_cache["MSP_SC"] = {
+        "data_unencrypted": json.dumps(
+            {"type": "general", "title": msp_sidecar_title(params), "notes": notes}
+        )
+    }
+    params.record_owner_cache["MSP_SC"] = types.SimpleNamespace(owner=True, account="self")
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda operation: operation())
