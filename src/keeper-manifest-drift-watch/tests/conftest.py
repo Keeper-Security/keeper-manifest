@@ -8,6 +8,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -116,3 +117,33 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
         if mod_file is not None:
             lines.append(f"{pkg} origin: {Path(mod_file).resolve()}")
     return lines
+
+
+@pytest.fixture
+def fake_gh_resolver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Stub only ``gh`` executable resolution with a private file while leaving other tools live."""
+    from keeper_manifest.core.boundaries import exec as km_exec
+
+    from keeper_manifest_drift_watch import drift_watch
+
+    gh_stub = tmp_path / "gh"
+    gh_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    gh_stub.chmod(0o755)
+    gh_stub_str = str(gh_stub)
+
+    real_safe_resolve = drift_watch.resolve_safe_keeper_executable
+    real_exec_resolve = km_exec._resolve_executable
+
+    def _safe_resolve(name: str, **kwargs: Any) -> str:
+        if name == "gh":
+            return gh_stub_str
+        return real_safe_resolve(name, **kwargs)
+
+    def _exec_resolve(name: str, **kwargs: Any) -> str:
+        if name == gh_stub_str:
+            return gh_stub_str
+        return real_exec_resolve(name, **kwargs)
+
+    monkeypatch.setattr(drift_watch, "resolve_safe_keeper_executable", _safe_resolve)
+    monkeypatch.setattr(km_exec, "_resolve_executable", _exec_resolve)
+    return gh_stub

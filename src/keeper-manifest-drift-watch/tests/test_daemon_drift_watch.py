@@ -420,7 +420,8 @@ def test_open_github_pr_returns_none_when_branch_creation_fails() -> None:
         assert _open_github_pr(drift, cfg, "b") is None
 
 
-def test_open_github_pr_returns_none_when_gh_fails() -> None:
+def test_open_github_pr_returns_none_when_gh_fails(fake_gh_resolver: Path) -> None:
+    del fake_gh_resolver
     git_ok = MagicMock(returncode=0, stderr="", stdout="")
     gh_fail = MagicMock(returncode=1, stderr="gh failed", stdout="")
     drift = DriftResult(
@@ -437,11 +438,13 @@ def test_open_github_pr_returns_none_when_gh_fails() -> None:
     with patch(
         "keeper_manifest_drift_watch.drift_watch.subprocess.run",
         side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_fail],
-    ):
+    ) as mock_run:
         assert _open_github_pr(drift, cfg, "br") is None
+    assert mock_run.call_count == 7
 
 
-def test_open_github_pr_returns_url_when_gh_succeeds() -> None:
+def test_open_github_pr_returns_url_when_gh_succeeds(fake_gh_resolver: Path) -> None:
+    del fake_gh_resolver
     git_ok = MagicMock(returncode=0, stderr="", stdout="")
     gh_ok = MagicMock(
         returncode=0,
@@ -593,7 +596,9 @@ def test_b2_10_drift_watch_redacts_secrets_allows_localhost_slack_and_sanitizes_
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
+    fake_gh_resolver: Path,
 ) -> None:
+    del fake_gh_resolver
     """B2-10: Redact subprocess stderr/log secrets, allow localhost HTTP Slack via safe_urlopen, sanitize branch slug."""
     import logging
 
@@ -640,8 +645,9 @@ def test_b2_10_drift_watch_redacts_secrets_allows_localhost_slack_and_sanitizes_
     with patch(
         "keeper_manifest_drift_watch.drift_watch.subprocess.run",
         side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_fail],
-    ):
+    ) as mock_pr_run:
         assert _open_github_pr(DriftResult("m.yaml", True, {"create": 1}), cfg_pr, "br") is None
+    assert mock_pr_run.call_count == 7
     assert canary_gh not in caplog.text
 
     # 3. _notify_slack forwards allow_localhost=True ONLY for localhost http://.

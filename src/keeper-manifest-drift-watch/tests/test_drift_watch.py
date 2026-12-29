@@ -923,7 +923,9 @@ def test_km27_corrupt_unknown_oversize_symlink_and_unwritable_state_refuse_side_
 def test_km27_shim_watch_config_without_repo_dir_opens_pr_cleanly_in_watch_loop(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
+    fake_gh_resolver,
 ) -> None:
+    del fake_gh_resolver
     import json
     from pathlib import Path
 

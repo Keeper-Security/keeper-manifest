@@ -6,7 +6,7 @@ Keeper Manifest uses `uv` for every supported install and contributor workflow. 
 
 - **Python** 3.11 or newer (3.12 and 3.13 are routinely tested).
 - **uv** for environment management, editable installs, and tool installs.
-- **keepercommander** from the dependency window in `pyproject.toml` (`keepercommander==18.2.1` on `1.1.3`) when using the live `commander` provider; install time wins over older docs. Do not install `keeper` inside temporary directories (`/tmp`, `/var/tmp`, `/private/tmp`) or symlinked temp roots; executable-trust checks refuse them.
+- **keepercommander** from the dependency window in `pyproject.toml` (`keepercommander==18.2.2` on `1.1.3`) when using the live `commander` provider; install time wins over older docs. Do not install `keeper` inside temporary directories (`/tmp`, `/var/tmp`, `/private/tmp`) or symlinked temp roots; executable-trust checks refuse them.
 
 Optional extras (defined in `pyproject.toml`): `[dev]` (contributor tooling), `[hcl]` (HCL validation / export), `[ksm]` (KSM client libraries for bridges), `[spiffe]`, `[slack]`, `[langchain]`, `[service]` (HTTPS service-provider client), `[integrations]`, `[mcp]`, and `[full]` (everything). The MCP server and drift-watch ship as sibling distributions.
 
@@ -76,7 +76,7 @@ uv pip install "git+https://github.com/Keeper-Security/keeper-manifest.git@keepe
 
 ## Runtime split: Python `1.1.3` vs Rust `v0.2.0`
 
-- **Python CLI (`keeper-manifest` `1.1.3`, `keepercommander==18.2.1`):** Full Commander-backed lifecycle including whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP), which are **Python-only in this release**.
+- **Python CLI (`keeper-manifest` `1.1.3`, `keepercommander==18.2.2`):** Full Commander-backed lifecycle including whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP), which are **Python-only in this release**.
 - **Rust CLI (`keeper-manifest-rs` `v0.2.0`):** Includes `mcp serve` (17 read/propose tools), case-insensitive `ots_re` `(?i)` share-link redaction, and `holds_secret()` export/value checks; whole-tenant `export --tenant` and 6-family `import` are not yet implemented in Rust.
 
 For a controlled fork or mirror, point `uv pip install` at your internal URL and ref:

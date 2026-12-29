@@ -53,7 +53,7 @@ keeper-manifest doctor
 
 Switch `--provider mock` to `--provider commander` to reconcile against a live Keeper tenant. Non-mock `apply --auto-approve` requires a reviewed plan artifact (`--plan <file> --expected-plan-sha256 <64-hex>`).
 
-**Python vs Rust runtime split:** Whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP) are **Python-only in this release** (`keeper-manifest` `1.1.3`, `keepercommander==18.2.1`). The Rust runtime (`keeper-manifest-rs` `v0.2.0`) provides `mcp serve`, case-insensitive `ots_re` `(?i)` share-link redaction, and `holds_secret()`.
+**Python vs Rust runtime split:** Whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP) are **Python-only in this release** (`keeper-manifest` `1.1.3`, `keepercommander==18.2.2`). The Rust runtime (`keeper-manifest-rs` `v0.2.0`) provides `mcp serve`, case-insensitive `ots_re` `(?i)` share-link redaction, and `holds_secret()`.
 
 ### Documentation
 

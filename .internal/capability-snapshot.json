@@ -1,6 +1,6 @@
 {
   "commander_branch": "detached",
-  "commander_sha": "ba269195",
+  "commander_sha": "91c88da5",
   "commands": [
     {
       "class": "GetEnterpriseDataCommand",
@@ -1073,6 +1073,14 @@
           "type": "str"
         },
         {
+          "aliases": [],
+          "dest": "pam_profile",
+          "help": "Configure the record as a PAM resource profile. Use it on the first configuration of a record that is not configured for PAM yet; a configured record cannot become a profile",
+          "name": "--pam-profile",
+          "required": false,
+          "type": "flag"
+        },
+        {
           "aliases": [
             "-p"
           ],
@@ -1851,7 +1859,7 @@
       "type": "BOOLEAN"
     }
   ],
-  "generated_at": "2026-12-22T21:53:01+00:00",
+  "generated_at": "2026-12-29T02:13:16+00:00",
   "groups": [
     {
       "class": "AutomatorCommand",

@@ -161,7 +161,10 @@ def test_open_github_pr_rejects_leading_dash_repo() -> None:
         mock_run.assert_not_called()
 
 
-def test_open_github_pr_env_excludes_keeper_secrets(monkeypatch) -> None:
+def test_open_github_pr_env_excludes_keeper_secrets(
+    monkeypatch: pytest.MonkeyPatch, fake_gh_resolver: Path
+) -> None:
+    del fake_gh_resolver
     monkeypatch.setenv("KEEPER_PASSWORD", "leak-me-not")  # pragma: allowlist secret
     captured_envs: list[dict[str, str]] = []
 

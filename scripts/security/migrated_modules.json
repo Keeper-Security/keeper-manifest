@@ -139,6 +139,7 @@
     "src/keeper_manifest/core/agent_broker.py",
     "src/keeper_manifest/core/apply_state.py",
     "src/keeper_manifest/core/boundaries/__init__.py",
+    "src/keeper_manifest/core/boundaries/_win_ntfs.py",
     "src/keeper_manifest/core/canonical_ref.py",
     "src/keeper_manifest/core/capabilities.py",
     "src/keeper_manifest/core/checkpoint.py",
