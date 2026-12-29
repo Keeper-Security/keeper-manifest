@@ -797,19 +797,19 @@ def test_apply_plan_removes_partial_tempfile_when_payload_dump_fails(
         lambda _manifest: {"password": object()},
     )
 
-    created: list[Path] = []
-    real_named_temporary_file = tempfile.NamedTemporaryFile
+    created_dirs: list[Path] = []
+    real_mkdtemp = tempfile.mkdtemp
 
-    def fake_named_temporary_file(*args: Any, **kwargs: Any):
+    def fake_mkdtemp(*args: Any, **kwargs: Any) -> str:
         kwargs["dir"] = tmp_path
-        handle = real_named_temporary_file(*args, **kwargs)
-        created.append(Path(handle.name))
-        return handle
+        path = real_mkdtemp(*args, **kwargs)
+        created_dirs.append(Path(path))
+        return path
 
-    monkeypatch.setattr(pam_core.tempfile, "NamedTemporaryFile", fake_named_temporary_file)
+    monkeypatch.setattr(pam_core.tempfile, "mkdtemp", fake_mkdtemp)
 
     with pytest.raises(TypeError, match="not JSON serializable"):
         provider.apply_plan(_create_plan(), dry_run=True)
 
-    assert created, "test did not create a temp file"
-    assert all(not path.exists() for path in created)
+    assert created_dirs, "test did not create a staging directory"
+    assert all(not path.exists() for path in created_dirs)

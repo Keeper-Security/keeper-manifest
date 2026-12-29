@@ -61,7 +61,7 @@ def test_single_route_outbound_http_and_tls_invariants() -> None:
         tree = ast.parse(src, filename=rel)
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
-                func_src = ast.get_source_segment(src, node.func) or ""
+                func_src = ast.unparse(node.func)
                 if rel != _NET_BOUNDARY_PATH:
                     if func_src in {
                         "urlopen",
@@ -124,7 +124,7 @@ def test_no_unsafe_deserialization_or_raw_yaml_loads() -> None:
                 if node.module.split(".")[0] in banned_imports:
                     violations.append(f"{rel}:{node.lineno}: from {node.module}")
             elif isinstance(node, ast.Call):
-                func_src = ast.get_source_segment(src, node.func) or ""
+                func_src = ast.unparse(node.func)
                 if func_src in banned_yaml:
                     violations.append(f"{rel}:{node.lineno}: {func_src}")
                 if func_src == "yaml.safe_load" and rel != _RESOURCE_LIMITS_PATH:

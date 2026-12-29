@@ -34,6 +34,34 @@ def _copy_src_tree(tmp_path: Path) -> Path:
     return dest
 
 
+@pytest.fixture(scope="module")
+def synthetic_src_root(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """Minimal 3-file source tree matching the 4 closed deferred write sites."""
+    repo_root = tmp_path_factory.mktemp("synthetic_repo")
+    src_root = repo_root / "src" / "keeper_manifest"
+    files = {
+        "providers/_commander/pam_fast_batch.py": (
+            "def _flush_records_add():\n    execute_verified_write()\n"
+        ),
+        "providers/_commander_handlers/enterprise.py": (
+            "class EnterpriseHandler:\n"
+            "    def _run_verified_scim_create(self):\n"
+            "        self.execute_verified_write()\n"
+        ),
+        "providers/k8s_eso_provider.py": (
+            "class K8sEsoProvider:\n"
+            "    def apply(self):\n"
+            "        self.execute_verified_write()\n"
+            "        self.execute_verified_write()\n"
+        ),
+    }
+    for rel, source in files.items():
+        target = src_root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source, encoding="utf-8")
+    return src_root, repo_root
+
+
 def test_real_sealed_registry_passes_and_uses_mapping_proxy() -> None:
     assert isinstance(DEFERRED_LEGACY_WRITE_ROUTES, MappingProxyType)
     assert isinstance(SEALED_OPERATION_CONTRACTS, MappingProxyType)
@@ -109,22 +137,34 @@ def test_cli_standalone_text_and_json_pass() -> None:
         tuple(SEALED_OPERATION_CONTRACTS.values()),
     ],
 )
-def test_rejects_non_mapping_sealed_contracts(bad_contracts: object) -> None:
-    summary, errors = gate.check_routes_and_contracts(sealed_contracts=bad_contracts)
+def test_rejects_non_mapping_sealed_contracts(
+    bad_contracts: object, synthetic_src_root: tuple[Path, Path]
+) -> None:
+    src_root, repo_root = synthetic_src_root
+    summary, errors = gate.check_routes_and_contracts(
+        sealed_contracts=bad_contracts, src_root=src_root, repo_root=repo_root
+    )
     assert summary["ROUTES_AND_CONTRACTS"] == "FAIL"
     assert summary["NON_FOLDER_SCOPED_LEN"] is None
     assert any("collections.abc.Mapping" in err for err in errors)
 
 
-def test_rejects_non_mapping_deferred_routes() -> None:
+def test_rejects_non_mapping_deferred_routes(synthetic_src_root: tuple[Path, Path]) -> None:
+    src_root, repo_root = synthetic_src_root
     summary, errors = gate.check_routes_and_contracts(
-        deferred_routes=list(DEFERRED_LEGACY_WRITE_ROUTES.items())
+        deferred_routes=list(DEFERRED_LEGACY_WRITE_ROUTES.items()),
+        src_root=src_root,
+        repo_root=repo_root,
     )
     assert summary["ROUTES_AND_CONTRACTS"] == "FAIL"
     assert any("DEFERRED_LEGACY_WRITE_ROUTES" in err and "Mapping" in err for err in errors)
 
 
-def test_rejects_tampered_non_folder_scoped_contract() -> None:
+def test_rejects_tampered_non_folder_scoped_contract(
+    synthetic_src_root: tuple[Path, Path],
+) -> None:
+    src_root, repo_root = synthetic_src_root
+
     class _FakeIntent:
         pass
 
@@ -137,7 +177,9 @@ def test_rejects_tampered_non_folder_scoped_contract() -> None:
         folder_scope_mode=FolderScopeMode.NON_FOLDER_SCOPED,
         non_folder_scope_reason="tampered",
     )
-    summary, errors = gate.check_routes_and_contracts(sealed_contracts=MappingProxyType(tampered))
+    summary, errors = gate.check_routes_and_contracts(
+        sealed_contracts=MappingProxyType(tampered), src_root=src_root, repo_root=repo_root
+    )
     assert summary["ROUTES_AND_CONTRACTS"] == "FAIL"
     assert any("NON_FOLDER_SCOPED_LEN mismatch" in err for err in errors)
     assert any("NON_FOLDER_SCOPED_INTENTS mismatch" in err for err in errors)
@@ -150,18 +192,25 @@ def test_rejects_tampered_non_folder_scoped_contract() -> None:
         folder_scope_mode=FolderScopeMode.TARGET_IN_PIN,
         non_folder_scope_reason=None,
     )
-    summary2, errors2 = gate.check_routes_and_contracts(sealed_contracts=MappingProxyType(extra))
+    summary2, errors2 = gate.check_routes_and_contracts(
+        sealed_contracts=MappingProxyType(extra), src_root=src_root, repo_root=repo_root
+    )
     assert summary2["ROUTES_AND_CONTRACTS"] == "FAIL"
     assert any("CONTRACTS_LEN mismatch" in err for err in errors2)
 
 
-def test_rejects_unexpected_deferred_route_or_disposition() -> None:
+def test_rejects_unexpected_deferred_route_or_disposition(
+    synthetic_src_root: tuple[Path, Path],
+) -> None:
+    src_root, repo_root = synthetic_src_root
     tampered_routes = dict(DEFERRED_LEGACY_WRITE_ROUTES)
     tampered_routes[("src/keeper_manifest/providers/fake.py", "fake_fn", 1)] = (
         "legacy_verified:unexpected"
     )
     summary, errors = gate.check_routes_and_contracts(
-        deferred_routes=MappingProxyType(tampered_routes)
+        deferred_routes=MappingProxyType(tampered_routes),
+        src_root=src_root,
+        repo_root=repo_root,
     )
     assert summary["ROUTES_AND_CONTRACTS"] == "FAIL"
     assert any("DEFERRED_LEN mismatch" in err for err in errors)
@@ -171,7 +220,9 @@ def test_rejects_unexpected_deferred_route_or_disposition() -> None:
     first_key = next(iter(sealed_label))
     sealed_label[first_key] = "sealed:mislabelled"
     summary2, errors2 = gate.check_routes_and_contracts(
-        deferred_routes=MappingProxyType(sealed_label)
+        deferred_routes=MappingProxyType(sealed_label),
+        src_root=src_root,
+        repo_root=repo_root,
     )
     assert summary2["ROUTES_AND_CONTRACTS"] == "FAIL"
     assert any("mislabeled as sealed" in err for err in errors2)
@@ -179,7 +230,9 @@ def test_rejects_unexpected_deferred_route_or_disposition() -> None:
     queued_route = dict(DEFERRED_LEGACY_WRITE_ROUTES)
     queued_route[first_key] = "queued_step4"
     summary3, errors3 = gate.check_routes_and_contracts(
-        deferred_routes=MappingProxyType(queued_route)
+        deferred_routes=MappingProxyType(queued_route),
+        src_root=src_root,
+        repo_root=repo_root,
     )
     assert summary3["ROUTES_AND_CONTRACTS"] == "FAIL"
     assert any("QUEUED_STEP4 mismatch" in err for err in errors3)

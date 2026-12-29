@@ -291,7 +291,8 @@ def test_py_new_02_apply_role_dispatches_managed_nodes_privileges_and_checks_pos
 ) -> None:
     executed: list[dict[str, Any]] = []
     enterprise_state: dict[str, Any] = {
-        "roles": [{"role_id": 5001, "data": {"displayname": "Platform Admin"}}],
+        "nodes": [{"node_id": 1002, "data": {"displayname": "Engineering"}}],
+        "roles": [],
         "managed_nodes": [],
         "role_privileges": [],
         "role_enforcements": [],
@@ -300,6 +301,16 @@ def test_py_new_02_apply_role_dispatches_managed_nodes_privileges_and_checks_pos
     class _FakeRoleCmd:
         def execute(self, params: Any, **kwargs: Any) -> None:
             executed.append(dict(kwargs))
+            if kwargs.get("add") is True:
+                role_arg = kwargs.get("role")
+                role_display = (
+                    role_arg[0]
+                    if isinstance(role_arg, list) and role_arg
+                    else (role_arg or "Platform Admin")
+                )
+                enterprise_state["roles"].append(
+                    {"role_id": 5001, "data": {"displayname": str(role_display)}}
+                )
             if kwargs.get("add_admin"):
                 enterprise_state["managed_nodes"].append(
                     {
@@ -322,6 +333,7 @@ def test_py_new_02_apply_role_dispatches_managed_nodes_privileges_and_checks_pos
                         applied[k] = v
                 enterprise_state["role_enforcements"] = [{"role_id": 5001, "enforcements": applied}]
 
+    monkeypatch.setattr("keepercommander.api.query_enterprise", lambda _p: None)
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_handlers.enterprise.enterprise_role_command_class",
         lambda: _FakeRoleCmd,
@@ -379,12 +391,10 @@ def test_py_new_02_apply_role_dispatches_managed_nodes_privileges_and_checks_pos
     # Dispatched create, add_admin + cascade, add_privilege, and enforcements
     assert any(call.get("add") is True for call in executed)
     assert any(
-        call.get("add_admin") == ["Engineering"] and call.get("cascade") == "on"
-        for call in executed
+        call.get("add_admin") == ["1002"] and call.get("cascade") == "on" for call in executed
     )
     assert any(
-        call.get("node") == "Engineering"
-        and call.get("add_privilege") == ["manage_teams", "manage_users"]
+        call.get("node") == "1002" and call.get("add_privilege") == ["manage_teams", "manage_users"]
         for call in executed
     )
     assert any(call.get("enforcements") for call in executed)

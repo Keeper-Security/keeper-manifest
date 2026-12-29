@@ -633,6 +633,61 @@ def test_control2_proxy_env_ignored_and_tls_disable_rejected(
     assert dials == []
 
 
+def test_ssl_context_tls_version_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import warnings
+
+    # OpenSSL 3 on Linux reports MINIMUM_SUPPORTED (-2) on ssl.create_default_context().
+    # The boundary must tighten it to TLSv1.2 without weakening verification or CA roots.
+    _server_ctx, cert_path = _make_tls_server_context(tmp_path, "policy.example.test")
+    min_supported_ctx = ssl.create_default_context(cafile=str(cert_path))
+    min_supported_ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+    ca_stats_before = min_supported_ctx.cert_store_stats()
+
+    checked = km_net._require_verified_ssl_context(min_supported_ctx)
+    assert checked is min_supported_ctx
+    assert checked.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert checked.verify_mode == ssl.CERT_REQUIRED
+    assert checked.check_hostname is True
+    assert checked.cert_store_stats() == ca_stats_before
+
+    # Explicit insecure minimum_version values must still fail closed before any socket dial.
+    dials: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (_PUBLIC_TEST_IP, int(port or 443)))
+        ],
+    )
+    monkeypatch.setattr(
+        socket,
+        "create_connection",
+        lambda address, *_a, **_k: (
+            dials.append(address) or (_ for _ in ()).throw(AssertionError("dialed"))
+        ),
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        for insecure_min in (ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1_1):
+            bad_min_ctx = ssl.create_default_context()
+            bad_min_ctx.minimum_version = insecure_min
+            with pytest.raises(NetBoundaryError, match="TLS minimum version must be TLSv1.2"):
+                km_net.open_url(
+                    "https://service.example.test/x", timeout=1.0, ssl_context=bad_min_ctx
+                )
+
+        # Explicit maximum_version below TLSv1.2 must fail closed without mutating minimum_version.
+        bad_max_ctx = ssl.create_default_context()
+        bad_max_ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+        bad_max_ctx.maximum_version = ssl.TLSVersion.TLSv1_1
+        with pytest.raises(NetBoundaryError, match="TLS maximum version must be TLSv1.2"):
+            km_net.open_url("https://service.example.test/x", timeout=1.0, ssl_context=bad_max_ctx)
+        assert bad_max_ctx.minimum_version == ssl.TLSVersion.MINIMUM_SUPPORTED
+
+    assert dials == []
+
+
 # ---------------------------------------------------------------------------
 # Control 3: Ablation A — removing duplicate local URL guard still fails closed
 # ---------------------------------------------------------------------------

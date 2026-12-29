@@ -60,17 +60,26 @@ inputs.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import stat
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from keeper_manifest.core.boundaries import _win_ntfs
+from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.field_names import strict_field_name_matches
+from keeper_manifest.core.path_guard import (
+    is_canonical_os_root_alias,
+    is_symlink_or_junction,
+)
 from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 from keeper_manifest.core.resource_limits import read_json_file_limited
 from keeper_manifest.secrets._ksm_oidc_shim import build_ksm_client, ksm_oidc_env_secrets
@@ -225,6 +234,575 @@ def _resolve_config_path(config_path: str | os.PathLike[str] | None) -> Path:
     )
 
 
+_BOUND_STORAGE_CLASSES: dict[type[Any], type[Any]] = {}
+
+
+def _key_name(key: Any) -> str:
+    return str(key.value if hasattr(key, "value") else key)
+
+
+_KSM_SYMLINK_MIGRATION_HINT = (
+    "resolve the symlink or junction to its canonical target (for example with `realpath`) "
+    "and point config_path / KSM_CONFIG_FILE (or KEEPER_MANIFEST_KSM_CONFIG) at that "
+    "canonical non-symlink private file (mode 0600 on POSIX / protected NTFS DACL on Windows)"
+)
+
+
+_MAX_KSM_SYMLINK_HOPS = 40
+
+
+def _validate_trusted_ksm_ancestor_dir_stat(
+    path: Path, st: os.stat_result, *, euid: int, label: str = "ancestor"
+) -> None:
+    if not stat.S_ISDIR(st.st_mode):
+        raise PermissionError(
+            f"KSM config symlink {label} is not a directory: {path}; {_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    if st.st_uid not in (0, euid):
+        raise PermissionError(
+            f"KSM config symlink {label} has untrusted owner: {path}; {_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    mode = stat.S_IMODE(st.st_mode)
+    if (mode & 0o022) != 0 and not (st.st_uid == 0 and bool(mode & stat.S_ISVTX)):
+        raise PermissionError(
+            f"KSM config symlink {label} permissions are too open ({oct(mode)}): "
+            f"{path}; {_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+
+
+def _validate_trusted_ksm_alias_dir(directory: Path, *, euid: int, role: str) -> None:
+    """Validate that *directory* is an owner-only non-symlink dir with safe ancestors."""
+    directory = Path(os.path.abspath(directory))
+    try:
+        dir_st = os.lstat(directory)
+    except OSError as exc:
+        raise PermissionError(
+            f"KSM config {role} directory could not be inspected: {directory}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        ) from exc
+    if stat.S_ISLNK(dir_st.st_mode) or not stat.S_ISDIR(dir_st.st_mode):
+        raise PermissionError(
+            f"KSM config {role} directory must be a non-symlink directory: {directory}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    if dir_st.st_uid != euid:
+        raise PermissionError(
+            f"KSM config {role} directory must be owned by the current user: {directory}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    dir_mode = stat.S_IMODE(dir_st.st_mode)
+    if (dir_mode & 0o022) != 0:
+        raise PermissionError(
+            f"KSM config {role} directory permissions are too open ({oct(dir_mode)}): "
+            f"{directory}; {_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+
+    parent = directory.parent
+    if parent == directory:
+        return
+
+    hops_used = 0
+    active_links: set[Path] = set()
+    validated_dirs: set[Path] = set()
+
+    def _inspect_lstat(path: Path, err_label: str) -> os.stat_result:
+        try:
+            return os.lstat(path)
+        except OSError as exc:
+            raise PermissionError(
+                f"KSM config {err_label} could not be inspected: {path}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            ) from exc
+
+    def _validate_dir_path(path: Path) -> None:
+        if path in validated_dirs:
+            return
+        st = _inspect_lstat(path, "symlink ancestor")
+        if stat.S_ISLNK(st.st_mode):
+            raise PermissionError(
+                f"KSM config symlink ancestor must be a non-symlink directory: {path}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            )
+        _validate_trusted_ksm_ancestor_dir_stat(path, st, euid=euid, label="ancestor")
+        validated_dirs.add(path)
+
+    def _walk_components(start: Path, parts: tuple[str, ...]) -> Path:
+        cur = start
+        for part in parts:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                cur = cur.parent
+                _validate_dir_path(cur)
+                continue
+            next_path = cur / part
+            st = _inspect_lstat(next_path, "symlink ancestor")
+            if stat.S_ISLNK(st.st_mode):
+                cur = _resolve_root_symlink(next_path, st, base_dir=cur)
+            else:
+                _validate_trusted_ksm_ancestor_dir_stat(next_path, st, euid=euid, label="ancestor")
+                validated_dirs.add(next_path)
+                cur = next_path
+        return cur
+
+    def _resolve_root_symlink(link_path: Path, link_st: os.stat_result, *, base_dir: Path) -> Path:
+        nonlocal hops_used
+        if link_st.st_uid != 0:
+            raise PermissionError(
+                f"KSM config symlink ancestor must be root-owned: {link_path}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            )
+        if link_path in active_links:
+            raise PermissionError(
+                f"KSM config symlink ancestor loop detected: {link_path}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            )
+        if hops_used >= _MAX_KSM_SYMLINK_HOPS:
+            raise PermissionError(
+                f"KSM config symlink ancestor chain too deep: {link_path}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            )
+        hops_used += 1
+        active_links.add(link_path)
+        try:
+            try:
+                raw_target = os.readlink(link_path)
+            except OSError as exc:
+                raise PermissionError(
+                    f"KSM config symlink ancestor could not be read: {link_path}; "
+                    f"{_KSM_SYMLINK_MIGRATION_HINT}"
+                ) from exc
+            if not raw_target:
+                raise PermissionError(
+                    f"KSM config symlink ancestor target is empty: {link_path}; "
+                    f"{_KSM_SYMLINK_MIGRATION_HINT}"
+                )
+            target_path = Path(raw_target)
+            if target_path.is_absolute():
+                anchor = Path(target_path.anchor)
+                _validate_dir_path(anchor)
+                resolved_target = _walk_components(anchor, target_path.parts[1:])
+            else:
+                _validate_dir_path(base_dir)
+                resolved_target = _walk_components(base_dir, target_path.parts)
+        finally:
+            active_links.discard(link_path)
+
+        tgt_st = _inspect_lstat(resolved_target, "symlink ancestor target")
+        tgt_mode = stat.S_IMODE(tgt_st.st_mode)
+        if (
+            stat.S_ISLNK(tgt_st.st_mode)
+            or not stat.S_ISDIR(tgt_st.st_mode)
+            or tgt_st.st_uid != 0
+            or ((tgt_mode & 0o022) != 0 and not bool(tgt_mode & stat.S_ISVTX))
+        ):
+            raise PermissionError(
+                f"KSM config symlink ancestor target is not a trusted root directory: "
+                f"{link_path}; {_KSM_SYMLINK_MIGRATION_HINT}"
+            )
+        for tgt_parent in reversed(resolved_target.parents):
+            _validate_dir_path(tgt_parent)
+        validated_dirs.add(resolved_target)
+        return resolved_target
+
+    anchor = Path(parent.anchor)
+    _validate_dir_path(anchor)
+    _walk_components(anchor, parent.parts[1:])
+
+
+def _resolve_trusted_ksm_config_alias(config_path: Path) -> Path:
+    """Resolve an owner-controlled POSIX KSM config symlink to its canonical 0600 target.
+
+    Windows paths, non-existent paths, and non-symlink leaf paths are returned
+    untouched so :class:`PrivateFileKeyValueStorage` enforces strict handling.
+    """
+    if os.name == "nt" or not hasattr(os, "geteuid"):
+        return config_path
+    candidate = config_path.expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    try:
+        link_st = os.lstat(candidate)
+    except FileNotFoundError:
+        return config_path
+    except OSError as exc:
+        raise PermissionError(
+            f"KSM config symlink could not be inspected: {config_path}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        ) from exc
+    if not stat.S_ISLNK(link_st.st_mode):
+        return config_path
+
+    euid = os.geteuid()
+    current = candidate
+    seen: set[Path] = set()
+    final_cur_st: os.stat_result | None = None
+    for _ in range(40):
+        if current in seen:
+            raise PermissionError(
+                f"KSM config symlink loop detected: {config_path}; {_KSM_SYMLINK_MIGRATION_HINT}"
+            )
+        seen.add(current)
+        if ".." in current.parts:
+            raise PermissionError(
+                f"KSM config symlink path must not contain '..': {config_path}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            )
+        try:
+            cur_st = os.lstat(current)
+        except OSError as exc:
+            raise PermissionError(
+                f"KSM config symlink target could not be resolved: {config_path}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            ) from exc
+        if not stat.S_ISLNK(cur_st.st_mode):
+            final_cur_st = cur_st
+            break
+        if cur_st.st_uid != euid:
+            raise PermissionError(
+                f"KSM config symlink must be owned by the current user: {config_path}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            )
+        _validate_trusted_ksm_alias_dir(current.parent, euid=euid, role="symlink parent")
+        try:
+            raw_dest = Path(os.readlink(current))
+        except OSError as exc:
+            raise PermissionError(
+                f"KSM config symlink could not be read: {config_path}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            ) from exc
+        if ".." in raw_dest.parts:
+            raise PermissionError(
+                f"KSM config symlink target must not contain '..': {config_path}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            )
+        joined = raw_dest if raw_dest.is_absolute() else (current.parent / raw_dest)
+        current = Path(os.path.normpath(joined))
+    else:
+        raise PermissionError(
+            f"KSM config symlink chain too deep: {config_path}; {_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+
+    if final_cur_st is None:
+        raise PermissionError(
+            f"KSM config symlink target could not be resolved: {config_path}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    _validate_trusted_ksm_alias_dir(current.parent, euid=euid, role="symlink target parent")
+    try:
+        current_resolved = Path(os.path.realpath(current))
+        target = candidate.resolve(strict=True)
+        target_st = os.lstat(target)
+    except (OSError, RuntimeError) as exc:
+        raise PermissionError(
+            f"KSM config symlink target could not be resolved: {config_path}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        ) from exc
+    if target != current_resolved or (target_st.st_dev, target_st.st_ino) != (
+        final_cur_st.st_dev,
+        final_cur_st.st_ino,
+    ):
+        raise PermissionError(
+            f"KSM config symlink target diverged from validated hop chain: {config_path}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    if stat.S_ISLNK(target_st.st_mode) or not stat.S_ISREG(target_st.st_mode):
+        raise PermissionError(
+            f"KSM config symlink target must be a regular non-symlink file: {config_path}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    if target_st.st_uid != euid:
+        raise PermissionError(
+            f"KSM config symlink target must be owned by the current user: {config_path}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    target_mode = stat.S_IMODE(target_st.st_mode)
+    if (target_mode & 0o077) != 0:
+        raise PermissionError(
+            f"KSM config symlink target permissions are too open ({oct(target_mode)}): "
+            f"{config_path}; {_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    if target_st.st_nlink != 1:
+        raise PermissionError(
+            f"KSM config symlink target must not be hardlinked: {config_path}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    _validate_trusted_ksm_alias_dir(target.parent, euid=euid, role="symlink target parent")
+    return target
+
+
+def _reject_ksm_config_symlink_path(config_path: Path) -> None:
+    """Reject symlink/junction targets (including dangling links) and symlink ancestors."""
+    if is_symlink_or_junction(config_path):
+        raise PermissionError(
+            f"KSM config path must not be a symlink or junction: {config_path}; "
+            f"{_KSM_SYMLINK_MIGRATION_HINT}"
+        )
+    probe = config_path if config_path.is_absolute() else (Path.cwd() / config_path)
+    probe = Path(os.path.normpath(probe)) if ".." in probe.parts else probe
+    for parent in probe.parents:
+        if is_symlink_or_junction(parent) and not is_canonical_os_root_alias(parent):
+            raise PermissionError(
+                f"KSM config path must not traverse a symlink or junction: {parent}; "
+                f"{_KSM_SYMLINK_MIGRATION_HINT}"
+            )
+
+
+class PrivateFileKeyValueStorage:
+    """Keeper Manifest-owned ``KeyValueStorage`` adapter with zero subprocess calls.
+
+    Replaces the KSM SDK's file storage implementation so neither ``icacls.exe``
+    nor ``cmd.exe`` (nor any other subprocess) is ever executed during config
+    creation, permission verification, reads, or writes.
+    """
+
+    def __init__(self, config_file_location: str | os.PathLike[str] | None = None) -> None:
+        raw = (
+            os.environ.get("KSM_CONFIG_FILE", "client-config.json")
+            if config_file_location is None
+            else os.fspath(config_file_location)
+        )
+        if not raw or not str(raw).strip():
+            raise ValueError("KSM config path must not be empty")
+        if "\x00" in raw:
+            raise ValueError("KSM config path contains a NUL byte")
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = Path.cwd() / candidate
+        self._path = candidate
+        self.default_config_file_location = str(candidate)
+        self.config_file_location = str(candidate)
+
+    @property
+    def path(self) -> Path:
+        """Resolved config path (not resolved through symlinks)."""
+        return self._path
+
+    def _open_parent_root(self) -> km_fs.WorkspaceRoot:
+        _reject_ksm_config_symlink_path(self._path)
+        return km_fs.WorkspaceRoot(self._path.parent, label="ksm config")
+
+    def _validate_posix_stat(self, fst: os.stat_result) -> None:
+        if not stat.S_ISREG(fst.st_mode):
+            raise PermissionError(f"KSM config path must be a regular file: {self._path}")
+        if os.name == "posix" and hasattr(os, "geteuid") and fst.st_uid != os.geteuid():
+            raise PermissionError(
+                f"KSM config file must be owned by the current user: {self._path}"
+            )
+        mode = stat.S_IMODE(fst.st_mode)
+        if os.name == "posix" and (mode & 0o077) != 0:
+            raise PermissionError(
+                f"KSM config file permissions are too open ({oct(mode)}); "
+                f"run chmod 0600 {self._path}"
+            )
+
+    def _read_private_bytes_windows(self, root: km_fs.WorkspaceRoot, leaf: str) -> bytes:
+        import msvcrt  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        parent_handle = _win_ntfs.walk_dir_handle(
+            root._pinned_win_handle(), (), create=False, label="ksm config"
+        )
+        try:
+            fd = _win_ntfs.open_child_rw_fd(
+                parent_handle,
+                leaf,
+                access="rb",
+                create=False,
+                truncate=False,
+                reject_hardlinks=True,
+                private=True,
+                label="ksm config",
+            )
+        finally:
+            _win_ntfs.close_handle(parent_handle)
+        try:
+            get_osfhandle = getattr(msvcrt, "get_osfhandle")  # noqa: B009
+            os_handle = int(get_osfhandle(fd))
+            _win_ntfs.verify_private_handle_dacl(
+                os_handle,
+                require_protected=True,
+                label=f"ksm config ({leaf})",
+            )
+            with os.fdopen(fd, "rb") as handle:
+                fd = -1
+                data = handle.read(_KSM_CONFIG_MAX_BYTES + 1)
+            if len(data) > _KSM_CONFIG_MAX_BYTES:
+                raise ValueError(
+                    f"KSM config exceeds KSM_CONFIG_MAX_BYTES={_KSM_CONFIG_MAX_BYTES} bytes"
+                )
+            return data
+        finally:
+            if fd >= 0:
+                os.close(fd)
+
+    def _read_private_bytes(self) -> bytes:
+        with self._open_parent_root() as root:
+            leaf = self._path.name
+            if _win_ntfs.is_available():
+                return self._read_private_bytes_windows(root, leaf)
+            try:
+                data, fst = km_fs.read_bytes_with_stat(
+                    root,
+                    leaf,
+                    max_bytes=_KSM_CONFIG_MAX_BYTES,
+                    reject_hardlinks=True,
+                    nonblock=True,
+                    label="ksm config",
+                    limit_name="KSM_CONFIG_MAX_BYTES",
+                )
+            except km_fs.MissingLeafError:
+                raise FileNotFoundError(
+                    errno.ENOENT, os.strerror(errno.ENOENT), self.default_config_file_location
+                ) from None
+            except ValueError as exc:
+                msg = str(exc).lower()
+                if "symlink" in msg or "junction" in msg:
+                    raise PermissionError(f"{exc}; {_KSM_SYMLINK_MIGRATION_HINT}") from exc
+                if "regular file" in msg:
+                    raise PermissionError(str(exc)) from exc
+                raise
+            self._validate_posix_stat(fst)
+            return data
+
+    def create_config_file_if_missing(self) -> None:
+        """Create an empty private config file if absent without following symlinks."""
+        with self._open_parent_root() as root:
+            leaf = self._path.name
+            try:
+                km_fs.assert_regular_or_missing_no_follow(root, leaf, label="ksm config")
+            except ValueError as exc:
+                raise PermissionError(str(exc)) from exc
+            if _win_ntfs.is_available():
+                if km_fs.exists(root, leaf):
+                    return
+                with km_fs.open_regular_rw_no_follow(
+                    root,
+                    leaf,
+                    file_mode=0o600,
+                    reject_hardlinks=True,
+                    label="ksm config",
+                ) as handle:
+                    fst = os.fstat(handle.fileno())
+                    if fst.st_size == 0:
+                        handle.write(b"{}")
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                return
+            try:
+                km_fs.write_bytes_exclusive(
+                    root,
+                    leaf,
+                    b"{}",
+                    mode=0o600,
+                    label="ksm config",
+                )
+            except FileExistsError:
+                return
+
+    def read_storage(self) -> dict[str, Any]:
+        """Read and validate the private JSON config mapping."""
+        self.create_config_file_if_missing()
+        raw_bytes = self._read_private_bytes()
+        try:
+            config_data = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f"{self.default_config_file_location} is not a utf-8 encoded file"
+            ) from exc
+        if config_data.strip() == "":
+            empty: dict[str, Any] = {}
+            self.save_storage(empty)
+            return empty
+        try:
+            parsed = json.loads(config_data)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"{self.default_config_file_location} may contain JSON format problems "
+                f"or is not utf-8 encoded: {exc}"
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"{self.default_config_file_location} must contain a JSON object")
+        return parsed
+
+    def save_storage(self, updated_config: Mapping[str, Any]) -> None:
+        """Atomically persist the config mapping with owner-only permissions / DACL."""
+        if not isinstance(updated_config, Mapping):
+            raise TypeError("KSM config must be a mapping")
+        payload = json.dumps(dict(updated_config), indent=4, sort_keys=True).encode("utf-8")
+        if len(payload) > _KSM_CONFIG_MAX_BYTES:
+            raise ValueError(
+                f"KSM config exceeds KSM_CONFIG_MAX_BYTES={_KSM_CONFIG_MAX_BYTES} bytes"
+            )
+        with self._open_parent_root() as root:
+            leaf = self._path.name
+            try:
+                km_fs.assert_regular_or_missing_no_follow(root, leaf, label="ksm config")
+            except ValueError as exc:
+                raise PermissionError(str(exc)) from exc
+            km_fs.write_bytes_atomic(
+                root,
+                leaf,
+                payload,
+                mode=0o600,
+                label="ksm config",
+            )
+
+    def get(self, key: Any) -> Any:
+        config = self.read_storage()
+        return config.get(_key_name(key))
+
+    def set(self, key: Any, value: Any) -> dict[str, Any]:
+        config = self.read_storage()
+        config[_key_name(key)] = value
+        self.save_storage(config)
+        return config
+
+    def delete(self, key: Any) -> dict[str, Any]:
+        config = self.read_storage()
+        kv = _key_name(key)
+        if kv in config:
+            del config[kv]
+        self.save_storage(config)
+        return config
+
+    def delete_all(self) -> dict[str, Any]:
+        config = self.read_storage()
+        config.clear()
+        self.save_storage(config)
+        return config
+
+    def contains(self, key: Any) -> bool:
+        config = self.read_storage()
+        return _key_name(key) in config
+
+    def is_empty(self) -> bool:
+        config = self.read_storage()
+        return not config
+
+
+def _private_storage_cls() -> type[PrivateFileKeyValueStorage]:
+    """Return ``PrivateFileKeyValueStorage``, subclassing SDK ``KeyValueStorage`` when present."""
+    storage_mod: Any = sys.modules.get("keeper_secrets_manager_core.storage")
+    if storage_mod is None:
+        try:
+            import keeper_secrets_manager_core.storage as imported_storage  # noqa: PLC0415
+        except ImportError:
+            return PrivateFileKeyValueStorage
+        storage_mod = imported_storage
+    base_cls = getattr(storage_mod, "KeyValueStorage", None)
+    if not isinstance(base_cls, type) or issubclass(PrivateFileKeyValueStorage, base_cls):
+        return PrivateFileKeyValueStorage
+    bound = _BOUND_STORAGE_CLASSES.get(base_cls)
+    if bound is None:
+
+        class _BoundPrivateFileKeyValueStorage(PrivateFileKeyValueStorage, base_cls):  # type: ignore[valid-type,misc]
+            pass
+
+        bound = _BoundPrivateFileKeyValueStorage
+        _BOUND_STORAGE_CLASSES[base_cls] = bound
+    return bound
+
+
 def _import_ksm_core() -> Any:
     """Import ``keeper_secrets_manager_core`` lazily.
 
@@ -234,15 +812,12 @@ def _import_ksm_core() -> Any:
     """
     try:
         import keeper_secrets_manager_core
-        from keeper_secrets_manager_core.storage import (
-            FileKeyValueStorage,
-        )
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keeper_secrets_manager_core is required for KSM-backed access: {exc}",
             next_action="uv pip install 'keeper-manifest[ksm]' (or pip install keeper-secrets-manager-core>=18)",
         ) from exc
-    return keeper_secrets_manager_core, FileKeyValueStorage
+    return keeper_secrets_manager_core, _private_storage_cls()
 
 
 _OTPAUTH_URI = re.compile(r"^otpauth://", re.IGNORECASE)
@@ -473,13 +1048,14 @@ class KsmSecretStore:
         without setting up KSM does not crash.
         """
         if self._client is None:
-            ksm_core, FileKeyValueStorage = _import_ksm_core()
+            ksm_core, storage_cls = _import_ksm_core()
             cfg = self.config_path
             try:
+                resolved_cfg = _resolve_trusted_ksm_config_alias(Path(cfg))
                 self._client = build_ksm_client(
                     ksm_core,
-                    FileKeyValueStorage,
-                    cfg,
+                    storage_cls,
+                    resolved_cfg,
                     oidc_token=self._oidc_token,
                 )
             except CapabilityError:
@@ -490,9 +1066,16 @@ class KsmSecretStore:
                     str(exc),
                     extra_secrets=self._known_config_secrets(),
                 )
+                msg_lower = str(exc).lower()
+                if isinstance(exc, PermissionError) and (
+                    "symlink" in msg_lower or "junction" in msg_lower
+                ):
+                    next_action = _KSM_SYMLINK_MIGRATION_HINT
+                else:
+                    next_action = "verify the KSM client configuration JSON and file permissions"
                 raise CapabilityError(
                     reason=f"KSM client initialization failed: {type(exc).__name__}: {clean}",
-                    next_action="verify the KSM client configuration JSON and file permissions",
+                    next_action=next_action,
                 ) from exc
         return self._client
 

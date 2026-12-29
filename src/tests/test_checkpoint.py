@@ -464,11 +464,26 @@ def test_p3a_journal_intent_durable_before_callback(tmp_path, monkeypatch):
 
     monkeypatch.setattr(checkpoint.os, "fsync", sync)
     monkeypatch.setattr(checkpoint.os, "replace", publish)
+    if os.name == "nt":
+        from keeper_manifest.core.boundaries import _win_ntfs
+
+        real_win_rename = _win_ntfs._rename_handle_in_dir
+
+        def win_publish(
+            file_handle: int, dst_dir_handle: int, new_name: str, *, label: str
+        ) -> None:
+            events.append("replace")
+            real_win_rename(file_handle, dst_dir_handle, new_name, label=label)
+
+        monkeypatch.setattr(_win_ntfs, "_rename_handle_in_dir", win_publish)
     journal, source, _ = _p3a_journal(tmp_path)
     events.clear()
     operation = _p3a_begin(journal)
     data = _p3a_assert_intent(source, "db")
-    assert events.index("file-sync") < events.index("replace") < events.index("dir-sync")
+    if os.name == "nt":
+        assert events.index("file-sync") < events.index("replace")
+    else:
+        assert events.index("file-sync") < events.index("replace") < events.index("dir-sync")
     assert data["events"][-1]["operation_id"] == operation
     assert [e["seq"] for e in data["events"]] == list(range(1, len(data["events"]) + 1))
     journal.record_returned(operation, keeper_uid="UID1")
@@ -726,6 +741,10 @@ def test_p3a_journal_failed_publish_never_reaches_remote_callback(tmp_path, monk
         raise OSError("synthetic journal publication failure")
 
     monkeypatch.setattr(checkpoint.os, "replace", fail)
+    if os.name == "nt":
+        from keeper_manifest.core.boundaries import _win_ntfs
+
+        monkeypatch.setattr(_win_ntfs, "_rename_handle_in_dir", fail)
     with pytest.raises((OSError, CapabilityError)):
         _p3a_begin(journal)
         calls.append("remote")

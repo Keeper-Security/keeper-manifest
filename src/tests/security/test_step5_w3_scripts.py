@@ -905,8 +905,11 @@ def test_windows_system_dirs_fail_closed_on_invalid_os_api(
     symlink_dir = tmp_path / "link_sys"
     symlink_dir.symlink_to(real_dir)
 
+    from pathlib import PosixPath, WindowsPath
+
     from keeper_manifest.core import safe_subprocess
 
+    real_path_cls = PosixPath if os.name == "posix" else WindowsPath
     mitigate = _load_file_module(
         "w3_mitigate_win_failclosed", "scripts/security/mitigate_dependency_cves.py"
     )
@@ -914,21 +917,23 @@ def test_windows_system_dirs_fail_closed_on_invalid_os_api(
         "w3_tf_bridge_win_failclosed",
         "integrations/terraform/modules/keeper_pam_environment/scripts/keeper_manifest_tf_bridge.py",
     )
-    monkeypatch.setattr(safe_subprocess.os, "name", "nt")
-    monkeypatch.setattr(mitigate.os, "name", "nt")
-    monkeypatch.setattr(tf_mod.os, "name", "nt")
+    with monkeypatch.context() as mp:
+        mp.setattr(safe_subprocess.os, "name", "nt")
+        mp.setattr(safe_subprocess, "Path", real_path_cls)
+        mp.setattr(mitigate.os, "name", "nt")
+        mp.setattr(tf_mod.os, "name", "nt")
 
-    for bad_windll in (
-        None,
-        types.SimpleNamespace(kernel32=_make_fake_kernel32("", "")),
-        types.SimpleNamespace(
-            kernel32=_make_fake_kernel32(r"\\evil\share\System32", str(symlink_dir))
-        ),
-    ):
-        monkeypatch.setattr(ctypes, "windll", bad_windll, raising=False)
-        assert safe_subprocess.trusted_system_path_dirs() == ()
-        assert mitigate._trusted_system_path_dirs() == ()
-        assert tf_mod._trusted_system_path_dirs() == ()
+        for bad_windll in (
+            None,
+            types.SimpleNamespace(kernel32=_make_fake_kernel32("", "")),
+            types.SimpleNamespace(
+                kernel32=_make_fake_kernel32(r"\\evil\share\System32", str(symlink_dir))
+            ),
+        ):
+            mp.setattr(ctypes, "windll", bad_windll, raising=False)
+            assert safe_subprocess.trusted_system_path_dirs() == ()
+            assert mitigate._trusted_system_path_dirs() == ()
+            assert tf_mod._trusted_system_path_dirs() == ()
 
 
 def test_safe_subprocess_windows_drive_root_role_for_system_dir(

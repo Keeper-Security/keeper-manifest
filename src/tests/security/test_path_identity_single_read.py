@@ -293,3 +293,273 @@ def test_read_bytes_limited_and_iter_regular_files_do_not_leak_fds(tmp_path: Pat
             found = km_fs.iter_regular_files_no_follow(root, suffixes=(".yaml", ".yml"))
             assert found == [Path("a/b/one.yaml")]
     assert len(list(fd_dir.iterdir())) == before
+
+
+def test_dirfd_enotdir_on_symlink_treated_as_eloop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux 4.18 may return ENOTDIR instead of ELOOP for O_DIRECTORY | O_NOFOLLOW on a symlink."""
+    import errno
+
+    if not (os.open in os.supports_dir_fd and getattr(os, "O_DIRECTORY", 0)):
+        pytest.skip("dir_fd + O_DIRECTORY unavailable")
+
+    root_dir = tmp_path / "root"
+    root_dir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = root_dir / "link"
+    link.symlink_to(outside)
+    regular_file = root_dir / "notadir"
+    regular_file.write_text("x", encoding="utf-8")
+
+    orig_open = os.open
+
+    def _open_enotdir_for_link(path, flags, mode=0o777, *, dir_fd=None):
+        if path == "link" and (flags & os.O_DIRECTORY) and dir_fd is not None:
+            raise NotADirectoryError(errno.ENOTDIR, "Not a directory", path)
+        return orig_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", _open_enotdir_for_link)
+    monkeypatch.setattr(os, "supports_dir_fd", {*os.supports_dir_fd, _open_enotdir_for_link})
+
+    with km_fs.WorkspaceRoot(root_dir, label="test-root") as root:
+        with pytest.raises(ValueError, match="refused symlink segment"):
+            km_fs._walk_dirfd(root, ("link",), create=False, label="test-root")
+        with pytest.raises(NotADirectoryError):
+            km_fs._walk_dirfd(root, ("notadir",), create=False, label="test-root")
+
+        with pytest.raises(ValueError, match="refusing symlink inside"):
+            km_fs._open_sub_dirfd(root._pinned_fd(), ("link",), label="test-root")
+        with pytest.raises(NotADirectoryError):
+            km_fs._open_sub_dirfd(root._pinned_fd(), ("notadir",), label="test-root")
+
+    with pytest.raises(ValueError, match="refusing symlink inside"):
+        km_fs._open_or_mkdir_dirfd(link, label="test-root")
+
+    # iter_regular_files_no_follow skips symlink entries even when a directory races to a symlink
+    # and open raises ENOTDIR.
+    real_sub = root_dir / "sub"
+    real_sub.mkdir()
+    orig_lstat = os.lstat
+
+    def _lstat_as_dir(path, *, dir_fd=None):
+        if path == "link" and dir_fd is not None:
+            return orig_lstat(real_sub)
+        return orig_lstat(path, dir_fd=dir_fd) if dir_fd is not None else orig_lstat(path)
+
+    monkeypatch.setattr(os, "lstat", _lstat_as_dir)
+    monkeypatch.setattr(os, "supports_dir_fd", {*os.supports_dir_fd, _lstat_as_dir})
+    with km_fs.WorkspaceRoot(root_dir, label="test-root") as root:
+        assert km_fs.iter_regular_files_no_follow(root, suffixes=(".yaml",)) == []
+
+
+def test_ensure_private_dir_enotdir_on_symlink_rejected_as_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    from keeper_manifest.core import path_guard
+    from keeper_manifest.core.path_guard import ensure_private_dir
+
+    if not (os.open in os.supports_dir_fd and getattr(os, "O_DIRECTORY", 0)):
+        pytest.skip("dir_fd + O_DIRECTORY unavailable")
+
+    root_dir = tmp_path / "root"
+    root_dir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = root_dir / "link"
+    target.mkdir()
+    regular_file = root_dir / "notadir"
+    regular_file.write_text("x", encoding="utf-8")
+
+    # Simulate a TOCTOU swap right before the dir_fd walk so execution hits
+    # os.open -> ENOTDIR (as on Linux 4.18).
+    orig_confined = path_guard.confined_path
+
+    def _swap_after_confined(rel: Path, root: Path, *, label: str = "") -> Path:
+        out = orig_confined(rel, root, label=label)
+        if rel == Path("link") and target.exists() and not target.is_symlink():
+            target.rmdir()
+            target.symlink_to(outside)
+        return out
+
+    monkeypatch.setattr(path_guard, "confined_path", _swap_after_confined)
+    orig_open = os.open
+
+    def _open_enotdir_for_link(path, flags, mode=0o777, *, dir_fd=None):
+        if path == "link" and (flags & os.O_DIRECTORY) and dir_fd is not None:
+            raise NotADirectoryError(errno.ENOTDIR, "Not a directory", path)
+        return orig_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", _open_enotdir_for_link)
+    monkeypatch.setattr(os, "supports_dir_fd", {*os.supports_dir_fd, _open_enotdir_for_link})
+
+    with pytest.raises(ValueError, match="refusing symlink or junction directory"):
+        ensure_private_dir(target, root=root_dir)
+    with pytest.raises(ValueError, match="private directory path is not a directory"):
+        ensure_private_dir(regular_file, root=root_dir)
+
+
+def test_linux_supports_dir_fd_without_lstat_enotdir_on_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Linux Python 3.11, os.lstat is NOT in os.supports_dir_fd (os.stat is).
+
+    ENOTDIR on symlinks must still be classified as symlink refusal in
+    open_dir_fd_no_follow, ensure_private_dir, and open_confined_regular_fd,
+    while genuine regular-file ENOTDIR must still fail as non-directory.
+    """
+    import errno
+
+    from keeper_manifest.core import path_guard
+    from keeper_manifest.core.path_guard import ensure_private_dir, open_dir_fd_no_follow
+    from keeper_manifest.core.resource_limits import open_confined_regular_fd
+
+    if not (
+        os.open in os.supports_dir_fd
+        and os.stat in os.supports_dir_fd
+        and getattr(os, "O_DIRECTORY", 0)
+    ):
+        pytest.skip("dir_fd os.open/os.stat + O_DIRECTORY unavailable")
+
+    root_dir = tmp_path / "root"
+    root_dir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "m.yaml").write_text("schema: keeper-vault.v1\n", encoding="utf-8")
+    link_dir = root_dir / "link_dir"
+    link_dir.symlink_to(outside)
+    link_file = root_dir / "link_file.yaml"
+    link_file.symlink_to(outside / "m.yaml")
+    regular_file = root_dir / "notadir"
+    regular_file.write_text("x", encoding="utf-8")
+
+    # Simulate Linux Python 3.11 where os.lstat is absent from os.supports_dir_fd.
+    base_supports = set(os.supports_dir_fd) - {os.lstat}
+    orig_open = os.open
+
+    def _open_enotdir_for_links(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None and path in {"link_dir", "priv_link"} and (flags & os.O_DIRECTORY):
+            raise NotADirectoryError(errno.ENOTDIR, "Not a directory", path)
+        if dir_fd is not None and path == "link_file.yaml":
+            raise NotADirectoryError(errno.ENOTDIR, "Not a directory", path)
+        return orig_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", _open_enotdir_for_links)
+    monkeypatch.setattr(os, "supports_dir_fd", base_supports | {_open_enotdir_for_links})
+
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+
+    # 1. open_dir_fd_no_follow: symlink -> symlink refusal; regular file -> NotADirectoryError.
+    with pytest.raises(ValueError, match="symlink or junction refused"):
+        open_dir_fd_no_follow(link_dir, dir_flags=dir_flags, o_nofollow=o_nofollow, label="ws")
+    with pytest.raises(ValueError, match="NotADirectoryError"):
+        open_dir_fd_no_follow(regular_file, dir_flags=dir_flags, o_nofollow=o_nofollow, label="ws")
+
+    # 2. ensure_private_dir: TOCTOU swap to symlink -> symlink refusal; regular file -> not a dir.
+    priv_target = root_dir / "priv_link"
+    priv_target.mkdir()
+    orig_confined = path_guard.confined_path
+
+    def _swap_after_confined(rel: Path, root: Path, *, label: str = "") -> Path:
+        out = orig_confined(rel, root, label=label)
+        if rel == Path("priv_link") and priv_target.exists() and not priv_target.is_symlink():
+            priv_target.rmdir()
+            priv_target.symlink_to(outside)
+        return out
+
+    monkeypatch.setattr(path_guard, "confined_path", _swap_after_confined)
+    with pytest.raises(ValueError, match="refusing symlink or junction directory"):
+        ensure_private_dir(priv_target, root=root_dir)
+    with pytest.raises(ValueError, match="private directory path is not a directory"):
+        ensure_private_dir(regular_file, root=root_dir)
+
+    # 3. open_confined_regular_fd: symlink dir/file -> symlink refusal; regular file as dir -> ENOTDIR.
+    with pytest.raises(ResourceLimitError, match="symlink or junction refused"):
+        open_confined_regular_fd(root_dir, link_dir / "m.yaml", label="manifest")
+    with pytest.raises(ResourceLimitError, match="symlink or junction refused"):
+        open_confined_regular_fd(root_dir, link_file, label="manifest")
+    with pytest.raises(ResourceLimitError, match="NotADirectoryError"):
+        open_confined_regular_fd(root_dir, regular_file / "m.yaml", label="manifest")
+
+
+def test_packaged_schema_loads_through_symlink_ancestor_but_rejects_symlink_leaf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RHEL/Rocky/Fedora venv/lib64 -> lib symlink ancestors must work; symlink leaves must fail."""
+    from contextlib import contextmanager
+    from importlib import resources as importlib_resources
+
+    from keeper_manifest.core import locks as locks_mod
+    from keeper_manifest.core import schema as schema_mod
+
+    lib_dir = tmp_path / "lib" / "schemas"
+    lib_dir.mkdir(parents=True)
+    lib64 = tmp_path / "lib64"
+    lib64.symlink_to(tmp_path / "lib")
+
+    # Copy real packaged vault schema and lock.v1.schema.json into lib/schemas.
+    real_vault_schema = (
+        importlib_resources.files("keeper_manifest.core.schemas")
+        .joinpath(schema_mod.SCHEMA_RESOURCE_BY_FAMILY["keeper-vault.v1"])
+        .read_text(encoding="utf-8")
+    )
+    real_lock_schema = (
+        importlib_resources.files("keeper_manifest.core.schemas._common")
+        .joinpath("lock.v1.schema.json")
+        .read_text(encoding="utf-8")
+    )
+    vault_file = lib_dir / "keeper-vault.v1.schema.json"
+    vault_file.write_text(real_vault_schema, encoding="utf-8")
+    lock_file = lib_dir / "lock.v1.schema.json"
+    lock_file.write_text(real_lock_schema, encoding="utf-8")
+
+    # Build symlink leaves inside a real directory.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_vault = outside / "keeper-vault.v1.schema.json"
+    outside_vault.write_text(real_vault_schema, encoding="utf-8")
+    outside_lock = outside / "lock.v1.schema.json"
+    outside_lock.write_text(real_lock_schema, encoding="utf-8")
+    leaf_dir = tmp_path / "real_leaf_dir"
+    leaf_dir.mkdir()
+    sym_vault = leaf_dir / "keeper-vault.v1.schema.json"
+    sym_vault.symlink_to(outside_vault)
+    sym_lock = leaf_dir / "lock.v1.schema.json"
+    sym_lock.symlink_to(outside_lock)
+
+    def _yield_path(target: Path):
+        @contextmanager
+        def _as_file(_node):
+            yield target
+
+        return _as_file
+
+    locks_mod._lock_fragment_schema.cache_clear()
+    try:
+        # 1. Symlink ancestor (lib64 -> lib) succeeds for both loaders.
+        monkeypatch.setattr(
+            schema_mod.resources, "as_file", _yield_path(lib64 / "schemas" / vault_file.name)
+        )
+        assert "keeper-vault.v1" in schema_mod._read_packaged_schema_bytes("keeper-vault.v1")
+
+        monkeypatch.setattr(
+            locks_mod.resources, "as_file", _yield_path(lib64 / "schemas" / lock_file.name)
+        )
+        loaded_lock = locks_mod._lock_fragment_schema()
+        assert isinstance(loaded_lock, dict) and loaded_lock.get("$schema") or loaded_lock
+
+        # 2. Symlink leaf inside a real dir is still refused for both loaders.
+        monkeypatch.setattr(schema_mod.resources, "as_file", _yield_path(sym_vault))
+        with pytest.raises((ValueError, OSError), match="symlink"):
+            schema_mod._read_packaged_schema_bytes("keeper-vault.v1")
+
+        locks_mod._lock_fragment_schema.cache_clear()
+        monkeypatch.setattr(locks_mod.resources, "as_file", _yield_path(sym_lock))
+        with pytest.raises((ValueError, OSError), match="symlink"):
+            locks_mod._lock_fragment_schema()
+    finally:
+        locks_mod._lock_fragment_schema.cache_clear()

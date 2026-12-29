@@ -33,7 +33,7 @@ from keeper_manifest.providers._gateway.executor import execute_sealed_operation
 from keeper_manifest.providers._gateway.operations import VaultRecordCreateIntent
 from keeper_manifest.providers._gateway.scope import startup_scope_from_params
 from keeper_manifest.providers._write_leases import acquire_create_lease
-from keeper_manifest.secrets.ksm import KsmSecretStore
+from keeper_manifest.secrets.ksm import KsmSecretStore, _private_storage_cls
 
 
 def _reject_config_symlink_path(
@@ -496,9 +496,6 @@ def _redeem_one_time_token(
         from keeper_secrets_manager_core import (
             SecretsManager,
         )
-        from keeper_secrets_manager_core.storage import (
-            FileKeyValueStorage,
-        )
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keeper_secrets_manager_core is required to redeem the KSM client token: {exc}",
@@ -519,15 +516,14 @@ def _redeem_one_time_token(
         with km_fs.WorkspaceRoot(config_path.parent, label="ksm bootstrap config") as cfg_root:
             km_fs.unlink_if_exists(cfg_root, config_path.name, label="ksm bootstrap config")
 
-    # `FileKeyValueStorage` creates the config with the ambient umask (commonly
-    # 0o022 -> 0o644) and writes the redeemed clientKey/appKey/privateKey into it.
-    # Tightening the umask for the duration closes the window in which the file is
-    # world-readable while `get_secrets()` completes its network round-trip.
+    # Use Keeper Manifest's private storage adapter so neither icacls.exe nor
+    # cmd.exe is ever invoked and the file is created with 0o600 / protected
+    # NTFS DACL from byte zero. Keep umask tightened defensively in case an
+    # injected test double writes directly to the path.
+    storage_cls = _private_storage_cls()
     previous_umask = os.umask(0o077)
     try:
-        client = _quiet_call(
-            SecretsManager, token=token, config=FileKeyValueStorage(str(config_path))
-        )
+        client = _quiet_call(SecretsManager, token=token, config=storage_cls(str(config_path)))
         _quiet_call(client.get_secrets)
     except Exception as exc:
         raise _bootstrap_error(

@@ -439,100 +439,107 @@ def test_c292_non_posix_without_euid_fails_closed(monkeypatch: pytest.MonkeyPatc
 def test_c292_windows_dispatch_calls_sid_reader_and_fails_closed_on_api_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(safe_subprocess, "_euid", lambda: None)
-    monkeypatch.setattr(safe_subprocess.os, "name", "nt")
-    monkeypatch.setattr(
-        safe_subprocess, "_get_current_windows_user_sid", lambda _n="": _SID_ADMIN_USER
-    )
+    from pathlib import PosixPath, WindowsPath
+
+    real_path_cls = PosixPath if os.name == "posix" else WindowsPath
 
     def _fail_reader(_name: str, target: str):
         raise FileNotFoundError(f"Executable 'keeper' Windows GetSecurityInfo failed: {target}")
 
-    monkeypatch.setattr(
-        safe_subprocess,
-        "_collect_windows_trust_targets",
-        lambda _name, _resolved: [
-            (r"C:\tools\keeper.exe", "file", safe_subprocess._WIN_FORBIDDEN_FILE_MASK),
-        ],
-    )
-    monkeypatch.setattr(safe_subprocess, "_read_windows_security_descriptor", _fail_reader)
-    with pytest.raises(FileNotFoundError, match="GetSecurityInfo failed"):
-        safe_subprocess._check_writable_untrusted_parent("keeper", r"C:\tools\keeper.exe")
-
-    # Simulate NULL DACL returned from Win32 API -> fail closed.
-    monkeypatch.setattr(
-        safe_subprocess,
-        "_read_windows_security_descriptor",
-        lambda _name, _target: (_SID_ADMIN_USER, None),
-    )
-    with pytest.raises(FileNotFoundError, match="NULL"):
-        safe_subprocess._check_writable_untrusted_parent("keeper", r"C:\tools\keeper.exe")
-
-    # Simulate valid stock C:\ + C:\Python314 + C:\Python314\python.exe -> PASS.
-    dacl_map = {
-        "c:\\": (_SID_TRUSTED_INSTALLER, _stock_drive_root_aces()),
-        "c:\\python314": (
-            _SID_ADMINS,
-            [
-                _WindowsAce(_WIN_ACCESS_ALLOWED_ACE_TYPE, _OI_CI, _FULL, _SID_SYSTEM),
-                _WindowsAce(_WIN_ACCESS_ALLOWED_ACE_TYPE, _OI_CI, _FULL, _SID_ADMINS),
-                _WindowsAce(_WIN_ACCESS_ALLOWED_ACE_TYPE, _OI_CI, _RX, _SID_USERS),
+    with monkeypatch.context() as mp:
+        mp.setattr(safe_subprocess, "_euid", lambda: None)
+        mp.setattr(safe_subprocess.os, "name", "nt")
+        mp.setattr(safe_subprocess, "Path", real_path_cls)
+        mp.setattr(safe_subprocess, "_get_current_windows_user_sid", lambda _n="": _SID_ADMIN_USER)
+        mp.setattr(
+            safe_subprocess,
+            "_collect_windows_trust_targets",
+            lambda _name, _resolved: [
+                (r"C:\tools\keeper.exe", "file", safe_subprocess._WIN_FORBIDDEN_FILE_MASK),
             ],
-        ),
-        "c:\\python314\\python.exe": (
-            _SID_ADMINS,
-            [
-                _WindowsAce(_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_INHERITED_ACE, _FULL, _SID_SYSTEM),
-                _WindowsAce(_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_INHERITED_ACE, _FULL, _SID_ADMINS),
-                _WindowsAce(_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_INHERITED_ACE, _RX, _SID_USERS),
-            ],
-        ),
-    }
-
-    monkeypatch.setattr(
-        safe_subprocess,
-        "_collect_windows_trust_targets",
-        lambda _name, _resolved: [
-            (r"C:\Python314\python.exe", "file", safe_subprocess._WIN_FORBIDDEN_FILE_MASK),
-            (r"C:\Python314", "parent", safe_subprocess._WIN_FORBIDDEN_PARENT_MASK),
-            ("C:\\", "root_ancestor", safe_subprocess._WIN_FORBIDDEN_ANCESTOR_MASK),
-        ],
-    )
-    monkeypatch.setattr(
-        safe_subprocess,
-        "_read_windows_security_descriptor",
-        lambda _name, target: dacl_map[target.lower()],
-    )
-    safe_subprocess._check_writable_untrusted_parent("python", r"C:\Python314\python.exe")
-
-    # If C:\ is checked as immediate parent (C:\evil.exe) -> REFUSED.
-    monkeypatch.setattr(
-        safe_subprocess,
-        "_collect_windows_trust_targets",
-        lambda _name, _resolved: [
-            (r"C:\evil.exe", "file", safe_subprocess._WIN_FORBIDDEN_FILE_MASK),
-            ("C:\\", "parent", safe_subprocess._WIN_FORBIDDEN_PARENT_MASK),
-        ],
-    )
-    dacl_map[r"c:\evil.exe"] = dacl_map[r"c:\python314\python.exe"]
-    with pytest.raises(FileNotFoundError, match="untrusted Windows principal"):
-        safe_subprocess._check_writable_untrusted_parent("evil", r"C:\evil.exe")
-
-    # If active process user SID lookup fails on Windows -> fail closed before reading any DACL.
-    def _fail_token(_name: str = "") -> str:
-        raise FileNotFoundError("Executable 'keeper' OpenProcessToken failed (err=5) (C292)")
-
-    monkeypatch.setattr(safe_subprocess, "_get_current_windows_user_sid", _fail_token)
-    with pytest.raises(FileNotFoundError, match="OpenProcessToken failed"):
-        safe_subprocess._check_writable_untrusted_parent("keeper", r"C:\Python314\python.exe")
-
-    # Explicit pin / resolve_executable reject lowercase UNC before touching os.path.isfile.
-    with pytest.raises(FileNotFoundError, match="refused"):
-        safe_subprocess.resolve_safe_keeper_executable(
-            r"\\?\unc\server\share\keeper.exe", explicit_operator_pin=True
         )
-    with pytest.raises(FileNotFoundError, match="refused"):
-        safe_subprocess.resolve_executable(r"\\?\unc\server\share\keeper.exe")
+        mp.setattr(safe_subprocess, "_read_windows_security_descriptor", _fail_reader)
+        with pytest.raises(FileNotFoundError, match="GetSecurityInfo failed"):
+            safe_subprocess._check_writable_untrusted_parent("keeper", r"C:\tools\keeper.exe")
+
+        # Simulate NULL DACL returned from Win32 API -> fail closed.
+        mp.setattr(
+            safe_subprocess,
+            "_read_windows_security_descriptor",
+            lambda _name, _target: (_SID_ADMIN_USER, None),
+        )
+        with pytest.raises(FileNotFoundError, match="NULL"):
+            safe_subprocess._check_writable_untrusted_parent("keeper", r"C:\tools\keeper.exe")
+
+        # Simulate valid stock C:\ + C:\Python314 + C:\Python314\python.exe -> PASS.
+        dacl_map = {
+            "c:\\": (_SID_TRUSTED_INSTALLER, _stock_drive_root_aces()),
+            "c:\\python314": (
+                _SID_ADMINS,
+                [
+                    _WindowsAce(_WIN_ACCESS_ALLOWED_ACE_TYPE, _OI_CI, _FULL, _SID_SYSTEM),
+                    _WindowsAce(_WIN_ACCESS_ALLOWED_ACE_TYPE, _OI_CI, _FULL, _SID_ADMINS),
+                    _WindowsAce(_WIN_ACCESS_ALLOWED_ACE_TYPE, _OI_CI, _RX, _SID_USERS),
+                ],
+            ),
+            "c:\\python314\\python.exe": (
+                _SID_ADMINS,
+                [
+                    _WindowsAce(
+                        _WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_INHERITED_ACE, _FULL, _SID_SYSTEM
+                    ),
+                    _WindowsAce(
+                        _WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_INHERITED_ACE, _FULL, _SID_ADMINS
+                    ),
+                    _WindowsAce(_WIN_ACCESS_ALLOWED_ACE_TYPE, _WIN_INHERITED_ACE, _RX, _SID_USERS),
+                ],
+            ),
+        }
+
+        mp.setattr(
+            safe_subprocess,
+            "_collect_windows_trust_targets",
+            lambda _name, _resolved: [
+                (r"C:\Python314\python.exe", "file", safe_subprocess._WIN_FORBIDDEN_FILE_MASK),
+                (r"C:\Python314", "parent", safe_subprocess._WIN_FORBIDDEN_PARENT_MASK),
+                ("C:\\", "root_ancestor", safe_subprocess._WIN_FORBIDDEN_ANCESTOR_MASK),
+            ],
+        )
+        mp.setattr(
+            safe_subprocess,
+            "_read_windows_security_descriptor",
+            lambda _name, target: dacl_map[target.lower()],
+        )
+        safe_subprocess._check_writable_untrusted_parent("python", r"C:\Python314\python.exe")
+
+        # If C:\ is checked as immediate parent (C:\evil.exe) -> REFUSED.
+        mp.setattr(
+            safe_subprocess,
+            "_collect_windows_trust_targets",
+            lambda _name, _resolved: [
+                (r"C:\evil.exe", "file", safe_subprocess._WIN_FORBIDDEN_FILE_MASK),
+                ("C:\\", "parent", safe_subprocess._WIN_FORBIDDEN_PARENT_MASK),
+            ],
+        )
+        dacl_map[r"c:\evil.exe"] = dacl_map[r"c:\python314\python.exe"]
+        with pytest.raises(FileNotFoundError, match="untrusted Windows principal"):
+            safe_subprocess._check_writable_untrusted_parent("evil", r"C:\evil.exe")
+
+        # If active process user SID lookup fails on Windows -> fail closed before reading any DACL.
+        def _fail_token(_name: str = "") -> str:
+            raise FileNotFoundError("Executable 'keeper' OpenProcessToken failed (err=5) (C292)")
+
+        mp.setattr(safe_subprocess, "_get_current_windows_user_sid", _fail_token)
+        with pytest.raises(FileNotFoundError, match="OpenProcessToken failed"):
+            safe_subprocess._check_writable_untrusted_parent("keeper", r"C:\Python314\python.exe")
+
+        # Explicit pin / resolve_executable reject lowercase UNC before touching os.path.isfile.
+        with pytest.raises(FileNotFoundError, match="refused"):
+            safe_subprocess.resolve_safe_keeper_executable(
+                r"\\?\unc\server\share\keeper.exe", explicit_operator_pin=True
+            )
+        with pytest.raises(FileNotFoundError, match="refused"):
+            safe_subprocess.resolve_executable(r"\\?\unc\server\share\keeper.exe")
 
 
 def test_c292_rejects_foreign_owner_sid() -> None:

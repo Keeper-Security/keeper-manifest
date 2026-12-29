@@ -391,17 +391,10 @@ def test_process_start_stamp_win32_uses_wmic_creationdate(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     real_path_cls = pathlib.PosixPath if os.name == "posix" else pathlib.WindowsPath
-    monkeypatch.setattr(lock_module, "_pid_exists", lambda _pid: True)
-    monkeypatch.setattr(lock_module.sys, "platform", "win32")
-    monkeypatch.setattr(lock_module.os, "name", "nt")
     sys32_dir = tmp_path / "Windows" / "System32"
     wmic_path = sys32_dir / "wbem" / "WMIC.exe"
     wmic_path.parent.mkdir(parents=True)
     wmic_path.write_bytes(b"")
-    # Spoofed SystemRoot must be ignored in favor of trusted_system_path_dirs().
-    monkeypatch.setenv("SystemRoot", str(tmp_path / "DecoyWindows"))
-    monkeypatch.setattr(lock_module, "trusted_system_path_dirs", lambda: (str(sys32_dir),))
-    monkeypatch.setattr(lock_module, "Path", real_path_cls)
 
     called_argv: list[str] = []
 
@@ -413,12 +406,22 @@ def test_process_start_stamp_win32_uses_wmic_creationdate(
         called_argv.extend(argv)
         return Result()
 
-    monkeypatch.setattr(
-        "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
-        lambda name, **_k: name,
-    )
-    monkeypatch.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", fake_run)
-    assert lock_module._process_start_stamp(12345) == "wmic-creationdate:20260510100000.000000+000"
+    with monkeypatch.context() as mp:
+        mp.setattr(lock_module, "_pid_exists", lambda _pid: True)
+        mp.setattr(lock_module.sys, "platform", "win32")
+        mp.setattr(lock_module.os, "name", "nt")
+        # Spoofed SystemRoot must be ignored in favor of trusted_system_path_dirs().
+        mp.setenv("SystemRoot", str(tmp_path / "DecoyWindows"))
+        mp.setattr(lock_module, "trusted_system_path_dirs", lambda: (str(sys32_dir),))
+        mp.setattr(lock_module, "Path", real_path_cls)
+        mp.setattr(
+            "keeper_manifest.core.boundaries.exec.resolve_safe_keeper_executable",
+            lambda name, **_k: name,
+        )
+        mp.setattr("keeper_manifest.core.boundaries.exec.subprocess.run", fake_run)
+        stamp = lock_module._process_start_stamp(12345)
+
+    assert stamp == "wmic-creationdate:20260510100000.000000+000"
     assert called_argv[0] == str(wmic_path)
 
 
@@ -692,6 +695,10 @@ def test_p3a_public_spec_route_persists_before_native_write_and_checks_fresh_con
     import click
 
     monkeypatch.setenv("KEEPER_MANIFEST_STATE_DIR", str(tmp_path / "operator-state"))
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda name, **_kw: name,
+    )
     monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: params)
     monkeypatch.setattr(spec, "record_add_command_class", lambda: Add)
     monkeypatch.setattr(native_api, "sync_down", fresh_sync)
@@ -702,7 +709,12 @@ def test_p3a_public_spec_route_persists_before_native_write_and_checks_fresh_con
         folder_uid="FOLDER",
         auto_approve=False,
     )
-    assert effects == [uid]
+    from keeper_manifest.core.redact import redact
+
+    assert effects == [uid], (
+        f"api.apply did not execute native write (exit_code={result.exit_code}): "
+        f"{redact(result.stderr)[:500]}"
+    )
     data = json.loads(journal_path.read_bytes())
     if drift:
         assert readbacks == [(uid, "intent")]
@@ -1164,37 +1176,38 @@ def test_pid_exists_on_windows_uses_openprocess_not_os_kill(
         def CloseHandle(self, handle: int) -> None:
             closed.append(handle)
 
-    monkeypatch.setattr(lock_module.os, "name", "nt")
-    monkeypatch.setattr(
-        lock_module.os,
-        "kill",
-        lambda *_args: (_ for _ in ()).throw(AssertionError("os.kill must not run on Windows")),
-    )
+    with monkeypatch.context() as mp:
+        mp.setattr(lock_module.os, "name", "nt")
+        mp.setattr(
+            lock_module.os,
+            "kill",
+            lambda *_args: (_ for _ in ()).throw(AssertionError("os.kill must not run on Windows")),
+        )
 
-    monkeypatch.setattr(
-        ctypes,
-        "windll",
-        SimpleNamespace(kernel32=FakeKernel32(handle=42, exit_code=259)),
-        raising=False,
-    )
-    assert lock_module._pid_exists(1234) is True
-    assert closed == [42]
+        mp.setattr(
+            ctypes,
+            "windll",
+            SimpleNamespace(kernel32=FakeKernel32(handle=42, exit_code=259)),
+            raising=False,
+        )
+        assert lock_module._pid_exists(1234) is True
+        assert closed == [42]
 
-    monkeypatch.setattr(
-        ctypes,
-        "windll",
-        SimpleNamespace(kernel32=FakeKernel32(handle=43, exit_code=0)),
-        raising=False,
-    )
-    assert lock_module._pid_exists(1234) is False
+        mp.setattr(
+            ctypes,
+            "windll",
+            SimpleNamespace(kernel32=FakeKernel32(handle=43, exit_code=0)),
+            raising=False,
+        )
+        assert lock_module._pid_exists(1234) is False
 
-    monkeypatch.setattr(
-        ctypes,
-        "windll",
-        SimpleNamespace(kernel32=FakeKernel32(handle=0, exit_code=0, last_error=5)),
-        raising=False,
-    )
-    assert lock_module._pid_exists(1234) is True
+        mp.setattr(
+            ctypes,
+            "windll",
+            SimpleNamespace(kernel32=FakeKernel32(handle=0, exit_code=0, last_error=5)),
+            raising=False,
+        )
+        assert lock_module._pid_exists(1234) is True
 
 
 def test_file_lock_in_root_stays_anchored_across_directory_swap(

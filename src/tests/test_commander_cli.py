@@ -2088,11 +2088,72 @@ def test_discover_requires_folder_uid(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(CapabilityError) as exc_info:
         provider.discover()
 
-    assert "run apply_plan() first" in exc_info.value.reason
-    assert (
-        exc_info.value.next_action
-        == "pass --folder-uid (or KEEPER_DECLARATIVE_FOLDER), or call apply_plan() first"
+    assert "no folder_uid is pinned" in exc_info.value.reason
+    assert "apply_plan()" not in exc_info.value.reason
+    assert "--folder-uid" in exc_info.value.next_action
+    assert "KEEPER_DECLARATIVE_FOLDER" in exc_info.value.next_action
+
+
+def test_discover_vault_without_folder_uid_reports_vault_family(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.resolve_safe_keeper_executable",
+        lambda _bin: "/usr/bin/keeper",
     )
+    monkeypatch.setattr(
+        CommanderCliProvider, "_ensure_operator_project_folder", lambda self, **_kw: None
+    )
+    provider = CommanderCliProvider(
+        folder_uid=None,
+        manifest_source={"schema": "keeper-vault.v1", "records": []},
+    )
+    with pytest.raises(CapabilityError) as exc_info:
+        provider.discover()
+    assert "keeper-vault.v1" in str(exc_info.value)
+    assert "pam-environment.v1" not in str(exc_info.value)
+    assert "apply_plan()" not in str(exc_info.value)
+    assert "--folder-uid" in exc_info.value.next_action
+    assert "KEEPER_DECLARATIVE_FOLDER" in exc_info.value.next_action
+
+
+def test_cli_folder_uid_accepted_before_and_after_plan_and_apply(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from click.testing import CliRunner
+
+    from keeper_manifest.cli.main import main as cli_root
+
+    manifest = tmp_path / "m.yaml"
+    manifest.write_text("schema: keeper-vault.v1\nrecords: []\n", encoding="utf-8")
+    seen_folder_uids: list[str | None] = []
+
+    def _fake_plan_body(ctx: Any, *_args: Any, **_kwargs: Any) -> None:
+        seen_folder_uids.append(ctx.obj.get("folder_uid"))
+
+    def _fake_apply_body(runtime: Any, ctx: Any, _path: Any, options: Any, **_kwargs: Any) -> None:
+        seen_folder_uids.append(options.folder_uid)
+
+    monkeypatch.setattr("keeper_manifest.cli.cmd_plan._dispatch_plan", _fake_plan_body)
+    monkeypatch.setattr("keeper_manifest.cli._apply.flow.run_apply_command_body", _fake_apply_body)
+
+    runner = CliRunner()
+    r1 = runner.invoke(cli_root, ["--folder-uid", "FOLD_BEFORE", "plan", str(manifest)])
+    r2 = runner.invoke(cli_root, ["plan", str(manifest), "--folder-uid", "FOLD_AFTER"])
+    r3 = runner.invoke(
+        cli_root, ["--folder-uid", "APPLY_BEFORE", "apply", str(manifest), "--dry-run"]
+    )
+    r4 = runner.invoke(
+        cli_root, ["apply", str(manifest), "--folder-uid", "APPLY_AFTER", "--dry-run"]
+    )
+    assert (r1.exit_code, r2.exit_code, r3.exit_code, r4.exit_code) == (0, 0, 0, 0), (
+        r1.output,
+        r2.output,
+        r3.output,
+        r4.output,
+    )
+    assert seen_folder_uids == ["FOLD_BEFORE", "FOLD_AFTER", "APPLY_BEFORE", "APPLY_AFTER"]
 
 
 def test_discover_empty_folder_returns_empty_list(monkeypatch: pytest.MonkeyPatch) -> None:

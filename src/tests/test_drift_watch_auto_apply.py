@@ -211,6 +211,30 @@ def test_watch_config_kwargs_includes_auto_apply_fields() -> None:
     assert kwargs["require_clean_git"] is True
 
 
+def test_require_clean_git_defaults_true_and_help_is_accurate() -> None:
+    from keeper_manifest.cli.cmd_drift_watch import drift_watch_cmd
+
+    defaults = _watch_config_kwargs(
+        manifest_paths=("pam.yaml",),
+        interval=60,
+        github_repo=None,
+        github_token=None,
+        pr_base="main",
+        dry_run=False,
+        slack_webhook=None,
+        slack_channel=None,
+        servicenow_instance=None,
+        servicenow_api_key=None,
+    )
+    assert defaults["require_clean_git"] is True
+
+    param = next(p for p in drift_watch_cmd.params if p.name == "require_clean_git")
+    assert param.default is True
+    assert param.help is not None
+    assert "--dry-run" in param.help
+    assert "Has no effect unless --auto-apply" not in param.help
+
+
 # ---------------------------------------------------------------------------
 # KM-27 Stage 1 RED: persisted/tampered state never grants apply or bypasses 3A lock
 # ---------------------------------------------------------------------------

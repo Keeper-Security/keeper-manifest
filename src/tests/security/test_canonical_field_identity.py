@@ -595,6 +595,95 @@ def test_vault_apply_login_body_update_refuses_dropped_field_or_altered_marker(
         altered_handler.vault_apply_login_body_update("AAAAAAAAAAAAAAAAAAAAAA", patch)
 
 
+def test_vault_apply_login_body_update_preserves_empty_secret_custom_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.providers._commander_handlers import _vault_records
+    from keeper_manifest.providers._commander_mixins.vault import _VaultMixin
+
+    live_secret_val = "synthetic-live-custom-secret"  # pragma: allowlist secret
+    marker = _marker_entry(uid_ref="vault.login.beta", manifest="demo")
+    existing = {
+        "type": "login",
+        "title": "Beta",
+        "fields": [],
+        "custom": [
+            {"type": "text", "label": "Env", "value": ["old"]},
+            {"type": "text", "name": "api_token", "value": [live_secret_val]},
+            {"label": "webhook_secret", "value": live_secret_val},
+            marker,
+        ],
+    }
+    raw_bytes = json.dumps(existing).encode("utf-8")
+    params = types.SimpleNamespace(
+        record_cache={
+            "BBBBBBBBBBBBBBBBBBBBBB": {
+                "data_unencrypted": raw_bytes,
+                "revision": 2,
+                "version": 3,
+            }
+        },
+        record_owner_cache={"BBBBBBBBBBBBBBBBBBBBBB": types.SimpleNamespace(owner=True)},
+        subfolder_record_cache={"FFFFFFFFFFFFFFFFFFFFFF": {"BBBBBBBBBBBBBBBBBBBBBB"}},
+        shared_folder_cache={},
+    )
+    dispatched: dict[str, Any] = {}
+
+    def _capture_execute(
+        authority: Any,
+        **_kwargs: Any,
+    ) -> None:
+        dispatched["intent"] = authority.intent
+
+    monkeypatch.setattr(_vault_records, "commander_module", lambda _name: types.SimpleNamespace())
+    monkeypatch.setattr(
+        _vault_records,
+        "keeper_api_module",
+        lambda: types.SimpleNamespace(sync_down=lambda _p: None),
+    )
+    monkeypatch.setattr(
+        _vault_records,
+        "record_edit_command_class",
+        lambda: types.SimpleNamespace,
+    )
+    monkeypatch.setattr(
+        _vault_records,
+        "execute_sealed_operation",
+        _capture_execute,
+    )
+
+    class _DummyRecords(_vault_records._VaultRecordsMixin):
+        def _get_keeper_params(self) -> Any:
+            return params
+
+        def _get_folder_uid(self) -> str:
+            return "FFFFFFFFFFFFFFFFFFFFFF"
+
+        def _with_keeper_session_refresh(self, fn: Any) -> Any:
+            return fn()
+
+        def _patch_login_record_data(
+            self, cur: dict[str, Any], cur_patch: dict[str, Any]
+        ) -> dict[str, Any]:
+            return _VaultMixin._vault_patch_login_record_data(cur, cur_patch)
+
+    patch = {
+        "custom": [
+            {"type": "text", "label": "Env", "value": ["new"]},
+            {"type": "text", "name": "api_token", "value": ""},
+            {"label": "webhook_secret", "value": ""},
+        ]
+    }
+    _DummyRecords().vault_apply_login_body_update("BBBBBBBBBBBBBBBBBBBBBB", patch)
+    intent = dispatched.get("intent")
+    assert intent is not None
+    expected_custom = json.loads(intent.expected_custom_json)
+    assert {"type": "text", "name": "api_token", "value": [live_secret_val]} in expected_custom
+    assert {"label": "webhook_secret", "value": live_secret_val} in expected_custom
+    assert {"type": "text", "label": "Env", "value": ["new"]} in expected_custom
+    assert marker in expected_custom
+
+
 UNICODE_COLLISION_PAIRS: tuple[tuple[str, str], ...] = (
     ("Maße", "Masse"),
     ("Straße", "STRASSE"),
@@ -1156,3 +1245,131 @@ def test_unicode17_policy_constant_and_nfc_combining_sequences() -> None:
     for ch in ("\u00ad", "\u061c", "\u180e", "\u200b", "\u0378", "\ue000", "\u0007"):
         assert is_disallowed_category_17(ch) is True
         assert is_alnum_17(ch) is False
+
+
+@pytest.mark.parametrize(
+    ("existing_custom", "patch_custom", "expected_custom"),
+    [
+        (
+            [{"label": "api_token", "value": "SYNTH_LIVE_TYPELESS_1"}],
+            [{"type": "text", "label": "api_token", "value": []}],
+            [{"type": "text", "label": "api_token", "value": ["SYNTH_LIVE_TYPELESS_1"]}],
+        ),
+        (
+            [{"type": "text", "label": "api_token", "value": ["SYNTH_LIVE_TYPED_2"]}],
+            [{"label": "api_token", "value": ""}],
+            [{"type": "text", "label": "api_token", "value": ["SYNTH_LIVE_TYPED_2"]}],
+        ),
+        (
+            [
+                {"type": "text", "label": "api_token", "value": ["SYNTH_LIVE_TYPED_3"]},
+                {"type": "text", "label": "note", "value": ["old"]},
+            ],
+            [
+                {"label": "api_token", "value": ""},
+                {"type": "text", "label": "note", "value": ["new"]},
+            ],
+            [
+                {"type": "text", "label": "api_token", "value": ["SYNTH_LIVE_TYPED_3"]},
+                {"type": "text", "label": "note", "value": ["new"]},
+            ],
+        ),
+    ],
+)
+def test_vault_apply_login_body_update_preserves_custom_secret_cross_shape(
+    monkeypatch: pytest.MonkeyPatch,
+    existing_custom: list[dict[str, Any]],
+    patch_custom: list[dict[str, Any]],
+    expected_custom: list[dict[str, Any]],
+) -> None:
+    from keeper_manifest.providers._commander_handlers import _vault_records
+
+    uid = "AAAAAAAAAAAAAAAAAAAAAA"
+    existing_data = {"type": "login", "title": "Alpha", "fields": [], "custom": existing_custom}
+    params = types.SimpleNamespace(
+        user="alice@example.com",
+        server="keepersecurity.com",
+        enterprise_id=1234,
+        record_cache={
+            uid: {
+                "version": 3,
+                "revision": 7,
+                "data_unencrypted": json.dumps(existing_data).encode("utf-8"),
+            }
+        },
+        record_owner_cache={uid: types.SimpleNamespace(owner=True)},
+    )
+
+    class _Handler(_vault_records._VaultRecordsMixin):
+        def _get_keeper_params(self) -> Any:
+            return params
+
+        def _assert_vault_record_owner(self, _p: Any, _u: str) -> None:
+            return None
+
+        def _get_folder_uid(self) -> str | None:
+            return None
+
+        def _with_keeper_session_refresh(self, fn: Any) -> Any:
+            return fn()
+
+        def _patch_login_record_data(
+            self, existing: dict[str, Any], patch: dict[str, Any]
+        ) -> dict[str, Any]:
+            return CommanderCliProvider._vault_patch_login_record_data(existing, patch)
+
+    fake_api = types.SimpleNamespace(sync_down=lambda _p: None)
+    monkeypatch.setattr(_vault_records, "commander_module", lambda _name: object())
+    monkeypatch.setattr(_vault_records, "keeper_api_module", lambda: fake_api)
+    monkeypatch.setattr(_vault_records, "record_edit_command_class", lambda: object)
+
+    captured: list[Any] = []
+
+    def _capture_execute(authority: Any, **_kw: Any) -> None:
+        captured.append(authority)
+
+    monkeypatch.setattr(_vault_records, "execute_sealed_operation", _capture_execute)
+
+    _Handler().vault_apply_login_body_update(uid, {"custom": patch_custom})
+
+    import hashlib
+
+    if expected_custom == existing_custom:
+        # Preserving the full live typed entry leaves zero drift, so no write is issued.
+        assert captured == []
+        return
+
+    assert len(captured) == 1
+    assert json.loads(captured[0].intent.expected_custom_json) == expected_custom
+    expected_merged = {**existing_data, "custom": expected_custom}
+    expected_sha = hashlib.sha256(
+        json.dumps(expected_merged, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    assert captured[0].intent.expected_data_sha256 == expected_sha
+
+
+def test_v3_typeless_custom_secret_and_normalize_field_list_roundtrip() -> None:
+    """Preserve typed live schema on typeless secret patch and keep key/name on readback."""
+    from keeper_manifest.core._diff_fields import _vault_keep_live_custom_secrets
+    from keeper_manifest.providers._gateway._contracts_vault import _normalize_record_field_list
+
+    live_typed = [{"type": "text", "label": "api_token", "value": ["SYNTH_SECRET_V3"]}]
+    desired_typeless_key = [{"key": "api_token", "value": ""}]
+    assert _vault_keep_live_custom_secrets(desired_typeless_key, live_typed) == live_typed
+
+    raw_custom = [
+        {"key": "api_key", "value": "SYNTH_KEY_VAL"},
+        {"name": "api_name", "value": "SYNTH_NAME_VAL"},
+        {"type": "text", "label": "api_token", "value": ["SYNTH_SECRET_V3"]},
+    ]
+    normalized = _normalize_record_field_list(raw_custom)
+    assert normalized is not None
+    assert _fields_match_expected(
+        normalized,
+        [
+            {"type": None, "key": "api_key", "value": "SYNTH_KEY_VAL"},
+            {"type": None, "name": "api_name", "value": "SYNTH_NAME_VAL"},
+            {"type": "text", "label": "api_token", "value": ["SYNTH_SECRET_V3"]},
+        ],
+        generated_password_allowed=False,
+    )
