@@ -549,7 +549,14 @@ def _require_verified_ssl_context(ssl_context: ssl.SSLContext | None) -> ssl.SSL
         raise NetBoundaryError(
             "TLS verification cannot be disabled (CERT_REQUIRED and check_hostname=True mandatory)"
         )
-    if ctx.minimum_version < ssl.TLSVersion.TLSv1_2:
+    if (
+        ctx.maximum_version != ssl.TLSVersion.MAXIMUM_SUPPORTED
+        and ctx.maximum_version < ssl.TLSVersion.TLSv1_2
+    ):
+        raise NetBoundaryError("TLS maximum version must be TLSv1.2 or higher")
+    if ctx.minimum_version == ssl.TLSVersion.MINIMUM_SUPPORTED:
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    elif ctx.minimum_version < ssl.TLSVersion.TLSv1_2:
         raise NetBoundaryError("TLS minimum version must be TLSv1.2 or higher")
     return ctx
 

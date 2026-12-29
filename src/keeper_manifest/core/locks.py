@@ -129,7 +129,10 @@ def _lock_fragment_schema() -> dict[str, Any]:
         from keeper_manifest.core.resource_limits import json_loads_limited  # noqa: PLC0415
 
         with resources.as_file(node) as schema_path:
-            with km_fs.WorkspaceRoot(schema_path.parent, label="packaged lock schema") as root:
+            # Resolve only the parent so symlinked package ancestors (e.g. venv/lib64 -> lib)
+            # load cleanly while symlinked leaf schema files remain refused by km_fs.read_text.
+            schema_dir = schema_path.parent.resolve(strict=True)
+            with km_fs.WorkspaceRoot(schema_dir, label="packaged lock schema") as root:
                 raw_schema = km_fs.read_text(
                     root,
                     schema_path.name,

@@ -438,7 +438,7 @@ class ApplyCheckpoint:
             return
 
     def _save(self) -> None:
-        from keeper_manifest.core.path_guard import write_text_atomic_dirfd
+        from keeper_manifest.core.path_guard import atomic_write_text
 
         data = {
             "manifest_path": self.manifest_path,
@@ -449,11 +449,11 @@ class ApplyCheckpoint:
                 for e in self.entries
             ],
         }
-        write_text_atomic_dirfd(
+        atomic_write_text(
             self._path,
             json.dumps(data, indent=2),
-            label="apply checkpoint",
             mode=0o600,
+            label="apply checkpoint",
         )
 
     @classmethod

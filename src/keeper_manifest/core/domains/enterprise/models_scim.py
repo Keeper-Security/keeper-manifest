@@ -10,16 +10,21 @@ Keeper Manifest applies via Commander enterprise-push or direct SCIM API calls.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+EmailString: TypeAlias = Annotated[
+    str,
+    StringConstraints(min_length=3, pattern=r"^[!-?A-~]+@[!-?A-~]+$"),
+]
 
 
 class ScimUser(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     uid_ref: str
-    email: str
+    email: EmailString
     display_name: str | None = None
     role_uid_refs: list[str] = Field(default_factory=lambda: list())
     team_uid_refs: list[str] = Field(default_factory=lambda: list())

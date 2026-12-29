@@ -23,6 +23,8 @@ import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from keeper_manifest.core.errors import CapabilityError
+
 # RBI connection fields that map to Commander repeated flags; manifest may use
 # newline-separated scalars (YAML) while discover readback may return str or list.
 _RBI_LIST_SHAPED_CONNECTION_FIELDS = frozenset(
@@ -259,6 +261,24 @@ def _rewrite_jit_settings_refs(
     return rewritten
 
 
+PAM_MULTICONFIG_NEXT_ACTION = (
+    "split into separate single-configuration manifests with at most one pam_configurations[] entry"
+)
+
+
+def pam_multiconfiguration_gap_reason(manifest: Any) -> str | None:
+    """Return a fail-closed reason when a manifest declares >1 pam_configurations."""
+    if not isinstance(manifest, Mapping):
+        return None
+    pam_configurations = manifest.get("pam_configurations")
+    if isinstance(pam_configurations, list) and len(pam_configurations) > 1:
+        return (
+            f"manifest declares {len(pam_configurations)} pam_configurations; "
+            "single-payload Commander PAM import/extend supports at most 1"
+        )
+    return None
+
+
 def to_pam_import_json(manifest: dict[str, Any]) -> dict[str, Any]:
     """Render a manifest dict as Commander's native PAM project JSON."""
     canonical = canonicalize(manifest)
@@ -277,6 +297,12 @@ def to_pam_import_json(manifest: dict[str, Any]) -> dict[str, Any]:
 
     pam_configurations = canonical.get("pam_configurations")
     if isinstance(pam_configurations, list) and pam_configurations:
+        if (multi_cfg_gap := pam_multiconfiguration_gap_reason(canonical)) is not None:
+            raise CapabilityError(
+                reason=multi_cfg_gap,
+                resource_type="pam_configuration",
+                next_action=PAM_MULTICONFIG_NEXT_ACTION,
+            )
         pam_configuration = _rewrite_refs(pam_configurations[0], lookup)
         gateway_name = pam_configuration.pop("gateway", None)
         if isinstance(gateway_name, str) and gateway_name.strip():

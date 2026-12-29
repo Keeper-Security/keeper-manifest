@@ -76,6 +76,11 @@
       "type": "string",
       "minLength": 1
     },
+    "email_address": {
+      "type": "string",
+      "minLength": 3,
+      "pattern": "^[!-?A-~]+@[!-?A-~]+$"
+    },
     "node": {
       "type": "object",
       "required": [
@@ -183,7 +188,7 @@
           "$ref": "#/$defs/uid_ref"
         },
         "email": {
-          "$ref": "#/$defs/non_empty_string"
+          "$ref": "#/$defs/email_address"
         },
         "display_name": {
           "type": "string"

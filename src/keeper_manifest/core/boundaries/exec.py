@@ -6,11 +6,14 @@ user-command execution (:class:`UserCommandExec`), both strictly ``shell=False``
 
 from __future__ import annotations
 
+import ctypes
+import inspect
 import math
 import os
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -438,6 +441,320 @@ def run_bounded_subprocess(
         )
 
 
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CREATE_SUSPENDED = 0x00000004
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_PROCESS_TERMINATE = 0x0001
+_PROCESS_SET_QUOTA = 0x0100
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TH32CS_SNAPTHREAD = 0x00000004
+_THREAD_SUSPEND_RESUME = 0x0002
+_STILL_ACTIVE = 259
+_RESUME_THREAD_FAILED = 0xFFFFFFFF
+
+
+class _LARGE_INTEGER(ctypes.Structure):
+    _fields_ = [("QuadPart", ctypes.c_int64)]
+
+
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_uint64),
+        ("WriteOperationCount", ctypes.c_uint64),
+        ("OtherOperationCount", ctypes.c_uint64),
+        ("ReadTransferCount", ctypes.c_uint64),
+        ("WriteTransferCount", ctypes.c_uint64),
+        ("OtherTransferCount", ctypes.c_uint64),
+    ]
+
+
+class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", _LARGE_INTEGER),
+        ("PerJobUserTimeLimit", _LARGE_INTEGER),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class _THREADENTRY32(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", ctypes.c_uint32),
+        ("cntUsage", ctypes.c_uint32),
+        ("th32ThreadID", ctypes.c_uint32),
+        ("th32OwnerProcessID", ctypes.c_uint32),
+        ("tpBasePri", ctypes.c_int32),
+        ("tpDeltaPri", ctypes.c_int32),
+        ("dwFlags", ctypes.c_uint32),
+    ]
+
+
+def _invalid_win_handle_value() -> int | None:
+    return ctypes.c_void_p(-1).value
+
+
+def _is_valid_win_handle(handle: Any) -> bool:
+    if handle is None:
+        return False
+    invalid = _invalid_win_handle_value()
+    try:
+        value = int(handle)
+    except (TypeError, ValueError):
+        return False
+    return value != 0 and value != invalid
+
+
+def _configure_kernel32(kernel32: Any) -> Any:
+    """Bind explicit Win32 argtypes and restypes so 64-bit handles are never truncated."""
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel32.SetInformationJobObject.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+    ]
+    kernel32.SetInformationJobObject.restype = ctypes.c_int
+    kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+    kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.TerminateJobObject.restype = ctypes.c_int
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    kernel32.Thread32First.argtypes = [ctypes.c_void_p, ctypes.POINTER(_THREADENTRY32)]
+    kernel32.Thread32First.restype = ctypes.c_int
+    kernel32.Thread32Next.argtypes = [ctypes.c_void_p, ctypes.POINTER(_THREADENTRY32)]
+    kernel32.Thread32Next.restype = ctypes.c_int
+    kernel32.OpenThread.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.OpenThread.restype = ctypes.c_void_p
+    kernel32.ResumeThread.argtypes = [ctypes.c_void_p]
+    kernel32.ResumeThread.restype = ctypes.c_uint32
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel32.GetExitCodeProcess.restype = ctypes.c_int
+    return kernel32
+
+
+def _load_win32_kernel32() -> Any:
+    return _configure_kernel32(ctypes.WinDLL("kernel32", use_last_error=True))  # type: ignore[attr-defined]
+
+
+def _win32_last_error() -> int:
+    return int(ctypes.get_last_error())  # type: ignore[attr-defined]
+
+
+def _win32_process_is_alive(pid: int, *, kernel32: Any | None = None) -> bool:
+    """Return True if *pid* is currently active on Windows."""
+    if pid <= 0:
+        return False
+    k32 = _load_win32_kernel32() if kernel32 is None else kernel32
+    h_proc = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not _is_valid_win_handle(h_proc):
+        return False
+    try:
+        exit_code = ctypes.c_uint32(0)
+        if not k32.GetExitCodeProcess(h_proc, ctypes.byref(exit_code)):
+            return True
+        return int(exit_code.value) == _STILL_ACTIVE
+    finally:
+        k32.CloseHandle(h_proc)
+
+
+class _WindowsJobObject:
+    """Owns a Win32 Job Object configured with ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``."""
+
+    def __init__(self, *, kernel32: Any | None = None) -> None:
+        self._k32 = _load_win32_kernel32() if kernel32 is None else kernel32
+        self._lock = threading.Lock()
+        job = self._k32.CreateJobObjectW(None, None)
+        if not _is_valid_win_handle(job):
+            raise OSError(_win32_last_error(), "CreateJobObjectW failed")
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        # Do not set JOB_OBJECT_LIMIT_BREAKAWAY_OK so descendants stay contained.
+        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = self._k32.SetInformationJobObject(
+            job,
+            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            err = _win32_last_error()
+            self._k32.CloseHandle(job)
+            raise OSError(err, "SetInformationJobObject failed")
+        self._handle: int | None = int(job)
+
+    def assign_process(self, pid: int) -> None:
+        with self._lock:
+            job = self._handle
+        if job is None:
+            raise OSError("Windows Job Object handle is closed")
+        h_proc = self._k32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+        if not _is_valid_win_handle(h_proc):
+            raise OSError(_win32_last_error(), f"OpenProcess({pid}) failed")
+        try:
+            if not self._k32.AssignProcessToJobObject(job, h_proc):
+                raise OSError(_win32_last_error(), f"AssignProcessToJobObject({pid}) failed")
+        finally:
+            self._k32.CloseHandle(h_proc)
+
+    def resume_process_threads(self, pid: int) -> int:
+        """Resume suspended threads for *pid* via toolhelp snapshot (Popen closes thread handle)."""
+        h_snap = self._k32.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
+        if not _is_valid_win_handle(h_snap):
+            raise OSError(_win32_last_error(), f"CreateToolhelp32Snapshot failed for pid {pid}")
+        resumed = 0
+        last_err = 0
+        try:
+            entry = _THREADENTRY32()
+            entry.dwSize = ctypes.sizeof(_THREADENTRY32)
+            has_entry = bool(self._k32.Thread32First(h_snap, ctypes.byref(entry)))
+            while has_entry:
+                if int(entry.th32OwnerProcessID) == pid:
+                    h_thread = self._k32.OpenThread(
+                        _THREAD_SUSPEND_RESUME,
+                        False,
+                        int(entry.th32ThreadID),
+                    )
+                    if _is_valid_win_handle(h_thread):
+                        try:
+                            prev_count = int(self._k32.ResumeThread(h_thread))
+                            if prev_count == _RESUME_THREAD_FAILED:
+                                last_err = _win32_last_error()
+                            else:
+                                resumed += 1
+                        finally:
+                            self._k32.CloseHandle(h_thread)
+                    else:
+                        last_err = _win32_last_error()
+                entry.dwSize = ctypes.sizeof(_THREADENTRY32)
+                has_entry = bool(self._k32.Thread32Next(h_snap, ctypes.byref(entry)))
+        finally:
+            self._k32.CloseHandle(h_snap)
+        if resumed == 0:
+            raise OSError(last_err, f"Failed to resume suspended process {pid}")
+        return resumed
+
+    def terminate(self, exit_code: int = 1) -> bool:
+        """Atomically terminate all processes in the job and close the job handle."""
+        with self._lock:
+            job = self._handle
+            self._handle = None
+        if job is None:
+            return True
+        ok = False
+        try:
+            ok = bool(self._k32.TerminateJobObject(job, exit_code))
+        finally:
+            self._k32.CloseHandle(job)
+        return ok
+
+    def close(self) -> None:
+        """Close the job handle; KILL_ON_JOB_CLOSE tears down any surviving descendants."""
+        with self._lock:
+            job = self._handle
+            self._handle = None
+        if job is not None:
+            self._k32.CloseHandle(job)
+
+
+def _terminate_windows_job_and_reap(
+    job: _WindowsJobObject,
+    proc: subprocess.Popen[bytes],
+) -> None:
+    """Terminate the job object, fall back to ``proc.kill()`` if needed, and reap *proc*."""
+    job_ok = False
+    try:
+        job_ok = job.terminate(1)
+    except OSError:
+        job_ok = False
+    if not job_ok and proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+    except OSError:
+        pass
+
+
+def _safe_close_pipes(
+    proc: subprocess.Popen[bytes],
+    *,
+    skip_pipes: set[Any] | None = None,
+) -> None:
+    for pipe in (proc.stdout, proc.stderr):
+        if pipe is None:
+            continue
+        if skip_pipes is not None and pipe in skip_pipes:
+            continue
+        try:
+            pipe.close()
+        except OSError:
+            pass
+
+
+def _call_drain_fn(
+    drain_fn: Callable[..., None],
+    proc: subprocess.Popen[bytes],
+    stdout_file: Any,
+    stderr_file: Any,
+    *,
+    deadline: float,
+    eff_timeout: float,
+    eff_max_bytes: int,
+    eff_cancel: object | None,
+    terminate_fn: Callable[[subprocess.Popen[bytes]], None],
+    stuck_pipes: set[Any],
+) -> None:
+    drain_kwargs: dict[str, Any] = {
+        "deadline": deadline,
+        "eff_timeout": eff_timeout,
+        "eff_max_bytes": eff_max_bytes,
+        "eff_cancel": eff_cancel,
+    }
+    try:
+        params = inspect.signature(drain_fn).parameters
+        has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if has_var_kw or "terminate_fn" in params:
+            drain_kwargs["terminate_fn"] = terminate_fn
+        if has_var_kw or "stuck_pipes" in params:
+            drain_kwargs["stuck_pipes"] = stuck_pipes
+    except (TypeError, ValueError):
+        pass
+    drain_fn(proc, stdout_file, stderr_file, **drain_kwargs)
+
+
 def run_bounded_popen_with_drain(
     argv: Sequence[str],
     *,
@@ -485,25 +802,71 @@ def run_bounded_popen_with_drain(
                 limit_error_cls=limit_error_cls,
             )
 
-        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0
-        start_new_session = os.name != "nt"
-        proc = subprocess.Popen(
-            parts,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=cwd,
-            env=dict(env),
-            shell=False,
-            text=False,
-            creationflags=creationflags,
-            start_new_session=start_new_session,
+        use_windows_job = os.name == "nt"
+        creationflags = (
+            (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", _CREATE_NEW_PROCESS_GROUP)
+                | _CREATE_SUSPENDED
+            )
+            if use_windows_job
+            else 0
         )
+        start_new_session = not use_windows_job
+        job: _WindowsJobObject | None = _WindowsJobObject() if use_windows_job else None
+        try:
+            proc = subprocess.Popen(
+                parts,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=cwd,
+                env=dict(env),
+                shell=False,
+                text=False,
+                creationflags=creationflags,
+                start_new_session=start_new_session,
+            )
+        except BaseException:
+            if job is not None:
+                job.close()
+            raise
+
+        if job is not None:
+            assigned = False
+            try:
+                job.assign_process(proc.pid)
+                assigned = True
+                job.resume_process_threads(proc.pid)
+            except BaseException:
+                # Never allow a suspended child to continue uncontained after job setup failure.
+                if assigned:
+                    _terminate_windows_job_and_reap(job, proc)
+                else:
+                    job.close()
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(timeout=1.0)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                _safe_close_pipes(proc)
+                raise
+
+        def _bound_terminate(target: subprocess.Popen[bytes]) -> None:
+            if job is not None and target is proc:
+                _terminate_windows_job_and_reap(job, target)
+            else:
+                terminate_fn(target)
+
+        stuck_pipes: set[Any] = set()
         try:
             assert proc.stdout is not None
             assert proc.stderr is not None
             deadline = time.monotonic() + timeout
-            drain_fn(
+            _call_drain_fn(
+                drain_fn,
                 proc,
                 stdout_file,
                 stderr_file,
@@ -511,14 +874,16 @@ def run_bounded_popen_with_drain(
                 eff_timeout=timeout,
                 eff_max_bytes=max_output_bytes,
                 eff_cancel=cancel_event,
+                terminate_fn=_bound_terminate,
+                stuck_pipes=stuck_pipes,
             )
             while True:
                 if cancel_event is not None and cancel_event.is_set():  # type: ignore[attr-defined]
-                    terminate_fn(proc)
+                    _bound_terminate(proc)
                     raise asyncio.CancelledError()
                 remaining_wait = deadline - time.monotonic()
                 if remaining_wait <= 0:
-                    terminate_fn(proc)
+                    _bound_terminate(proc)
                     raise TimeoutError(f"MCP CLI timed out after {timeout:g}s")
                 try:
                     proc.wait(timeout=min(0.02, remaining_wait))
@@ -529,14 +894,11 @@ def run_bounded_popen_with_drain(
             err_text = decode_fn(stderr_file, max_bytes=max_output_bytes, label="stderr")
             return subprocess.CompletedProcess(parts, proc.returncode, out_text, err_text)
         finally:
-            for pipe in (proc.stdout, proc.stderr):
-                if pipe is not None:
-                    try:
-                        pipe.close()
-                    except OSError:
-                        pass
             if proc.poll() is None:
-                terminate_fn(proc)
+                _bound_terminate(proc)
+            elif job is not None:
+                job.close()
+            _safe_close_pipes(proc, skip_pipes=stuck_pipes)
 
 
 def execvpe_replace(

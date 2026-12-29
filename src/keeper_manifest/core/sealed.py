@@ -39,6 +39,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.field_names import extract_field_label, fold_reserved_marker_key
+
 # Filenames that conventionally contain sealed (plain-text credential) manifests.
 # These should be listed in .gitignore by `pre-commit install`.
 _SEALED_FILENAME_RE = re.compile(
@@ -98,7 +100,7 @@ def is_scalar_credential(key: str, value: Any) -> bool:
 
 def is_secret_label(label: str) -> bool:
     """Return True when a custom-field label or key names secret material."""
-    compact = re.sub(r"[^a-z0-9]", "", label.lower())
+    compact = re.sub(r"[^a-z0-9]", "", fold_reserved_marker_key(label))
     return any(token in compact for token in _SECRET_LABEL_TOKENS)
 
 
@@ -227,6 +229,20 @@ def _walk(node: Any, path: str, findings: list[CredentialFinding]) -> None:
             _walk(item, f"{path}[{i}]", findings)
 
 
+def _node_label_candidates(node: dict[str, Any]) -> list[str]:
+    """Return every non-empty string attribute among ``label``, ``name``, and ``key``."""
+    candidates: list[str] = []
+    for attr in ("label", "name", "key"):
+        val = node.get(attr)
+        if isinstance(val, str) and val.strip():
+            candidates.append(val)
+    if not candidates:
+        fallback = extract_field_label(node)
+        if fallback:
+            candidates.append(fallback)
+    return candidates
+
+
 def _walk_dict(node: dict[str, Any], path: str, findings: list[CredentialFinding]) -> None:
     from keeper_manifest.core.credential_refs import CREDENTIAL_REF_KEYS  # noqa: PLC0415
     from keeper_manifest.core.redact import _SECRET_TOKENS_COMPACT  # noqa: PLC0415
@@ -234,40 +250,43 @@ def _walk_dict(node: dict[str, Any], path: str, findings: list[CredentialFinding
     # ── Keeper vault record field: {"type": "password", "value": [...]} ──────
     if "type" in node and "value" in node:
         field_type = str(node.get("type") or "").lower().replace("_", "").replace("-", "")
-        label = str(node.get("label") or node.get("key") or "")
-        label_compact = re.sub(r"[^a-z0-9]", "", label.lower())
-        label_words = set(
-            re.findall(
-                r"[a-z0-9]+",
-                re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", label).lower(),
-            )
+        secret_tokens = (
+            "apikey",
+            "accesskey",
+            "accesstoken",
+            "clientsecret",
+            "privatekey",
+            "password",
+            "passphrase",
+            "secret",
+            "token",
+            "credential",
+            "webhook",
+            "onetimecode",
+            "totp",
+            "bearer",
+            "signingkey",
+            "encryptionkey",
+            "recoverycode",
+            "backupcode",
+            "pincode",
+            *_SECRET_TOKENS_COMPACT,
         )
-        secret_label = any(
-            token in label_compact
-            for token in (
-                "apikey",
-                "accesskey",
-                "accesstoken",
-                "clientsecret",
-                "privatekey",
-                "password",
-                "passphrase",
-                "secret",
-                "token",
-                "credential",
-                "webhook",
-                "onetimecode",
-                "totp",
-                "bearer",
-                "signingkey",
-                "encryptionkey",
-                "recoverycode",
-                "backupcode",
-                "pincode",
-                *_SECRET_TOKENS_COMPACT,
-            )
-            if len(token) >= 4
-        ) or bool(label_words & {"pw", "pin", "cvv", "cvc", "ssn", "otp"})
+        secret_label = False
+        for label in _node_label_candidates(node):
+            label_compact = re.sub(r"[^a-z0-9]", "", fold_reserved_marker_key(label))
+            label_words = {
+                re.sub(r"[^a-z0-9]", "", fold_reserved_marker_key(word))
+                for word in re.findall(
+                    r"[^\W_]+",
+                    re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", label),
+                )
+            }
+            if any(token in label_compact for token in secret_tokens if len(token) >= 4) or bool(
+                label_words & {"pw", "pin", "cvv", "cvc", "ssn", "otp"}
+            ):
+                secret_label = True
+                break
         if field_type not in _SAFE_VAULT_FIELD_TYPES or secret_label:
             value = node["value"]
             if not _is_empty(value):
@@ -287,50 +306,56 @@ def _walk_dict(node: dict[str, Any], path: str, findings: list[CredentialFinding
         _walk_dict_children(node, path, findings, skip=CREDENTIAL_REF_KEYS)
         return
 
-    # Commander custom fields may use {key, value} rather than a typed field.
-    # Treat secret-looking keys as sensitive even when the type is omitted.
-    if "key" in node and "value" in node:
-        key = str(node.get("key") or "")
-        compact = re.sub(r"[^a-z0-9]", "", key.lower())
+    # Commander custom fields may use {label, value}, {name, value}, or {key, value}
+    # rather than a typed field. Treat secret-looking labels as sensitive even when
+    # the type is omitted.
+    if "value" in node and any(k in node for k in ("label", "name", "key")):
         val = node["value"]
-        key_lower = key.strip().lower()
-        is_policy_scalar = isinstance(val, bool) or (
-            isinstance(val, (int, float))
-            and (
-                path.startswith("enforcements")
-                or key_lower.startswith(("allow_", "minimum_", "maximum_", "require_", "restrict_"))
-            )
+        custom_secret_tokens = (
+            "apikey",
+            "accesskey",
+            "accesstoken",
+            "clientsecret",
+            "privatekey",
+            "password",
+            "passphrase",
+            "secret",
+            "token",
+            "credential",
+            "webhook",
+            "totp",
+            "onetimecode",
         )
-        if (
-            not is_policy_scalar
-            and any(
-                token in compact
-                for token in (
-                    "apikey",
-                    "accesskey",
-                    "accesstoken",
-                    "clientsecret",
-                    "privatekey",
-                    "password",
-                    "passphrase",
-                    "secret",
-                    "token",
-                    "credential",
-                    "webhook",
-                    "totp",
-                    "onetimecode",
+        matched_secret_key: str | None = None
+        for candidate in _node_label_candidates(node):
+            compact = re.sub(r"[^a-z0-9]", "", fold_reserved_marker_key(candidate))
+            key_lower = candidate.strip().lower()
+            is_policy_scalar = isinstance(val, bool) or (
+                isinstance(val, (int, float))
+                and (
+                    path.startswith("enforcements")
+                    or key_lower.startswith(
+                        ("allow_", "minimum_", "maximum_", "require_", "restrict_")
+                    )
                 )
             )
-            and not _is_empty(val)
-        ):
+            if not is_policy_scalar and any(token in compact for token in custom_secret_tokens):
+                matched_secret_key = candidate
+                break
+        flagged = False
+        if matched_secret_key is not None and not _is_empty(val):
             findings.append(
                 CredentialFinding(
                     path=f"{path}.value",
                     field_type="custom",
-                    hint=f"Custom field '{key}' contains an explicit secret-looking value.",
+                    hint=(
+                        f"Custom field '{matched_secret_key}' contains an explicit "
+                        "secret-looking value."
+                    ),
                 )
             )
-        _walk_dict_children(node, path, findings, skip={"value"})
+            flagged = True
+        _walk_dict_children(node, path, findings, skip={"value"} if flagged else None)
         return
 
     # PAM connection/configuration models carry provider credentials as scalar

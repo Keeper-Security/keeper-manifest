@@ -21,6 +21,7 @@ from typing import Any
 import yaml
 
 from keeper_manifest.core.boundaries import fs
+from keeper_manifest.core.path_guard import is_symlink_or_junction
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     ensure_payload_within_limit,
@@ -179,7 +180,7 @@ def _scoped_rotation_manifest(uid_ref: str, manifest_path: str) -> tuple[str, Pa
     """Create a one-resource rotation manifest for the webhook-triggered apply."""
     _validate_uid_ref(uid_ref)
     source = Path(manifest_path)
-    if source.is_symlink():
+    if is_symlink_or_junction(source):
         raise ScannerBridgeError(
             f"rotation-policy manifest must not be a symlink: {manifest_path!r}"
         )

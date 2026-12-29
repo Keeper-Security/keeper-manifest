@@ -388,7 +388,6 @@ def _resolve_via_ksm_inproc(
 ) -> dict[str, str] | None:
     try:
         from keeper_secrets_manager_core import SecretsManager
-        from keeper_secrets_manager_core.storage import FileKeyValueStorage
     except ImportError:
         _KSM_BACKEND_FAILED.set(True)
         logger.warning("keeper_secrets_manager_core not installed - cannot use KSM path")
@@ -396,9 +395,13 @@ def _resolve_via_ksm_inproc(
 
     try:
         if config_file:
-            sm = SecretsManager(config=FileKeyValueStorage(config_file))
+            from keeper_manifest.secrets.ksm import _private_storage_cls
+
+            sm = SecretsManager(config=_private_storage_cls()(config_file))
         elif credential:
-            sm = SecretsManager(token=credential)
+            from keeper_secrets_manager_core.storage import InMemoryKeyValueStorage
+
+            sm = SecretsManager(token=credential, config=InMemoryKeyValueStorage())
         else:
             return None
 
@@ -424,11 +427,15 @@ _KSM_WORKER_SCRIPT = (
     "req = json.loads(sys.stdin.read())\n"
     "sys.path[:] = list(dict.fromkeys([*(req.get('sys_path') or []), *sys.path]))\n"
     "from keeper_secrets_manager_core import SecretsManager\n"
-    "from keeper_secrets_manager_core.storage import FileKeyValueStorage\n"
     "cfg = req.get('config_file') or ''\n"
     "cred = req.get('credential') or ''\n"
     "uid = req.get('uid_ref') or ''\n"
-    "sm = SecretsManager(config=FileKeyValueStorage(cfg)) if cfg else SecretsManager(token=cred)\n"
+    "if cfg:\n"
+    "    from keeper_manifest.secrets.ksm import _private_storage_cls\n"
+    "    sm = SecretsManager(config=_private_storage_cls()(cfg))\n"
+    "else:\n"
+    "    from keeper_secrets_manager_core.storage import InMemoryKeyValueStorage\n"
+    "    sm = SecretsManager(token=cred, config=InMemoryKeyValueStorage())\n"
     "res = sm.get_secrets([uid])\n"
     "raw = (getattr(res[0], 'raw_json', None) or '{}') if res else None\n"
     "sys.stdout.write(json.dumps({'raw_json': raw}))\n"

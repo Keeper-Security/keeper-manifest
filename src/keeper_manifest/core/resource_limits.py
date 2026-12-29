@@ -13,6 +13,7 @@ from typing import Any
 
 from keeper_manifest.core.path_guard import (
     _dir_fd_supported,
+    _is_dirfd_symlink,
     is_reparse_point_stat,
     is_symlink_or_junction,
     is_windows_unsafe_path_name,
@@ -278,14 +279,10 @@ def read_bytes_limited(
                 raise ResourceLimitError(
                     f"{label} unreadable: symlink or junction refused"
                 ) from exc
-            if os.lstat in os.supports_dir_fd:
-                try:
-                    if stat.S_ISLNK(os.lstat(leaf, dir_fd=parent_fd).st_mode):
-                        raise ResourceLimitError(
-                            f"{label} unreadable: symlink or junction refused"
-                        ) from exc
-                except OSError:
-                    pass
+            if _is_dirfd_symlink(leaf, dir_fd=parent_fd):
+                raise ResourceLimitError(
+                    f"{label} unreadable: symlink or junction refused"
+                ) from exc
             raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
     finally:
         os.close(parent_fd)
@@ -446,14 +443,14 @@ def open_confined_regular_fd(
             try:
                 next_fd = os.open(segment, dir_flags | o_nofollow, dir_fd=cur_fd)
             except OSError as exc:
-                if os.lstat in os.supports_dir_fd:
-                    try:
-                        if stat.S_ISLNK(os.lstat(segment, dir_fd=cur_fd).st_mode):
-                            raise ResourceLimitError(
-                                f"{label} unreadable: symlink or junction refused"
-                            ) from exc
-                    except OSError:
-                        pass
+                if exc.errno == errno.ELOOP:
+                    raise ResourceLimitError(
+                        f"{label} unreadable: symlink or junction refused"
+                    ) from exc
+                if _is_dirfd_symlink(segment, dir_fd=cur_fd):
+                    raise ResourceLimitError(
+                        f"{label} unreadable: symlink or junction refused"
+                    ) from exc
                 raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
             os.close(cur_fd)
             cur_fd = next_fd
@@ -463,14 +460,14 @@ def open_confined_regular_fd(
         try:
             file_fd = os.open(leaf, leaf_flags, dir_fd=cur_fd)
         except OSError as exc:
-            if os.lstat in os.supports_dir_fd:
-                try:
-                    if stat.S_ISLNK(os.lstat(leaf, dir_fd=cur_fd).st_mode):
-                        raise ResourceLimitError(
-                            f"{label} unreadable: symlink or junction refused"
-                        ) from exc
-                except OSError:
-                    pass
+            if exc.errno == errno.ELOOP:
+                raise ResourceLimitError(
+                    f"{label} unreadable: symlink or junction refused"
+                ) from exc
+            if _is_dirfd_symlink(leaf, dir_fd=cur_fd):
+                raise ResourceLimitError(
+                    f"{label} unreadable: symlink or junction refused"
+                ) from exc
             raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc
     finally:
         os.close(cur_fd)

@@ -197,7 +197,13 @@ class _TypedRootBase:
         except Exception:
             pass
 
-    def _validate_rel(self, rel_path: str | os.PathLike[str], *, check_repo_policy: bool) -> Path:
+    def _validate_rel(
+        self,
+        rel_path: str | os.PathLike[str],
+        *,
+        check_repo_policy: bool,
+        allow_dot_filenames: frozenset[str] = frozenset(),
+    ) -> Path:
         raw = os.fspath(rel_path)
         if not raw or not raw.strip():
             raise ValueError(f"{self.label} target path must not be empty")
@@ -220,7 +226,11 @@ class _TypedRootBase:
             if unsafe is not None:
                 raise ValueError(f"{self.label} target rejected: {unsafe}")
         if check_repo_policy:
-            validate_repo_write_target(candidate, label=self.label)
+            validate_repo_write_target(
+                candidate,
+                label=self.label,
+                allow_dot_filenames=allow_dot_filenames,
+            )
         return candidate
 
     def display_path(
@@ -446,6 +456,33 @@ def _is_workspace_write(root: TypedRoot) -> bool:
     return isinstance(root, WorkspaceRoot)
 
 
+def _is_symlink_open_error(
+    exc: OSError,
+    name: str,
+    *,
+    dir_fd: int | None = None,
+) -> bool:
+    """Return True when an ``O_DIRECTORY | O_NOFOLLOW`` open hit a symlink.
+
+    Some Linux kernels (for example 4.18) return ``errno.ENOTDIR`` instead of
+    ``errno.ELOOP`` when ``O_DIRECTORY | O_NOFOLLOW`` encounters a symlink leaf.
+    """
+    if exc.errno == errno.ELOOP:
+        return True
+    if exc.errno != errno.ENOTDIR:
+        return False
+    try:
+        if dir_fd is not None:
+            if os.stat not in os.supports_dir_fd:
+                return False
+            st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        else:
+            st = os.lstat(name)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode)
+
+
 def _walk_dirfd(
     root: TypedRoot,
     segments: tuple[str, ...],
@@ -470,7 +507,7 @@ def _walk_dirfd(
             try:
                 next_fd = os.open(segment, _dir_flags() | _o_nofollow(), dir_fd=cur_fd)
             except OSError as exc:
-                if exc.errno == errno.ELOOP:
+                if _is_symlink_open_error(exc, segment, dir_fd=cur_fd):
                     raise ValueError(f"{label} refused symlink segment: {segment!r}") from exc
                 raise
             os.close(cur_fd)
@@ -1025,6 +1062,109 @@ def _write_bytes_atomic_no_dirfd(
     return checked.path / rel
 
 
+def write_bytes_exclusive(
+    root: TypedRoot,
+    rel_path: str | os.PathLike[str],
+    data: bytes,
+    *,
+    mode: int = 0o600,
+    label: str = "file",
+) -> Path:
+    """Atomically create a new regular file strictly beneath *root* with ``O_CREAT | O_EXCL``.
+
+    Raises :class:`FileExistsError` without modifying or truncating the target if
+    *rel_path* already exists (including as a symlink or dangling symlink).
+    """
+    checked = _require_root(root)
+    checked_mode = _validate_mode(mode, label=label, is_dir=False, allow_executable=False)
+    rel = checked._validate_rel(rel_path, check_repo_policy=_is_workspace_write(checked))
+    if not rel.parts:
+        raise ValueError(f"{label} path must name a file, not the root directory")
+    create_flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | _o_nofollow()
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    if checked._dir_fd is None:
+        if checked._win_handle is not None:
+            raise NotImplementedError(
+                f"{label} write_bytes_exclusive is not implemented for pinned Windows NT handles"
+            )
+        parent_dir = _resolve_dir_no_dirfd(checked, rel.parts[:-1], create=True, label=label)
+        leaf = rel.parts[-1]
+        target = parent_dir / leaf
+        if is_symlink_or_junction(target):
+            raise FileExistsError(errno.EEXIST, f"{label} target already exists: {rel}", str(rel))
+        try:
+            fd = os.open(target, create_flags, checked_mode)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError(f"{label} refused symlink component in {rel}") from exc
+            raise
+        created_id: tuple[int, int] | None = None
+        try:
+            fst = os.fstat(fd)
+            created_id = (fst.st_dev, fst.st_ino)
+            if not stat.S_ISREG(fst.st_mode) or fst.st_nlink != 1:
+                raise ValueError(f"{label} target is not a regular single-link file: {rel}")
+            if os.name == "posix" and hasattr(os, "fchmod"):
+                os.fchmod(fd, checked_mode)
+            with os.fdopen(fd, "wb") as handle:
+                fd = -1
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except BaseException:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if created_id is not None:
+                _unlink_tmp_if_matching(target, created_id)
+            raise
+        return checked.path / rel
+
+    cur_fd = _walk_dirfd(checked, rel.parts[:-1], create=True, mode=0o700, label=label)
+    try:
+        leaf = rel.parts[-1]
+        try:
+            fd = os.open(leaf, create_flags, checked_mode, dir_fd=cur_fd)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError(f"{label} refused symlink component in {rel}") from exc
+            raise
+        try:
+            if os.name == "posix" and hasattr(os, "fchmod"):
+                os.fchmod(fd, checked_mode)
+            with os.fdopen(fd, "wb") as handle:
+                fd = -1
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except BaseException:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                os.unlink(leaf, dir_fd=cur_fd)
+            except OSError:
+                pass
+            raise
+        try:
+            os.fsync(cur_fd)
+        except OSError:
+            pass
+        return checked.path / rel
+    finally:
+        os.close(cur_fd)
+
+
 def write_bytes_atomic(
     root: TypedRoot,
     rel_path: str | os.PathLike[str],
@@ -1110,10 +1250,21 @@ def unlink_if_exists(
     rel_path: str | os.PathLike[str],
     *,
     label: str = "file",
+    allow_dot_filenames: frozenset[str] = frozenset(),
 ) -> bool:
-    """Unlink a regular file beneath *root* via its pinned ``dir_fd`` without following symlinks."""
+    """Unlink a regular file beneath *root* via its pinned ``dir_fd`` without following symlinks.
+
+    *allow_dot_filenames* only waives the leaf dotfile check for exact leaf names
+    matching ``allow_dot_filenames``; forbidden segments (e.g. ``.git``, ``.github``),
+    dotted parent directories, traversal segments, and symlinks/reparse points remain
+    strictly rejected.
+    """
     checked = _require_root(root)
-    rel = checked._validate_rel(rel_path, check_repo_policy=_is_workspace_write(checked))
+    rel = checked._validate_rel(
+        rel_path,
+        check_repo_policy=_is_workspace_write(checked),
+        allow_dot_filenames=allow_dot_filenames,
+    )
     if not rel.parts:
         raise ValueError(f"{label} path must name a file, not the root directory")
     if checked._dir_fd is None:
@@ -1257,7 +1408,7 @@ def iter_regular_files_no_follow(
                             try:
                                 next_fd = os.open(name, dir_flags, dir_fd=cur_fd)
                             except OSError as exc:
-                                if exc.errno == errno.ELOOP:
+                                if _is_symlink_open_error(exc, name, dir_fd=cur_fd):
                                     continue
                                 raise
                             child_dirs.append(((*prefix, name), next_fd))
@@ -1810,7 +1961,7 @@ def _open_or_mkdir_dirfd(path: Path, *, mode: int = 0o700, label: str = "migrati
                 os.mkdir(seg, mode, dir_fd=cur_fd)
                 next_fd = os.open(seg, flags, dir_fd=cur_fd)
             except OSError as exc:
-                if exc.errno == errno.ELOOP:
+                if _is_symlink_open_error(exc, seg, dir_fd=cur_fd):
                     raise ValueError(f"refusing symlink inside {label} path: {path}") from exc
                 raise
             os.close(cur_fd)
@@ -1847,7 +1998,7 @@ def _open_sub_dirfd(
                 if hasattr(os, "fchmod"):
                     os.fchmod(next_fd, mode)
             except OSError as exc:
-                if exc.errno == errno.ELOOP:
+                if _is_symlink_open_error(exc, seg, dir_fd=cur_fd):
                     raise ValueError(f"refusing symlink inside {label} directory: {seg}") from exc
                 raise
             os.close(cur_fd)
@@ -2986,5 +3137,6 @@ __all__ = [
     "unlink_if_exists",
     "validate_private_state_dir",
     "write_bytes_atomic",
+    "write_bytes_exclusive",
     "write_text_atomic",
 ]

@@ -84,7 +84,7 @@ def _index_live_nodes(
             if not pid:
                 root_ids.add(nid)
         if dname:
-            by_name.setdefault(dname, []).append(entry)
+            by_name.setdefault(dname.casefold(), []).append(entry)
     return by_id, by_name, root_ids
 
 
@@ -108,13 +108,13 @@ def _parent_matches(
     expected_pid = ""
     if parent_ref in manifest_nodes_by_ref:
         parent_node = manifest_nodes_by_ref[parent_ref]
-        parent_matches = by_name.get(parent_node.name, [])
+        parent_matches = by_name.get(parent_node.name.casefold(), [])
         if len(parent_matches) == 1 and parent_matches[0][0]:
             expected_pid = parent_matches[0][0]
     elif parent_ref in by_id:
         expected_pid = parent_ref
-    elif parent_ref in by_name:
-        parent_matches = by_name[parent_ref]
+    elif parent_ref.casefold() in by_name:
+        parent_matches = by_name[parent_ref.casefold()]
         if len(parent_matches) == 1 and parent_matches[0][0]:
             expected_pid = parent_matches[0][0]
     else:
@@ -332,11 +332,22 @@ def compute_scim_diff(
         if isinstance(live.get("users"), list):
             raw_users = live["users"]
     by_id, by_name, root_ids = _index_live_nodes(raw_nodes)
-    roles_by_name = _index_live_structural(raw_roles, extract_enterprise_role_info)
-    teams_by_name = _index_live_structural(raw_teams, extract_enterprise_team_info)
+    roles_by_name = _index_live_structural(
+        raw_roles, extract_enterprise_role_info, casefold_key=True
+    )
+    teams_by_name = _index_live_structural(
+        raw_teams, extract_enterprise_team_info, casefold_key=True
+    )
     users_by_email = _index_live_structural(
         raw_users, extract_enterprise_user_info, casefold_key=True
     )
+    role_ids = {
+        uid.casefold() for rows in roles_by_name.values() for uid, _k, _p, _r in rows if uid
+    }
+    team_ids = {
+        uid.casefold() for rows in teams_by_name.values() for uid, _k, _p, _r in rows if uid
+    }
+    node_ids = {nid.casefold() for nid in by_id if nid}
     manifest_nodes_by_ref = {n.uid_ref: n for n in manifest.nodes}
     common_kwargs: dict[str, Any] = {
         "manifest_name": manifest_name,
@@ -346,6 +357,24 @@ def compute_scim_diff(
         "manifest_nodes_by_ref": manifest_nodes_by_ref,
     }
     for node in manifest.nodes:
+        node_live = by_name.get(node.name.casefold(), [])
+        node_key_cf = node.name.strip().casefold()
+        if node_key_cf in node_ids and (
+            len(node_live) != 1 or node_live[0][0].casefold() != node_key_cf
+        ):
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=node.uid_ref,
+                    resource_type="scim_node",
+                    title=node.name,
+                    before={},
+                    after=node.model_dump(mode="json", exclude_none=True),
+                    reason=f"SCIM node name {node.name!r} collides with live node_id",
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         changes.append(
             _classify_scim_structural(
                 uid_ref=node.uid_ref,
@@ -355,7 +384,7 @@ def compute_scim_diff(
                 title=node.name,
                 after=node.model_dump(mode="json", exclude_none=True),
                 parent_ref=node.parent_uid_ref,
-                live_rows=by_name.get(node.name, []),
+                live_rows=node_live,
                 id_field_name="node_id",
                 key_field_name="name",
                 parent_field_name="parent_id",
@@ -363,6 +392,24 @@ def compute_scim_diff(
             )
         )
     for role in manifest.roles:
+        role_live = roles_by_name.get(role.name.casefold(), [])
+        role_key_cf = role.name.strip().casefold()
+        if role_key_cf in role_ids and (
+            len(role_live) != 1 or role_live[0][0].casefold() != role_key_cf
+        ):
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=role.uid_ref,
+                    resource_type="scim_role",
+                    title=role.name,
+                    before={},
+                    after=role.model_dump(mode="json", exclude_none=True),
+                    reason=f"SCIM role name {role.name!r} collides with live role_id",
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         changes.append(
             _classify_scim_structural(
                 uid_ref=role.uid_ref,
@@ -372,7 +419,7 @@ def compute_scim_diff(
                 title=role.name,
                 after=role.model_dump(mode="json", exclude_none=True),
                 parent_ref=role.node_uid_ref,
-                live_rows=roles_by_name.get(role.name, []),
+                live_rows=role_live,
                 id_field_name="role_id",
                 key_field_name="name",
                 parent_field_name="node_id",
@@ -380,6 +427,24 @@ def compute_scim_diff(
             )
         )
     for team in manifest.teams:
+        team_live = teams_by_name.get(team.name.casefold(), [])
+        team_key_cf = team.name.strip().casefold()
+        if team_key_cf in team_ids and (
+            len(team_live) != 1 or team_live[0][0].casefold() != team_key_cf
+        ):
+            changes.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=team.uid_ref,
+                    resource_type="scim_team",
+                    title=team.name,
+                    before={},
+                    after=team.model_dump(mode="json", exclude_none=True),
+                    reason=f"SCIM team name {team.name!r} collides with live team_uid",
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         changes.append(
             _classify_scim_structural(
                 uid_ref=team.uid_ref,
@@ -389,7 +454,7 @@ def compute_scim_diff(
                 title=team.name,
                 after=team.model_dump(mode="json", exclude_none=True),
                 parent_ref=team.node_uid_ref,
-                live_rows=teams_by_name.get(team.name, []),
+                live_rows=team_live,
                 id_field_name="team_uid",
                 key_field_name="name",
                 parent_field_name="node_id",

@@ -50,6 +50,30 @@ TeamRef: TypeAlias = Annotated[
     StringConstraints(pattern=r"^keeper-enterprise:teams:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"),
 ]
 NonEmptyString: TypeAlias = Annotated[str, StringConstraints(min_length=1)]
+EmailString: TypeAlias = Annotated[
+    str,
+    StringConstraints(min_length=3, pattern=r"^[!-?A-~]+@[!-?A-~]+$"),
+]
+
+
+def _reject_file_prefix_in_value(value: Any, *, field_label: str) -> None:
+    if isinstance(value, str) and value.lstrip("\ufeff \t\r\n").upper().startswith("$FILE="):
+        raise ValueError(f"{field_label} must not use '$FILE=' local file expansion prefix")
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _reject_file_prefix_in_value(item, field_label=field_label)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _reject_enforcement_key(str(k), field_label=field_label)
+            _reject_file_prefix_in_value(v, field_label=f"{field_label}.{k}")
+
+
+def _reject_enforcement_key(key: str, *, field_label: str) -> None:
+    text = str(key or "").lstrip("\ufeff \t\r\n").strip()
+    if ":" in text:
+        raise ValueError(f"{field_label} key {key!r} must not contain ':'")
+    if text.upper().startswith("$FILE="):
+        raise ValueError(f"{field_label} key {key!r} must not use '$FILE=' prefix")
 
 
 class _EnterpriseModel(BaseModel):
@@ -80,7 +104,7 @@ class EnterpriseUser(_EnterpriseModel):
     """One enterprise user row."""
 
     uid_ref: UidRef
-    email: NonEmptyString
+    email: EmailString
     name: NonEmptyString | None = None
     node_uid_ref: NodeRef | None = None
     status: Literal["active", "invited", "disabled", "locked"] = "active"
@@ -110,6 +134,14 @@ class Role(_EnterpriseModel):
     visible_below: bool | None = None
     new_user_inherit: bool | None = None
     manage_nodes: bool | None = None
+
+    @model_validator(mode="after")
+    def _reject_file_enforcements(self) -> Role:
+        for key, value in self.enforcements.items():
+            _reject_enforcement_key(str(key), field_label="enforcements")
+            _reject_file_prefix_in_value(value, field_label=f"enforcements.{key}")
+        return self
+
     external: bool = Field(
         default=False,
         description=(
@@ -164,6 +196,8 @@ class Enforcement(_EnterpriseModel):
                 f"({self.role_uid_ref!r}); this would create a circular dependency "
                 "in the enterprise apply graph"
             )
+        _reject_enforcement_key(self.key, field_label="enforcement.key")
+        _reject_file_prefix_in_value(self.value, field_label=f"enforcement.{self.key}")
         return self
 
 
@@ -172,7 +206,7 @@ class Alias(_EnterpriseModel):
 
     uid_ref: UidRef
     user_uid_ref: UserRef
-    email: NonEmptyString
+    email: EmailString
 
 
 class RoleAssignment(_EnterpriseModel):

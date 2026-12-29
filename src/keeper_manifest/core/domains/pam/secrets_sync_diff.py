@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -133,37 +134,63 @@ def compute_secrets_sync_diff(
 
 
 _SAFE_SKIPPED_UID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_SAFE_REASON_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+# Exact USS Gateway reason_code values documented/observed in Commander 18.2.2 (91c88da5).
+_USS_ALLOWED_REASON_CODES: dict[str, str] = {
+    code: code for code in ("gateway_kdnrm_uss_invalid_property_file_json",)
+}
+_STATIC_LOG_REASON_CODES: tuple[str, ...] = (
+    "gateway_kdnrm_uss_invalid_property_file_json",
+    "unknown",
+)
 
 
-def _validate_skipped_uid(raw: Any) -> str:
+def _validate_skipped_uid(
+    raw: Any,
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> str:
     cleaned = safe_text(raw if raw is not None else "", mode="plain", allow_newlines=False).strip()
-    if _SAFE_SKIPPED_UID_RE.fullmatch(cleaned):
-        return cleaned
-    return "invalid"
+    if not _SAFE_SKIPPED_UID_RE.fullmatch(cleaned):
+        return "invalid" if known_record_uids is None else "unverified"
+    if known_record_uids is not None:
+        return cleaned if cleaned in known_record_uids else "unverified"
+    return cleaned
 
 
 def _validate_reason_code(raw: Any) -> str:
     cleaned = safe_text(raw if raw is not None else "", mode="plain", allow_newlines=False).strip()
-    if _SAFE_REASON_CODE_RE.fullmatch(cleaned):
-        return cleaned
+    if cleaned in _USS_ALLOWED_REASON_CODES:
+        return _USS_ALLOWED_REASON_CODES[cleaned]
     return "unknown"
 
 
-def _normalize_skipped_entry(entry: Mapping[str, Any]) -> dict[str, str]:
+def _normalize_skipped_entry(
+    entry: Mapping[str, Any],
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> dict[str, str]:
     """Normalize one USS ``skipped_records`` entry without free-form title or reason text."""
     return {
-        "record_uid": _validate_skipped_uid(entry.get("record_uid")),
+        "record_uid": _validate_skipped_uid(
+            entry.get("record_uid"),
+            known_record_uids=known_record_uids,
+        ),
         "reason_code": _validate_reason_code(entry.get("reason_code")),
     }
 
 
-def extract_skipped_records(sync_result: Any) -> list[dict[str, str]]:
+def extract_skipped_records(
+    sync_result: Any,
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> list[dict[str, str]]:
     """Extract bounded, terminal-safe USS ``skipped_records`` from a live row or JSON ``data`` payload.
 
-    Retains only validated ``record_uid`` (else ``"invalid"``) and bounded machine
-    ``reason_code`` (else ``"unknown"``); omits free-form ``record_title`` and
-    ``reason`` text so arbitrary secrets in error messages cannot leak.
+    Retains only validated ``record_uid`` (filtered against ``known_record_uids``
+    when supplied, else ``"unverified"``; malformed UIDs become ``"invalid"`` when
+    no allowlist is supplied) and allowlisted machine ``reason_code`` (else
+    ``"unknown"``); omits free-form ``record_title`` and ``reason`` text so
+    arbitrary secrets in error messages cannot leak.
     Handles both top-level ``skipped_records`` lists and JSON-encoded ``"data"``
     payload strings/bytes (matching Commander's ``get_skipped_records``).
     Non-dict inputs and malformed entries fail soft to ``[]``.
@@ -181,14 +208,47 @@ def extract_skipped_records(sync_result: Any) -> list[dict[str, str]]:
         skipped = data.get("skipped_records") if isinstance(data, Mapping) else None
     if not isinstance(skipped, list):
         return []
-    return [_normalize_skipped_entry(item) for item in skipped if isinstance(item, Mapping)]
+    return [
+        _normalize_skipped_entry(item, known_record_uids=known_record_uids)
+        for item in skipped
+        if isinstance(item, Mapping)
+    ]
 
 
-def format_skipped_record(skipped: Mapping[str, Any]) -> str:
+def format_skipped_record(
+    skipped: Mapping[str, Any],
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> str:
     """Format one USS skipped record entry as a bounded, terminal-safe warning line."""
-    uid = _validate_skipped_uid(skipped.get("record_uid"))
+    uid = _validate_skipped_uid(
+        skipped.get("record_uid"),
+        known_record_uids=known_record_uids,
+    )
     code = _validate_reason_code(skipped.get("reason_code"))
     return safe_text(f"{uid} [{code}]", mode="plain", allow_newlines=False)
 
 
-__all__ = ["compute_secrets_sync_diff", "extract_skipped_records", "format_skipped_record"]
+def format_skipped_reason_summary(entries: Sequence[Mapping[str, Any]]) -> str:
+    """Format static allowlisted reason-code counts safe for warning logs."""
+    counts: dict[str, int] = dict.fromkeys(_STATIC_LOG_REASON_CODES, 0)
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        code = _validate_reason_code(entry.get("reason_code"))
+        counts[code] += 1
+    parts = [
+        f"{static_code}={int(counts[static_code])}"
+        for static_code in _STATIC_LOG_REASON_CODES
+        if counts[static_code] > 0
+    ]
+    return ", ".join(parts)
+
+
+__all__ = [
+    "_USS_ALLOWED_REASON_CODES",
+    "compute_secrets_sync_diff",
+    "extract_skipped_records",
+    "format_skipped_reason_summary",
+    "format_skipped_record",
+]

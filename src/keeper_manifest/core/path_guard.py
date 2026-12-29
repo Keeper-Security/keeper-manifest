@@ -539,8 +539,7 @@ def validate_repo_write_target(
                 if dir_part.startswith(".") or norm_dir.startswith("."):
                     raise ValueError(f"{label} may not traverse dotted directories: {raw!r}")
 
-        allowed_dots = frozenset(normalize_path_name(name) for name in allow_dot_filenames)
-        if (leaf.startswith(".") or leaf_norm.startswith(".")) and leaf_norm not in allowed_dots:
+        if (leaf.startswith(".") or leaf_norm.startswith(".")) and leaf not in allow_dot_filenames:
             raise ValueError(f"{label} may not target dotfile {leaf!r}: {raw!r}")
 
     return candidate
@@ -587,6 +586,15 @@ def _assert_trusted_dir_owner_and_mode(
     if st.st_mode & 0o022:
         if not (allow_sticky_shared and bool(st.st_mode & stat.S_ISVTX)):
             raise ValueError(f"refusing group/world-writable non-sticky {label}")
+
+
+def _is_dirfd_symlink(name: str, *, dir_fd: int) -> bool:
+    if os.stat not in os.supports_dir_fd:
+        return False
+    try:
+        return stat.S_ISLNK(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+    except (OSError, NotImplementedError):
+        return False
 
 
 def open_dir_fd_no_follow(
@@ -676,14 +684,10 @@ def open_dir_fd_no_follow(
                             raise ValueError(
                                 f"{label} unreadable: symlink or junction refused"
                             ) from reopen_exc
-                        if os.lstat in os.supports_dir_fd:
-                            try:
-                                if stat.S_ISLNK(os.lstat(segment, dir_fd=cur_fd).st_mode):
-                                    raise ValueError(
-                                        f"{label} unreadable: symlink or junction refused"
-                                    ) from reopen_exc
-                            except OSError:
-                                pass
+                        if _is_dirfd_symlink(segment, dir_fd=cur_fd):
+                            raise ValueError(
+                                f"{label} unreadable: symlink or junction refused"
+                            ) from reopen_exc
                         raise ValueError(
                             f"{label} unreadable: {type(reopen_exc).__name__}"
                         ) from reopen_exc
@@ -692,14 +696,10 @@ def open_dir_fd_no_follow(
                         raise ValueError(
                             f"{label} unreadable: symlink or junction refused"
                         ) from exc
-                    if os.lstat in os.supports_dir_fd:
-                        try:
-                            if stat.S_ISLNK(os.lstat(segment, dir_fd=cur_fd).st_mode):
-                                raise ValueError(
-                                    f"{label} unreadable: symlink or junction refused"
-                                ) from exc
-                        except OSError:
-                            pass
+                    if _is_dirfd_symlink(segment, dir_fd=cur_fd):
+                        raise ValueError(
+                            f"{label} unreadable: symlink or junction refused"
+                        ) from exc
                     raise ValueError(f"{label} unreadable: {type(exc).__name__}") from exc
             os.close(cur_fd)
             cur_fd = next_fd
@@ -876,6 +876,10 @@ def ensure_private_dir(path: Path, *, root: Path | None = None) -> Path:
                         os.mkdir(part, 0o700, dir_fd=cur_fd)
                         next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
                     except NotADirectoryError as exc:
+                        if _is_dirfd_symlink(part, dir_fd=cur_fd):
+                            raise ValueError(
+                                f"refusing symlink or junction directory: {path}"
+                            ) from exc
                         raise ValueError(
                             f"private directory path is not a directory: {path}"
                         ) from exc
@@ -969,11 +973,15 @@ def _check_target_via_root_fd(
 
 
 def atomic_write_text(
-    path: Path,
+    path: Path | str,
     content: str,
     *,
     mode: int = 0o600,
     root: Path | None = None,
+    label: str = "write target",
+    preserve_existing_dacl: bool = True,
+    explicit_sddl: str | None = None,
+    explicit_owner_sid: str | None = None,
 ) -> None:
     """Write text through a unique same-directory temporary file.
 
@@ -985,22 +993,47 @@ def atomic_write_text(
     group/world-writable or untrusted-owner ancestor directories up to the anchor.
     """
     raw_path = os.fspath(path)
+    if not raw_path or not raw_path.strip():
+        raise ValueError(f"{label} path must be non-empty")
     if "\x00" in raw_path:
-        raise ValueError("write target contains a NUL byte")
-    _reject_windows_unsafe_components(raw_path, label="write target")
+        raise ValueError(f"{label} contains a NUL byte")
+    if _has_control_chars(raw_path):
+        raise ValueError(f"{label} path contains control characters")
+    if raw_path.endswith(("/", "\\")):
+        raise ValueError(f"{label} path must name a file, not a directory")
+    target_path = Path(raw_path)
+    _reject_windows_unsafe_components(raw_path, label=label)
+    if explicit_sddl is not None:
+        if os.name != "nt":
+            raise ValueError("explicit_sddl is only supported on Windows")
+        if (mode & 0o077) == 0:
+            raise ValueError("explicit_sddl cannot be combined with private POSIX mode")
+    if explicit_owner_sid is not None:
+        if os.name != "nt":
+            raise ValueError("explicit_owner_sid is only supported on Windows")
+        if explicit_sddl is None:
+            raise ValueError("explicit_owner_sid requires explicit_sddl")
+        from keeper_manifest.core.boundaries import _win_ntfs  # noqa: PLC0415
+
+        if not isinstance(explicit_owner_sid, str) or not _win_ntfs._SID_RE.fullmatch(
+            explicit_owner_sid
+        ):
+            raise ValueError(
+                f"explicit_owner_sid is not a valid Windows SID: {explicit_owner_sid!r}"
+            )
     o_dir = getattr(os, "O_DIRECTORY", 0)
     o_nofollow = getattr(os, "O_NOFOLLOW", 0)
     o_cloexec = getattr(os, "O_CLOEXEC", 0)
     if root is not None:
-        reject_symlink_ancestors(path, root, label="write target")
+        reject_symlink_ancestors(target_path, root, label=label)
         root_abs = root.expanduser().absolute()
         root_res = root_abs.resolve()
-        candidate = path.expanduser()
+        candidate = target_path.expanduser()
         if candidate.is_absolute():
-            rel, _base = _relative_to_workspace(candidate, root_abs, root_res, label="write target")
+            rel, _base = _relative_to_workspace(candidate, root_abs, root_res, label=label)
         else:
             rel = candidate
-        confined_path(rel, root_res, label="write target")
+        confined_path(rel, root_res, label=label)
         if _dir_fd_supported():
             try:
                 root_pre_stat = os.lstat(root_abs)
@@ -1014,7 +1047,7 @@ def atomic_write_text(
                     root_abs,
                     dir_flags=dir_flags,
                     o_nofollow=o_nofollow,
-                    label="write target",
+                    label=label,
                     require_trusted_ancestors=True,
                 )
                 try:
@@ -1023,7 +1056,7 @@ def atomic_write_text(
                         root_fd_stat.st_dev,
                         root_fd_stat.st_ino,
                     ) != (root_pre_stat.st_dev, root_pre_stat.st_ino):
-                        raise ValueError(f"write target root directory changed during open: {root}")
+                        raise ValueError(f"{label} root directory changed during open: {root}")
                     display_target = root_canon / rel
                     _check_target_via_root_fd(
                         root_fd,
@@ -1034,7 +1067,7 @@ def atomic_write_text(
                     write_text_atomic_dirfd(
                         rel,
                         content,
-                        label="write target",
+                        label=label,
                         mode=mode,
                         root_fd=root_fd,
                         root_display=root_canon,
@@ -1052,28 +1085,32 @@ def atomic_write_text(
                 existing_ancestor,
                 dir_flags=dir_flags,
                 o_nofollow=o_nofollow,
-                label="write target",
+                label=label,
                 require_trusted_ancestors=True,
             )
             os.close(anc_fd)
+    elif ".." in target_path.parts:
+        raise ValueError(f"{label} path must not contain '..' segments")
 
-    if is_symlink_or_junction(path):
-        raise ValueError(f"refusing to write to symlink or junction: {path}")
+    if is_symlink_or_junction(target_path):
+        raise ValueError(f"refusing to write to symlink or junction: {target_path}")
     try:
-        lst = os.lstat(path)
+        lst = os.lstat(target_path)
     except FileNotFoundError:
         lst = None
     if lst is not None:
         if stat.S_ISLNK(lst.st_mode):
-            raise ValueError(f"refusing to write to symlink: {path}")
+            raise ValueError(f"refusing to write to symlink: {target_path}")
         if stat.S_ISDIR(lst.st_mode):
-            raise IsADirectoryError(errno.EISDIR, "refusing to overwrite directory", str(path))
+            raise IsADirectoryError(
+                errno.EISDIR, "refusing to overwrite directory", str(target_path)
+            )
         if not stat.S_ISREG(lst.st_mode):
-            raise ValueError(f"refusing to overwrite non-regular file: {path}")
+            raise ValueError(f"refusing to overwrite non-regular file: {target_path}")
 
-    target = root_res / rel if root is not None else path
+    target = root_res / rel if root is not None else target_path
     if _dir_fd_supported():
-        write_text_atomic_dirfd(target, content, label="write target", mode=mode)
+        write_text_atomic_dirfd(target, content, label=label, mode=mode)
         return
 
     write_text_atomic_fallback(
@@ -1081,7 +1118,10 @@ def atomic_write_text(
         content,
         mode=mode,
         root=root_res if root is not None else None,
-        label="write target",
+        label=label,
+        preserve_existing_dacl=preserve_existing_dacl,
+        explicit_sddl=explicit_sddl,
+        explicit_owner_sid=explicit_owner_sid,
     )
 
 
@@ -1165,6 +1205,9 @@ def write_text_atomic_fallback(
     mode: int = 0o600,
     root: Path | None = None,
     label: str = "write target",
+    preserve_existing_dacl: bool = True,
+    explicit_sddl: str | None = None,
+    explicit_owner_sid: str | None = None,
 ) -> None:
     """Hardened non-``dir_fd`` atomic writer (e.g. native Windows).
 
@@ -1177,6 +1220,24 @@ def write_text_atomic_fallback(
     if "\x00" in raw_path:
         raise ValueError(f"{label} contains a NUL byte")
     _reject_windows_unsafe_components(raw_path, label=label)
+    if explicit_sddl is not None:
+        if os.name != "nt":
+            raise ValueError("explicit_sddl is only supported on Windows")
+        if (mode & 0o077) == 0:
+            raise ValueError("explicit_sddl cannot be combined with private POSIX mode")
+    if explicit_owner_sid is not None:
+        if os.name != "nt":
+            raise ValueError("explicit_owner_sid is only supported on Windows")
+        if explicit_sddl is None:
+            raise ValueError("explicit_owner_sid requires explicit_sddl")
+        from keeper_manifest.core.boundaries import _win_ntfs  # noqa: PLC0415
+
+        if not isinstance(explicit_owner_sid, str) or not _win_ntfs._SID_RE.fullmatch(
+            explicit_owner_sid
+        ):
+            raise ValueError(
+                f"explicit_owner_sid is not a valid Windows SID: {explicit_owner_sid!r}"
+            )
     if root is not None:
         rel, root_res = _relative_to_root(path, root, label=label)
         reject_symlink_ancestors(path, root, label=label)
@@ -1196,7 +1257,22 @@ def write_text_atomic_fallback(
             )
             try:
                 tmp_name = f".{path.name}.{secrets.token_hex(8)}.tmp"
-                if is_private:
+                if explicit_sddl is not None:
+                    extra_kwargs: dict[str, str] = {}
+                    if explicit_owner_sid is not None:
+                        extra_kwargs["explicit_owner_sid"] = explicit_owner_sid
+                    _win_ntfs.write_child_bytes_atomic(
+                        parent_handle,
+                        path.name,
+                        tmp_name,
+                        content.encode("utf-8"),
+                        label=label,
+                        private=False,
+                        preserve_existing_dacl=preserve_existing_dacl,
+                        explicit_sddl=explicit_sddl,
+                        **extra_kwargs,
+                    )
+                elif is_private:
                     _win_ntfs.write_child_bytes_atomic(
                         parent_handle,
                         path.name,
@@ -1212,11 +1288,16 @@ def write_text_atomic_fallback(
                         content.encode("utf-8"),
                         label=label,
                         private=False,
+                        preserve_existing_dacl=preserve_existing_dacl,
                     )
             finally:
                 _win_ntfs.close_handle(parent_handle)
             _ = canonical_parent
             return
+        if explicit_sddl is not None:
+            raise PermissionError(
+                f"{label} cannot enforce explicit Windows DACL without native NT handle APIs"
+            )
     _mkdir_parents_checked(path.parent, label=label)
     _reject_ancestors_symlink_or_junction(path, label=label)
     if root is not None:

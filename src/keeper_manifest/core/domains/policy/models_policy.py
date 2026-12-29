@@ -833,8 +833,19 @@ def _format_enforcement_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (list, tuple)):
-        return ",".join(str(item) for item in value)
-    return str(value)
+        parts = [_format_enforcement_value(item) for item in value]
+        return ",".join(parts)
+    if isinstance(value, dict):
+        for k, v in value.items():
+            k_text = str(k).strip()
+            if ":" in k_text or k_text.upper().startswith("$FILE="):
+                raise ValueError(f"enforcement key {k!r} is invalid (':' or '$FILE=' forbidden)")
+            _format_enforcement_value(v)
+        return str(value)
+    text = str(value)
+    if text.strip().upper().startswith("$FILE="):
+        raise ValueError("enforcement value must not use '$FILE=' local file expansion")
+    return text
 
 
 def commander_enforcement_flags_for_policy(
@@ -850,6 +861,11 @@ def commander_enforcement_flags_for_policy(
         return []
     flags: list[str] = []
     for field_name, enforcement_key in fields_for_type:
+        ek_text = str(enforcement_key).strip()
+        if ":" in ek_text or ek_text.upper().startswith("$FILE="):
+            raise ValueError(
+                f"enforcement key {enforcement_key!r} is invalid (':' or '$FILE=' forbidden)"
+            )
         if remove:
             flags.append(f"{enforcement_key}:")
             continue

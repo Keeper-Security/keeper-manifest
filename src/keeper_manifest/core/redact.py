@@ -10,6 +10,8 @@ import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Generic, NoReturn, TypeAlias, TypeVar
 
+from keeper_manifest.core.field_names import fold_reserved_marker_key
+
 T = TypeVar("T")
 
 
@@ -347,7 +349,7 @@ _NON_SECRET_ARG_FLAGS: frozenset[str] = frozenset(
 
 
 def _key_token(value: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", value.lower())
+    return re.sub(r"[^a-z0-9]", "", fold_reserved_marker_key(value))
 
 
 _SECRET_TOKENS_COMPACT = tuple(_key_token(token) for token in _SECRET_TOKENS)
