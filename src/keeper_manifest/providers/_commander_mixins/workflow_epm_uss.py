@@ -13,11 +13,13 @@ import json
 import logging
 import re
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.pam.secrets_sync_diff import (
     extract_skipped_records,
+    format_skipped_reason_summary,
     format_skipped_record,
 )
 from keeper_manifest.core.errors import CapabilityError
@@ -117,24 +119,41 @@ def _assert_uss_run_output_succeeded(stdout: str, stderr: str, *, change: Change
         )
 
 
-def extract_uss_skipped_records(sync_result: Any) -> list[dict[str, str]]:
+def _known_record_uids_from_params(params: Any) -> frozenset[str]:
+    record_cache = getattr(params, "record_cache", None)
+    if not isinstance(record_cache, Mapping):
+        return frozenset()
+    return frozenset(key for key in record_cache if isinstance(key, str))
+
+
+def extract_uss_skipped_records(
+    sync_result: Any,
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> list[dict[str, str]]:
     """Delegate to canonical ``secrets_sync_diff.extract_skipped_records``."""
-    return extract_skipped_records(sync_result)
+    return extract_skipped_records(sync_result, known_record_uids=known_record_uids)
 
 
-def format_uss_skipped_record(skipped: Mapping[str, Any]) -> str:
+def format_uss_skipped_record(
+    skipped: Mapping[str, Any],
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> str:
     """Delegate to canonical ``secrets_sync_diff.format_skipped_record``."""
-    return format_skipped_record(skipped)
+    return format_skipped_record(skipped, known_record_uids=known_record_uids)
 
 
 def _dedupe_skipped_records(entries: list[dict[str, str]]) -> list[dict[str, str]]:
     seen: set[tuple[str, str]] = set()
     out: list[dict[str, str]] = []
     for entry in entries:
-        key = (
-            entry.get("record_uid", ""),
-            entry.get("reason_code", ""),
-        )
+        uid = entry.get("record_uid", "")
+        code = entry.get("reason_code", "")
+        if uid in ("invalid", "unverified"):
+            out.append(entry)
+            continue
+        key = (uid, code)
         if key in seen:
             continue
         seen.add(key)
@@ -142,10 +161,17 @@ def _dedupe_skipped_records(entries: list[dict[str, str]]) -> list[dict[str, str
     return out
 
 
-def _scrub_skipped_payload(container: dict[str, Any]) -> None:
+def _scrub_skipped_payload(
+    container: dict[str, Any],
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> None:
     """Replace raw ``skipped_records`` (including inside JSON ``data``) with bounded entries."""
     if "skipped_records" in container:
-        container["skipped_records"] = extract_skipped_records(container)
+        container["skipped_records"] = extract_skipped_records(
+            container,
+            known_record_uids=known_record_uids,
+        )
     raw_data = container.get("data")
     if isinstance(raw_data, (str, bytes)):
         try:
@@ -153,25 +179,40 @@ def _scrub_skipped_payload(container: dict[str, Any]) -> None:
         except (TypeError, ValueError):
             parsed = None
         if isinstance(parsed, dict) and "skipped_records" in parsed:
-            parsed["skipped_records"] = extract_skipped_records(parsed)
+            parsed["skipped_records"] = extract_skipped_records(
+                parsed,
+                known_record_uids=known_record_uids,
+            )
             container["data"] = json.dumps(parsed)
     elif isinstance(raw_data, Mapping) and "skipped_records" in raw_data:
         copied = dict(raw_data)
-        copied["skipped_records"] = extract_skipped_records(copied)
+        copied["skipped_records"] = extract_skipped_records(
+            copied,
+            known_record_uids=known_record_uids,
+        )
         container["data"] = copied
 
 
-def _extract_uss_skipped_from_row(row: dict[str, Any]) -> list[dict[str, str]]:
-    collected = list(extract_uss_skipped_records(row))
-    _scrub_skipped_payload(row)
+def _extract_uss_skipped_from_row(
+    row: dict[str, Any],
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
+) -> list[dict[str, str]]:
+    collected = list(extract_uss_skipped_records(row, known_record_uids=known_record_uids))
+    _scrub_skipped_payload(row, known_record_uids=known_record_uids)
     folders = row.get("folders")
     if isinstance(folders, list):
         sanitized_folders: list[Any] = []
         for folder in folders:
             if isinstance(folder, Mapping):
-                collected.extend(extract_uss_skipped_records(folder))
+                collected.extend(
+                    extract_uss_skipped_records(
+                        folder,
+                        known_record_uids=known_record_uids,
+                    )
+                )
                 folder_copy = dict(folder)
-                _scrub_skipped_payload(folder_copy)
+                _scrub_skipped_payload(folder_copy, known_record_uids=known_record_uids)
                 sanitized_folders.append(folder_copy)
             else:
                 sanitized_folders.append(folder)
@@ -183,16 +224,18 @@ def _extract_uss_skipped_from_run_output(
     result: Any,
     stdout: str,
     stderr: str,
+    *,
+    known_record_uids: AbstractSet[str] | None = None,
 ) -> list[dict[str, str]]:
     collected: list[dict[str, str]] = []
     if isinstance(result, Mapping):
-        collected.extend(extract_uss_skipped_records(result))
+        collected.extend(extract_uss_skipped_records(result, known_record_uids=known_record_uids))
     elif isinstance(result, (str, bytes)):
         try:
             parsed = json.loads(result)
         except (TypeError, ValueError):
             parsed = None
-        collected.extend(extract_uss_skipped_records(parsed))
+        collected.extend(extract_uss_skipped_records(parsed, known_record_uids=known_record_uids))
 
     combined_clean = safe_text(f"{stdout}\n{stderr}", mode="plain", allow_newlines=True)
     stripped_stdout = _ANSI_ESCAPE_RE.sub("", stdout.strip())
@@ -201,7 +244,9 @@ def _extract_uss_skipped_from_run_output(
             parsed_out = json.loads(stripped_stdout)
         except (TypeError, ValueError):
             parsed_out = None
-        collected.extend(extract_uss_skipped_records(parsed_out))
+        collected.extend(
+            extract_uss_skipped_records(parsed_out, known_record_uids=known_record_uids)
+        )
 
     in_skipped_block = False
     for line in combined_clean.splitlines():
@@ -225,7 +270,8 @@ def _extract_uss_skipped_from_run_output(
                                 "reason_code": code,
                             }
                         ]
-                    }
+                    },
+                    known_record_uids=known_record_uids,
                 )
             )
     return _dedupe_skipped_records(collected)
@@ -447,22 +493,27 @@ def apply_secrets_sync_plan(
         stdout_text = buf_out.getvalue()
         stderr_text = buf_err.getvalue()
         _assert_uss_run_output_succeeded(stdout_text, stderr_text, change=change)
-        skipped_records = _extract_uss_skipped_from_run_output(run_result, stdout_text, stderr_text)
+        known_uids = _known_record_uids_from_params(verified_params)
+        skipped_records = _extract_uss_skipped_from_run_output(
+            run_result,
+            stdout_text,
+            stderr_text,
+            known_record_uids=known_uids,
+        )
         details: dict[str, Any] = {"dry_run": False, "kwargs": kwargs}
         if skipped_records:
-            warnings = [format_uss_skipped_record(entry) for entry in skipped_records]
+            warnings = [
+                format_uss_skipped_record(entry, known_record_uids=known_uids)
+                for entry in skipped_records
+            ]
+            skipped_count = len(skipped_records)
             details["skipped_records"] = skipped_records
-            details["skipped_count"] = len(skipped_records)
+            details["skipped_count"] = skipped_count
             details["warnings"] = warnings
             _LOGGER.warning(
-                "keeper-secrets-sync.v1 run skipped %d record(s) for network %s: %s",
-                len(skipped_records),
-                safe_text(
-                    redact_command_output(None, str(kwargs["network"])),
-                    mode="plain",
-                    allow_newlines=False,
-                ),
-                "; ".join(warnings),
+                "keeper-secrets-sync.v1 run skipped %d record(s) (reason_codes: %s)",
+                int(skipped_count),
+                format_skipped_reason_summary(skipped_records),
             )
         outcomes.append(
             ApplyOutcome(
@@ -509,26 +560,26 @@ def discover_secrets_sync(provider: Any, manifest_source: Any) -> dict[str, Any]
         with contextlib.redirect_stdout(buffer):
             result = cls().execute(params, format="json")
         rows = _uss_list_rows_from_output(result, buffer.getvalue())
+        known_uids = _known_record_uids_from_params(params)
         discovered: dict[str, Any] = {}
         for row in rows:
             rec_uid = row.get("record_uid")
             if not isinstance(rec_uid, str):
                 continue
-            skipped_records = _extract_uss_skipped_from_row(row)
+            skipped_records = _extract_uss_skipped_from_row(row, known_record_uids=known_uids)
             if skipped_records:
-                warnings = [format_uss_skipped_record(entry) for entry in skipped_records]
+                warnings = [
+                    format_uss_skipped_record(entry, known_record_uids=known_uids)
+                    for entry in skipped_records
+                ]
+                skipped_count = len(skipped_records)
                 row["skipped_records"] = skipped_records
-                row["skipped_count"] = len(skipped_records)
+                row["skipped_count"] = skipped_count
                 row["warnings"] = warnings
                 _LOGGER.warning(
-                    "keeper-secrets-sync.v1 list reported %d skipped record(s) for network %s: %s",
-                    len(skipped_records),
-                    safe_text(
-                        redact_command_output(None, rec_uid),
-                        mode="plain",
-                        allow_newlines=False,
-                    ),
-                    "; ".join(warnings),
+                    "keeper-secrets-sync.v1 list reported %d skipped record(s) (reason_codes: %s)",
+                    int(skipped_count),
+                    format_skipped_reason_summary(skipped_records),
                 )
             discovered[rec_uid] = row
         return discovered

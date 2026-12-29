@@ -1253,11 +1253,11 @@ class MspTargetAdminBootstrapHandler:
         if not admin_flag:
             return {"role_attached": []}
 
-        role_name = self._resolve_admin_role_name(mc_params)
-        if role_name is None:
+        role_target = self._resolve_admin_role_id(mc_params)
+        if role_target is None:
             LOGGER.warning(
                 "msp-target-admin-bootstrap: 'Keeper Administrator' role not "
-                "present in MC enterprise['roles'] - skipping role attach for "
+                "uniquely resolved in MC enterprise['roles'] - skipping role attach for "
                 "%s. Operator must attach a role manually if they want admin "
                 "privileges on this account.",
                 getattr(row, "email", "<unknown>"),
@@ -1272,9 +1272,43 @@ class MspTargetAdminBootstrapHandler:
             command_cls().execute(
                 mc_params,
                 email=[str(row.email)],
-                add_role=[role_name],
+                add_role=[role_target],
                 force=True,
             )
+            api = self._import_commander_api()
+            if callable(getattr(api, "query_enterprise", None)):
+                api.query_enterprise(mc_params)
+            ent_after = getattr(mc_params, "enterprise", None)
+            if not isinstance(ent_after, Mapping) or not isinstance(
+                ent_after.get("role_users"), list
+            ):
+                raise CapabilityError(
+                    reason=(
+                        f"post-apply role_users readback is unavailable after attaching "
+                        f"admin role_id {role_target!r} for {row.email!r}"
+                    ),
+                )
+            user_email_cf = str(row.email).strip().casefold()
+            target_user_id = ""
+            for u in ent_after.get("users") or []:
+                if (
+                    isinstance(u, Mapping)
+                    and str(u.get("username") or "").strip().casefold() == user_email_cf
+                ):
+                    target_user_id = str(u.get("enterprise_user_id") or "").strip()
+                    break
+            if not target_user_id or not any(
+                isinstance(ru, Mapping)
+                and str(ru.get("enterprise_user_id") or "").strip() == target_user_id
+                and str(ru.get("role_id") or "").strip() == role_target
+                for ru in ent_after["role_users"]
+            ):
+                raise CapabilityError(
+                    reason=(
+                        f"post-apply role_users readback missing admin role_id "
+                        f"{role_target!r} for {row.email!r}"
+                    ),
+                )
         except CapabilityError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1282,38 +1316,74 @@ class MspTargetAdminBootstrapHandler:
                 "role attach failed for %s (role=%s): %s - user CREATE "
                 "succeeded; operator must run `enterprise-user --add-role` manually",
                 getattr(row, "email", "<unknown>"),
-                role_name,
+                role_target,
                 type(exc).__name__,
             )
             return {
                 "role_attached": [],
                 "role_attach_failed": True,
                 "role_attach_next_action": (
-                    f"manually run `enterprise-user --add-role '{role_name}' "
+                    f"manually run `enterprise-user --add-role '{role_target}' "
                     f"{row.email}` against the MC after fixing the underlying "
                     f"role API issue ({type(exc).__name__}: {exc})"
                 ),
             }
-        return {"role_attached": [role_name]}
+        return {"role_attached": [role_target]}
 
     @staticmethod
-    def _resolve_admin_role_name(mc_params: Any) -> str | None:
-        """Return the canonical "Keeper Administrator" role name if present in MC."""
+    def _resolve_admin_role_id(mc_params: Any) -> str | None:
+        """Return the unique native ``role_id`` for "Keeper Administrator" if unambiguous."""
         enterprise = getattr(mc_params, "enterprise", None) or {}
         roles = enterprise.get("roles") if isinstance(enterprise, Mapping) else None
-        if not isinstance(roles, Iterable):
+        if not isinstance(roles, list):
             return None
-        canonical = "Keeper Administrator"
-        canonical_lower = canonical.casefold()
+        canonical_lower = "keeper administrator"
+        matches: list[dict[str, Any]] = []
         for role in roles:
             if not isinstance(role, Mapping):
-                continue
+                raise CapabilityError(
+                    reason="enterprise role readback entry is malformed during admin role resolution"
+                )
             raw_data = role.get("data")
+            if raw_data is not None and not isinstance(raw_data, Mapping):
+                raise CapabilityError(
+                    reason="enterprise role data readback is malformed during admin role resolution"
+                )
             data = raw_data if isinstance(raw_data, Mapping) else {}
             displayname = str(data.get("displayname") or "").strip()
             if displayname.casefold() == canonical_lower:
-                return displayname
-        return None
+                matches.append(dict(role))
+        if len(matches) != 1:
+            return None
+        role_id = str(matches[0].get("role_id") or "").strip()
+        if not role_id:
+            return None
+        for r in roles:
+            if not isinstance(r, Mapping):
+                continue
+            r_data = r.get("data")
+            if r_data is not None and not isinstance(r_data, Mapping):
+                raise CapabilityError(
+                    reason="enterprise role data readback is malformed during admin role resolution"
+                )
+            if str(r.get("role_id") or "").strip() == role_id:
+                continue
+            r_disp = (
+                str(r_data.get("displayname") or "").strip() if isinstance(r_data, Mapping) else ""
+            )
+            if r_disp.casefold() == role_id.casefold():
+                raise CapabilityError(
+                    reason=(
+                        f"Keeper Administrator role_id {role_id!r} collides with "
+                        "another role displayname"
+                    )
+                )
+        return role_id
+
+    @staticmethod
+    def _resolve_admin_role_name(mc_params: Any) -> str | None:
+        """Backward-compat helper returning canonical role_id if uniquely resolved."""
+        return MspTargetAdminBootstrapHandler._resolve_admin_role_id(mc_params)
 
 
 __all__ = [

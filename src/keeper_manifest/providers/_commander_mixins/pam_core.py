@@ -13,8 +13,8 @@ Private implementation module. Not a public API.
 
 from __future__ import annotations
 
-# ``tempfile`` is re-exported for the test contract: tests reach the temp-file
-# seam as ``pam_core.tempfile.NamedTemporaryFile`` (see test_commander_cli_cov_a).
+# ``tempfile`` is re-exported for the test contract: tests reach the temp-dir
+# seam as ``pam_core.tempfile.mkdtemp`` (see test_commander_cli_cov_a).
 import inspect
 import tempfile  # noqa: F401
 from collections.abc import Mapping
@@ -26,6 +26,10 @@ from keeper_manifest.core.diff import Change
 from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import encode_marker
+from keeper_manifest.core.normalize import (
+    PAM_MULTICONFIG_NEXT_ACTION,
+    pam_multiconfiguration_gap_reason,
+)
 from keeper_manifest.core.outcome_helpers import assert_outcomes_postconditions
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.rotation import (
@@ -119,6 +123,7 @@ class _PamCoreMixin:
 
         # Cross-mixin methods (transport)
         def _get_keeper_params(self) -> Any: ...
+        def _refresh_tokenless_keeper_params(self) -> Any: ...
         def _invalidate_keeper_params(self) -> None: ...
         def _run_cmd(self, args: list[str]) -> str: ...
         def _run_enterprise_info_cmd(
@@ -208,6 +213,7 @@ class _PamCoreMixin:
                 run_pam_gateway_in_process=lambda args: self._run_pam_gateway_in_process(args),
                 get_keeper_params=lambda: self._get_keeper_params(),
                 get_cached_keeper_params=lambda: self._keeper_params,
+                refresh_tokenless_keeper_params=lambda: self._refresh_tokenless_keeper_params(),
                 invalidate_keeper_params=lambda: self._invalidate_keeper_params(),
                 with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
                 with_mc_context=lambda mc, fn: self._with_mc_context(mc, fn),
@@ -577,8 +583,23 @@ class _PamCoreMixin:
 
     def _synthetic_reference_configuration_record(self) -> LiveRecord | None:
         """Build a synthetic LiveRecord for a reused reference PAM configuration."""
+        if (multi_cfg_gap := pam_multiconfiguration_gap_reason(self._manifest_source)) is not None:
+            raise CapabilityError(
+                reason=multi_cfg_gap,
+                resource_type="pam_configuration",
+                next_action=PAM_MULTICONFIG_NEXT_ACTION,
+            )
+        raw_configs = self._manifest_source.get("pam_configurations")
         if not _uses_reference_existing(self._manifest_source):
             return None
+        if (
+            not isinstance(raw_configs, list)
+            or len(raw_configs) != 1
+            or not isinstance(raw_configs[0], dict)
+            or raw_configs[0].get("mode") != "reference_existing"
+        ):
+            return None
+        sole_cfg = raw_configs[0]
         project_name = self._manifest_name
         if not project_name:
             return None
@@ -592,9 +613,31 @@ class _PamCoreMixin:
             config = self._resolve_reference_configuration(payload)
         except CapabilityError:
             return None
+        declared_uid = str(sole_cfg.get("keeper_uid") or sole_cfg.get("config_uid") or "").strip()
+        resolved_uid = str(config.get("config_uid") or "").strip()
+        if declared_uid and resolved_uid != declared_uid:
+            raise CapabilityError(
+                reason=(
+                    f"resolved PAM configuration UID '{resolved_uid}' does not match "
+                    f"declared keeper_uid '{declared_uid}'"
+                ),
+                resource_type="pam_configuration",
+                next_action="update keeper_uid or verify the live PAM configuration binding",
+            )
+        declared_title = str(sole_cfg.get("title") or "").strip()
+        resolved_name = str(config.get("config_name") or "").strip()
+        if declared_title and resolved_name != declared_title:
+            raise CapabilityError(
+                reason=(
+                    f"resolved PAM configuration title '{resolved_name}' does not match "
+                    f"declared title '{declared_title}'"
+                ),
+                resource_type="pam_configuration",
+                next_action="update pam_configurations[].title to match the live PAM configuration",
+            )
         uid_ref = _pam_configuration_uid_ref(self._manifest_source)
         marker = encode_marker(
-            uid_ref=uid_ref or config["config_name"],
+            uid_ref=uid_ref or resolved_name,
             manifest=project_name,
             resource_type="pam_configuration",
         )
@@ -603,16 +646,14 @@ class _PamCoreMixin:
         # We don't actually own the record - we're just asserting the caller
         # declared it identically to what's already in the vault.
         declared: dict[str, Any] = {}
-        configs = self._manifest_source.get("pam_configurations") or []
-        if isinstance(configs, list) and configs and isinstance(configs[0], dict):
-            for key, value in configs[0].items():
-                if key in {"uid_ref", "mode"}:
-                    continue
-                declared[key] = value
-        declared.setdefault("title", config["config_name"])
+        for key, value in sole_cfg.items():
+            if key in {"uid_ref", "mode"}:
+                continue
+            declared[key] = value
+        declared.setdefault("title", resolved_name)
         return LiveRecord(
-            keeper_uid=config["config_uid"],
-            title=config["config_name"],
+            keeper_uid=resolved_uid,
+            title=resolved_name,
             resource_type="pam_configuration",
             folder_uid=None,
             payload=declared,
@@ -777,33 +818,51 @@ class _PamCoreMixin:
         config_title: str | None = None,
         gateway_uid: str | None = None,
     ) -> dict[str, Any]:
+        if (multi_cfg_gap := pam_multiconfiguration_gap_reason(self._manifest_source)) is not None:
+            raise CapabilityError(
+                reason=multi_cfg_gap,
+                resource_type="pam_configuration",
+                next_action=PAM_MULTICONFIG_NEXT_ACTION,
+            )
+        raw_configs = self._manifest_source.get("pam_configurations")
         configs = [
             config
-            for config in (self._manifest_source.get("pam_configurations") or [])
+            for config in (raw_configs or [])
             if isinstance(config, dict) and config.get("mode") != "reference_existing"
         ]
+        if not configs:
+            raise CapabilityError(
+                reason="manifest has no managed pam_configuration to create",
+                next_action="add pam_configurations[] with environment/title or use mode: reference_existing + keeper_uid",
+            )
+        sole = configs[0]
         if config_title:
-            for config in configs:
-                if str(config.get("title") or config.get("uid_ref") or "").strip() == config_title:
-                    return config
+            if str(sole.get("title") or sole.get("uid_ref") or "").strip() == config_title:
+                return sole
+            raise CapabilityError(
+                reason=f"no managed pam_configuration matches title '{config_title}'",
+                resource_type="pam_configuration",
+                next_action="set pam_configurations[].title to match the target configuration",
+            )
         if gateway_uid:
+            declared_gw_uid = str(sole.get("gateway_uid") or "").strip()
+            declared_gw_ref = str(sole.get("gateway_uid_ref") or "").strip()
             gw_uid_refs = {
                 str(gw.get("uid_ref") or "").strip()
                 for gw in (self._manifest_source.get("gateways") or [])
                 if isinstance(gw, dict) and str(gw.get("keeper_uid") or "").strip() == gateway_uid
             }
-            for config in configs:
-                if (
-                    str(config.get("gateway_uid") or "").strip() == gateway_uid
-                    or str(config.get("gateway_uid_ref") or "").strip() in gw_uid_refs
-                ):
-                    return config
-        if configs:
-            return configs[0]
-        raise CapabilityError(
-            reason="manifest has no managed pam_configuration to create",
-            next_action="add pam_configurations[] with environment/title or use mode: reference_existing + keeper_uid",
-        )
+            if declared_gw_uid == gateway_uid or (
+                declared_gw_ref and declared_gw_ref in gw_uid_refs
+            ):
+                return sole
+            if declared_gw_uid or declared_gw_ref:
+                raise CapabilityError(
+                    reason=f"no managed pam_configuration matches gateway '{gateway_uid}'",
+                    resource_type="pam_configuration",
+                    next_action="bind pam_configurations[].gateway_uid_ref to the target gateway",
+                )
+        return sole
 
     def _resolve_reference_configuration(self, payload: dict[str, Any]) -> dict[str, str]:
         """Resolve manifest-declared reference gateway/config names to live UIDs."""
@@ -1107,7 +1166,8 @@ class _PamCoreMixin:
             source,
             allow_nested_rotation=_rotation_apply_is_enabled(),
         )
-        hits.extend(self._reference_existing_keeper_uid_plan_warnings(source))
+        if pam_multiconfiguration_gap_reason(_manifest_source_dict(source)) is None:
+            hits.extend(self._reference_existing_keeper_uid_plan_warnings(source))
         return hits
 
     def _enrich_pam_remote_browser_dag_options(self, records: list[LiveRecord]) -> None:

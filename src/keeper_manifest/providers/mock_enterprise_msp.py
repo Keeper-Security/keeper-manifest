@@ -560,7 +560,7 @@ def apply_msp_plan_to_state(
         raise ValueError(
             "MSP mock apply only accepts managed_company rows; "
             f"offending uid_refs: {joined}; "
-            "next_action: build an MSP-only plan or call apply_plan for PAM/vault rows"
+            "next_action: build an MSP-only plan or run 'keeper-manifest apply' on a separate PAM/vault manifest"
         )
 
     outcomes: list[ApplyOutcome] = []

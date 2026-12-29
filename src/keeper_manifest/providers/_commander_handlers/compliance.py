@@ -1459,14 +1459,14 @@ def _maybe_update_manifest_generation_state(
     if not apply_manifest_path:
         return None
     raw_manifest = Path(apply_manifest_path).expanduser()
-    if raw_manifest.is_symlink():
+    if is_symlink_or_junction(raw_manifest):
         raise CapabilityError.from_command(
             family=_COMPLIANCE_FAMILY,
             reason=f"refusing symbolic link for compliance manifest {raw_manifest.name}",
             next_action="replace the symbolic link with a regular manifest file",
         )
     manifest_path = Path(os.path.abspath(raw_manifest))
-    if manifest_path.is_symlink():
+    if is_symlink_or_junction(manifest_path):
         raise CapabilityError.from_command(
             family=_COMPLIANCE_FAMILY,
             reason=f"refusing symbolic link for compliance manifest {manifest_path.name}",
@@ -1534,7 +1534,7 @@ def _maybe_update_manifest_generation_state(
     state["last_generated_at"] = generated_at
     document["state"] = state
 
-    if manifest_path.is_symlink():
+    if is_symlink_or_junction(manifest_path):
         raise CapabilityError.from_command(
             family=_COMPLIANCE_FAMILY,
             reason=f"refusing symbolic link for compliance manifest {manifest_path.name}",

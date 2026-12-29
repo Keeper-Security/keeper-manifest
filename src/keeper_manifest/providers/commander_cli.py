@@ -58,7 +58,10 @@ except ImportError:
         return []
 
 
-from keeper_manifest.core.normalize import to_pam_import_json  # noqa: F401
+from keeper_manifest.core.normalize import (
+    pam_multiconfiguration_gap_reason,
+    to_pam_import_json,  # noqa: F401
+)
 from keeper_manifest.providers._commander.provider_helpers import (  # noqa: F401
     _PAM_EXTENDED_FAMILY,
     _TRUTHY_ENV_VALUES,
@@ -523,6 +526,9 @@ def _detect_unsupported_capabilities(
         return hits
 
     hits = []
+
+    if (multi_cfg_gap := pam_multiconfiguration_gap_reason(source)) is not None:
+        hits.append(multi_cfg_gap)
 
     if _has_top_level_user_rotation(source):
         hits.append(

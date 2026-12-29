@@ -1897,17 +1897,19 @@ def _normalize_record_field_list(raw_fields: Any) -> list[dict[str, Any]] | None
                 "type": fld.get("type"),
                 "value": fld.get("value"),
             }
-            if "label" in fld and fld.get("label") is not None:
-                entry["label"] = fld.get("label")
+            for extra_key in ("label", "name", "key"):
+                if extra_key in fld and fld.get(extra_key) is not None:
+                    entry[extra_key] = fld.get(extra_key)
             normalized.append(entry)
         else:
             entry = {
                 "type": getattr(fld, "type", None),
                 "value": getattr(fld, "value", None),
             }
-            label = getattr(fld, "label", None)
-            if label is not None:
-                entry["label"] = label
+            for extra_key in ("label", "name", "key"):
+                val = getattr(fld, extra_key, None)
+                if val is not None:
+                    entry[extra_key] = val
             normalized.append(entry)
     return normalized
 

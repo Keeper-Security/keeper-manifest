@@ -204,6 +204,7 @@ class _TransportMixin(_TransportExecMixin):
         _config: str | None
         _folder_uid: str | None
         _keeper_login_attempted: bool
+        _tokenless_refresh_attempted: bool
         _keeper_params: Any | None
         _ksm_app_rows_cache: list[dict[str, str]] | None
         _manifest_name: str | None
@@ -1048,6 +1049,7 @@ class _TransportMixin(_TransportExecMixin):
         self._last_in_process_params = None
         self._stub_vault_sync_entry = None
         self._keeper_login_attempted = False
+        self._tokenless_refresh_attempted = False
         self._vault_synced = False
         self._enterprise_queried = False
 
@@ -1092,6 +1094,98 @@ class _TransportMixin(_TransportExecMixin):
         if queried:
             self._enterprise_queried = True
         return queried
+
+    def _refresh_tokenless_keeper_params(self) -> Any:
+        """Re-authenticate once when cached ``_keeper_params`` lacks a session token."""
+        from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+            _resolve_active_target_mc,
+        )
+
+        cached = self._keeper_params
+        session_token = getattr(cached, "session_token", None) if cached is not None else None
+        if isinstance(session_token, str) and session_token.strip():
+            return cached
+        if cached is None:
+            return self._get_keeper_params()
+        if getattr(self, "_tokenless_refresh_attempted", False):
+            raise CapabilityError(
+                reason=(
+                    "remote browser DAG enrichment requires a non-empty Keeper session token "
+                    "(re-authentication was already attempted)"
+                ),
+                next_action=("re-run with valid Commander credentials and login helper configured"),
+            )
+        previous_user = getattr(cached, "user", None)
+        previous_tenant_id = getattr(cached, "enterprise_id", None)
+        if previous_tenant_id is None:
+            previous_tenant_id = getattr(cached, "tenant_id", None)
+        previous_target_mc = _resolve_active_target_mc(cached)
+        msp_mod = sys.modules.get("keepercommander.commands.msp")
+        previous_global_mc_id = (
+            getattr(msp_mod, "current_mc_id", None) if msp_mod is not None else None
+        )
+        self._invalidate_keeper_params()
+        self._tokenless_refresh_attempted = True
+        refreshed = self._get_keeper_params()
+
+        def _reject_mismatched_refresh(reason: str, next_action: str) -> None:
+            self._invalidate_keeper_params()
+            self._keeper_login_attempted = True
+            self._tokenless_refresh_attempted = True
+            raise CapabilityError(reason=reason, next_action=next_action)
+
+        post_msp_mod = sys.modules.get("keepercommander.commands.msp")
+        actual_global_mc_id = (
+            getattr(post_msp_mod, "current_mc_id", None) if post_msp_mod is not None else None
+        )
+        actual_target_mc = _resolve_active_target_mc(refreshed)
+        if actual_target_mc != previous_target_mc or actual_global_mc_id != previous_global_mc_id:
+            _reject_mismatched_refresh(
+                (
+                    "Commander re-authentication could not preserve active managed-company "
+                    "context while refreshing a tokenless session"
+                ),
+                (
+                    "authenticate inside the target managed-company context before "
+                    "discovering pamRemoteBrowser records"
+                ),
+            )
+        actual_tenant_id = getattr(refreshed, "enterprise_id", None)
+        if actual_tenant_id is None:
+            actual_tenant_id = getattr(refreshed, "tenant_id", None)
+        if previous_tenant_id is not None and actual_tenant_id != previous_tenant_id:
+            _reject_mismatched_refresh(
+                (
+                    f"Commander re-authentication switched tenant from "
+                    f"{previous_tenant_id!r} to {actual_tenant_id!r} while refreshing "
+                    "a tokenless session"
+                ),
+                "align login helper credentials and target tenant with the active Commander session",
+            )
+        actual_user = getattr(refreshed, "user", None)
+        if isinstance(previous_user, str) and previous_user.strip():
+            if (
+                not isinstance(actual_user, str)
+                or not actual_user.strip()
+                or actual_user.strip().lower() != previous_user.strip().lower()
+            ):
+                _reject_mismatched_refresh(
+                    (
+                        f"Commander re-authentication switched identity from {previous_user!r} "
+                        f"to {actual_user!r} while refreshing a tokenless session"
+                    ),
+                    "align login helper credentials with the active Commander identity",
+                )
+        refreshed_token = getattr(refreshed, "session_token", None)
+        if not isinstance(refreshed_token, str) or not refreshed_token.strip():
+            _reject_mismatched_refresh(
+                (
+                    "remote browser DAG enrichment requires a non-empty Keeper session token "
+                    "after re-authentication"
+                ),
+                "authenticate the Commander session before discovering pamRemoteBrowser records",
+            )
+        return refreshed
 
     def _get_keeper_params(self) -> Any:
         if self._keeper_params is not None:

@@ -22,6 +22,7 @@ from keeper_manifest.core.models_terraform import (
     TerraformIntegrationManifestV1,
     TerraformResourceMapping,
 )
+from keeper_manifest.core.path_guard import is_symlink_or_junction
 from keeper_manifest.core.planner import Plan, build_plan
 
 GENERATED_TF = "keeper_pam_generated.tf"
@@ -405,7 +406,7 @@ def _workspace_hcl_digest(workdir: Path) -> str:
         root_path = Path(root)
         for d in dirs:
             dpath = root_path / d
-            if dpath.is_symlink():
+            if is_symlink_or_junction(dpath):
                 rel = dpath.relative_to(workdir).as_posix()
                 raise CapabilityError(
                     reason=(
@@ -420,7 +421,7 @@ def _workspace_hcl_digest(workdir: Path) -> str:
             if rel == GENERATED_TF:
                 continue
             if name == ".terraform.lock.hcl" or name.endswith(_WORKSPACE_INPUT_SUFFIXES):
-                if fpath.is_symlink():
+                if is_symlink_or_junction(fpath):
                     raise CapabilityError(
                         reason=(
                             f"refusing symlinked Terraform input {rel!r} inside workspace (C317)"
@@ -436,11 +437,18 @@ def _workspace_hcl_digest(workdir: Path) -> str:
                             label="Terraform workspace input",
                             limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
                         )
-                    except OSError:
-                        data = b"<unreadable>"
+                    except OSError as exc:
+                        raise CapabilityError(
+                            reason=(
+                                f"failed to read Terraform input {rel!r} inside workspace: "
+                                f"{type(exc).__name__}"
+                            ),
+                            next_action="ensure the workspace input file is readable before running plan or apply",
+                            resource_type=TERRAFORM_FAMILY,
+                        ) from exc
                     entries.append((rel, data))
     tf_env_file = workdir / ".terraform" / "environment"
-    if tf_env_file.is_symlink():
+    if is_symlink_or_junction(tf_env_file):
         raise CapabilityError(
             reason="refusing symlinked .terraform/environment file (C317)",
             next_action="remove the symlink and select a normal Terraform workspace",
@@ -454,8 +462,12 @@ def _workspace_hcl_digest(workdir: Path) -> str:
                 label="Terraform active workspace file",
                 limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
             )
-        except OSError:
-            env_data = b"<unreadable>"
+        except OSError as exc:
+            raise CapabilityError(
+                reason=f"failed to read .terraform/environment: {type(exc).__name__}",
+                next_action="ensure .terraform/environment is readable before running plan or apply",
+                resource_type=TERRAFORM_FAMILY,
+            ) from exc
         entries.append((".terraform/environment", env_data))
     for rel, data in sorted(entries, key=lambda item: item[0]):
         hasher.update(rel.encode("utf-8"))
@@ -480,7 +492,7 @@ def _workspace_hcl_digest(workdir: Path) -> str:
 
 
 def _reject_generated_symlink(target: Path) -> None:
-    if target.is_symlink():
+    if is_symlink_or_junction(target):
         raise CapabilityError(
             reason=f"refusing symbolic link for generated Terraform file {target.name}",
             next_action="remove the symbolic link and retry with a regular generated file",
@@ -489,21 +501,10 @@ def _reject_generated_symlink(target: Path) -> None:
 
 
 def _write_generated_hcl(target: Path, content: str) -> None:
-    """Replace atomically anchored on ``dir_fd`` so ancestor swaps cannot redirect output."""
-    from keeper_manifest.core.path_guard import (  # noqa: PLC0415
-        _SUPPORTS_DIR_FD,
-        write_text_atomic_dirfd,
-        write_text_atomic_fallback,
-    )
+    """Replace atomically (``dir_fd`` on POSIX, handle-pinned NTFS on Windows)."""
+    from keeper_manifest.core.path_guard import atomic_write_text  # noqa: PLC0415
 
-    if (
-        _SUPPORTS_DIR_FD
-        and bool(getattr(os, "O_DIRECTORY", 0))
-        and bool(getattr(os, "O_NOFOLLOW", 0))
-    ):
-        write_text_atomic_dirfd(target, content, label="generated Terraform file", mode=0o600)
-        return
-    write_text_atomic_fallback(target, content, mode=0o600, label="generated Terraform file")
+    atomic_write_text(target, content, mode=0o600, label="generated Terraform file")
 
 
 def _render_mapping(row: TerraformResourceMapping) -> str:

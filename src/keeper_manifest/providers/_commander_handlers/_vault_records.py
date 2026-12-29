@@ -3309,6 +3309,9 @@ class _VaultRecordsMixin:
             expected_custom_json: str | None = None
             has_preserved_reserved_markers = False
             if "custom" in patch and isinstance(patch.get("custom"), list):
+                from keeper_manifest.core._diff_fields import (  # noqa: PLC0415
+                    _vault_keep_live_custom_secrets,
+                )
                 from keeper_manifest.core.field_names import (  # noqa: PLC0415
                     canonical_collision_key,
                     extract_field_label,
@@ -3319,7 +3322,7 @@ class _VaultRecordsMixin:
                     is_reserved_system_label,
                 )
 
-                desired_by_key: dict[str, Mapping[str, Any]] = {}
+                raw_patch_keys: set[str] = set()
                 for idx, entry in enumerate(patch["custom"]):
                     if not isinstance(entry, Mapping):
                         raise ValueError(f"custom patch entry at index {idx} must be a mapping")
@@ -3337,6 +3340,27 @@ class _VaultRecordsMixin:
                         raise ValueError(
                             f"custom patch entry at index {idx} has an empty or invalid label"
                         )
+                    ckey = canonical_collision_key(raw_label)
+                    if not ckey or ckey in raw_patch_keys:
+                        raise ValueError(
+                            f"custom patch entry label {raw_label!r} is invalid or collides "
+                            "with another custom field"
+                        )
+                    raw_patch_keys.add(ckey)
+
+                existing_custom_raw = existing.get("custom")
+                existing_custom = (
+                    existing_custom_raw if isinstance(existing_custom_raw, list) else []
+                )
+                expected_patch_custom = _vault_keep_live_custom_secrets(
+                    patch["custom"],
+                    existing_custom,
+                )
+                desired_by_key: dict[str, Mapping[str, Any]] = {}
+                for idx, entry in enumerate(expected_patch_custom):
+                    if not isinstance(entry, Mapping):
+                        raise ValueError(f"custom patch entry at index {idx} must be a mapping")
+                    raw_label = extract_field_label(entry)
                     ckey = canonical_collision_key(raw_label)
                     if not ckey or ckey in desired_by_key:
                         raise ValueError(
@@ -3400,14 +3424,14 @@ class _VaultRecordsMixin:
                 # plus untouched live reserved markers (and any unmatched existing user fields).
                 unmatched_existing_user = [
                     entry
-                    for entry in (existing.get("custom") or [])
+                    for entry in existing_custom
                     if isinstance(entry, dict)
                     and not is_reserved_system_label(extract_field_label(entry))
                     and canonical_collision_key(extract_field_label(entry)) not in desired_by_key
                 ]
                 bound_custom = [
                     *unmatched_existing_user,
-                    *[dict(entry) for entry in patch["custom"]],
+                    *[dict(entry) for entry in expected_patch_custom],
                     *live_reserved,
                 ]
                 expected_custom_json = json.dumps(

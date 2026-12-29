@@ -686,6 +686,17 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
                 extract_enterprise_node_info,
             )
 
+            def _preflight_and_exec_node(p: Any) -> Any:
+                self._preflight_scim_create_collision(
+                    p,
+                    snapshot_key="nodes",
+                    id_field="node_id",
+                    label="node",
+                    name=node_name,
+                    uid_ref=change.uid_ref,
+                )
+                return enterprise_node_command_cls().execute(p, **scim_node_kwargs)
+
             return self._run_verified_scim_create(
                 change=change,
                 command_name="enterprise-node",
@@ -694,7 +705,7 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
                 extractor=extract_enterprise_node_info,
                 match_key=node_name,
                 parent_ref=parent_ref,
-                exec_fn=lambda p: enterprise_node_command_cls().execute(p, **scim_node_kwargs),
+                exec_fn=_preflight_and_exec_node,
                 manifest_name=manifest_name or change.manifest_name or "",
             )
 
@@ -765,6 +776,20 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
                     extract_enterprise_team_info,
                 )
 
+                def _preflight_and_dispatch(p: Any) -> Any:
+                    self._preflight_scim_create_collision(
+                        p,
+                        snapshot_key="teams",
+                        id_field="team_uid",
+                        label="team",
+                        name=team_name,
+                        uid_ref=change.uid_ref,
+                        include_queued_teams=True,
+                    )
+                    return self._execute_enterprise_checked(
+                        p, lambda: enterprise_team_command_cls().execute(p, **team_exec_kwargs)
+                    )
+
                 return self._run_verified_scim_create(
                     change=change,
                     command_name="enterprise-team",
@@ -773,12 +798,22 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
                     extractor=extract_enterprise_team_info,
                     match_key=team_name,
                     parent_ref=parent_ref,
-                    exec_fn=lambda p: self._execute_enterprise_checked(
-                        p, lambda: enterprise_team_command_cls().execute(p, **team_exec_kwargs)
-                    ),
+                    exec_fn=_preflight_and_dispatch,
                     manifest_name=manifest_name or change.manifest_name or "",
                 )
             _params = self._get_keeper_params()
+            api_mod = keeper_api_module()
+            if callable(getattr(api_mod, "query_enterprise", None)):
+                api_mod.query_enterprise(_params)
+            from keeper_manifest.providers._commander_handlers._enterprise_helpers import (  # noqa: PLC0415
+                _verify_enterprise_team_target,
+            )
+
+            _verify_enterprise_team_target(
+                getattr(_params, "enterprise", None),
+                str(change.keeper_uid or "").strip(),
+                uid_ref=change.uid_ref,
+            )
             _cmd = enterprise_team_command_cls()
             self._execute_enterprise_checked(
                 _params, lambda: _cmd.execute(_params, **team_exec_kwargs)
@@ -853,6 +888,17 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
                     extract_enterprise_role_info,
                 )
 
+                def _preflight_and_exec_role(p: Any) -> Any:
+                    self._preflight_scim_create_collision(
+                        p,
+                        snapshot_key="roles",
+                        id_field="role_id",
+                        label="role",
+                        name=role_name,
+                        uid_ref=change.uid_ref,
+                    )
+                    return enterprise_role_command_cls().execute(p, **scim_role_kwargs)
+
                 return self._run_verified_scim_create(
                     change=change,
                     command_name="enterprise-role",
@@ -861,12 +907,75 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
                     extractor=extract_enterprise_role_info,
                     match_key=role_name,
                     parent_ref=node_ref,
-                    exec_fn=lambda p: enterprise_role_command_cls().execute(p, **scim_role_kwargs),
+                    exec_fn=_preflight_and_exec_role,
                     manifest_name=manifest_name or change.manifest_name or "",
                 )
             _params = self._get_keeper_params()
+            api_mod = keeper_api_module()
+            if callable(getattr(api_mod, "query_enterprise", None)):
+                api_mod.query_enterprise(_params)
+            target_role_id = str(change.keeper_uid or "").strip()
+            ent = getattr(_params, "enterprise", None)
+            if (
+                not target_role_id
+                or not isinstance(ent, Mapping)
+                or not isinstance(ent.get("roles"), list)
+            ):
+                raise CapabilityError(
+                    reason="SCIM role update requires verified native role_id and enterprise readback",
+                    uid_ref=change.uid_ref,
+                )
+            live_roles = ent["roles"]
+            if any(
+                not isinstance(r, Mapping)
+                or (r.get("data") is not None and not isinstance(r.get("data"), Mapping))
+                for r in live_roles
+            ):
+                raise CapabilityError(
+                    reason="SCIM role native ID readback is malformed",
+                    uid_ref=change.uid_ref,
+                )
+            if sum(str(r.get("role_id") or "").strip() == target_role_id for r in live_roles) != 1:
+                raise CapabilityError(
+                    reason=f"SCIM role native ID {target_role_id!r} is missing or ambiguous",
+                    uid_ref=change.uid_ref,
+                )
+            for r in live_roles:
+                rid = str(r.get("role_id") or "").strip()
+                if rid == target_role_id:
+                    continue
+                r_data = r.get("data")
+                r_disp = (
+                    str(r_data.get("displayname") or "").strip()
+                    if isinstance(r_data, Mapping)
+                    else str(r.get("name") or "").strip()
+                )
+                if r_disp.casefold() == target_role_id.casefold():
+                    raise CapabilityError(
+                        reason=f"SCIM role native ID {target_role_id!r} collides with another role displayname",
+                        uid_ref=change.uid_ref,
+                    )
+                new_name = str(payload_after.get("name") or "").strip()
+                if new_name:
+                    new_cf = new_name.casefold()
+                    if rid and rid.casefold() == new_cf:
+                        raise CapabilityError(
+                            reason=(
+                                f"refusing to rename SCIM role to {new_name!r} "
+                                f"colliding with existing role_id {rid!r}"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
+                    if r_disp and r_disp.casefold() == new_cf:
+                        raise CapabilityError(
+                            reason=(
+                                f"refusing to rename SCIM role to {new_name!r} "
+                                "colliding with existing role displayname"
+                            ),
+                            uid_ref=change.uid_ref,
+                        )
             enterprise_role_command_cls().execute(_params, **scim_role_kwargs)
-            return str(change.keeper_uid or "")
+            return target_role_id
 
         try:
             role_id = self._with_keeper_session_refresh(_run_scim_role_op)
@@ -883,7 +992,14 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
                 next_action="verify Commander enterprise admin permissions, then retry",
             ) from exc
 
-        self._apply_scim_role_enforcements_if_needed(change, payload_after, role_name)
+        if not role_id and (
+            payload_after.get("enforcements") or (change.before or {}).get("enforcements")
+        ):
+            raise CapabilityError(
+                reason="SCIM role enforcement attach requires a verified native role_id",
+                uid_ref=change.uid_ref,
+            )
+        self._apply_scim_role_enforcements_if_needed(change, payload_after, role_id)
 
         details: dict[str, Any] = {"role_name": role_name, "commander": "enterprise-role"}
         if role_id and is_scim_role_create:
@@ -894,6 +1010,71 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
             details,
             keeper_uid=role_id or None,
         )
+
+    @staticmethod
+    def _preflight_scim_create_collision(
+        params: Any,
+        *,
+        snapshot_key: str,
+        id_field: str,
+        label: str,
+        name: str,
+        uid_ref: str | None,
+        include_queued_teams: bool = False,
+    ) -> None:
+        ent_cur = getattr(params, "enterprise", None)
+        if not isinstance(ent_cur, Mapping) or not isinstance(ent_cur.get(snapshot_key), list):
+            raise CapabilityError(
+                reason=f"SCIM {label} readback ({snapshot_key}) is unavailable before CREATE",
+                uid_ref=uid_ref,
+            )
+        rows = list(ent_cur[snapshot_key])
+        if include_queued_teams:
+            queued = ent_cur.get("queued_teams")
+            if queued is not None and not isinstance(queued, list):
+                raise CapabilityError(
+                    reason="SCIM queued_teams readback is malformed before CREATE",
+                    uid_ref=uid_ref,
+                )
+            if isinstance(queued, list):
+                rows.extend(queued)
+        folded = name.strip().casefold()
+        for row in rows:
+            if not isinstance(row, Mapping):
+                raise CapabilityError(
+                    reason=f"SCIM {label} readback entry is malformed before CREATE",
+                    uid_ref=uid_ref,
+                )
+            raw_data = row.get("data")
+            if raw_data is not None and not isinstance(raw_data, Mapping):
+                raise CapabilityError(
+                    reason=f"SCIM {label} data readback is malformed before CREATE",
+                    uid_ref=uid_ref,
+                )
+            oid = str(row.get(id_field) or "").strip()
+            odisp = (
+                str(raw_data.get("displayname") or "").strip()
+                if isinstance(raw_data, Mapping)
+                else str(row.get("name") or "").strip()
+            )
+            if not odisp:
+                odisp = str(row.get("name") or "").strip()
+            if oid and oid.casefold() == folded:
+                raise CapabilityError(
+                    reason=(
+                        f"refusing to create SCIM {label} {name!r} colliding with "
+                        f"existing {id_field} {oid!r}"
+                    ),
+                    uid_ref=uid_ref,
+                )
+            if odisp and odisp.casefold() == folded:
+                raise CapabilityError(
+                    reason=(
+                        f"refusing to create SCIM {label} {name!r} colliding with "
+                        f"existing {label} displayname"
+                    ),
+                    uid_ref=uid_ref,
+                )
 
     def _apply_scim_role_enforcements_if_needed(
         self,
