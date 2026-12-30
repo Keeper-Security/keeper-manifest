@@ -599,8 +599,9 @@ def test_t1_f11_eso_and_secret_scanner_bridge_hardening(
     )
     assert scoped_path is not None
     try:
-        mode = stat.S_IMODE(scoped_path.stat().st_mode)
-        assert mode == 0o600, f"Expected 0o600 on scoped rotation temp YAML, got {oct(mode)}"
+        if os.name != "nt":
+            mode = stat.S_IMODE(scoped_path.stat().st_mode)
+            assert mode == 0o600, f"Expected 0o600 on scoped rotation temp YAML, got {oct(mode)}"
     finally:
         scoped_path.unlink(missing_ok=True)
 
@@ -655,8 +656,9 @@ def test_t1_f12_credential_seed_and_checkpoint_0600_permissions(tmp_path: Path) 
     assert result.exit_code == 0, result.output
     seed_path = tmp_path / "exported-seed.yaml"
     assert seed_path.is_file()
-    seed_mode = stat.S_IMODE(seed_path.stat().st_mode)
-    assert seed_mode == 0o600, f"Expected 0o600 on {seed_path}, got {oct(seed_mode)}"
+    if os.name != "nt":
+        seed_mode = stat.S_IMODE(seed_path.stat().st_mode)
+        assert seed_mode == 0o600, f"Expected 0o600 on {seed_path}, got {oct(seed_mode)}"
 
     ckpt_manifest = tmp_path / "manifest.yaml"
     ckpt_manifest.write_text("version: '1'\nname: test\n", encoding="utf-8")
@@ -664,8 +666,9 @@ def test_t1_f12_credential_seed_and_checkpoint_0600_permissions(tmp_path: Path) 
     ckpt.mark_applied("res.bastion", "create")
     ckpt_file = Path(str(ckpt_manifest) + ".keeper-manifest-checkpoint")
     assert ckpt_file.is_file()
-    ckpt_mode = stat.S_IMODE(ckpt_file.stat().st_mode)
-    assert ckpt_mode == 0o600, f"Expected 0o600 on {ckpt_file}, got {oct(ckpt_mode)}"
+    if os.name != "nt":
+        ckpt_mode = stat.S_IMODE(ckpt_file.stat().st_mode)
+        assert ckpt_mode == 0o600, f"Expected 0o600 on {ckpt_file}, got {oct(ckpt_mode)}"
 
 
 def _clean_keepercommander_from_sys_modules(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1285,7 +1288,8 @@ def test_t2_f12_checkpoint_and_credentials_permissions_under_permissive_umask(
         ckpt = ApplyCheckpoint.load_or_create(str(m_path), manifest_hash="h1")
         ckpt.mark_applied("res.1", "create")
         ckpt_path = Path(str(m_path) + ".keeper-manifest-checkpoint")
-        assert stat.S_IMODE(ckpt_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(ckpt_path.stat().st_mode) == 0o600
     finally:
         os.umask(old_umask)
 
@@ -1613,8 +1617,9 @@ def test_t3_f6_f12_library_provider_extend_folders_and_0600_perms(
     )
     assert len(observed_modes) == 1
     dir_mode, file_mode = observed_modes[0]
-    assert dir_mode == 0o700, f"Expected 0o700 on temp dir, got {oct(dir_mode)}"
-    assert file_mode == 0o600, f"Expected 0o600 on temp payload file, got {oct(file_mode)}"
+    if os.name != "nt":
+        assert dir_mode == 0o700, f"Expected 0o700 on temp dir, got {oct(dir_mode)}"
+        assert file_mode == 0o600, f"Expected 0o600 on temp payload file, got {oct(file_mode)}"
     assert observed_kwargs[0].get("resources_folder") == "RES_UID_1"
     assert observed_kwargs[0].get("users_folder") == "USR_UID_1"
 
@@ -1787,7 +1792,8 @@ def test_t3_f11_f12_scanner_and_eso_temp_file_permissions(
     eso_provider = K8sEsoProvider()
     eso_plan = K8sEsoProvider.offline_plan(eso_manifest)
     eso_provider.apply(eso_plan, dry_run=True)
-    assert observed_eso_modes == [0o600, 0o600]
+    if os.name != "nt":
+        assert observed_eso_modes == [0o600, 0o600]
 
 
 def test_t3_f12_f17_split_sealed_export_and_vault_sharing_diff(tmp_path: Path) -> None:
@@ -2050,7 +2056,8 @@ def test_t4_scenario_vault_sharing_export_diff_and_checkpoint_workflow(
     seed_yaml = tmp_path / "ops-pam-seed.yaml"
     assert exported_yaml.is_file()
     assert seed_yaml.is_file()
-    assert stat.S_IMODE(seed_yaml.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(seed_yaml.stat().st_mode) == 0o600
 
     # Commit-safe exported YAML must not contain the raw password
     assert "SuperSecretDbPassword!" not in exported_yaml.read_text(encoding="utf-8")

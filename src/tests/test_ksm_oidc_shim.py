@@ -14,6 +14,7 @@ from keeper_secrets_manager_core.dto.payload import GetPayload, TransmissionKey
 from keeper_secrets_manager_core.storage import FileKeyValueStorage
 
 from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.path_guard import atomic_write_text
 from keeper_manifest.secrets import KsmSecretStore
 from keeper_manifest.secrets import _ksm_oidc_shim as shim
 
@@ -49,8 +50,7 @@ def _write_federated_config(
     if owner_key is not None:
         doc["appOwnerPublicKey"] = owner_key
     path = tmp_path / "federated-ksm.json"
-    path.write_text(json.dumps(doc), encoding="utf-8")
-    path.chmod(0o600)
+    atomic_write_text(path, json.dumps(doc), mode=0o600)
     return path
 
 

@@ -278,7 +278,7 @@ def test_has_trusted_owner_and_mode_never_blindly_trusts_windows(
     monkeypatch.setattr(keeper_manifest_tf_bridge, "_euid", lambda: None)
     called: list[Path | PureWindowsPath] = []
 
-    def _deny(p: Path | PureWindowsPath) -> bool:
+    def _deny(p: Path | PureWindowsPath, **_kwargs: object) -> bool:
         called.append(p)
         return False
 

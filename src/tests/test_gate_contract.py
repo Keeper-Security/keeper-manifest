@@ -1,5 +1,6 @@
 """Guard the actual workspace gate and published dependency contract."""
 
+import os
 import tomllib
 from pathlib import Path
 
@@ -13,8 +14,9 @@ def test_bot_release_flow_dispatches_ci_and_publication_from_trusted_main() -> N
     import yaml
 
     path = ROOT / ".github/workflows/release-please.yml"
-    workflow = yaml.safe_load(path.read_text())
-    assert "RELEASE_PLEASE_TOKEN" not in path.read_text()
+    raw = path.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(raw)
+    assert "RELEASE_PLEASE_TOKEN" not in raw
     assert "workflow_dispatch" in workflow[True]
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["release-please"]
@@ -52,7 +54,7 @@ def test_bot_release_flow_dispatches_ci_and_publication_from_trusted_main() -> N
 def test_publication_authorizes_main_tags_and_does_not_cancel_releases() -> None:
     import yaml
 
-    publish = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+    publish = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
     steps = publish["jobs"]["build"]["steps"]
     guard, checkout = steps[:2]
     assert guard["id"] == "authorized_tag"
@@ -67,7 +69,9 @@ def test_publication_authorizes_main_tags_and_does_not_cancel_releases() -> None
     metadata = next(s for s in steps if s.get("id") == "tag_meta")
     assert '[[ "$tag_sha" == "$EXPECTED_TAG_SHA" ]]' in metadata["run"]
     for filename in ("publish.yml", "keeper-manifest-sbom-pipeline.yml"):
-        workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+        workflow = yaml.safe_load(
+            (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
+        )
         assert "github.event.release.tag_name || inputs.tag" in workflow["concurrency"]["group"]
         assert workflow["concurrency"]["cancel-in-progress"] is False
 
@@ -75,7 +79,7 @@ def test_publication_authorizes_main_tags_and_does_not_cancel_releases() -> None
 def test_tag_publication_does_not_use_shared_caches() -> None:
     import yaml
 
-    workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+    workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
     steps = workflow["jobs"]["build"]["steps"]
     assert not any(s.get("uses", "").startswith("actions/cache") for s in steps)
     setup_uv = next(s for s in steps if s.get("uses", "").startswith("astral-sh/setup-uv@"))
@@ -85,6 +89,10 @@ def test_tag_publication_does_not_use_shared_caches() -> None:
     assert '"$EXPECTED_PIN"' in commander["run"]
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes GitHub Actions bash guard script",
+)
 @pytest.mark.parametrize(
     "workflow_ref,accepted",
     [
@@ -99,7 +107,7 @@ def test_publication_rejects_wrong_workflow_ref_before_api_calls(workflow_ref, a
 
     import yaml
 
-    workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+    workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
     guard = workflow["jobs"]["build"]["steps"][0]["run"].split('if [[ "$TESTPYPI" == true ]]', 1)[0]
     result = subprocess.run(
         ["bash", "-c", guard],
@@ -118,7 +126,7 @@ def test_publication_rejects_wrong_workflow_ref_before_api_calls(workflow_ref, a
 
 
 def test_canonical_gate_selects_workspace_suites_in_separate_processes() -> None:
-    script = (ROOT / "scripts/local_gates/run_local_gates.sh").read_text()
+    script = (ROOT / "scripts/local_gates/run_local_gates.sh").read_text(encoding="utf-8")
     commands = [line for line in script.splitlines() if " pytest " in line]
     for suite in (
         "src/tests",
@@ -129,8 +137,10 @@ def test_canonical_gate_selects_workspace_suites_in_separate_processes() -> None
 
 
 def test_published_mcp_extra_accepts_workspace_release() -> None:
-    root = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    sibling = tomllib.loads((ROOT / "src/keeper-manifest-mcp-server/pyproject.toml").read_text())
+    root = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    sibling = tomllib.loads(
+        (ROOT / "src/keeper-manifest-mcp-server/pyproject.toml").read_text(encoding="utf-8")
+    )
     requirement = next(
         Requirement(r)
         for r in root["project"]["optional-dependencies"]["mcp"]
@@ -140,8 +150,10 @@ def test_published_mcp_extra_accepts_workspace_release() -> None:
 
 
 def test_standalone_mcp_declares_its_imported_core_package() -> None:
-    root = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    sibling = tomllib.loads((ROOT / "src/keeper-manifest-mcp-server/pyproject.toml").read_text())
+    root = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    sibling = tomllib.loads(
+        (ROOT / "src/keeper-manifest-mcp-server/pyproject.toml").read_text(encoding="utf-8")
+    )
     requirements = [Requirement(r) for r in sibling["project"]["dependencies"]]
     core = next((r for r in requirements if r.name == "keeper-manifest"), None)
     assert core is not None
@@ -151,7 +163,7 @@ def test_standalone_mcp_declares_its_imported_core_package() -> None:
 def test_ci_checks_quality_and_installs_sibling_dependencies() -> None:
     import yaml
 
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     commands = [s.get("run", "") for s in workflow["jobs"]["test"]["steps"]]
     assert "bash scripts/local_gates/run_local_gates.sh" in commands
     gate_step = next(
@@ -179,11 +191,14 @@ def test_source_version_fallbacks_match_distribution_metadata(monkeypatch) -> No
         (keeper_manifest, ROOT / "pyproject.toml"),
         (keeper_manifest_mcp_server, ROOT / "src/keeper-manifest-mcp-server/pyproject.toml"),
     ]:
-        assert module._package_version() == tomllib.loads(path.read_text())["project"]["version"]
+        assert (
+            module._package_version()
+            == tomllib.loads(path.read_text(encoding="utf-8"))["project"]["version"]
+        )
 
 
 def test_canonical_gate_typechecks_both_siblings() -> None:
-    script = (ROOT / "scripts/local_gates/run_local_gates.sh").read_text()
+    script = (ROOT / "scripts/local_gates/run_local_gates.sh").read_text(encoding="utf-8")
     assert "mypy -p keeper_manifest_mcp_server" in script
     assert "mypy -p keeper_manifest_drift_watch" in script
 
@@ -191,13 +206,13 @@ def test_canonical_gate_typechecks_both_siblings() -> None:
 def test_release_workflows_build_all_packages_and_selected_revision() -> None:
     import yaml
 
-    publish = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+    publish = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
     commands = "\n".join(s.get("run", "") for s in publish["jobs"]["build"]["steps"])
     assert "uv build --all-packages" in commands
     assert "release_artifact_audit.py" in commands
     assert "--out-dir" in commands
     sbom = yaml.safe_load(
-        (ROOT / ".github/workflows/keeper-manifest-sbom-pipeline.yml").read_text()
+        (ROOT / ".github/workflows/keeper-manifest-sbom-pipeline.yml").read_text(encoding="utf-8")
     )
     gen_steps = sbom["jobs"]["generate-keeper-manifest"]["steps"]
     checkout = next(s for s in gen_steps if s.get("name") == "Check out repository")
@@ -216,14 +231,16 @@ def test_fork_build_and_plan_permissions_fail_closed() -> None:
     condition = ci["jobs"]["build"]["if"]
     assert "always()" in condition and "needs.test.result == 'success'" in condition
     assert "needs.drift-check.result == 'skipped'" in condition
-    plan = yaml.safe_load((ROOT / ".github/workflows/keeper-manifest-plan-on-pr.yml").read_text())
+    plan = yaml.safe_load(
+        (ROOT / ".github/workflows/keeper-manifest-plan-on-pr.yml").read_text(encoding="utf-8")
+    )
     assert plan["jobs"]["keeper-manifest-plan"]["permissions"].get("pull-requests") != "write"
 
 
 def test_release_dry_run_and_sbom_boundaries() -> None:
     import yaml
 
-    publish = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+    publish = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
     jobs = publish["jobs"]
     assert jobs["build"]["if"] == (
         "github.event_name != 'release' || github.event.release.prerelease == false"
@@ -264,7 +281,7 @@ def test_release_dry_run_and_sbom_boundaries() -> None:
     assert '"$SMOKE_VENV/bin/keeper-manifest" doctor' in smoke["run"]
     assert smoke["env"]["PYTHONPATH"] == "${{ runner.temp }}/Commander"
     sbom = yaml.safe_load(
-        (ROOT / ".github/workflows/keeper-manifest-sbom-pipeline.yml").read_text()
+        (ROOT / ".github/workflows/keeper-manifest-sbom-pipeline.yml").read_text(encoding="utf-8")
     )
     # PyYAML's YAML 1.1 loader reads the Actions `on` key as True.
     triggers = sbom[True]
@@ -317,13 +334,19 @@ def test_release_dry_run_and_sbom_boundaries() -> None:
             assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref)
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes GitHub composite action bash install script",
+)
 def test_composite_action_installs_only_from_hash_locked_requirements(tmp_path) -> None:
     import os
     import subprocess
 
     import yaml
 
-    action = yaml.safe_load((ROOT / ".github/actions/keeper-manifest/action.yml").read_text())
+    action = yaml.safe_load(
+        (ROOT / ".github/actions/keeper-manifest/action.yml").read_text(encoding="utf-8")
+    )
     assert action["inputs"]["requirements-lock-path"]["default"] == (
         "keeper-manifest-requirements.lock"
     )
@@ -334,7 +357,7 @@ def test_composite_action_installs_only_from_hash_locked_requirements(tmp_path) 
     )
     log = tmp_path / "install.log"
     path = tmp_path / "pip"
-    path.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > "{log}"\n')
+    path.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > "{log}"\n', encoding="utf-8")
     path.chmod(0o755)
     lock = tmp_path / "keeper-manifest-requirements.lock"
     env = {
@@ -345,12 +368,12 @@ def test_composite_action_installs_only_from_hash_locked_requirements(tmp_path) 
     missing = subprocess.run(["bash", "-e", "-c", install], env=env, capture_output=True, text=True)
     assert missing.returncode != 0
     assert not log.exists()
-    lock.write_text("keeper-manifest==1.0.0 --hash=sha256:placeholder\n")
+    lock.write_text("keeper-manifest==1.0.0 --hash=sha256:placeholder\n", encoding="utf-8")
     installed = subprocess.run(
         ["bash", "-e", "-c", install], env=env, capture_output=True, text=True
     )
     assert installed.returncode == 0, installed.stdout + installed.stderr
-    assert log.read_text().splitlines() == [
+    assert log.read_text(encoding="utf-8").splitlines() == [
         "install",
         "--require-hashes",
         "-r",
@@ -367,7 +390,9 @@ def test_release_pr_sync_sets_minor_window_from_bumped_version(tmp_path, version
     from packaging.specifiers import SpecifierSet
     from packaging.version import Version
 
-    workflow = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text())
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/release-please.yml").read_text(encoding="utf-8")
+    )
     assert workflow["jobs"]["release-please"]["steps"][0]["id"] == "rp"
     sync_job = workflow["jobs"]["sync-release-pr"]
     assert "needs.release-please.outputs.prs_created == 'true'" in sync_job["if"]
@@ -389,15 +414,18 @@ def test_release_pr_sync_sets_minor_window_from_bumped_version(tmp_path, version
     for filename in manifests:
         path = tmp_path / filename
         path.parent.mkdir(parents=True, exist_ok=True)
-        source = (ROOT / filename).read_text()
+        source = (ROOT / filename).read_text(encoding="utf-8")
         current = tomllib.loads(source)["project"]["version"]
-        path.write_text(source.replace(f'version = "{current}"', f'version = "{version}"', 1))
+        path.write_text(
+            source.replace(f'version = "{current}"', f'version = "{version}"', 1),
+            encoding="utf-8",
+        )
     script = sync["run"].split("python3 -I -P - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
     subprocess.run([sys.executable, "-c", script], cwd=tmp_path, check=True)
     v = Version(version)
     expected = SpecifierSet(f">={v.major}.{v.minor}.0,<{v.major}.{v.minor + 1}.0")
     for filename in manifests:
-        project = tomllib.loads((tmp_path / filename).read_text())["project"]
+        project = tomllib.loads((tmp_path / filename).read_text(encoding="utf-8"))["project"]
         deps = (
             project["optional-dependencies"]["mcp"]
             if filename == "pyproject.toml"
@@ -412,12 +440,16 @@ def test_release_pr_sync_sets_minor_window_from_bumped_version(tmp_path, version
         assert f"{v.major}.{v.minor + 1}.0" not in sibling.specifier
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes cut_release.sh bash functions",
+)
 @pytest.mark.parametrize("version", ["1.0.0rc1", "1.0.0"])
 def test_cut_release_refreshes_lockfile_and_stages_it(tmp_path, version) -> None:
     import os
     import subprocess
 
-    script = (ROOT / "scripts/release/cut_release.sh").read_text()
+    script = (ROOT / "scripts/release/cut_release.sh").read_text(encoding="utf-8")
     functions = script.split("MANIFEST_VERSION_FILES=(", 1)[1].split(
         "\ncurrent_release_branch()", 1
     )[0]
@@ -432,11 +464,14 @@ def test_cut_release_refreshes_lockfile_and_stages_it(tmp_path, version) -> None
     for filename in manifests:
         path = tmp_path / filename
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text((ROOT / filename).read_text())
+        path.write_text((ROOT / filename).read_text(encoding="utf-8"), encoding="utf-8")
     tools = tmp_path / "bin"
     tools.mkdir()
     uv = tools / "uv"
-    uv.write_text('#!/bin/bash\n[[ "$*" == lock ]] || exit 1\nprintf "refreshed" > uv.lock\n')
+    uv.write_text(
+        '#!/bin/bash\n[[ "$*" == lock ]] || exit 1\nprintf "refreshed" > uv.lock\n',
+        encoding="utf-8",
+    )
     uv.chmod(0o755)
     env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"]}
     subprocess.run(
@@ -453,8 +488,8 @@ def test_cut_release_refreshes_lockfile_and_stages_it(tmp_path, version) -> None
         capture_output=True,
         text=True,
     )
-    assert (tmp_path / "uv.lock").read_text() == "refreshed"
+    assert (tmp_path / "uv.lock").read_text(encoding="utf-8") == "refreshed"
     assert '"uv.lock"' in source.split("VERSION_FILES=(", 2)[-1]
     for filename in manifests[:3]:
-        project = tomllib.loads((tmp_path / filename).read_text())["project"]
+        project = tomllib.loads((tmp_path / filename).read_text(encoding="utf-8"))["project"]
         assert project["version"] == version

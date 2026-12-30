@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
 from typing import Any
@@ -63,10 +64,11 @@ def test_valid_explicit_names_remain_exact_and_generated_names_are_valid(tmp_pat
     ['DB_PASSWORD="multi word synthetic-canary"\n', '"password": "synthetic-canary"\n'],
 )
 def test_scanner_context_never_contains_source_secret(tmp_path, source):
-    (tmp_path / "source.env").write_text(source)
+    (tmp_path / "source.env").write_text(source, encoding="utf-8")
     findings = tmp_path / "findings.json"
     findings.write_text(
-        json.dumps({"findings": [{"file": "source.env", "line": 1, "key": "DB_PASSWORD"}]})
+        json.dumps({"findings": [{"file": "source.env", "line": 1, "key": "DB_PASSWORD"}]}),
+        encoding="utf-8",
     )
     rows, _ = load_keeper_ss_findings(findings)
     assert "synthetic-canary" not in rows[0].context
@@ -75,7 +77,10 @@ def test_scanner_context_never_contains_source_secret(tmp_path, source):
 
 def test_compose_generated_reference_and_template_apply_are_valid(tmp_path):
     source = tmp_path / "compose.yaml"
-    source.write_text("services:\n  app:\n    environment:\n      - DB_PASSWORD=synthetic\n")
+    source.write_text(
+        "services:\n  app:\n    environment:\n      - DB_PASSWORD=synthetic\n",
+        encoding="utf-8",
+    )
     item = candidate(source, file_type="docker_compose")
     item.line_number = 4
     plan = build_plan([item], tmp_path)
@@ -89,7 +94,7 @@ def test_compose_generated_reference_and_template_apply_are_valid(tmp_path):
         expected_plan_sha256=load_rewrite_plan_sha256(out),
     )
     assert (tmp_path / ".env.ksm-template").is_file()
-    assert yaml.safe_load(source.read_text())["services"]["app"]["environment"] == [
+    assert yaml.safe_load(source.read_text(encoding="utf-8"))["services"]["app"]["environment"] == [
         "DB_PASSWORD=${DB_PASSWORD}"
     ]
 
@@ -97,7 +102,7 @@ def test_compose_generated_reference_and_template_apply_are_valid(tmp_path):
 def test_json_rewrite_remains_json_and_preserves_other_keys(tmp_path):
     source = tmp_path / "config.json"
     # pragma: allowlist nextline secret - Synthetic JSON rewrite fixture.
-    source.write_text('{"DB_PASSWORD": "synthetic", "unrelated": {"keep": 7}}\n')
+    source.write_text('{"DB_PASSWORD": "synthetic", "unrelated": {"keep": 7}}\n', encoding="utf-8")
     item = candidate(source, file_type="json")
     plan = build_plan([item], tmp_path)
     out = tmp_path / "plan"
@@ -108,14 +113,14 @@ def test_json_rewrite_remains_json_and_preserves_other_keys(tmp_path):
         dry_run=False,
         expected_plan_sha256=load_rewrite_plan_sha256(out),
     )
-    result = json.loads(source.read_text())
+    result = json.loads(source.read_text(encoding="utf-8"))
     assert result == {"DB_PASSWORD": "${DB_PASSWORD}", "unrelated": {"keep": 7}}
 
 
 def test_json_multiple_values_on_one_line_support_keeper_uri_mode(tmp_path):
     source = tmp_path / "config.json"
     # pragma: allowlist nextline secret - Synthetic multi-value JSON rewrite fixture.
-    source.write_text('{"DB_PASSWORD":"one","API_TOKEN":"two","keep":7}\n')
+    source.write_text('{"DB_PASSWORD":"one","API_TOKEN":"two","keep":7}\n', encoding="utf-8")
     rows = [
         candidate(source, file_type="json"),
         candidate(source, key="API_TOKEN", file_type="json"),
@@ -129,7 +134,7 @@ def test_json_multiple_values_on_one_line_support_keeper_uri_mode(tmp_path):
         mode="keeper-uri",
         expected_plan_sha256=load_rewrite_plan_sha256(out),
     )
-    data = json.loads(source.read_text())
+    data = json.loads(source.read_text(encoding="utf-8"))
     # pragma: allowlist nextline secret - Expected Keeper URI; no credential value.
     assert data["DB_PASSWORD"] == "keeper://vault.migrated.db-password/field/password"
     assert data["API_TOKEN"] == "keeper://vault.migrated.api-token/field/password"
@@ -138,22 +143,26 @@ def test_json_multiple_values_on_one_line_support_keeper_uri_mode(tmp_path):
 
 def test_rewrite_backup_symlink_never_overwrites_target(tmp_path):
     source = tmp_path / ".env"
-    source.write_text("DB_PASSWORD=synthetic\n")
+    source.write_text("DB_PASSWORD=synthetic\n", encoding="utf-8")
     canary = tmp_path / "unrelated.txt"
-    canary.write_text("keep")
+    canary.write_text("keep", encoding="utf-8")
     source.with_name(source.name + ".ksm-backup").symlink_to(canary)
     plan = build_plan([candidate(source)], tmp_path)
     out = tmp_path / "plan"
     save_plan(plan, out)
     with pytest.raises(ValueError, match="backup|symlink"):
         apply_plan(out, project_root=tmp_path, dry_run=False)
-    assert canary.read_text() == "keep"
-    assert source.read_text() == "DB_PASSWORD=synthetic\n"
+    assert canary.read_text(encoding="utf-8") == "keep"
+    assert source.read_text(encoding="utf-8") == "DB_PASSWORD=synthetic\n"
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: checks POSIX stat.S_IMODE 0o600 permission bits on NTFS",
+)
 def test_saved_plan_artifacts_are_private(tmp_path):
     source = tmp_path / ".env"
-    source.write_text("DB_PASSWORD=synthetic\n")
+    source.write_text("DB_PASSWORD=synthetic\n", encoding="utf-8")
     out = tmp_path / "plan"
     save_plan(build_plan([candidate(source)], tmp_path), out)
     assert stat.S_IMODE((out / "rewrite-plan.json").stat().st_mode) == 0o600
@@ -201,7 +210,9 @@ def test_kubernetes_bridge_validates_and_original_values_remain_strings(tmp_path
         dry_run=False,
         expected_plan_sha256=load_rewrite_plan_sha256(out),
     )
-    assert isinstance(yaml.safe_load(source.read_text())["data"]["DB_PASSWORD"], str)
+    assert isinstance(
+        yaml.safe_load(source.read_text(encoding="utf-8"))["data"]["DB_PASSWORD"], str
+    )
 
 
 def test_kubernetes_bridge_alias_emits_staging_draft_rejected_by_loader(tmp_path):
@@ -271,6 +282,10 @@ def test_1password_document_import_does_not_silently_drop_attachment(tmp_path):
     assert not output.exists()
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: POSIX os.getuid() login-helper ownership trust",
+)
 def test_login_helper_rejects_untrusted_owner_before_execution(tmp_path, monkeypatch):
     import os
 
@@ -347,12 +362,12 @@ def _checksummed_run(tmp_path):
     import hashlib
 
     for name in ("inventory.json", "manifest.csv", "records_import.json"):
-        (tmp_path / name).write_text("{}")
+        (tmp_path / name).write_text("{}", encoding="utf-8")
     lines = [
         hashlib.sha256((tmp_path / name).read_bytes()).hexdigest() + "  " + name
         for name in ("inventory.json", "manifest.csv", "records_import.json")
     ]
-    (tmp_path / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n")
+    (tmp_path / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return lines
 
 
@@ -364,7 +379,7 @@ def test_checksum_verification_requires_consumed_record_exports(tmp_path):
     _checksummed_run(tmp_path)
     exports = tmp_path / "records_export"
     exports.mkdir()
-    (exports / "SOURCE.json").write_text("{}")
+    (exports / "SOURCE.json").write_text("{}", encoding="utf-8")
     assert not _verify_sha256sums(tmp_path, Console(), False)
 
 
@@ -377,13 +392,13 @@ def test_checksum_space_filename_is_verified_and_malformed_rows_fail(tmp_path):
 
     lines = _checksummed_run(tmp_path)
     path = tmp_path / "a safe name.json"
-    path.write_text("original")
+    path.write_text("original", encoding="utf-8")
     lines.append(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name)
     sums = tmp_path / "SHA256SUMS.txt"
-    sums.write_text("\n".join(lines) + "\n")
-    path.write_text("tampered")
+    sums.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.write_text("tampered", encoding="utf-8")
     assert not _verify_sha256sums(tmp_path, Console(), False)
-    sums.write_text("not-a-checksum\n")
+    sums.write_text("not-a-checksum\n", encoding="utf-8")
     with pytest.raises(ImportError):
         _iter_sha256sum_entries(tmp_path, sums)
 
@@ -408,9 +423,11 @@ def test_bundle_manifest_output_cannot_escape_but_explicit_override_can(tmp_path
         cmd_bundle, [str(manifest), "--output-dir", str(tmp_path / "operator-output")]
     )
     assert result.exit_code == 0, result.output
-    assert (
-        stat.S_IMODE((tmp_path / "operator-output" / "bundle-index.json").stat().st_mode) == 0o600
-    )
+    if os.name != "nt":
+        assert (
+            stat.S_IMODE((tmp_path / "operator-output" / "bundle-index.json").stat().st_mode)
+            == 0o600
+        )
 
 
 def test_bundle_forwards_root_context_to_child_report(tmp_path, monkeypatch):
@@ -457,7 +474,8 @@ def test_bundle_forwards_root_context_to_child_report(tmp_path, monkeypatch):
         "--ksm-creds-record-uid",
         "CREDENTIAL_RECORD",
     ]
-    assert stat.S_IMODE((tmp_path / "compliance-evidence" / "a.json").stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE((tmp_path / "compliance-evidence" / "a.json").stat().st_mode) == 0o600
 
 
 def test_gha_fetch_and_consumption_share_persistent_environment(tmp_path):
@@ -476,6 +494,10 @@ def test_gha_fetch_and_consumption_share_persistent_environment(tmp_path):
     assert "DB_PASSWORD:?" in script
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes generated bash script ksm-env.sh",
+)
 def test_generated_shell_fetches_actual_values_and_emits_quoted_exports(tmp_path, monkeypatch):
     import os
     import subprocess
@@ -537,18 +559,22 @@ def test_generated_shell_fetches_actual_values_and_emits_quoted_exports(tmp_path
 
 def test_direct_transformer_backup_rejects_symlink(tmp_path):
     source = tmp_path / "source.env"
-    source.write_text("DB_PASSWORD=before\n")
+    source.write_text("DB_PASSWORD=before\n", encoding="utf-8")
     target = tmp_path / "keep"
-    target.write_text("unchanged")
+    target.write_text("unchanged", encoding="utf-8")
     source.with_name(source.name + ".ksm-backup").symlink_to(target)
     with pytest.raises(ValueError, match="symlink"):
         get_transformer("dotenv").apply_rewrite(
             source, [{"line_number": 1, "replacement": "DB_PASSWORD="}]
         )
-    assert target.read_text() == "unchanged"
-    assert source.read_text() == "DB_PASSWORD=before\n"
+    assert target.read_text(encoding="utf-8") == "unchanged"
+    assert source.read_text(encoding="utf-8") == "DB_PASSWORD=before\n"
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes bash shell rewrite",
+)
 def test_shell_rewrite_is_valid_and_reads_loaded_environment(tmp_path):
     import os
     import subprocess
@@ -585,8 +611,8 @@ def test_helper_trust_requires_supported_platform_before_execution(tmp_path, mon
     from keeper_manifest.core.errors import CapabilityError
 
     source = tmp_path / "helper.py"
-    source.write_text("raise AssertionError('must not execute')\n")
-    monkeypatch.delattr(helper.os, "getuid")
+    source.write_text("raise AssertionError('must not execute')\n", encoding="utf-8")
+    monkeypatch.delattr(helper.os, "getuid", raising=False)
     with pytest.raises(CapabilityError, match="platform|trust"):
         helper.load_helper_from_path(source)
 
@@ -616,6 +642,10 @@ def test_adoption_integrity_imports_in_a_fresh_process():
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes bash rotation script and #!/bin/bash gh stub",
+)
 def test_gha_rotation_consumes_values_loaded_for_a_later_step(tmp_path):
     import os
     import subprocess
@@ -636,11 +666,12 @@ def test_gha_rotation_consumes_values_loaded_for_a_later_step(tmp_path):
     executables.mkdir()
     gh = executables / "gh"
     gh.write_text(
-        '#!/bin/bash\n[[ "$1 $2 $3" == "secret set DB_PASSWORD" ]] || exit 2\ncat > "$CAPTURE"\n'
+        '#!/bin/bash\n[[ "$1 $2 $3" == "secret set DB_PASSWORD" ]] || exit 2\ncat > "$CAPTURE"\n',
+        encoding="utf-8",
     )
     gh.chmod(0o700)
     script = tmp_path / "rotate.sh"
-    script.write_text(_render_rotate_script([row]))
+    script.write_text(_render_rotate_script([row]), encoding="utf-8")
     env = {
         "PATH": str(executables) + os.pathsep + os.defpath,
         "GITHUB_REPOSITORY": "owner/repo",
@@ -658,7 +689,7 @@ def test_scanner_cli_defaults_confine_sources_but_allow_explicit_source_root(tmp
     workspace.mkdir()
     external = tmp_path / "repository"
     external.mkdir()
-    (external / "source.env").write_text("DB_PASSWORD=synthetic\n")
+    (external / "source.env").write_text("DB_PASSWORD=synthetic\n", encoding="utf-8")
     findings = workspace / "findings.json"
     findings.write_text(
         json.dumps(
@@ -683,6 +714,10 @@ def test_scanner_cli_defaults_bound_actual_source_reads(tmp_path):
         load_keeper_ss_findings(findings)
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: POSIX login-helper trust checks require os.getuid and O_NOFOLLOW",
+)
 def test_login_helper_uses_checked_source_even_if_path_changes_before_import(tmp_path, monkeypatch):
     from keeper_manifest.auth import helper
 
@@ -721,7 +756,8 @@ def _verify_staged_converter_receipt(
 
     receipt_path = out_dir / "migration-receipt.json"
     assert receipt_path.is_file(), f"missing migration-receipt.json in {out_dir}"
-    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
 
     raw_receipt = receipt_path.read_text(encoding="utf-8")
     assert canary not in raw_receipt, "secret canary leaked into migration-receipt.json"
@@ -748,7 +784,8 @@ def _verify_staged_converter_receipt(
         assert rel_name in by_path, f"expected {rel_name!r} in receipt artifacts: {by_path}"
         fpath = out_dir / rel_name
         assert fpath.is_file()
-        assert stat.S_IMODE(fpath.stat().st_mode) == (0o700 if fpath.suffix == ".sh" else 0o600)
+        if os.name != "nt":
+            assert stat.S_IMODE(fpath.stat().st_mode) == (0o700 if fpath.suffix == ".sh" else 0o600)
         actual_sha = hashlib.sha256(fpath.read_bytes()).hexdigest()
         assert by_path[rel_name].get("sha256") == actual_sha
 
@@ -1078,7 +1115,8 @@ def test_km38_all_nine_converters_stage_validate_emit_private_redacted_receipt_a
     assert res.exit_code == 0, res.output
     assert canary not in res.output
     assert observed_stage_modes, f"{converter_id} did not stage in .km-migrate-stage-* directory"
-    assert all(mode == 0o700 for mode in observed_stage_modes)
+    if os.name != "nt":
+        assert all(mode == 0o700 for mode in observed_stage_modes)
 
     _verify_staged_converter_receipt(
         out_dir,
@@ -1190,9 +1228,9 @@ def test_km38_direct_converter_writers_validate_rollback_existing_dir_and_refuse
     real_target = tmp_path / "real_target"
     real_target.mkdir()
     sym_out = tmp_path / "sym_out"
-    sym_out.symlink_to(real_target)
+    sym_out.symlink_to(real_target, target_is_directory=True)
     sym_parent = tmp_path / "sym_parent"
-    sym_parent.symlink_to(real_target)
+    sym_parent.symlink_to(real_target, target_is_directory=True)
 
     for label, invoke_writer in writer_calls:
         # 1. Symlinked output_dir and symlinked parent refused fail-closed before writing.

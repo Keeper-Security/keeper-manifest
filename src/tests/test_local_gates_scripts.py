@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -12,6 +13,7 @@ BUNDLE_SCRIPT = REPO / "scripts" / "local_gates" / "bundle_unpushed_commits.sh"
 GATES_SCRIPT = REPO / "scripts" / "local_gates" / "run_local_gates.sh"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only: executes bash -n syntax check")
 @pytest.mark.parametrize("path", [BUNDLE_SCRIPT, GATES_SCRIPT])
 def test_local_gates_script_bash_syntax(path: Path) -> None:
     assert path.is_file(), path
@@ -24,6 +26,9 @@ def test_local_gates_script_bash_syntax(path: Path) -> None:
     assert proc.returncode == 0, f"bash -n {path}:\n{proc.stderr or proc.stdout}"
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX-only: executes bundle_unpushed_commits.sh via bash"
+)
 def test_bundle_unpushed_commits_script_runs_helpfully_when_nothing_to_pack(tmp_path: Path) -> None:
     """When main is ahead of origin, the script must create a valid bundle (smoke)."""
     out = tmp_path / "b.bundle"
@@ -61,6 +66,7 @@ def test_local_gates_scripts_exist() -> None:
     assert GATES_SCRIPT.is_file(), f"missing: {GATES_SCRIPT}"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only: executes bash -n syntax check")
 def test_run_local_gates_is_executable_shell() -> None:
     """run_local_gates.sh must be syntactically valid bash."""
     proc = subprocess.run(

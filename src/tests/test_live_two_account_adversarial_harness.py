@@ -100,11 +100,11 @@ def test_run_live_checks_uses_two_step_saved_plan_contract(
     import subprocess
 
     from keeper_manifest.core.boundaries.untrusted_input import compute_canonical_sha256
+    from keeper_manifest.core.path_guard import atomic_write_text
 
     harness = _load_harness()
     ksm_cfg = tmp_path / "ksm.json"
-    ksm_cfg.write_text("{}", encoding="utf-8")
-    ksm_cfg.chmod(0o600)
+    atomic_write_text(ksm_cfg, "{}", mode=0o600)
 
     monkeypatch.setenv("KEEPER_LIVE_VICTIM_KSM_RECORD_UID", "VICTIM_KSM_REC_UID_01")
     monkeypatch.setenv("KEEPER_LIVE_ATTACKER_KSM_RECORD_UID", "ATTACKER_KSM_REC_UID1")
@@ -161,8 +161,7 @@ def test_run_live_checks_uses_two_step_saved_plan_contract(
             payload = {"kind": "forged" if is_forged else "generate", "ops": []}
             digest = compute_canonical_sha256(payload)
             plan_shas_by_file[out_path.name] = digest
-            out_path.write_text(json.dumps(payload), encoding="utf-8")
-            out_path.chmod(0o600)
+            atomic_write_text(out_path, json.dumps(payload), mode=0o600)
             rc = 4 if is_forged else 2
             return subprocess.CompletedProcess(
                 args=args, returncode=rc, stdout=json.dumps({"plan_sha256": digest}), stderr=""
@@ -213,10 +212,12 @@ def test_read_verified_plan_sha256_fails_closed_on_tamper_and_mode(
 ) -> None:
     """Reject world-readable plan files, symlinks, and stdout digest mismatches."""
     import json
+    import os
 
     import pytest
 
     from keeper_manifest.core.boundaries.untrusted_input import compute_canonical_sha256
+    from keeper_manifest.core.path_guard import atomic_write_text
 
     harness = _load_harness()
     plan_file = tmp_path / "plan.json"
@@ -225,10 +226,13 @@ def test_read_verified_plan_sha256_fails_closed_on_tamper_and_mode(
     plan_file.write_text(json.dumps(payload), encoding="utf-8")
 
     plan_file.chmod(0o644)
-    with pytest.raises(harness.AdversarialSmokeError, match="permissions too broad"):
+    with pytest.raises(
+        harness.AdversarialSmokeError,
+        match=r"permissions too broad|DACL is not protected|untrusted Windows principal|ACL left unchanged",
+    ):
         harness._read_verified_plan_sha256(plan_file, json.dumps({"plan_sha256": digest}))
 
-    plan_file.chmod(0o600)
+    atomic_write_text(plan_file, json.dumps(payload), mode=0o600)
     with pytest.raises(harness.AdversarialSmokeError, match="mismatch"):
         harness._read_verified_plan_sha256(plan_file, json.dumps({"plan_sha256": "0" * 64}))
 
@@ -237,6 +241,13 @@ def test_read_verified_plan_sha256_fails_closed_on_tamper_and_mode(
     with pytest.raises((harness.AdversarialSmokeError, OSError, ValueError)):
         harness._read_verified_plan_sha256(link, json.dumps({"plan_sha256": digest}))
 
-    assert harness._read_verified_plan_sha256(plan_file, json.dumps({"plan_sha256": digest})) == (
-        digest
-    )
+    if os.name == "nt":
+        assert (
+            harness._read_verified_plan_sha256(plan_file, json.dumps({"plan_sha256": digest}))
+            == digest
+        )
+    else:
+        assert (
+            harness._read_verified_plan_sha256(plan_file, json.dumps({"plan_sha256": digest}))
+            == digest
+        )

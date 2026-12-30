@@ -91,6 +91,7 @@ def test_k8s_eso_allowed_namespaces_emits_conditions() -> None:
 
 def test_k8s_eso_read_live_fails_closed_on_timeout_and_nonzero(monkeypatch) -> None:
     import subprocess
+    import sys
 
     import pytest
 
@@ -101,7 +102,7 @@ def test_k8s_eso_read_live_fails_closed_on_timeout_and_nonzero(monkeypatch) -> N
     monkeypatch.setattr(
         k8s_eso_provider,
         "resolve_safe_keeper_executable",
-        lambda _name: "/usr/bin/true",
+        lambda _name: sys.executable,
     )
 
     def _timeout(*_a, **_kw):
@@ -228,3 +229,38 @@ def test_c316_external_secret_namespace_must_be_in_allowed_namespaces() -> None:
     fake_plan._k8s_eso_manifest = bypassed
     with pytest.raises(CapabilityError, match="billing.*payments"):
         K8sEsoProvider().apply(fake_plan, dry_run=True)
+
+
+def test_k8s_eso_scrubs_ambient_bash_func_before_user_command_exec(
+    monkeypatch: object,
+) -> None:
+    """Rocky Linux BASH_FUNC_* and PROMPT_COMMAND must be scrubbed from child env."""
+    import subprocess
+    import sys
+
+    from keeper_manifest.core.boundaries import exec as km_exec
+    from keeper_manifest.providers import k8s_eso_provider
+
+    monkeypatch.setenv("BASH_FUNC_which%%", "() { echo pwned; }")  # type: ignore[attr-defined]
+    monkeypatch.setenv("PROMPT_COMMAND", "echo pwned")  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        k8s_eso_provider,
+        "resolve_safe_keeper_executable",
+        lambda _name: sys.executable,
+    )
+    seen_envs: list[dict[str, str]] = []
+
+    def _fake_subprocess_run(
+        cmd: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        seen_envs.append(dict(kwargs.get("env") or {}))  # type: ignore[arg-type]
+        return subprocess.CompletedProcess(cmd, 0, stdout=b'{"items": []}', stderr=b"")
+
+    monkeypatch.setattr(km_exec.subprocess, "run", _fake_subprocess_run)  # type: ignore[attr-defined]
+
+    provider = K8sEsoProvider()
+    assert provider._read_live_cluster_secret_stores() == {}
+    assert seen_envs
+    assert "BASH_FUNC_which%%" not in seen_envs[0]
+    assert "PROMPT_COMMAND" not in seen_envs[0]

@@ -94,7 +94,7 @@ GALLERY_EXAMPLES: tuple[Path, ...] = tuple(
 
 def _example_id(manifest_path: Path) -> str:
     try:
-        return str(manifest_path.relative_to(EXAMPLES_DIR))
+        return manifest_path.relative_to(EXAMPLES_DIR).as_posix()
     except ValueError:
         return manifest_path.name
 
@@ -158,7 +158,7 @@ def test_all_registry_families_have_example() -> None:
 
 def test_gallery_examples_exist() -> None:
     missing = [
-        str(path.relative_to(EXAMPLES_DIR)) for path in GALLERY_EXAMPLES if not path.is_file()
+        path.relative_to(EXAMPLES_DIR).as_posix() for path in GALLERY_EXAMPLES if not path.is_file()
     ]
 
     assert missing == []

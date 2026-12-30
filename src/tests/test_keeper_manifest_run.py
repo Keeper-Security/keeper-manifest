@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -273,10 +274,11 @@ def test_keeper_run_inserts_double_dash_before_subcommand_flags(
         ["--help"], keeper_bin=None, config_file=None, password=None
     )
 
+    expected_bin = os.path.abspath("/usr/bin/true")
     assert recorded == [
-        ["/usr/bin/true", "--batch-mode", "--", "ls", "-l"],
-        ["/usr/bin/true", "--batch-mode", "--", "ls", "-l"],
-        ["/usr/bin/true", "--batch-mode", "--help"],
+        [expected_bin, "--batch-mode", "--", "ls", "-l"],
+        [expected_bin, "--batch-mode", "--", "ls", "-l"],
+        [expected_bin, "--batch-mode", "--help"],
     ]
 
     # Verify argparse with allow_abbrev=True (Commander <18.2.2) accepts `-- ls -l` cleanly.

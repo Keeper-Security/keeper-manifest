@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -519,7 +520,8 @@ def test_cyberark_export_converts_actual_accounts_not_empty_pam_stub(tmp_path):
     doc = yaml.safe_load(target.read_text())
     assert doc["schema"] == "keeper-vault.v1" and len(doc["records"]) == 1
     assert doc["records"][0]["fields"][0]["value"] == ["operator"]
-    assert target.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert target.stat().st_mode & 0o777 == 0o600
 
 
 def test_snapshot_filters_ownership_markers_and_uses_configured_provider(monkeypatch):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -77,15 +78,20 @@ def test_tf_new_01_main_tf_isolates_destroy_hook_and_stabilizes_plan_digest() ->
 def test_tf_new_01_bridge_rejects_mismatched_destroy_manifest_name(tmp_path: Path) -> None:
     bin_dir = tmp_path / "km-bin"
     bin_dir.mkdir()
-    stub = bin_dir / "keeper-manifest"
-    stub.write_text(
+    stub_py = bin_dir / ("keeper-manifest.py" if os.name == "nt" else "keeper-manifest")
+    stub_py.write_text(
         "#!/usr/bin/env python3\n"
         "import json, sys\n"
         "print(json.dumps({'manifest_name': 'km-coexist', 'summary': {'create': 0, 'update': 0, 'delete': 0, 'conflict': 0, 'noop': 1, 'skip': 0}}))\n"
         "sys.exit(0)\n",
         encoding="utf-8",
     )
-    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    if os.name == "nt":
+        stub = bin_dir / "keeper-manifest.cmd"
+        stub.write_text(f'@"{sys.executable}" "{stub_py}" %*\r\n', encoding="utf-8")
+    else:
+        stub = stub_py
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
 
     bad_destroy = tmp_path / "teardown.yaml"
     bad_destroy.write_text("schema: keeper-vault.v1\nrecords: []\n", encoding="utf-8")

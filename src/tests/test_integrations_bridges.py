@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -208,8 +210,6 @@ def test_langchain_tools_require_dependency(monkeypatch: pytest.MonkeyPatch) -> 
 def test_langchain_validate_plan_apply_subprocess_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import os
-
     calls: list[list[str]] = []
     results = [
         (0, "ok\n", ""),
@@ -230,8 +230,9 @@ def test_langchain_validate_plan_apply_subprocess_paths(
             os.write(kwargs["stderr"], err.encode("utf-8"))
         return SimpleNamespace(returncode=rc, stdout=b"", stderr=b"")
 
+    fake_km_bin = os.path.abspath(sys.executable)
     monkeypatch.setattr(langchain, "_require_langchain", lambda: None)
-    monkeypatch.setattr(langchain, "_resolve_km_bin", lambda: "/usr/bin/true")
+    monkeypatch.setattr(langchain, "_resolve_km_bin", lambda: fake_km_bin)
     monkeypatch.setattr(langchain.UserCommandExec, "run", run)
     # Bypass filesystem check so the test focuses on subprocess arg construction.
     monkeypatch.setattr(langchain, "_validate_manifest_path", lambda p: p)
@@ -245,17 +246,16 @@ def test_langchain_validate_plan_apply_subprocess_paths(
         "APPLIED (DRY RUN) (exit 0): applied"
     )
     assert calls == [
-        ["/usr/bin/true", "validate", "manifest.yaml"],
-        ["/usr/bin/true", "plan", "manifest.yaml", "--json"],
-        ["/usr/bin/true", "apply", "manifest.yaml", "--dry-run"],
+        [fake_km_bin, "validate", "manifest.yaml"],
+        [fake_km_bin, "plan", "manifest.yaml", "--json"],
+        [fake_km_bin, "apply", "manifest.yaml", "--dry-run"],
     ]
 
 
 def test_langchain_timeout_and_error_paths(monkeypatch: pytest.MonkeyPatch) -> None:
-    import os
-
+    fake_km_bin = os.path.abspath(sys.executable)
     monkeypatch.setattr(langchain, "_require_langchain", lambda: None)
-    monkeypatch.setattr(langchain, "_resolve_km_bin", lambda: "/usr/bin/true")
+    monkeypatch.setattr(langchain, "_resolve_km_bin", lambda: fake_km_bin)
     # Bypass filesystem check so the test focuses on subprocess error handling.
     monkeypatch.setattr(langchain, "_validate_manifest_path", lambda p: p)
 

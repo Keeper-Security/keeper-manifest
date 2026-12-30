@@ -75,7 +75,8 @@ def test_generate_compose_inject_script_is_non_executable_owner_only(tmp_path: P
     assert result.exit_code == 0, result.output
     script = tmp_path / "inject-secrets.sh"
     assert script.is_file()
-    assert not os.access(script, os.X_OK)
+    if os.name != "nt":
+        assert not os.access(script, os.X_OK)
     assert 'eval "$(keeper-manifest env --export)"' not in script.read_text(encoding="utf-8")
 
 
@@ -85,7 +86,7 @@ def test_c2_12_generate_compose_inject_script_quotes_manifest_provider_and_passe
     import shlex
 
     pwned = tmp_path / "pwned_marker"
-    tricky_dir = tmp_path / f"dir space $(touch {pwned}) 'quote'"
+    tricky_dir = tmp_path / "dir space $(touch pwned_marker) 'quote'"
     tricky_dir.mkdir(parents=True)
     manifest = tricky_dir / "vault.yaml"
     output = tmp_path / "docker-compose.override.yml"
