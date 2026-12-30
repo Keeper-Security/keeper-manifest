@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
-import os
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -450,20 +447,21 @@ def _extract_password_plaintext(row: Mapping[str, Any]) -> str | None:
 
 
 def _reused_password_record_uids(rows: list[dict[str, Any]]) -> set[str]:
-    run_key = os.urandom(32)
-    digests: dict[str, list[str]] = {}
-    for row in rows:
-        pwd = _extract_password_plaintext(row)
-        uid = _string_or_empty(_first_value(row, _UID_KEYS)).strip()
-        if not pwd or not uid:
-            continue
-        digest = hmac.new(run_key, pwd.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
-        digests.setdefault(digest, []).append(uid)
-    out: set[str] = set()
-    for uids in digests.values():
-        if len(uids) > 1:
-            out.update(uids)
-    return out
+    by_password: dict[str, list[str]] = {}
+    try:
+        for row in rows:
+            pwd = _extract_password_plaintext(row)
+            uid = _string_or_empty(_first_value(row, _UID_KEYS)).strip()
+            if not pwd or not uid:
+                continue
+            by_password.setdefault(pwd, []).append(uid)
+        out: set[str] = set()
+        for uids in by_password.values():
+            if len(uids) > 1:
+                out.update(uids)
+        return out
+    finally:
+        by_password.clear()
 
 
 def _record_counts_by_type(rows: list[dict[str, Any]]) -> dict[str, int]:
