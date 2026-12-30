@@ -257,10 +257,10 @@ keeper-manifest bundle compliance-bundle.yaml --output-dir evidence/
 
 ```bash
 keeper-manifest audit explain ./run-dir/audit.log
-KEEPER_MANIFEST_PREVIEW=drift-watch keeper-manifest drift-watch manifests/*.yaml --dry-run
+KEEPER_MANIFEST_PREVIEW=drift-watch keeper-manifest drift-watch manifests/*.yaml --dry-run --once
 ```
 
-(`drift-watch` runs live without a `--provider` flag.)
+(`drift-watch` runs live without a `--provider` flag; `--once` runs one evaluation pass and exits cleanly instead of looping every 300s.)
 
 ## 8. MSP path (optional)
 

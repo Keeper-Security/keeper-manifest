@@ -28,7 +28,7 @@ Python 3.10 or older will raise a resolver error before any SDK code runs.
 | Commander version | Supported | Notes |
 |------------------|-----------|-------|
 | 18.2.2 (pinned) | yes Tested | Exact pin in `pyproject.toml` + `.commander-pin` (= public tag `v18.2.2`); offline audit and runtime probes |
-| 18.2.1 | yes Tested | Prior pin (`ba269195deda13bb9b5f3eae69e631b59288eb21`); superseded by `18.2.2` pin (TLS/SCIM/sync_down hardening, hardened USS `skipped_records` readback, and compatibility safeguards in `1.2.0`; `KC-1599` `property_groups` variable-group CRUD & `KC-1593` `pam profile` implemented in `1.2.1`) |
+| 18.2.1 | yes Tested | Prior pin (`ba269195deda13bb9b5f3eae69e631b59288eb21`); superseded by `18.2.2` pin (TLS/SCIM/sync_down hardening, hardened USS `skipped_records` readback, compatibility safeguards, `KC-1599` `property_groups` variable-group CRUD, and `KC-1593` `pam profile` implemented in `1.2.0`) |
 | 18.2.0 | yes Tested | Prior pin (`f9710f7ccfeadec8821748702b222e289b3a188f`); superseded by `18.2.1` and `18.2.2` security and bugfix patch releases |
 | Commander installs exposing the required probed surfaces | yes Expected | The required feature-floor gate passes; rotation-info JSON, token add, and native project export are probe-detected |
 | older Commander installs | warning Degraded | Runtime probes disable rotation-info JSON readback, `secrets-manager token add`, native `pam project export` |

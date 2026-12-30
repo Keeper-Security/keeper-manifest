@@ -149,7 +149,7 @@ No SaaS rotation apply proof is claimed until that PAM user UID exists.
 
 ### rotation-policy.v1
 
-- User-requested showcase command `examples/demo/showcase/05-jit-and-rotation.yaml` planned two `jit_access` CREATE rows and did not exercise `rotation-policy.v1`.
+- User-requested showcase command (legacy `05-jit-and-rotation.yaml`, superseded by `examples/jit/jit-access-with-rotation-link.yaml`) planned two `jit_access` CREATE rows and did not exercise `rotation-policy.v1`.
 - Dedicated plan: `examples/rotation/rotation-policy.yaml`
 - Plan result: `update rotation_policy res.prod-pam-web-01`, title `prod-linux-pam-daily`
 - Apply not run: no confirmed lab PAM user record UID in this pass.

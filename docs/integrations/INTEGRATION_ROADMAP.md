@@ -58,8 +58,8 @@ Adapt commands to whichever validation your change touches.
 - **Persona anchor:** [`docs/use-cases/README.md`](../use-cases/README.md)
 - **Capability status:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)
 - **Matrix:** [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
-- **Design notes extractor:** `SYNC_UPSTREAM_EXTRACTOR.md`
+- **Capability surface extractor:** [`scripts/sync_upstream.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/scripts/sync_upstream.py) (see [`COMMANDER.md`](../capabilities/COMMANDER.md#automated-capability-mirror))
 
 ## Design notes
 
-Release engineering annotates each surfaced integration with versioning + distribution channel expectations (PyPI vs Helm vs Git submodule). Maintain alignment between roadmap tables and sanitized evidence under `docs/live-proof/` before expanding external claims.
+Release engineering annotates each surfaced integration with versioning + distribution channel expectations (PyPI vs Helm vs Git submodule). Maintain alignment between roadmap tables and sanitized evidence in [docs/capabilities/LIVE_TEST_RESULTS.md](../capabilities/LIVE_TEST_RESULTS.md) before expanding external claims.

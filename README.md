@@ -53,7 +53,7 @@ keeper-manifest doctor
 
 Switch `--provider mock` to `--provider commander` to reconcile against a live Keeper tenant. Pin an owned 22-character folder UID (from `keeper shell` → `ls -l -f`) with `--folder-uid <uid>` or `KEEPER_DECLARATIVE_FOLDER=<uid>`, and set `KEEPER_CONFIG` (leading `/` on POSIX, `C:\` / `D:\` on Windows) if `config.json` is outside `~/.keeper/config.json`. Run `keeper-manifest plan` then `keeper-manifest apply --provider commander` interactively, or pass `--plan <file> --expected-plan-sha256 <64-hex>` for non-mock `--auto-approve`.
 
-**Python vs Rust runtime split:** Whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP) are **Python-only in this release** (`keeper-manifest` `1.2.1`, `keepercommander==18.2.2`). The Rust runtime (`keeper-manifest-rs` `v0.2.0`) provides `mcp serve`, case-insensitive `ots_re` `(?i)` share-link redaction, and `holds_secret()`.
+**Python vs Rust runtime split:** Whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP) are **Python-only in this release** (`keeper-manifest` `1.2.0`, `keepercommander==18.2.2`). The Rust runtime (`keeper-manifest-rs` `v0.2.0`) provides `mcp serve`, case-insensitive `ots_re` `(?i)` share-link redaction, and `holds_secret()`.
 
 ### Documentation
 

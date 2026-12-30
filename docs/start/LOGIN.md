@@ -44,6 +44,20 @@ pair of outer quotes (covering common `cmd.exe` quoting such as
 path does not exist and Commander exits non-zero with a login prompt,
 passthrough commands append an explicit missing-path hint to `stderr`.
 
+> **Windows PowerShell 5.1:** PowerShell 5.1 strips inner `"` inside
+> single-quoted arguments passed to native executables such as `keeper-run`,
+> so pass Commander tokens as separate arguments or escape `\"`. When checking
+> exit code `2` (changes or drift detected), inspect `$LASTEXITCODE` directly
+> because `powershell.exe -Command` converts non-zero native exit codes into
+> process exit `1`.
+>
+> **RHEL / Rocky / Fedora Linux:** Default `umask 0002` creates `.venv/bin` or
+> `~/.keeper` with `0775` (group-writable), which executable-trust and
+> `drift-watch` state checks refuse. Run `chmod go-w .venv/bin` and
+> `chmod 0700 ~/.keeper` (or set `umask 0022`), and `cd` into a project
+> directory instead of running from `$HOME` when `KEEPER_BIN` is under
+> `~/.local/bin`.
+
 An existing authorized Commander config can also supply the account when
 `KEEPER_EMAIL` is unset. When `KEEPER_EMAIL` is set, it must match that config's
 account (case-insensitively); a mismatch fails before login. Select a matching
