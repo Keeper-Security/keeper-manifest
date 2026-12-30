@@ -18,13 +18,23 @@ from keeper_manifest.core.safe_subprocess import (
 from keeper_manifest.providers import k8s_eso_provider, terraform_provider
 
 
+def _stub_name(tool_name: str) -> str:
+    return f"{tool_name}.cmd" if os.name == "nt" else tool_name
+
+
 def _make_stub(path: Path, marker: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        f"#!/bin/sh\necho \"SEEN:${{KSM_CONFIG:-NONE}}\" > '{marker}'\necho '{{}}'\n",
-        encoding="utf-8",
-    )
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    if os.name == "nt" and path.suffix.lower() in {".cmd", ".bat"}:
+        path.write_text(
+            f'@echo off\r\necho SEEN:%KSM_CONFIG%> "{marker}"\r\necho {{}}\r\n',
+            encoding="utf-8",
+        )
+    else:
+        path.write_text(
+            f"#!/bin/sh\necho \"SEEN:${{KSM_CONFIG:-NONE}}\" > '{marker}'\necho '{{}}'\n",
+            encoding="utf-8",
+        )
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
 
 
@@ -37,7 +47,7 @@ def test_resolver_rejects_sibling_git_checkout_and_symlink_into_it(
     sibling_repo = tmp_path / "sibling-repo"
     (sibling_repo / ".git").mkdir(parents=True)
     marker = tmp_path / "marker.txt"
-    fake_bin = _make_stub(sibling_repo / "bin" / "km-sibling-tool", marker)
+    fake_bin = _make_stub(sibling_repo / "bin" / _stub_name("km-sibling-tool"), marker)
 
     monkeypatch.chdir(caller_cwd)
     monkeypatch.setenv("PATH", str(fake_bin.parent))
@@ -49,7 +59,7 @@ def test_resolver_rejects_sibling_git_checkout_and_symlink_into_it(
     # Symlink outside repo pointing into sibling git checkout must also fail closed.
     clean_bin_dir = tmp_path / "clean-bin"
     clean_bin_dir.mkdir()
-    link = clean_bin_dir / "km-link-tool"
+    link = clean_bin_dir / _stub_name("km-link-tool")
     link.symlink_to(fake_bin)
     monkeypatch.setenv("PATH", str(clean_bin_dir))
     with pytest.raises(FileNotFoundError, match="Git checkout"):
@@ -57,10 +67,15 @@ def test_resolver_rejects_sibling_git_checkout_and_symlink_into_it(
     assert not marker.exists()
 
     # Non-repo clean executable resolves cleanly under resolve_executable.
-    clean_bin = _make_stub(clean_bin_dir / "km-clean-tool", marker)
-    assert resolve_executable("km-clean-tool", cwd=caller_cwd) == os.path.abspath(clean_bin)
+    clean_bin = _make_stub(clean_bin_dir / _stub_name("km-clean-tool"), marker)
+    resolved_clean = resolve_executable("km-clean-tool", cwd=caller_cwd)
+    assert os.path.normcase(resolved_clean) == os.path.normcase(os.path.abspath(clean_bin))
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: /opt/homebrew and /home/linuxbrew",
+)
 def test_homebrew_root_git_exemption_is_strictly_scoped() -> None:
     assert _is_homebrew_root_git_exempt("/opt/homebrew/bin/kubectl", "/opt/homebrew") is True
     assert (
@@ -123,7 +138,7 @@ def test_k8s_eso_rejects_sibling_kubectl_and_scrubs_ksm_env(
     sibling_repo = tmp_path / "evil-repo"
     (sibling_repo / ".git").mkdir(parents=True)
     marker = tmp_path / "k8s-marker.txt"
-    _make_stub(sibling_repo / "bin" / "kubectl", marker)
+    _make_stub(sibling_repo / "bin" / _stub_name("kubectl"), marker)
 
     monkeypatch.chdir(caller_cwd)
     monkeypatch.setenv("PATH", str(sibling_repo / "bin"))
@@ -159,7 +174,7 @@ def test_terraform_rejects_sibling_binary_and_scrubs_ksm_env(
     sibling_repo = tmp_path / "evil-tf-repo"
     (sibling_repo / ".git").mkdir(parents=True)
     marker = tmp_path / "tf-marker.txt"
-    _make_stub(sibling_repo / "bin" / "terraform", marker)
+    _make_stub(sibling_repo / "bin" / _stub_name("terraform"), marker)
 
     manifest = TerraformIntegrationManifestV1.model_validate(
         {
@@ -191,5 +206,8 @@ def test_terraform_rejects_sibling_binary_and_scrubs_ksm_env(
     assert "KSM_CLIENT_KEY" not in env
     assert "KEEPER_TOKEN" not in env
     assert "TF_CLI_ARGS_plan" not in env
-    assert env.get("TF_VAR_env") == "prod"
+    if os.name == "nt":
+        assert {k.upper(): v for k, v in env.items()}.get("TF_VAR_ENV") == "prod"
+    else:
+        assert env.get("TF_VAR_env") == "prod"
     assert env.get("AWS_PROFILE") == "tf-reader"

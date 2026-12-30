@@ -16,6 +16,14 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT_PATH = ROOT / "scripts/security/mitigate_dependency_cves.py"
+_POSIX_BASH_ONLY = pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes GitHub Actions bash/jq scripts",
+)
+_POSIX_CVE_GIT_ONLY = pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: mitigate_dependency_cves._run_git_head_sha resolves git from POSIX trusted system dirs",
+)
 
 
 def _load_cve_module() -> Any:
@@ -332,6 +340,7 @@ def _setup_commander_repo_and_bundle(tmp_path: Path) -> tuple[Path, Path, str, s
     return repo_dir, bundle, head_sha, new_sha
 
 
+@_POSIX_CVE_GIT_ONLY
 def test_commander_bump_validator_accepts_clean_bundle(tmp_path: Path) -> None:
     repo_dir, bundle, head_sha, _ = _setup_commander_repo_and_bundle(tmp_path)
     out_dir = tmp_path / "validated"
@@ -365,6 +374,7 @@ def test_commander_bump_validator_accepts_clean_bundle(tmp_path: Path) -> None:
     assert "Lockfile CVE Audit Summary" not in pr_body
 
 
+@_POSIX_CVE_GIT_ONLY
 @pytest.mark.parametrize(
     "tamper_kind",
     [
@@ -446,6 +456,7 @@ def test_commander_bump_validator_rejects_poisoned_bundles(
 # ---------------------------------------------------------------------------
 
 
+@_POSIX_BASH_ONLY
 def test_plan_composite_has_zero_write_token_or_comment_steps_and_refuses_in_job_comment(
     tmp_path: Path,
 ) -> None:
@@ -487,6 +498,7 @@ def test_plan_composite_has_zero_write_token_or_comment_steps_and_refuses_in_job
         assert "SECRET_TOKEN_CANARY" not in refused_tok.stdout + refused_tok.stderr
 
 
+@_POSIX_BASH_ONLY
 def test_trusted_plan_comment_composite_never_checks_out_pr_and_validates_counts_strictly(
     tmp_path: Path,
 ) -> None:
@@ -560,6 +572,7 @@ def test_trusted_plan_comment_composite_never_checks_out_pr_and_validates_counts
 # ---------------------------------------------------------------------------
 
 
+@_POSIX_BASH_ONLY
 @pytest.mark.parametrize(
     "raw_output,exit_code",
     [
@@ -613,6 +626,7 @@ def test_older_composite_plan_fails_closed_on_malformed_or_conflicted_output(
     assert "SECRET_MARKER" not in res.stdout + res.stderr + out_text
 
 
+@_POSIX_BASH_ONLY
 def test_older_composite_accepts_valid_plan_and_non_json_validate(tmp_path: Path) -> None:
     action_doc = _load_yaml(".github/actions/keeper-manifest/action.yml")
     run_step = action_doc["runs"]["steps"][-1]["run"]
@@ -679,6 +693,7 @@ def test_no_cve_scanning_on_github_runners_and_local_taskfile_wired() -> None:
     assert "mitigate_dependency_cves.py mitigate" in json.dumps(tasks["cve-mitigate"])
 
 
+@_POSIX_BASH_ONLY
 def test_cve_mitigation_end_to_end_auto_mitigates_patched_and_preserves_unpatched_orjson(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -813,6 +828,7 @@ def test_cve_mitigation_end_to_end_auto_mitigates_patched_and_preserves_unpatche
     assert "`extra:langchain`" in report
 
 
+@_POSIX_CVE_GIT_ONLY
 def test_cve_mitigation_unpatched_only_triggers_issue_mode_without_file_changes(
     tmp_path: Path,
 ) -> None:
@@ -884,6 +900,7 @@ def test_cve_mitigation_unpatched_only_triggers_issue_mode_without_file_changes(
     )
 
 
+@_POSIX_BASH_ONLY
 def test_pip_audit_crash_fails_closed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -899,6 +916,7 @@ def test_pip_audit_crash_fails_closed(
         )
 
 
+@_POSIX_CVE_GIT_ONLY
 def test_validate_bundle_rejects_constraint_downgrade_and_tampered_commander_pin(
     tmp_path: Path,
 ) -> None:
@@ -988,6 +1006,7 @@ def test_validate_bundle_rejects_constraint_downgrade_and_tampered_commander_pin
 # ---------------------------------------------------------------------------
 
 
+@_POSIX_BASH_ONLY
 @pytest.mark.parametrize(
     "tag,workflow_ref,release_state,compare_main,compare_rel,expected_ok",
     [
@@ -1062,6 +1081,7 @@ def test_sbom_pipeline_validates_dispatch_ref_release_and_branch_ancestry(
         ).strip() == commit_sha
 
 
+@_POSIX_BASH_ONLY
 def test_sbom_pipeline_detects_tag_move_toctou_across_checkouts(tmp_path: Path) -> None:
     sbom = _load_yaml(".github/workflows/keeper-manifest-sbom-pipeline.yml")
     gen_steps = sbom["jobs"]["generate-keeper-manifest"]["steps"]
@@ -1139,6 +1159,7 @@ def test_sbom_pipeline_detects_tag_move_toctou_across_checkouts(tmp_path: Path) 
 # ---------------------------------------------------------------------------
 
 
+@_POSIX_BASH_ONLY
 def test_secret_scan_workflow_fetches_default_branch_baseline_fail_closed(tmp_path: Path) -> None:
     wf = _load_yaml(".github/workflows/secret-scan.yml")
     raw = (ROOT / ".github/workflows/secret-scan.yml").read_text(encoding="utf-8")
@@ -1190,6 +1211,7 @@ def test_ci_and_local_gates_run_bandit_across_integrations_and_scripts() -> None
     assert "scripts" in local_gate
 
 
+@_POSIX_BASH_ONLY
 def test_pr_plan_on_pr_step_executes_cleanly_and_rejects_partial_summary(tmp_path: Path) -> None:
     pr_wf = _load_yaml(".github/workflows/keeper-manifest-plan-on-pr.yml")
     plan_run = next(
@@ -1299,6 +1321,7 @@ def test_ci_publish_and_release_please_hygiene() -> None:
             assert " # v" in line, f"Missing version tag comment on {line.strip()!r}"
 
 
+@_POSIX_BASH_ONLY
 def test_cli_manifest_paths_use_double_dash_and_cred_scan_fails_closed(tmp_path: Path) -> None:
     plan_action = _load_yaml(".github/actions/keeper-manifest-plan/action.yml")
     plan_step = next(s for s in plan_action["runs"]["steps"] if s.get("id") == "plan")

@@ -935,6 +935,7 @@ class TestExtendedFsBoundaryHelpers:
 
         # Rollback restores previous file when commit fails mid-way.
         real_rename = os.rename
+        real_replace = os.replace
         calls = {"n": 0}
 
         def _flaky_rename(
@@ -949,7 +950,18 @@ class TestExtendedFsBoundaryHelpers:
                 raise OSError("simulated rename failure")
             real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
+        def _flaky_replace(
+            src: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+            dst: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        ) -> None:
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise OSError("simulated rename failure")
+            real_replace(src, dst)
+
         monkeypatch.setattr(fs.os, "rename", _flaky_rename)
+        if os.name == "nt":
+            monkeypatch.setattr(fs.os, "replace", _flaky_replace)
         with pytest.raises(OSError, match="simulated rename failure"):
             fs.publish_staged_bundle(
                 target,

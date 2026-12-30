@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -283,6 +284,10 @@ def test_sleep_past_totp_edge_sleeps_at_edge(monkeypatch) -> None:
 # ── auth_helper additional coverage ───────────────────────────────────────
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: load_helper_from_path requires POSIX os.getuid and O_NOFOLLOW",
+)
 def test_load_helper_from_path_raises_on_missing_file(tmp_path) -> None:
     """load_helper_from_path raises CapabilityError when file doesn't exist."""
     from keeper_manifest.auth.helper import load_helper_from_path
@@ -292,6 +297,10 @@ def test_load_helper_from_path_raises_on_missing_file(tmp_path) -> None:
         load_helper_from_path(tmp_path / "nonexistent.py")
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: load_helper_from_path requires POSIX os.getuid and O_NOFOLLOW",
+)
 def test_load_helper_from_path_raises_on_missing_protocol(tmp_path) -> None:
     """load_helper_from_path raises CapabilityError when helper lacks required methods."""
     from keeper_manifest.auth.helper import load_helper_from_path
@@ -304,6 +313,10 @@ def test_load_helper_from_path_raises_on_missing_protocol(tmp_path) -> None:
         load_helper_from_path(helper_file)
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: load_helper_from_path requires POSIX os.getuid and O_NOFOLLOW",
+)
 def test_load_helper_from_path_returns_helper_with_protocol(tmp_path) -> None:
     """load_helper_from_path returns module exposing load_keeper_creds and keeper_login."""
     from keeper_manifest.auth.helper import load_helper_from_path
@@ -334,6 +347,10 @@ def test_load_helper_from_path_rejects_relative_checkout_paths(
         load_helper_from_path("relative_helper.py")
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: load_helper_from_path requires POSIX os.getuid and O_NOFOLLOW",
+)
 def test_load_helper_from_path_rejects_helpers_inside_git_worktree(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -396,10 +396,11 @@ def test_371_scim_live_refreshes_session_after_cli_and_in_finally(
 
     def fake_subproc(cmd: list[str], **_kw: Any) -> _sp.CompletedProcess[str]:
         if "plan" in cmd:
+            from keeper_manifest.core.path_guard import atomic_write_text
+
             out_path = Path(cmd[cmd.index("--out") + 1])
             payload = {"changes": []}
-            out_path.write_text(json.dumps(payload), encoding="utf-8")
-            out_path.chmod(0o600)
+            atomic_write_text(out_path, json.dumps(payload), mode=0o600)
             from keeper_manifest.core.boundaries.untrusted_input import compute_canonical_sha256
 
             sha = compute_canonical_sha256(payload)

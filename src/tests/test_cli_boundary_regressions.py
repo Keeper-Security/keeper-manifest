@@ -359,7 +359,9 @@ def test_write_opa_capabilities_writes_owner_only_mode(
     )
     caps_path = Path(
         _write_opa_capabilities(
-            str(tmp_path), {"PATH": os.environ.get("PATH", "")}, opa_exe="/usr/bin/true"
+            str(tmp_path),
+            {"PATH": os.environ.get("PATH", "")},
+            opa_exe=os.path.abspath(sys.executable),
         )
     )
     assert caps_path.is_file()

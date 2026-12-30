@@ -160,6 +160,7 @@ def test_state_from_seeds_mock_provider_before_target_plan(
             "--allow-delete",
             str(target),
         ],
+        env={"COLUMNS": "140"},
         catch_exceptions=False,
     )
     assert result.exit_code == EXIT_CHANGES, result.output

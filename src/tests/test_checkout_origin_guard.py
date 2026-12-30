@@ -152,6 +152,8 @@ def test_assert_checkout_module_origins_rejects_external_namespace_path(
 
 
 def test_check_checkout_origin_cli_positive() -> None:
+    if not (_REPO_ROOT / ".git").exists():
+        pytest.skip("requires a .git checkout")
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     result = subprocess.run(

@@ -13,6 +13,10 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+_POSIX_ONLY = pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes GitHub composite action bash scripts",
+)
 
 
 def action(name: str) -> dict[str, Any]:
@@ -47,6 +51,7 @@ def stub(tmp_path: Path, name: str, body: str) -> None:
     target.chmod(0o755)
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("provider", ["commander", "service", "unknown"])
 def test_plan_rejects_live_provider_before_install(tmp_path: Path, provider: str) -> None:
     guard = step("plan", "Enforce offline review boundary")
@@ -67,6 +72,7 @@ def test_pr_example_has_read_only_token_and_no_comment_default() -> None:
     assert action("plan")["inputs"]["post_comment"]["default"] == "false"
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("key", ["KSM_CONFIG", "KEEPER_PASSWORD", "KEEPER_MANIFEST_KSM_CONFIG"])
 def test_plan_rejects_inherited_keeper_credentials(tmp_path: Path, key: str) -> None:
     result = run_script(
@@ -103,6 +109,7 @@ def _stub_drift_venv(tmp_path: Path, body: str) -> Path:
     return venv_dir
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("name", ["plan", "drift"])
 @pytest.mark.parametrize(
     "raw",
@@ -133,6 +140,7 @@ def test_plan_output_malformed_fails_closed(tmp_path: Path, name: str, raw: str)
     assert not (tmp_path / "output").exists()
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("name", ["plan", "drift"])
 def test_only_numeric_counts_reach_report(tmp_path: Path, name: str) -> None:
     body = 'printf "%s" "$FAKE_JSON"; echo SECRET_MARKER >&2; exit 2\n'
@@ -164,6 +172,7 @@ def test_only_numeric_counts_reach_report(tmp_path: Path, name: str) -> None:
     assert not list(tmp_path.glob("*.stderr"))
 
 
+@_POSIX_ONLY
 def test_drift_issue_identity_is_stable_per_manifest_without_revealing_path(
     tmp_path: Path,
 ) -> None:
@@ -189,6 +198,7 @@ def test_drift_issue_identity_is_stable_per_manifest_without_revealing_path(
     assert keys[0] != keys[1]
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize(
     "event,protected,ref",
     [
@@ -214,6 +224,7 @@ def test_drift_requires_protected_scheduled_default_ref(
     assert result.returncode != 0
 
 
+@_POSIX_ONLY
 def test_drift_requires_canonical_scoped_uid_and_folder(tmp_path: Path) -> None:
     script = step("drift", "Materialize scoped KSM config")["run"]
     result = run_script(tmp_path, script, KSM_CONFIG='{"secret":"SECRET_MARKER"}')
@@ -222,6 +233,7 @@ def test_drift_requires_canonical_scoped_uid_and_folder(tmp_path: Path) -> None:
     assert not (tmp_path / "github_env").exists()
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("name", ["plan", "drift"])
 @pytest.mark.parametrize("exit_code", [0, 2, 4, 1, 7])
 def test_plan_status_and_no_command_output_leaks(tmp_path: Path, name: str, exit_code: int) -> None:
@@ -251,6 +263,7 @@ def test_plan_status_and_no_command_output_leaks(tmp_path: Path, name: str, exit
         assert "steps.plan.outputs.plan_exit == '4'" in step(name, "Fail on conflicts")["if"]
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("name", ["plan", "drift"])
 def test_missing_lock_fails_without_running_installer(tmp_path: Path, name: str) -> None:
     for command in ("python", "uv"):
@@ -265,6 +278,7 @@ def test_missing_lock_fails_without_running_installer(tmp_path: Path, name: str)
     assert "SECRET_MARKER" not in result.stdout + result.stderr
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("name", ["plan", "drift"])
 def test_install_hashes_and_scrubbed_secret_env(tmp_path: Path, name: str) -> None:
     (tmp_path / "reviewed.lock").write_text("# fake lock; installer is stubbed\n")
@@ -295,6 +309,7 @@ def test_install_hashes_and_scrubbed_secret_env(tmp_path: Path, name: str) -> No
     assert "SECRET_MARKER" not in result.stdout + result.stderr
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("name", ["plan", "drift"])
 def test_only_mock_plan_accepts_locked_uv_fallback(tmp_path: Path, name: str) -> None:
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "keeper-manifest"\n')
@@ -315,6 +330,7 @@ def test_only_mock_plan_accepts_locked_uv_fallback(tmp_path: Path, name: str) ->
     assert "SECRET_MARKER" not in result.stdout + result.stderr
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("bad_uid", ["", "path/name", "A" * 21, "A" * 21 + "B", "A" * 22 + "=="])
 @pytest.mark.parametrize(
     "key", ["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID", "KEEPER_DECLARATIVE_FOLDER"]
@@ -333,6 +349,7 @@ def test_drift_rejects_noncanonical_pins(tmp_path: Path, bad_uid: str, key: str)
     assert "SECRET_MARKER" not in result.stdout + result.stderr
 
 
+@_POSIX_ONLY
 def test_drift_materializes_only_after_valid_scope_and_cleans_up(tmp_path: Path) -> None:
     guard = run_script(
         tmp_path,
@@ -362,6 +379,7 @@ def test_drift_materializes_only_after_valid_scope_and_cleans_up(tmp_path: Path)
     assert not config.exists()
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("name", ["plan-comment", "drift"])
 @pytest.mark.parametrize("existing", [False, True])
 def test_github_posts_only_safe_generic_count_report(
@@ -418,6 +436,7 @@ def test_github_posts_only_safe_generic_count_report(
     assert ("PATCH" if existing else "POST") in (tmp_path / "gh-args").read_text()
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("name", ["plan", "drift"])
 def test_installer_failure_never_prints_diagnostics(tmp_path: Path, name: str) -> None:
     (tmp_path / "reviewed.lock").write_text("# stubbed\n")
@@ -431,6 +450,7 @@ def test_installer_failure_never_prints_diagnostics(tmp_path: Path, name: str) -
     assert "SECRET_MARKER" not in result.stdout + result.stderr
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("name", ["plan-comment", "drift"])
 @pytest.mark.parametrize("response", ["", "null", "{}", "[42]", "SECRET_MARKER"])
 def test_malformed_github_list_never_posts_or_leaks(
@@ -449,6 +469,7 @@ def test_malformed_github_list_never_posts_or_leaks(
     assert "SECRET_MARKER" not in result.stdout + result.stderr
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("response", ["", "null", '{"number":"SECRET_MARKER"}', '{"number":true}'])
 def test_malformed_created_issue_never_becomes_output(tmp_path: Path, response: str) -> None:
     report = tmp_path / "report.md"
@@ -474,6 +495,7 @@ def test_malformed_created_issue_never_becomes_output(tmp_path: Path, response: 
     assert "SECRET_MARKER" not in result.stdout + result.stderr
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("config", ["", "null", "[]", "{}", "SECRET_MARKER"])
 def test_drift_invalid_config_never_materializes(tmp_path: Path, config: str) -> None:
     result = run_script(
