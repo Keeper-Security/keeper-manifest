@@ -117,6 +117,28 @@ def test_epm_policy_create_assigns_wildcard_and_returns_real_uid(
     assert len(outcomes) == 1
     assert outcomes[0].action == "create"
     assert outcomes[0].keeper_uid == "POL_UID_12345678"
+    # Omitted collections/target_groups must NOT auto-assign ["*"] (all agents).
+    assert assigned_calls == []
+
+    # Explicit collections: ["*"] assigns wildcard as declared.
+    explicit_change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="cmd-justify-all",
+        resource_type="epm_policy_rule",
+        title="fix23-py-cmd-justify-all",
+        after={
+            "name": "fix23-py-cmd-justify-all",
+            "policy_type": "command",
+            "control": ["justify"],
+            "status": "enforce",
+            "enable": "on",
+            "collections": ["*"],
+        },
+    )
+    explicit_outcomes = provider.apply_epm_policy_plan(
+        Plan("fix23-manifest", [explicit_change], ["cmd-justify-all"])
+    )
+    assert explicit_outcomes[0].keeper_uid == "POL_UID_12345678"
     assert assigned_calls == [{"policy": ["POL_UID_12345678"], "collection": ["*"]}]
 
 
@@ -157,6 +179,52 @@ def test_epm_policy_create_explicit_empty_collections_skips_assign(
         },
     )
     outcomes = provider.apply_epm_policy_plan(Plan("empty-cols", [change], ["cmd-empty-cols"]))
+
+    assert len(outcomes) == 1
+    assert outcomes[0].action == "create"
+    assert assigned_calls == []
+
+
+def test_epm_policy_create_explicit_empty_collections_does_not_fall_through_to_target_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, _params = _make_epm_provider(monkeypatch)
+    assigned_calls: list[dict[str, Any]] = []
+
+    class FakeAdd:
+        def execute(self, _params: Any, **kwargs: Any) -> None:
+            print(
+                f'Successfully created policy "{kwargs["policy_name"]}" '
+                "with Policy ID: POL_UID_EMPTY_2"
+            )
+
+    class FakeAssign:
+        def execute(self, _params: Any, **kwargs: Any) -> None:
+            assigned_calls.append(kwargs)
+
+    _install_fake_pedm(
+        monkeypatch,
+        PedmPolicyAddCommand=FakeAdd,
+        PedmPolicyAssignCommand=FakeAssign,
+    )
+    change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="cmd-empty-cols-tg",
+        resource_type="epm_policy_rule",
+        title="cmd-empty-cols-tg",
+        after={
+            "name": "cmd-empty-cols-tg",
+            "policy_type": "command",
+            "control": ["justify"],
+            "status": "enforce",
+            "enable": "on",
+            "collections": [],
+            "target_groups": ["should-not-assign"],
+        },
+    )
+    outcomes = provider.apply_epm_policy_plan(
+        Plan("empty-cols-tg", [change], ["cmd-empty-cols-tg"])
+    )
 
     assert len(outcomes) == 1
     assert outcomes[0].action == "create"

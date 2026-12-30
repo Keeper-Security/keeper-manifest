@@ -324,7 +324,9 @@ def _extract_nhis_from_manifest_doc(
                     "status": "active",
                     "active": not _is_expired(item.get("expires_at")),
                     "rotation_schedule_days": item.get("rotation_schedule_days"),
-                    "requires_human_approval": bool(item.get("requires_human_approval", True)),
+                    "requires_human_approval": normalize_report_bool(
+                        item.get("requires_human_approval")
+                    ),
                     "expires_at": item.get("expires_at"),
                     "pinned": True,
                     "key_count": 1,

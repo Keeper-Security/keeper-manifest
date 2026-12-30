@@ -475,6 +475,12 @@
   },
   {
     "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_epm.py",
+    "scope": "_epm_policy_uid_snapshot",
+    "sink": "importlib.import_module",
+    "count": 1
+  },
+  {
+    "path": "src/keeper_manifest/providers/_commander_mixins/workflow_epm_epm.py",
     "scope": "_lookup_policy_uid_by_name",
     "sink": "importlib.import_module",
     "count": 1

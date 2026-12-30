@@ -178,22 +178,50 @@ def _vault_file(
             "title": row.title,
             "keeper_uid": row.keeper_uid,
         }
-        if notes and row.payload.get("notes"):
-            record["notes"] = row.payload["notes"]
+        notes_stripped = False
+        raw_notes = row.payload.get("notes")
+        if notes and raw_notes:
+            if holds_secret(raw_notes):
+                notes_stripped = True
+            else:
+                record["notes"] = raw_notes
         fields = _export_fields(row.payload.get("fields") or [])
         if fields:
             record["fields"] = fields
         custom = _export_custom(row.payload.get("custom") or [])
         if custom:
             record["custom"] = custom
+        custom_stripped = False
         if find_credential_values({"records": [record]}):
             record.pop("fields", None)
+            if find_credential_values({"records": [record]}):
+                if record.pop("notes", None) is not None:
+                    notes_stripped = True
+                if find_credential_values({"records": [record]}):
+                    if record.pop("custom", None) is not None:
+                        custom_stripped = True
+        if notes_stripped:
+            export.skip(
+                VAULT,
+                row.title,
+                "record exported without its notes, because they hold a value that is not "
+                "safe to write; notes are not tracked",
+                row.keeper_uid,
+            )
         if fields is None or ("fields" not in record and fields):
             export.skip(
                 VAULT,
                 row.title,
                 "record exported without its fields, because one holds a value that is not "
                 "safe to write; those fields are not tracked",
+                row.keeper_uid,
+            )
+        if custom_stripped:
+            export.skip(
+                VAULT,
+                row.title,
+                "record exported without its custom fields, because one holds a value that is "
+                "not safe to write; those custom fields are not tracked",
                 row.keeper_uid,
             )
         refs[row.keeper_uid], records[ref] = ref, record

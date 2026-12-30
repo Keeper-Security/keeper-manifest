@@ -618,3 +618,17 @@ def test_invalid_declared_owner_is_not_evidence_of_ownership():
     assert report["nhis"][0]["owner"] is None
     assert report["tier_compliance"]["evidence_complete"] is False
     assert report["tier_optimization"]["tier_compliant"] is None
+
+
+def test_api_key_without_uid_ref_and_without_approval_defaults_to_none():
+    from keeper_manifest.cli._report._nhi_collect import _extract_nhis_from_manifest_doc
+
+    rows = _extract_nhis_from_manifest_doc(
+        {
+            "schema": "enterprise-api-key.v1",
+            "api_keys": [{"name": "ci-key-no-uid-ref", "access_tier": "high_risk"}],
+        },
+        "manifest:api-keys",
+    )
+    assert len(rows) == 1
+    assert rows[0]["requires_human_approval"] is None

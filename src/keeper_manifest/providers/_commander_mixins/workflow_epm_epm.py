@@ -165,6 +165,15 @@ def _epm_manifest_watchlist_name_maps(
     return uid_ref_to_name, name_to_uid_ref
 
 
+def _epm_declared_collections(mapping: Mapping[str, Any]) -> list[str]:
+    raw = (
+        mapping["collections"]
+        if mapping.get("collections") is not None
+        else mapping.get("target_groups")
+    )
+    return _epm_split_list(raw)
+
+
 def _epm_desired_policy_groups(manifest_source: Any) -> dict[str, set[str]]:
     """Map desired policy name / uid_ref -> declared target_groups/collections tokens."""
     data = _source_dict(manifest_source)
@@ -175,7 +184,7 @@ def _epm_desired_policy_groups(manifest_source: Any) -> dict[str, set[str]]:
     for row in policies:
         if not isinstance(row, Mapping):
             continue
-        refs = set(_epm_split_list(row.get("collections") or row.get("target_groups")))
+        refs = set(_epm_declared_collections(row))
         name = row.get("name")
         uid_ref = row.get("uid_ref")
         if name not in (None, ""):
@@ -244,12 +253,15 @@ def _epm_collection_uid_maps(
     params: Any,
     *,
     sync: bool = False,
-) -> tuple[dict[str, str], dict[str, str]]:
-    """Return ``(name -> collection_uid, collection_uid -> name)`` from live PEDM collections."""
+    raise_on_error: bool = False,
+) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """Return ``(name -> [collection_uid, ...], collection_uid -> name)`` from live PEDM collections."""
     if params is None or not getattr(params, "session_token", None):
         return {}, {}
-    name_to_uid: dict[str, str] = {}
+    name_to_uids: dict[str, list[str]] = {}
     uid_to_name: dict[str, str] = {}
+    plugin_ok = False
+    plugin_exc: Exception | None = None
     try:
         admin_plugin = commander_module("keepercommander.pedm.admin_plugin")  # noqa: PLC0415
 
@@ -263,17 +275,22 @@ def _epm_collection_uid_maps(
                 continue
             name = _epm_collection_data_name(getattr(coll, "collection_data", None))
             if name:
-                name_to_uid.setdefault(name, uid)
+                bucket = name_to_uids.setdefault(name, [])
+                if uid not in bucket:
+                    bucket.append(uid)
                 uid_to_name[uid] = name
-    except (CapabilityError, ImportError, AttributeError, TypeError, ValueError):
-        pass
+        plugin_ok = True
+    except (CapabilityError, ImportError, AttributeError, TypeError, ValueError) as exc:
+        plugin_exc = exc
 
-    if name_to_uid:
-        return name_to_uid, uid_to_name
+    if name_to_uids:
+        return name_to_uids, uid_to_name
 
     # Fallback: query PedmCollectionListCommand when admin_plugin cache is unavailable.
     import importlib
 
+    cli_ok = False
+    cli_exc: Exception | None = None
     try:
         list_cls = getattr(
             importlib.import_module(_EPM_COMMAND_MODULE), "PedmCollectionListCommand"
@@ -306,11 +323,26 @@ def _epm_collection_uid_maps(
                             name = part.strip().split("=", 1)[1].strip()
                             break
                 if name:
-                    name_to_uid.setdefault(name, uid)
+                    bucket = name_to_uids.setdefault(name, [])
+                    if uid not in bucket:
+                        bucket.append(uid)
                     uid_to_name[uid] = name
-    except (ImportError, AttributeError, TypeError, ValueError):
-        pass
-    return name_to_uid, uid_to_name
+        cli_ok = True
+    except (CapabilityError, ImportError, AttributeError, TypeError, ValueError) as exc:
+        cli_exc = exc
+    if raise_on_error and not plugin_ok and not cli_ok:
+        err = cli_exc or plugin_exc
+        if isinstance(err, CapabilityError):
+            raise err
+        raise CapabilityError(
+            reason=(
+                "EPM pre-create collection snapshot failed "
+                f"({type(err).__name__ if err else 'unknown'})"
+            ),
+            resource_type="epm_collection",
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        ) from err
+    return name_to_uids, uid_to_name
 
 
 def _normalize_discovered_collection_refs(
@@ -454,9 +486,113 @@ def _epm_extract_marker_dict(value: Any) -> dict[str, Any] | None:
                 nested = json.loads(nested)
             except json.JSONDecodeError:
                 nested = None
-        if isinstance(nested, Mapping) and nested.get("manager") == "keeper-manifest":
+        if (
+            isinstance(nested, Mapping)
+            and nested.get("manager") == "keeper-manifest"
+            and nested.get("manifest")
+        ):
             return dict(nested)
     return None
+
+
+def _epm_decode_raw_marker_payload(
+    raw: Any,
+    *,
+    field_name: str,
+    policy_uid: str,
+    uid_ref: str,
+) -> tuple[bool, Mapping[str, Any] | None]:
+    """Decode a raw ``admin_data`` or ``data`` payload; raise CapabilityError if malformed."""
+    if raw is None:
+        return False, None
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise CapabilityError(
+                reason=f'EPM policy "{policy_uid}" has unreadable {field_name} marker payload',
+                uid_ref=uid_ref,
+                resource_type="epm_policy",
+                next_action="remove or reconcile the existing ownership marker before adopting",
+            ) from exc
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return False, None
+        try:
+            raw = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise CapabilityError(
+                reason=(
+                    f'EPM policy "{policy_uid}" has unparseable JSON in {field_name}; '
+                    "refusing to overwrite"
+                ),
+                uid_ref=uid_ref,
+                resource_type="epm_policy",
+                next_action="remove or reconcile the existing ownership marker before adopting",
+            ) from exc
+    if isinstance(raw, Mapping):
+        if not raw:
+            return False, None
+        return True, raw
+    raise CapabilityError(
+        reason=(
+            f'EPM policy "{policy_uid}" has non-object {field_name} payload; refusing to overwrite'
+        ),
+        uid_ref=uid_ref,
+        resource_type="epm_policy",
+        next_action="remove or reconcile the existing ownership marker before adopting",
+    )
+
+
+def _epm_assert_policy_field_marker_compatible(
+    raw: Any,
+    *,
+    field_name: str,
+    manifest_name: str,
+    policy_uid: str,
+    uid_ref: str,
+    allow_non_marker_keys: bool,
+) -> None:
+    """Validate raw ``admin_data`` / ``data`` directly without pre-filtering by manager."""
+    has_content, parsed = _epm_decode_raw_marker_payload(
+        raw,
+        field_name=field_name,
+        policy_uid=policy_uid,
+        uid_ref=uid_ref,
+    )
+    if not has_content or parsed is None:
+        return
+
+    def _check_candidate(candidate: Any, label: str) -> None:
+        has_cand, cand_map = _epm_decode_raw_marker_payload(
+            candidate,
+            field_name=label,
+            policy_uid=policy_uid,
+            uid_ref=uid_ref,
+        )
+        if not has_cand or not _epm_marker_matches_manifest(
+            cand_map,
+            manifest_name=manifest_name,
+        ):
+            raise CapabilityError(
+                reason=(
+                    f'EPM policy "{policy_uid}" already carries an ownership marker '
+                    f"in {label} for a different manager or manifest; refusing to overwrite"
+                ),
+                uid_ref=uid_ref,
+                resource_type="epm_policy",
+                next_action="remove or reconcile the existing ownership marker before adopting",
+            )
+
+    checked_nested = False
+    for key in (_EPM_MARKER_KEY, "marker"):
+        if key in parsed:
+            checked_nested = True
+            _check_candidate(parsed[key], f"{field_name}.{key}")
+
+    if "manager" in parsed or (not allow_non_marker_keys and not checked_nested):
+        _check_candidate(parsed, field_name)
 
 
 def _epm_live_markers_by_policy_uid(params: Any) -> dict[str, dict[str, Any]]:
@@ -491,6 +627,15 @@ def _write_epm_policy_marker(
     """Persist standardized ownership marker into PEDM policy ``plainData`` & ``data``."""
     if not policy_uid or not getattr(params, "session_token", None):
         return False
+    manifest_name = str(marker.get("manifest") or "").strip()
+    uid_ref = str(marker.get("uid_ref") or "")
+    if not manifest_name:
+        raise CapabilityError(
+            reason=f'EPM policy "{policy_uid}" marker write refused: target manifest name is empty',
+            uid_ref=uid_ref,
+            resource_type="epm_policy",
+            next_action="provide a non-empty manifest name before writing ownership markers",
+        )
     try:
         api = keeper_api_module()  # noqa: PLC0415
         crypto = commander_module("keepercommander.crypto")
@@ -503,6 +648,22 @@ def _write_epm_policy_marker(
         existing = plugin.policies.get_entity(policy_uid)
         if existing is None:
             return False
+        _epm_assert_policy_field_marker_compatible(
+            getattr(existing, "admin_data", None),
+            field_name="admin_data",
+            manifest_name=manifest_name,
+            policy_uid=policy_uid,
+            uid_ref=uid_ref,
+            allow_non_marker_keys=False,
+        )
+        _epm_assert_policy_field_marker_compatible(
+            getattr(existing, "data", None),
+            field_name="data",
+            manifest_name=manifest_name,
+            policy_uid=policy_uid,
+            uid_ref=uid_ref,
+            allow_non_marker_keys=True,
+        )
         rq = pedm_pb2.PolicyRequest()
         pu = pedm_pb2.PolicyUpdate()
         pu.policyUid = utils.base64_url_decode(existing.policy_uid)
@@ -518,6 +679,8 @@ def _write_epm_policy_marker(
         api.execute_router(params, "pedm/modify_policy", rq, rs_type=pedm_pb2.PedmStatusResponse)
         plugin._need_sync = True
         return True
+    except CapabilityError:
+        raise
     except Exception as exc:  # noqa: BLE001
         logger.debug("could not persist PEDM ownership marker (%s)", type(exc).__name__)
         return False
@@ -1481,7 +1644,105 @@ def _extract_created_policy_uid(result: Any, stdout: str) -> str:
     return ""
 
 
-def _lookup_policy_uid_by_name(params: Any, policy_name: str) -> str:
+def _epm_policy_uid_snapshot(params: Any) -> set[str] | None:
+    """Snapshot existing PEDM policy UIDs before policy creation."""
+    if params is None:
+        return None
+    uids: set[str] = set()
+    has_session = bool(getattr(params, "session_token", None))
+    plugin_ok = False
+    plugin_exc: Exception | None = None
+    if has_session:
+        try:
+            admin_plugin = commander_module("keepercommander.pedm.admin_plugin")  # noqa: PLC0415
+            plugin = admin_plugin.get_pedm_plugin(params)
+            if callable(getattr(plugin, "sync_down", None)):
+                plugin.sync_down()
+            for entity in plugin.policies.get_all_entities():
+                uid = str(getattr(entity, "policy_uid", "") or "").strip()
+                if uid:
+                    uids.add(uid)
+            plugin_ok = True
+        except (
+            CapabilityError,
+            ImportError,
+            AttributeError,
+            TypeError,
+            ValueError,
+            RuntimeError,
+        ) as exc:
+            plugin_exc = exc
+            logger.debug("pre-create plugin policy snapshot skipped (%s)", type(exc).__name__)
+    import importlib
+
+    cli_missing = False
+    cli_ok = False
+    cli_exc: Exception | None = None
+    list_cls: Any = None
+    try:
+        list_cls = getattr(importlib.import_module(_EPM_COMMAND_MODULE), "PedmPolicyListCommand")
+    except (ImportError, AttributeError) as exc:
+        cli_missing = True
+        cli_exc = exc
+
+    if not cli_missing and list_cls is not None:
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                res = list_cls().execute(params, format="json")
+            rows = _epm_policy_rows_from_output(res, buf.getvalue())
+            for row in rows:
+                uid = _epm_row_value(row, "policy_uid", "policy", "keeper_uid", "id")
+                if uid:
+                    uids.add(str(uid))
+            cli_ok = True
+        except (
+            CapabilityError,
+            ImportError,
+            AttributeError,
+            TypeError,
+            ValueError,
+            RuntimeError,
+        ) as exc:
+            cli_exc = exc
+            logger.debug("pre-create CLI policy snapshot skipped (%s)", type(exc).__name__)
+
+    if has_session:
+        if not plugin_ok and not cli_ok:
+            err = cli_exc or plugin_exc
+            if isinstance(err, CapabilityError):
+                raise err
+            raise CapabilityError(
+                reason=(
+                    "EPM pre-create policy snapshot failed "
+                    f"({type(err).__name__ if err else 'unknown'})"
+                ),
+                resource_type="epm_policy",
+                next_action=_UPGRADE_KEEPERCOMMANDER,
+            ) from err
+        return uids
+
+    if not cli_missing and not cli_ok:
+        if isinstance(cli_exc, CapabilityError):
+            raise cli_exc
+        raise CapabilityError(
+            reason=(
+                "EPM pre-create policy snapshot failed "
+                f"({type(cli_exc).__name__ if cli_exc else 'unknown'})"
+            ),
+            resource_type="epm_policy",
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        ) from cli_exc
+    return uids if cli_ok else None
+
+
+def _lookup_policy_uid_by_name(
+    params: Any,
+    policy_name: str,
+    *,
+    pre_existing_uids: set[str] | None = None,
+    require_pre_snapshot: bool = False,
+) -> str:
     import importlib
 
     try:
@@ -1495,13 +1756,42 @@ def _lookup_policy_uid_by_name(params: Any, policy_name: str) -> str:
         rows = _epm_policy_rows_from_output(res, buf.getvalue())
     except Exception:  # noqa: BLE001
         return ""
+    matching_uids: list[str] = []
     for row in rows:
         name = _epm_row_value(row, "policy_name", "name", "PolicyName")
         if name and str(name) == policy_name:
             uid = _epm_row_value(row, "policy_uid", "policy", "keeper_uid", "id")
-            if uid:
-                return str(uid)
-    return ""
+            if uid and str(uid) not in matching_uids:
+                matching_uids.append(str(uid))
+    if len(matching_uids) > 1:
+        raise CapabilityError(
+            reason=(
+                f"EPM policy name {policy_name!r} is ambiguous "
+                f"({len(matching_uids)} matching policies); refusing display-name fallback"
+            ),
+            resource_type="epm_policy",
+            next_action="disambiguate EPM policy names or pin the exact 22-character policy UID",
+        )
+    if require_pre_snapshot and pre_existing_uids is None and matching_uids:
+        raise CapabilityError(
+            reason=(
+                f"EPM policy name {policy_name!r} fallback refused because the "
+                "pre-create policy UID snapshot was unavailable"
+            ),
+            resource_type="epm_policy",
+            next_action="upgrade keepercommander or provide an explicit policy UID",
+        )
+    if pre_existing_uids is not None and matching_uids:
+        if any(uid in pre_existing_uids for uid in matching_uids):
+            raise CapabilityError(
+                reason=(
+                    f"EPM policy name {policy_name!r} matched a pre-existing policy UID "
+                    "instead of a newly created policy; refusing display-name fallback"
+                ),
+                resource_type="epm_policy",
+                next_action="use a unique policy name or import the existing policy with an ownership marker",
+            )
+    return matching_uids[0] if len(matching_uids) == 1 else ""
 
 
 def _lookup_collection_uid_by_name(
@@ -1512,8 +1802,18 @@ def _lookup_collection_uid_by_name(
 ) -> str:
     if not collection_name:
         return ""
-    name_to_uid, _ = _epm_collection_uid_maps(params, sync=sync)
-    return name_to_uid.get(collection_name, "")
+    name_to_uids, _ = _epm_collection_uid_maps(params, sync=sync)
+    matches = name_to_uids.get(collection_name, [])
+    if len(matches) > 1:
+        raise CapabilityError(
+            reason=(
+                f"EPM watchlist/collection name {collection_name!r} is ambiguous "
+                f"({len(matches)} matching collections)"
+            ),
+            resource_type="epm_watchlist",
+            next_action="disambiguate collection names or pin the exact 22-character collection UID",
+        )
+    return matches[0] if len(matches) == 1 else ""
 
 
 def _resolve_policy_collections(
@@ -1531,14 +1831,28 @@ def _resolve_policy_collections(
     """
     uid_ref_to_name, _ = _epm_manifest_watchlist_name_maps(manifest_source)
     live_loaded = False
-    live_name_to_uid: dict[str, str] = {}
+    live_name_to_uids: dict[str, list[str]] = {}
     live_uid_to_name: dict[str, str] = {}
 
     def _ensure_live() -> None:
-        nonlocal live_loaded, live_name_to_uid, live_uid_to_name
+        nonlocal live_loaded, live_name_to_uids, live_uid_to_name
         if not live_loaded:
-            live_name_to_uid, live_uid_to_name = _epm_collection_uid_maps(params, sync=sync_live)
+            live_name_to_uids, live_uid_to_name = _epm_collection_uid_maps(params, sync=sync_live)
             live_loaded = True
+
+    def _unique_live_uid(name: str) -> str | None:
+        matches = live_name_to_uids.get(name, [])
+        if len(matches) > 1:
+            raise CapabilityError(
+                reason=(
+                    f"EPM policy target_groups/collections entry {name!r} is ambiguous "
+                    f"({len(matches)} matching PEDM collections)"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="pin the exact 22-character PEDM collection UID instead of a duplicate display name",
+            )
+        return matches[0] if len(matches) == 1 else None
 
     resolved: list[str] = []
     for raw in collections:
@@ -1553,10 +1867,10 @@ def _resolve_policy_collections(
             target = batch_collection_uids[mapped_name]
         else:
             _ensure_live()
-            if token in live_name_to_uid:
-                target = live_name_to_uid[token]
-            elif mapped_name and mapped_name in live_name_to_uid:
-                target = live_name_to_uid[mapped_name]
+            if (matched_uid := _unique_live_uid(token)) is not None:
+                target = matched_uid
+            elif mapped_name and (matched_uid := _unique_live_uid(mapped_name)) is not None:
+                target = matched_uid
             elif token in live_uid_to_name or _is_pedm_collection_uid(token):
                 target = token
             else:
@@ -1694,6 +2008,26 @@ def _apply_epm_policy_plan_inner(
                 if dry_run:
                     outcomes.append(_epm_dry_run_outcome(change, c_kwargs, "create"))
                     continue
+                params_pre = provider._with_keeper_session_refresh(get_params_fn)
+                pre_uid_to_name: dict[str, str] = {}
+                if getattr(params_pre, "session_token", None):
+                    pre_name_to_uids, pre_uid_to_name = _epm_collection_uid_maps(
+                        params_pre, sync=True, raise_on_error=True
+                    )
+                    if coll_name_pre and coll_name_pre in pre_name_to_uids:
+                        raise CapabilityError(
+                            reason=(
+                                f"EPM watchlist/collection CREATE refused: collection {coll_name_pre!r} "
+                                "already exists in PEDM; refusing duplicate name or adoption of "
+                                "existing collection"
+                            ),
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action=(
+                                "pin the existing collection UID with an ownership marker or choose "
+                                "a unique watchlist name"
+                            ),
+                        )
                 _run_commander_verb(
                     provider._with_keeper_session_refresh,
                     get_params_fn,
@@ -1710,35 +2044,51 @@ def _apply_epm_policy_plan_inner(
                 coll_payload = change.after or change.before or {}
                 coll_name = str(coll_payload.get("name") or change.title or change.uid_ref or "")
                 params_now = get_params_fn()
-                created_coll_uid = _lookup_collection_uid_by_name(params_now, coll_name, sync=True)
-                if created_coll_uid:
-                    if getattr(params_now, "session_token", None):
-                        marker_obj = _epm_build_policy_marker(
-                            provider,
-                            plan,
-                            change,
-                            coll_name or created_coll_uid,
+                created_coll_uid = ""
+                if getattr(params_now, "session_token", None):
+                    post_name_to_uids, _ = _epm_collection_uid_maps(
+                        params_now, sync=True, raise_on_error=True
+                    )
+                    matching_uids = post_name_to_uids.get(coll_name, [])
+                    new_uids = [uid for uid in matching_uids if uid not in pre_uid_to_name]
+                    if len(new_uids) != 1 or len(matching_uids) != 1:
+                        raise CapabilityError(
+                            reason=(
+                                f"EPM watchlist/collection CREATE for {coll_name!r} expected "
+                                f"exactly 1 new collection UID after sync (found {len(new_uids)} "
+                                f"new, {len(matching_uids)} total)"
+                            ),
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action="inspect PEDM collections for duplicate or missing collection names",
                         )
-                        try:
-                            admin_plugin = commander_module("keepercommander.pedm.admin_plugin")  # noqa: PLC0415
+                    created_coll_uid = new_uids[0]
+                    marker_obj = _epm_build_policy_marker(
+                        provider,
+                        plan,
+                        change,
+                        coll_name or created_coll_uid,
+                    )
+                    try:
+                        admin_plugin = commander_module("keepercommander.pedm.admin_plugin")  # noqa: PLC0415
 
-                            plugin_inst = admin_plugin.get_pedm_plugin(params_now)
-                        except Exception:  # noqa: BLE001
-                            plugin_inst = None
-                        if plugin_inst is not None and callable(
-                            getattr(plugin_inst, "modify_collections", None)
-                        ):
-                            _epm_update_collection_direct(
-                                params_now,
-                                change,
-                                {
-                                    "collection": created_coll_uid,
-                                    "name": coll_name,
-                                    "type": c_kwargs.get("type"),
-                                },
-                                marker=marker_obj,
-                                require_existing_marker=False,
-                            )
+                        plugin_inst = admin_plugin.get_pedm_plugin(params_now)
+                    except Exception:  # noqa: BLE001
+                        plugin_inst = None
+                    if plugin_inst is not None and callable(
+                        getattr(plugin_inst, "modify_collections", None)
+                    ):
+                        _epm_update_collection_direct(
+                            params_now,
+                            change,
+                            {
+                                "collection": created_coll_uid,
+                                "name": coll_name,
+                                "type": c_kwargs.get("type"),
+                            },
+                            marker=marker_obj,
+                            require_existing_marker=False,
+                        )
                     if coll_name:
                         batch_collection_uids[coll_name] = created_coll_uid
                     if change.uid_ref:
@@ -1927,17 +2277,7 @@ def _apply_epm_policy_plan_inner(
         if change.kind is ChangeKind.CREATE:
             kwargs = _epm_policy_kwargs(change, for_update=False)
             payload = change.after or change.before or {}
-            explicit_collections = _epm_split_list(
-                payload.get("collections") or payload.get("target_groups")
-            )
-            collections_explicitly_set = (
-                "collections" in payload and payload.get("collections") is not None
-            ) or ("target_groups" in payload and payload.get("target_groups") is not None)
-            target_collections = (
-                explicit_collections
-                if collections_explicitly_set
-                else (explicit_collections or ["*"])
-            )
+            target_collections = _epm_declared_collections(payload)
             if dry_run:
                 outcomes.append(_epm_dry_run_outcome(change, kwargs, "create"))
                 continue
@@ -1958,6 +2298,7 @@ def _apply_epm_policy_plan_inner(
                     marker=marker_obj,
                 )
             else:
+                pre_policy_uids = _epm_policy_uid_snapshot(params_now_pre)
                 buf_out = io.StringIO()
                 with contextlib.redirect_stdout(buf_out):
                     add_result = _run_commander_verb(
@@ -1975,31 +2316,41 @@ def _apply_epm_policy_plan_inner(
                 created_uid = _extract_created_policy_uid(add_result, buf_out.getvalue())
                 params_now = get_params_fn()
                 if not created_uid and kwargs.get("policy_name"):
-                    created_uid = _lookup_policy_uid_by_name(params_now, str(kwargs["policy_name"]))
-            params_now = get_params_fn()
-            assign_target = created_uid or str(kwargs.get("policy_name") or "")
-            assigned: list[str] = []
-            if assign_target and target_collections:
-                resolved_collections = (
-                    _resolve_policy_collections(
-                        explicit_collections,
-                        params=params_now,
-                        batch_collection_uids=batch_collection_uids,
-                        manifest_source=manifest_src,
-                        change=change,
-                        sync_live=created_collection_in_batch,
+                    created_uid = _lookup_policy_uid_by_name(
+                        params_now,
+                        str(kwargs["policy_name"]),
+                        pre_existing_uids=pre_policy_uids,
+                        require_pre_snapshot=True,
                     )
-                    if explicit_collections
-                    else target_collections
+            params_now = get_params_fn()
+            assigned: list[str] = []
+            if target_collections:
+                if not created_uid:
+                    raise CapabilityError(
+                        reason=(
+                            "EPM policy CREATE did not yield a unique policy_uid; "
+                            "refusing display-name fallback for collection assignment"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="verify Commander PedmPolicyAddCommand output or upgrade keepercommander",
+                    )
+                resolved_collections = _resolve_policy_collections(
+                    target_collections,
+                    params=params_now,
+                    batch_collection_uids=batch_collection_uids,
+                    manifest_source=manifest_src,
+                    change=change,
+                    sync_live=created_collection_in_batch,
                 )
                 assigned = _assign_policy_collections(
                     provider,
                     get_params_fn,
-                    policy_target=assign_target,
+                    policy_target=created_uid,
                     collections=resolved_collections,
                     change=change,
                     command_classes=command_classes,
-                    explicit=bool(explicit_collections),
+                    explicit=True,
                 )
             marker_written = False
             if created_uid:
@@ -2040,9 +2391,7 @@ def _apply_epm_policy_plan_inner(
         if change.kind is ChangeKind.UPDATE:
             kwargs = _epm_policy_kwargs(change, for_update=True)
             payload = change.after or change.before or {}
-            explicit_collections = _epm_split_list(
-                payload.get("collections") or payload.get("target_groups")
-            )
+            explicit_collections = _epm_declared_collections(payload)
             if dry_run:
                 outcomes.append(_epm_dry_run_outcome(change, kwargs, "update"))
                 continue

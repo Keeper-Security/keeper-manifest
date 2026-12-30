@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import keeper_manifest.cli._report.runner as keeper_runner
@@ -10,6 +11,7 @@ from keeper_manifest.cli._report.common import (
     parse_report_json_array,
     prepare_report_rows,
 )
+from keeper_manifest.core.errors import CapabilityError
 
 _TEAM_COLUMNS = (
     "restricts",
@@ -191,25 +193,72 @@ def run_role_report(
     )
 
 
+def _in_process_role_ids_by_team() -> dict[str, list[Any]] | None:
+    """Read exact ``role_teams`` edges from an active in-process Commander session."""
+    session = keeper_runner._ACTIVE_REPORT_SESSION.get()
+    if session is None:
+        return None
+    enterprise = getattr(session.params, "enterprise", None)
+    if not isinstance(enterprise, Mapping):
+        return None
+    role_teams = enterprise.get("role_teams")
+    if not isinstance(role_teams, list):
+        return None
+    by_team: dict[str, list[Any]] = {}
+    for edge in role_teams:
+        if not isinstance(edge, Mapping):
+            continue
+        team_uid = edge.get("team_uid")
+        role_id = edge.get("role_id")
+        if team_uid is None or role_id is None or isinstance(role_id, bool):
+            continue
+        tkey = str(team_uid)
+        if tkey not in by_team:
+            by_team[tkey] = []
+        by_team[tkey].append(role_id)
+    return by_team
+
+
 def _binding_rows_from_team_role_lists(
     team_rows: list[dict[str, Any]],
     role_rows: list[dict[str, Any]],
+    *,
+    role_ids_by_team: Mapping[str, list[Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Pair enterprise-info team rows with role rows.
 
-    Prefers native ``role_id`` join when present (``role_ids`` list, dict items
-    with ``role_id``, integer IDs, or string IDs matching ``role_id``), falling
-    back to ``role_by_name`` when Commander team JSON exposes only role names.
+    Prefers native ``role_id`` join (``role_ids_by_team`` from in-process
+    ``params.enterprise['role_teams']``, ``role_ids`` list, dict items with
+    ``role_id``, or integer IDs). When only display names are emitted by
+    subprocess ``enterprise-info``, rejects duplicate display names rather than
+    silently mis-attributing permissions.
     """
     role_by_id: dict[str, dict[str, Any]] = {}
-    role_by_name: dict[str, dict[str, Any]] = {}
+    roles_matching_name: dict[str, list[dict[str, Any]]] = {}
     for r in role_rows:
         rid = r.get("role_id")
-        if rid is not None and str(rid):
-            role_by_id.setdefault(str(rid), r)
+        if rid is not None and str(rid) and str(rid) not in role_by_id:
+            role_by_id[str(rid)] = r
         name = r.get("name")
         if isinstance(name, str) and name:
-            role_by_name.setdefault(name, r)
+            if name not in roles_matching_name:
+                roles_matching_name[name] = []
+            roles_matching_name[name].append(r)
+
+    def _unique_role_for_display_name(display_name: str) -> dict[str, Any] | None:
+        matches = roles_matching_name.get(display_name, [])
+        if len(matches) > 1:
+            raise CapabilityError(
+                reason=(
+                    f"ambiguous enterprise role display name {display_name!r} "
+                    f"({len(matches)} roles share this name)"
+                ),
+                next_action=(
+                    "run team-roles via an in-process Commander session for exact role_id "
+                    "joins or disambiguate duplicate role names"
+                ),
+            )
+        return matches[0] if len(matches) == 1 else None
 
     shells: list[dict[str, Any]] = []
     bindings: list[dict[str, Any]] = []
@@ -226,32 +275,40 @@ def _binding_rows_from_team_role_lists(
             }
         )
         matched_roles: list[dict[str, Any]] = []
-        raw_role_ids = t.get("role_ids")
-        if isinstance(raw_role_ids, list) and raw_role_ids:
-            for rid in raw_role_ids:
+        if role_ids_by_team is not None:
+            for rid in role_ids_by_team.get(str(team_uid), []):
                 if rid is None or isinstance(rid, bool):
                     continue
                 rr = role_by_id.get(str(rid))
                 if rr:
                     matched_roles.append(rr)
         else:
-            role_entries = t.get("roles") or []
-            if not isinstance(role_entries, list):
-                role_entries = []
-            for entry in role_entries:
-                rr = None
-                if isinstance(entry, dict):
-                    rid = entry.get("role_id")
-                    if rid is not None and not isinstance(rid, bool):
-                        rr = role_by_id.get(str(rid))
-                    if rr is None and isinstance(entry.get("name"), str):
-                        rr = role_by_name.get(entry["name"])
-                elif isinstance(entry, int) and not isinstance(entry, bool):
-                    rr = role_by_id.get(str(entry))
-                elif isinstance(entry, str):
-                    rr = role_by_id.get(entry) or role_by_name.get(entry)
-                if rr:
-                    matched_roles.append(rr)
+            raw_role_ids = t.get("role_ids")
+            if isinstance(raw_role_ids, list) and raw_role_ids:
+                for rid in raw_role_ids:
+                    if rid is None or isinstance(rid, bool):
+                        continue
+                    rr = role_by_id.get(str(rid))
+                    if rr:
+                        matched_roles.append(rr)
+            else:
+                role_entries = t.get("roles") or []
+                if not isinstance(role_entries, list):
+                    role_entries = []
+                for entry in role_entries:
+                    rr = None
+                    if isinstance(entry, dict):
+                        rid = entry.get("role_id")
+                        if rid is not None and not isinstance(rid, bool):
+                            rr = role_by_id.get(str(rid))
+                        elif isinstance(entry.get("name"), str):
+                            rr = _unique_role_for_display_name(entry["name"])
+                    elif isinstance(entry, int) and not isinstance(entry, bool):
+                        rr = role_by_id.get(str(entry))
+                    elif isinstance(entry, str):
+                        rr = _unique_role_for_display_name(entry)
+                    if rr:
+                        matched_roles.append(rr)
         for rr in matched_roles:
             bindings.append(
                 {
@@ -337,7 +394,12 @@ def run_team_roles_report(
             config_file=config_file,
             password=password,
         )
-    raw_bindings, shells = _binding_rows_from_team_role_lists(team_rows, role_rows)
+        in_process_role_ids = _in_process_role_ids_by_team()
+    raw_bindings, shells = _binding_rows_from_team_role_lists(
+        team_rows,
+        role_rows,
+        role_ids_by_team=in_process_role_ids,
+    )
     sanitized_bindings = prepare_report_rows(
         raw_bindings,
         sanitize_uids=sanitize_uids,

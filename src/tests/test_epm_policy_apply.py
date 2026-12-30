@@ -845,3 +845,404 @@ policies:
     assert [c.kind for c in drift_plan.changes] == [ChangeKind.UPDATE]
     assert drift_plan.changes[0].after is not None
     assert drift_plan.changes[0].after.get("default_effect") == "audit"
+
+
+def test_epm_collection_create_refuses_preexisting_or_ambiguous_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.providers._commander_mixins.workflow_epm_epm import (
+        _epm_collection_uid_maps,
+        _resolve_policy_collections,
+    )
+
+    provider, params = _provider(monkeypatch)
+    setattr(params, "session_token", "tok-coll-create")  # pragma: allowlist secret
+    pre_uid_1 = "COLL_PRE_1_AAAAAAAAAAA"
+    pre_uid_2 = "COLL_PRE_2_AAAAAAAAAAA"
+    collections_store = [
+        types.SimpleNamespace(
+            collection_uid=pre_uid_1,
+            collection_type=102,
+            collection_data={"Name": "dup-wl"},
+        ),
+        types.SimpleNamespace(
+            collection_uid=pre_uid_2,
+            collection_type=102,
+            collection_data={"Name": "dup-wl"},
+        ),
+    ]
+    add_calls: list[dict[str, Any]] = []
+    modify_calls: list[Any] = []
+
+    class FakeCollAdd:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            add_calls.append(kwargs)
+
+    class FakePlugin:
+        collections = types.SimpleNamespace(get_all_entities=lambda: list(collections_store))
+        policies = types.SimpleNamespace(get_all_entities=lambda: [])
+
+        def sync_down(self) -> None:
+            return None
+
+        def modify_collections(self, **kwargs: Any) -> Any:
+            modify_calls.append(kwargs)
+            return types.SimpleNamespace(add=[], update=[], remove=[])
+
+    _install_pedm_module(monkeypatch)
+    sys.modules["keepercommander.commands.pedm.pedm_admin"].PedmCollectionAddCommand = FakeCollAdd  # type: ignore[attr-defined]
+    pedm_pkg = types.ModuleType("keepercommander.pedm")
+    admin_plugin_mod = types.ModuleType("keepercommander.pedm.admin_plugin")
+    admin_plugin_mod.get_pedm_plugin = lambda _p: FakePlugin()  # type: ignore[attr-defined]
+    pedm_pkg.admin_plugin = admin_plugin_mod  # type: ignore[attr-defined]
+    sys.modules["keepercommander"].pedm = pedm_pkg  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.pedm", pedm_pkg)
+    monkeypatch.setitem(sys.modules, "keepercommander.pedm.admin_plugin", admin_plugin_mod)
+
+    # 1. _epm_collection_uid_maps tracks list[str], and _resolve_policy_collections refuses >1 match.
+    name_map, _ = _epm_collection_uid_maps(params, sync=False)
+    assert name_map["dup-wl"] == [pre_uid_1, pre_uid_2]
+    change_ref = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="pol.1",
+        resource_type="epm_policy",
+        title="pol.1",
+        after={"name": "pol.1"},
+    )
+    with pytest.raises(CapabilityError, match="ambiguous"):
+        _resolve_policy_collections(
+            ["dup-wl"],
+            params=params,
+            batch_collection_uids={},
+            manifest_source={},
+            change=change_ref,
+        )
+
+    # 2. Collection CREATE refuses pre-existing collection name before mutating or stamping marker.
+    wl_change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="wl.dup",
+        resource_type="epm_watchlist",
+        title="dup-wl",
+        after={"name": "dup-wl", "policy_type": "allowlist", "entries": ["/usr/bin/id"]},
+    )
+    with pytest.raises(CapabilityError, match="already exists"):
+        provider.apply_epm_policy_plan(_plan(wl_change))
+    assert add_calls == []
+    assert modify_calls == []
+
+    # 3. Collection CREATE whose PedmCollectionAddCommand yields 0 new UIDs after sync fails closed.
+    no_new_change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="wl.ghost",
+        resource_type="epm_watchlist",
+        title="ghost-wl",
+        after={"name": "ghost-wl", "policy_type": "allowlist", "entries": ["/usr/bin/id"]},
+    )
+    with pytest.raises(CapabilityError, match="expected exactly 1 new collection UID"):
+        provider.apply_epm_policy_plan(_plan(no_new_change))
+    assert modify_calls == []
+
+
+def test_epm_policy_create_refuses_name_fallback_on_dup_preexisting_assign_and_foreign_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.providers._commander_mixins.workflow_epm_epm import (
+        _lookup_policy_uid_by_name,
+        _write_epm_policy_marker,
+    )
+
+    provider, params = _provider(monkeypatch)
+    setattr(params, "session_token", "tok-pol-create")  # pragma: allowlist secret
+    pre_pol_uid = "POL_PRE_EXIST_AAAAAAAA"
+    dup_pol_uid = "POL_DUP_EXIST_AAAAAAAA"
+    assign_calls: list[dict[str, Any]] = []
+
+    class FakeAddNoStdout:
+        def execute(self, _p: Any, **_kw: Any) -> None:
+            return None
+
+    class FakeAssign:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            assign_calls.append(kwargs)
+
+    rows_holder: list[list[dict[str, Any]]] = [
+        [{"policy_uid": pre_pol_uid, "policy_name": "SharedPol"}]
+    ]
+
+    class FakeList:
+        def execute(self, _p: Any, **_kw: Any) -> str:
+            return __import__("json").dumps(rows_holder[0])
+
+    _install_pedm_module(monkeypatch, add_command=FakeAddNoStdout, list_command=FakeList)
+    sys.modules["keepercommander.commands.pedm.pedm_admin"].PedmPolicyAssignCommand = FakeAssign  # type: ignore[attr-defined]
+
+    # 1. Pre-existing policy with same name cannot be adopted by fallback after PedmPolicyAddCommand.
+    pol_change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="pol.shared",
+        resource_type="epm_policy_rule",
+        title="SharedPol",
+        after={"name": "SharedPol", "policy_type": "command", "control": ["justify"]},
+    )
+    with pytest.raises(CapabilityError, match="pre-existing policy UID"):
+        provider.apply_epm_policy_plan(_plan(pol_change))
+
+    # 2. Duplicate display names in _lookup_policy_uid_by_name fail closed.
+    rows_holder[0] = [
+        {"policy_uid": pre_pol_uid, "policy_name": "SharedPol"},
+        {"policy_uid": dup_pol_uid, "policy_name": "SharedPol"},
+    ]
+    with pytest.raises(CapabilityError, match="ambiguous"):
+        _lookup_policy_uid_by_name(params, "SharedPol")
+
+    # 3. No created UID + explicit collections refuses display-name assign fallback.
+    rows_holder[0] = []
+    assign_change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="pol.no-uid",
+        resource_type="epm_policy_rule",
+        title="NoUidPol",
+        after={
+            "name": "NoUidPol",
+            "policy_type": "command",
+            "control": ["justify"],
+            "collections": ["*"],
+        },
+    )
+    with pytest.raises(CapabilityError, match="refusing display-name fallback"):
+        provider.apply_epm_policy_plan(_plan(assign_change))
+    assert assign_calls == []
+
+    # 4. _write_epm_policy_marker refuses overwriting a foreign manifest's marker.
+    foreign_entity = types.SimpleNamespace(
+        policy_uid=pre_pol_uid,
+        admin_data={
+            "keeper_manifest_marker": {
+                "manager": "keeper-manifest",
+                "manifest": "other-manifest",
+                "uid_ref": "other.pol",
+            }
+        },
+        data={},
+        policy_key=b"k" * 32,
+    )
+
+    class FakePluginForeign:
+        policies = types.SimpleNamespace(
+            get_entity=lambda uid: foreign_entity if uid == pre_pol_uid else None,
+            get_all_entities=lambda: [foreign_entity],
+        )
+
+        def sync_down(self) -> None:
+            return None
+
+    kc_api = types.ModuleType("keepercommander.api")
+    kc_crypto = types.ModuleType("keepercommander.crypto")
+    kc_utils = types.ModuleType("keepercommander.utils")
+    kc_pedm = types.ModuleType("keepercommander.pedm")
+    kc_admin_plugin = types.ModuleType("keepercommander.pedm.admin_plugin")
+    kc_proto = types.ModuleType("keepercommander.proto")
+    kc_pb2 = types.ModuleType("keepercommander.proto.pedm_pb2")
+    kc_admin_plugin.get_pedm_plugin = lambda _p: FakePluginForeign()  # type: ignore[attr-defined]
+    kc_pedm.admin_plugin = kc_admin_plugin  # type: ignore[attr-defined]
+    kc_proto.pedm_pb2 = kc_pb2  # type: ignore[attr-defined]
+    for name, mod in {
+        "keepercommander.api": kc_api,
+        "keepercommander.crypto": kc_crypto,
+        "keepercommander.utils": kc_utils,
+        "keepercommander.pedm": kc_pedm,
+        "keepercommander.pedm.admin_plugin": kc_admin_plugin,
+        "keepercommander.proto": kc_proto,
+        "keepercommander.proto.pedm_pb2": kc_pb2,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    with pytest.raises(CapabilityError, match="different manager or manifest"):
+        _write_epm_policy_marker(
+            params,
+            pre_pol_uid,
+            {"manager": "keeper-manifest", "manifest": "mine", "uid_ref": "pol.mine"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("admin_data", "data"),
+    [
+        ('{"keeper_manifest_marker":{"manager":"terraform","manifest":"tf-prod"}}', {}),
+        ({}, '{"keeper_manifest_marker":{"manager":"terraform","manifest":"tf-prod"}}'),
+        ("not-valid-json", {}),
+        ({}, "not-valid-json"),
+        ({"keeper_manifest_marker": {"manager": "keeper-manifest"}}, {}),
+        ({"keeper_manifest_marker": {"manager": "keeper-manifest", "manifest": ""}}, {}),
+        ({}, {"PolicyName": "P1", "keeper_manifest_marker": {"manager": "keeper-manifest"}}),
+        (
+            {"keeper_manifest_marker": {"manager": "keeper-manifest", "manifest": "mine"}},
+            {
+                "PolicyName": "P1",
+                "keeper_manifest_marker": {"manager": "terraform", "manifest": "tf-prod"},
+            },
+        ),
+        (
+            {"keeper_manifest_marker": {"manager": "keeper-manifest", "manifest": "mine"}},
+            {
+                "PolicyName": "P1",
+                "keeper_manifest_marker": {"manager": "keeper-manifest", "manifest": "other"},
+            },
+        ),
+    ],
+)
+def test_write_epm_policy_marker_refuses_foreign_corrupt_or_empty_manifest_in_either_field(
+    monkeypatch: pytest.MonkeyPatch,
+    admin_data: Any,
+    data: Any,
+) -> None:
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.providers._commander_mixins.workflow_epm_epm import (
+        _write_epm_policy_marker,
+    )
+
+    provider, params = _provider(monkeypatch)
+    _ = provider
+    setattr(params, "session_token", "tok-marker-check")  # pragma: allowlist secret
+    pol_uid = "POL_MARKER_CHECK_AAAAA"
+    entity = types.SimpleNamespace(
+        policy_uid=pol_uid,
+        admin_data=admin_data,
+        data=data,
+        policy_key=b"k" * 32,
+    )
+    router_calls: list[Any] = []
+
+    class FakePlugin:
+        policies = types.SimpleNamespace(
+            get_entity=lambda uid: entity if uid == pol_uid else None,
+            get_all_entities=lambda: [entity],
+        )
+
+        def sync_down(self) -> None:
+            return None
+
+    kc_api = types.ModuleType("keepercommander.api")
+    kc_api.execute_router = lambda *a, **kw: router_calls.append((a, kw))  # type: ignore[attr-defined]
+    kc_crypto = types.ModuleType("keepercommander.crypto")
+    kc_crypto.encrypt_aes_v2 = lambda raw, _key: raw  # type: ignore[attr-defined]
+    kc_utils = types.ModuleType("keepercommander.utils")
+    kc_utils.base64_url_decode = lambda val: val.encode("utf-8")  # type: ignore[attr-defined]
+    kc_pedm = types.ModuleType("keepercommander.pedm")
+    kc_admin_plugin = types.ModuleType("keepercommander.pedm.admin_plugin")
+    kc_admin_plugin.get_pedm_plugin = lambda _p: FakePlugin()  # type: ignore[attr-defined]
+    kc_pedm.admin_plugin = kc_admin_plugin  # type: ignore[attr-defined]
+    kc_proto = types.ModuleType("keepercommander.proto")
+    kc_pb2 = types.ModuleType("keepercommander.proto.pedm_pb2")
+    kc_pb2.PolicyRequest = lambda: types.SimpleNamespace(updatePolicy=[])  # type: ignore[attr-defined]
+    kc_pb2.PolicyUpdate = lambda: types.SimpleNamespace()  # type: ignore[attr-defined]
+    kc_pb2.PedmStatusResponse = object  # type: ignore[attr-defined]
+    kc_proto.pedm_pb2 = kc_pb2  # type: ignore[attr-defined]
+    for name, mod in {
+        "keepercommander.api": kc_api,
+        "keepercommander.crypto": kc_crypto,
+        "keepercommander.utils": kc_utils,
+        "keepercommander.pedm": kc_pedm,
+        "keepercommander.pedm.admin_plugin": kc_admin_plugin,
+        "keepercommander.proto": kc_proto,
+        "keepercommander.proto.pedm_pb2": kc_pb2,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    with pytest.raises(CapabilityError):
+        _write_epm_policy_marker(
+            params,
+            pol_uid,
+            {"manager": "keeper-manifest", "manifest": "mine", "uid_ref": "pol.mine"},
+        )
+    assert router_calls == []
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: __import__(
+            "keeper_manifest.core.errors", fromlist=["CapabilityError"]
+        ).CapabilityError(reason="plugin denied", resource_type="epm_collection"),
+        lambda: ImportError("no plugin"),
+        lambda: AttributeError("missing collections"),
+        lambda: TypeError("bad type"),
+        lambda: ValueError("bad json"),
+    ],
+)
+def test_epm_create_pre_snapshots_fail_closed_with_capability_error(
+    monkeypatch: pytest.MonkeyPatch,
+    exc_factory: Any,
+) -> None:
+    from keeper_manifest.core.errors import CapabilityError
+
+    provider, params = _provider(monkeypatch)
+    setattr(params, "session_token", "tok-fail-closed")  # pragma: allowlist secret
+
+    add_calls: list[dict[str, Any]] = []
+
+    class FakeCollAdd:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            add_calls.append(kwargs)
+
+    class FakeCollListFail:
+        def execute(self, _p: Any, **_kw: Any) -> str:
+            raise exc_factory()
+
+    class FakePolAdd:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            add_calls.append(kwargs)
+
+    class FakePolListFail:
+        def execute(self, _p: Any, **_kw: Any) -> str:
+            raise exc_factory()
+
+    class FailingPlugin:
+        def sync_down(self) -> None:
+            raise exc_factory()
+
+        collections = types.SimpleNamespace(
+            get_all_entities=lambda: (_ for _ in ()).throw(exc_factory())
+        )
+        policies = types.SimpleNamespace(
+            get_all_entities=lambda: (_ for _ in ()).throw(exc_factory())
+        )
+
+    _install_pedm_module(monkeypatch, add_command=FakePolAdd, list_command=FakePolListFail)
+    sys.modules["keepercommander.commands.pedm.pedm_admin"].PedmCollectionAddCommand = FakeCollAdd  # type: ignore[attr-defined]
+    sys.modules[
+        "keepercommander.commands.pedm.pedm_admin"
+    ].PedmCollectionListCommand = FakeCollListFail  # type: ignore[attr-defined]
+
+    kc_pedm = types.ModuleType("keepercommander.pedm")
+    kc_admin_plugin = types.ModuleType("keepercommander.pedm.admin_plugin")
+    kc_admin_plugin.get_pedm_plugin = lambda _p: FailingPlugin()  # type: ignore[attr-defined]
+    kc_pedm.admin_plugin = kc_admin_plugin  # type: ignore[attr-defined]
+    sys.modules["keepercommander"].pedm = kc_pedm  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.pedm", kc_pedm)
+    monkeypatch.setitem(sys.modules, "keepercommander.pedm.admin_plugin", kc_admin_plugin)
+
+    wl_change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="wl.fail",
+        resource_type="epm_watchlist",
+        title="wl-fail",
+        after={"name": "wl-fail", "policy_type": "allowlist", "entries": ["/usr/bin/id"]},
+    )
+    with pytest.raises(CapabilityError):
+        provider.apply_epm_policy_plan(_plan(wl_change))
+
+    pol_change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="pol.fail",
+        resource_type="epm_policy_rule",
+        title="pol-fail",
+        after={"name": "pol-fail", "policy_type": "command", "control": ["justify"]},
+    )
+    with pytest.raises(CapabilityError):
+        provider.apply_epm_policy_plan(_plan(pol_change))
+
+    assert add_calls == []

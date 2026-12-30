@@ -284,3 +284,82 @@ def test_team_roles_ignores_boolean_entries_in_roles_and_role_ids() -> None:
     assert len(bindings) == 1
     assert bindings[0]["team_uid"] == "T1"
     assert bindings[0]["role_id"] == "101"
+
+
+def test_team_roles_in_process_uses_enterprise_role_teams_for_duplicate_role_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    from keeper_manifest.cli._report import runner as runner_mod
+    from keeper_manifest.cli._report.team_roles import run_team_roles_report
+
+    perm_ro = [{"node_name": "Root", "node_id": 1, "cascade": False, "privileges": ["run_reports"]}]
+    perm_admin = [
+        {"node_name": "Root", "node_id": 1, "cascade": True, "privileges": ["manage_nodes"]}
+    ]
+    fake_params = types.SimpleNamespace(
+        enterprise={
+            "role_teams": [{"team_uid": "TeamDup1", "role_id": 202}],
+            "roles": [
+                {"role_id": 101, "data": {"displayname": "DuplicateRole"}},
+                {"role_id": 202, "data": {"displayname": "DuplicateRole"}},
+            ],
+        }
+    )
+
+    monkeypatch.setattr(
+        "keeper_manifest.cli._report.team_roles._team_rows",
+        lambda *_a, **_kw: [
+            {
+                "team_uid": "TeamDup1",
+                "name": "SecOps",
+                "node": "Root",
+                "restricts": "",
+                "roles": ["DuplicateRole"],
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.cli._report.team_roles._role_rows",
+        lambda *_a, **_kw: [
+            {"role_id": 101, "name": "DuplicateRole", "managed_nodes_permissions": perm_ro},
+            {"role_id": 202, "name": "DuplicateRole", "managed_nodes_permissions": perm_admin},
+        ],
+    )
+
+    with runner_mod.keeper_report_session(fake_params):
+        report = run_team_roles_report(node=None, quiet=False, sanitize_uids=False)
+
+    assert len(report["rows"]) == 1
+    roles = report["rows"][0]["roles"]
+    assert len(roles) == 1
+    assert roles[0]["role_id"] == "202"
+    assert roles[0]["permissions"] == perm_admin
+
+
+def test_team_roles_subprocess_fallback_rejects_duplicate_display_name_and_id_collision() -> None:
+    from keeper_manifest.cli._report.team_roles import _binding_rows_from_team_role_lists
+    from keeper_manifest.core.errors import CapabilityError
+
+    # Duplicate role display names without role_id fail closed instead of first-write-wins.
+    with pytest.raises(CapabilityError, match="ambiguous enterprise role display name"):
+        _binding_rows_from_team_role_lists(
+            [{"team_uid": "T1", "name": "TeamOne", "roles": ["DupName"]}],
+            [
+                {"role_id": 101, "name": "DupName", "managed_nodes_permissions": []},
+                {"role_id": 202, "name": "DupName", "managed_nodes_permissions": []},
+            ],
+        )
+
+    # A display name string matching another role's numeric role_id does NOT cross-bind.
+    bindings, _ = _binding_rows_from_team_role_lists(
+        [{"team_uid": "T1", "name": "TeamOne", "roles": ["101"]}],
+        [
+            {"role_id": 101, "name": "AdminRole", "managed_nodes_permissions": [{"admin": True}]},
+            {"role_id": 202, "name": "101", "managed_nodes_permissions": [{"ro": True}]},
+        ],
+    )
+    assert len(bindings) == 1
+    assert bindings[0]["role_id"] == "202"
+    assert bindings[0]["permissions"] == [{"ro": True}]
