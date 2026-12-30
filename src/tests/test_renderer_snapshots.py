@@ -38,7 +38,13 @@ def fixed_width_console(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         renderer_module,
         "_console",
-        lambda: Console(file=io.StringIO(), width=120, force_terminal=False, record=True),
+        lambda: Console(
+            file=io.StringIO(),
+            width=120,
+            force_terminal=False,
+            legacy_windows=False,
+            record=True,
+        ),
     )
 
 

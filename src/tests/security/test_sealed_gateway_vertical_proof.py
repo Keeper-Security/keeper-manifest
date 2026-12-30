@@ -2804,8 +2804,9 @@ def test_step1b_script_upload_positive_b5_staging_and_receipt() -> None:
     assert res.verified is True
     assert len(seen_staged) == 1
     staged_file, f_mode, d_mode, seen_bytes, argv = seen_staged[0]
-    assert f_mode == 0o400
-    assert d_mode == 0o700
+    if os.name != "nt":
+        assert f_mode == 0o400
+        assert d_mode == 0o700
     assert seen_bytes == raw_bytes
     assert not staged_file.exists()
     assert not staged_file.parent.exists()

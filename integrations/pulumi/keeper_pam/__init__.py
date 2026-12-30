@@ -215,37 +215,47 @@ def _resolve_keeper_manifest_executable(pre_overlay_path: str | None) -> tuple[s
     raw_path = pre_overlay_path or ""
     safe_entries: list[str] = []
     untrusted_roots = _untrusted_executable_roots()
+    candidate_names = (
+        ("keeper-manifest", "keeper-manifest.exe", "keeper-manifest.cmd", "keeper-manifest.bat")
+        if os.name == "nt"
+        else ("keeper-manifest",)
+    )
     for entry in raw_path.split(os.pathsep):
         if not entry or entry == "." or not os.path.isabs(entry):
             continue
         entry_path = Path(entry)
         if not _symlink_chain_is_trusted(entry_path, untrusted_roots):
-            untrusted_candidate = entry_path / "keeper-manifest"
-            if untrusted_candidate.exists() or untrusted_candidate.is_symlink():
-                raise ValueError(
-                    f"refusing to execute 'keeper-manifest' from untrusted location: "
-                    f"{untrusted_candidate}"
-                )
+            for cand_name in candidate_names:
+                untrusted_candidate = entry_path / cand_name
+                if untrusted_candidate.exists() or untrusted_candidate.is_symlink():
+                    raise ValueError(
+                        f"refusing to execute 'keeper-manifest' from untrusted location: "
+                        f"{untrusted_candidate}"
+                    )
             continue
         safe_entries.append(entry)
     resolved_exe: str | None = None
     for entry in safe_entries:
-        candidate = Path(entry).resolve(strict=False) / "keeper-manifest"
-        if not candidate.exists() and not candidate.is_symlink():
-            continue
-        if not _symlink_chain_is_trusted(candidate, untrusted_roots):
-            raise ValueError(
-                f"refusing to execute 'keeper-manifest' from untrusted location: {candidate}"
-            )
-        target = candidate.resolve(strict=False)
-        if target.is_file() and os.access(target, os.X_OK):
-            try:
-                _check_writable_untrusted_parent("keeper-manifest", str(candidate))
-            except FileNotFoundError as exc:
+        entry_dir = Path(entry).resolve(strict=False)
+        for cand_name in candidate_names:
+            candidate = entry_dir / cand_name
+            if not candidate.exists() and not candidate.is_symlink():
+                continue
+            if not _symlink_chain_is_trusted(candidate, untrusted_roots):
                 raise ValueError(
-                    f"refusing to execute 'keeper-manifest' from untrusted location: {exc}"
-                ) from exc
-            resolved_exe = str(target)
+                    f"refusing to execute 'keeper-manifest' from untrusted location: {candidate}"
+                )
+            target = candidate.resolve(strict=False)
+            if target.is_file() and os.access(target, os.X_OK):
+                try:
+                    _check_writable_untrusted_parent("keeper-manifest", str(candidate))
+                except FileNotFoundError as exc:
+                    raise ValueError(
+                        f"refusing to execute 'keeper-manifest' from untrusted location: {exc}"
+                    ) from exc
+                resolved_exe = str(target)
+                break
+        if resolved_exe:
             break
     if not resolved_exe:
         raise FileNotFoundError(

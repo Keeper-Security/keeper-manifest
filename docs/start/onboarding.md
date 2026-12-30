@@ -244,7 +244,7 @@ not a substitute for a real anonymised run-dir.
 Read first:
 
 ```text
-docs/operations/LIVE_TEST_RUNBOOK.md
+docs/operations/testing.md
 docs/start/LOGIN.md
 docs/capabilities/COMMANDER.md
 ```
@@ -326,9 +326,9 @@ Threat docs and nearby references:
 
 ```text
 docs/security/AI_CODING_AGENT_SECURITY.md
-docs/security/AI_AGENT_THREAT_RESEARCH.md
+docs/security/threat-model.md
 docs/reference/VALIDATION_STAGES.md
-docs/families/VAULT_L1_DESIGN.md
+docs/families/vault-sharing.md
 docs/security/require-output-signature.md
 ```
 

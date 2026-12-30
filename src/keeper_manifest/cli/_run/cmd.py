@@ -42,7 +42,7 @@ from keeper_manifest.core.redact import redact_command_output
     "max_seconds",
     default=None,
     type=click.IntRange(min=1),
-    help="Override the manifest ttl_seconds cap (must be ≥ 1 and ≤ manifest value).",
+    help="Override the manifest ttl_seconds cap (must be >= 1 and <= manifest value).",
 )
 @click.option(
     "--dry-run",

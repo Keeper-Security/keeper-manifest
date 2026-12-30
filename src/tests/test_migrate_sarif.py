@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -154,7 +155,8 @@ def test_km38_migrate_plan_from_sarif_stages_bridge_in_receipt_and_scrubs_canari
     for out_dir in (plan_out, apply_out):
         receipt_path = out_dir / "migration-receipt.json"
         assert receipt_path.is_file(), f"missing migration-receipt.json in {out_dir}"
-        assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
 
         receipt_raw = receipt_path.read_text(encoding="utf-8")
         assert src_canary not in receipt_raw
@@ -176,7 +178,8 @@ def test_km38_migrate_plan_from_sarif_stages_bridge_in_receipt_and_scrubs_canari
             assert required_rel in artifacts, f"{required_rel} missing from receipt in {out_dir}"
             disk_file = out_dir / required_rel
             assert disk_file.is_file()
-            assert stat.S_IMODE(disk_file.stat().st_mode) == 0o600
+            if os.name != "nt":
+                assert stat.S_IMODE(disk_file.stat().st_mode) == 0o600
             file_text = disk_file.read_text(encoding="utf-8")
             assert src_canary not in file_text
             assert verdict_canary not in file_text

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,7 @@ def test_exec_child_wraps_exec_oserror() -> None:
 
     with pytest.raises(CapabilityError, match="exec failed"):
         exec_child(
-            [os.environ.get("SHELL", "/bin/sh"), "-c", "true"],
+            [sys.executable, "-c", "pass"],
             os.environ.copy(),
             _execvpe=fail_exec,
         )
@@ -48,10 +49,10 @@ def test_exec_child_hands_off_to_execvpe() -> None:
     env = {"PATH": os.environ.get("PATH", "")}
 
     with pytest.raises(ExecHandOff):
-        exec_child(["sh", "-c", "true"], env, _execvpe=fake_exec)
+        exec_child([sys.executable, "-c", "pass"], env, _execvpe=fake_exec)
 
-    assert str(seen["file"]).endswith("/sh")
-    assert seen["args"] == ["sh", "-c", "true"]
+    assert os.path.normcase(str(seen["file"])) == os.path.normcase(os.path.abspath(sys.executable))
+    assert seen["args"] == [sys.executable, "-c", "pass"]
     assert seen["env"] is env
 
 
@@ -86,11 +87,11 @@ def _allow_stub_writable_parent(monkeypatch: pytest.MonkeyPatch, stub: Path) -> 
     """Exempt only *stub* from ancestor-writability refusal when tmp_path lives under /tmp."""
     from keeper_manifest.core import safe_subprocess
 
-    allowed = os.path.realpath(str(stub))
+    allowed = os.path.normcase(os.path.realpath(str(stub)))
     real_writable = safe_subprocess._check_writable_untrusted_parent
 
     def _check(name: str, resolved: str) -> None:
-        if os.path.realpath(resolved) == allowed:
+        if os.path.normcase(os.path.realpath(resolved)) == allowed:
             return
         real_writable(name, resolved)
 
@@ -108,9 +109,13 @@ def test_km37_exec_child_oserror_scrubs_extra_secrets_keeping_path_and_home_read
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    fake_bin = bin_dir / "worker-cmd"
-    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    fake_bin.chmod(0o755)
+    fake_bin = bin_dir / ("worker-cmd.cmd" if os.name == "nt" else "worker-cmd")
+    fake_bin.write_text(
+        "@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n",
+        encoding="utf-8",
+    )
+    if os.name != "nt":
+        fake_bin.chmod(0o755)
     _allow_stub_writable_parent(monkeypatch, fake_bin)
 
     high_canary = "kmEx3cOsErrHighEntr0py8mK4wL1v"  # pragma: allowlist secret
@@ -175,9 +180,13 @@ def test_km37_broker_exec_child_error_scrubs_acquired_secrets_without_post_exec_
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    fake_bin = bin_dir / "worker-cmd"
-    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    fake_bin.chmod(0o755)
+    fake_bin = bin_dir / ("worker-cmd.cmd" if os.name == "nt" else "worker-cmd")
+    fake_bin.write_text(
+        "@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n",
+        encoding="utf-8",
+    )
+    if os.name != "nt":
+        fake_bin.chmod(0o755)
 
     audit_file = tmp_path / "audit.jsonl"
     high_canary = "kmBrkEx3cHighEntr0py3qW7nZ5c"

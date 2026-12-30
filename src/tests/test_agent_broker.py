@@ -431,7 +431,9 @@ def test_km37_broker_zero_exec_on_invalid_identity_acquire_failure_or_sink_failu
             "KEEPER_MANIFEST_TTL_SECONDS": "300",
         }
 
-    bad_sink = f"/dev/null/impossible/{high_canary}/{low_canary}/audit.jsonl"
+    blocker = tmp_path / "blocker"
+    blocker.write_text("file-not-dir", encoding="utf-8")
+    bad_sink = str(blocker / "impossible" / high_canary / low_canary / "audit.jsonl")
     with pytest.raises(AuditSinkError) as sink_exc:
         run_agent_identity(
             BrokerOptions(

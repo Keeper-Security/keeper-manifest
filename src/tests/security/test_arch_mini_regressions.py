@@ -25,8 +25,11 @@ from keeper_manifest.providers._commander_handlers import _pam_core_gateway
 
 def _make_exe(path: Path, body: str = "exit 0\n") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
-    path.chmod(0o755)
+    if os.name == "nt" and path.suffix.lower() in {".cmd", ".bat"}:
+        path.write_text(f"@echo off\r\n{body}\r\n", encoding="utf-8")
+    else:
+        path.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+        path.chmod(0o755)
     return path
 
 
@@ -123,7 +126,9 @@ def test_policy_exec_and_exec_child_and_run_isolated_reject_sibling_git_checkout
     sibling = tmp_path / "sibling-repo"
     (sibling / ".git").mkdir(parents=True)
     marker = tmp_path / "ran"
-    tool = _make_exe(sibling / "bin" / "km-tool", f"touch '{marker}'\n")
+    tool_name = "km-tool.cmd" if os.name == "nt" else "km-tool"
+    tool_body = f'echo ran > "{marker}"\r\nexit /b 0' if os.name == "nt" else f"touch '{marker}'\n"
+    tool = _make_exe(sibling / "bin" / tool_name, tool_body)
     monkeypatch.chdir(cwd)
     monkeypatch.setenv("PATH", str(tool.parent))
 

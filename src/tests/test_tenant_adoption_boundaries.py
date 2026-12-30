@@ -263,3 +263,111 @@ def test_msp_ownership_round_trip_uses_expected_marker() -> None:
         ]
         == "msp-main"
     )
+
+
+def test_tenant_export_vault_file_strips_secret_notes_even_when_notes_enabled() -> None:
+    from keeper_manifest.cli.tenant_export import TenantExport, _vault_file
+
+    export = TenantExport()
+    root = {"uid": _uid("fld"), "path": "Apps"}
+    rows = [
+        LiveRecord(
+            keeper_uid=_uid("recnote1"),
+            title="Note Secret Share",
+            resource_type="login",
+            folder_uid=_uid("fld"),
+            owned=True,
+            payload={
+                "title": "Note Secret Share",
+                "type": "login",
+                "notes": f"share link {_SYNTH_SHARE_LINK}",
+                "fields": [{"type": "login", "value": ["alice"]}],
+                "custom": [],
+            },
+        ),
+        LiveRecord(
+            keeper_uid=_uid("recnote2"),
+            title="Plain Note Safe",
+            resource_type="login",
+            folder_uid=_uid("fld"),
+            owned=True,
+            payload={
+                "title": "Plain Note Safe",
+                "type": "login",
+                "notes": "non-secret runbook pointer",
+                "fields": [{"type": "login", "value": ["bob"]}],
+                "custom": [],
+            },
+        ),
+    ]
+
+    exported = _vault_file(export, rows, root, notes=True)
+    assert exported is not None
+    by_title = {r["title"]: r for r in exported.document["records"]}
+    assert "notes" not in by_title["Note Secret Share"]
+    assert _SYNTH_SHARE_KEY not in json.dumps(exported.document)
+    assert by_title["Plain Note Safe"]["notes"] == "non-secret runbook pointer"
+    assert any("notes" in item["reason"] for item in export.skipped)
+
+
+def test_tenant_export_vault_file_preserves_safe_notes_on_fields_hit_and_reports_custom_skip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.cli import tenant_export
+    from keeper_manifest.cli.tenant_export import TenantExport, _vault_file
+
+    def _fake_find(doc: Any) -> list[str]:
+        hits: list[str] = []
+        for rec in doc.get("records", []):
+            for item in rec.get("fields", []):
+                if "CRED_FIELD_HIT" in str(item.get("value", "")):
+                    hits.append("fields")
+            for item in rec.get("custom", []):
+                if "CRED_CUSTOM_HIT" in str(item.get("value", "")):
+                    hits.append("custom")
+        return hits
+
+    monkeypatch.setattr(tenant_export, "find_credential_values", _fake_find)
+    export = TenantExport()
+    root = {"uid": _uid("fld"), "path": "Apps"}
+    rows = [
+        LiveRecord(
+            keeper_uid=_uid("recfld1"),
+            title="Fields Only Hit",
+            resource_type="login",
+            folder_uid=_uid("fld"),
+            owned=True,
+            payload={
+                "title": "Fields Only Hit",
+                "type": "login",
+                "notes": "safe operational notes",
+                "fields": [{"type": "login", "value": ["CRED_FIELD_HIT"]}],
+                "custom": [{"type": "text", "label": "Env", "value": ["prod"]}],
+            },
+        ),
+        LiveRecord(
+            keeper_uid=_uid("reccust1"),
+            title="Custom Hit",
+            resource_type="login",
+            folder_uid=_uid("fld"),
+            owned=True,
+            payload={
+                "title": "Custom Hit",
+                "type": "login",
+                "notes": "safe operational notes",
+                "fields": [{"type": "login", "value": ["alice"]}],
+                "custom": [{"type": "text", "label": "Misc", "value": ["CRED_CUSTOM_HIT"]}],
+            },
+        ),
+    ]
+
+    exported = _vault_file(export, rows, root, notes=True)
+    assert exported is not None
+    by_title = {r["title"]: r for r in exported.document["records"]}
+    assert by_title["Fields Only Hit"]["notes"] == "safe operational notes"
+    assert "fields" not in by_title["Fields Only Hit"]
+    assert "Custom Hit" not in by_title
+    assert any(
+        item["title"] == "Custom Hit" and "custom fields" in item["reason"]
+        for item in export.skipped
+    )

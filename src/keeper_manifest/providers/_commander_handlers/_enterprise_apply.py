@@ -42,6 +42,7 @@ from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
 from keeper_manifest.providers.commander_cli import (
     _ENTERPRISE_CONFIG_RESOURCE_TYPES,
     _ENTERPRISE_CONFIG_UNSUPPORTED_REASON,
+    LOGGER,
 )
 
 if TYPE_CHECKING:
@@ -1609,38 +1610,60 @@ class _EnterpriseApplyMixin:
                     c.uid_ref or c.title,
                 )
             )
-        for change in non_deletes + deletes:
-            if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(reason_conflict_outcome(change))
-                continue
+        completed_changes: list[Change] = []
+        apply_exc: BaseException | None = None
+        try:
+            for change in non_deletes + deletes:
+                if change.kind is ChangeKind.CONFLICT:
+                    outcomes.append(reason_conflict_outcome(change))
+                    continue
 
-            if change.kind in (ChangeKind.NOOP, ChangeKind.SKIP):
-                outcomes.append(skipped_kind_outcome(change, dry_run))
-                continue
+                if change.kind in (ChangeKind.NOOP, ChangeKind.SKIP):
+                    outcomes.append(skipped_kind_outcome(change, dry_run))
+                    continue
 
-            rt = change.resource_type
-            payload_after = dict(change.after) if change.after else {}
-            handler = handlers.get(rt)
-            if handler is not None:
-                outcomes.append(handler(change, payload_after))
-                continue
-            outcomes.append(self._apply_enterprise_fallback_change(change, ctx, rt))
+                rt = change.resource_type
+                payload_after = dict(change.after) if change.after else {}
+                handler = handlers.get(rt)
+                if handler is not None:
+                    outcomes.append(handler(change, payload_after))
+                else:
+                    outcomes.append(self._apply_enterprise_fallback_change(change, ctx, rt))
+                if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
+                    completed_changes.append(change)
 
-        # Resolve membership IDs only after all creates in this plan have
-        # completed and enterprise discovery has refreshed their real IDs.
-        for change in plan.ordered():
-            if change.resource_type == "enterprise_team" and change.kind in (
-                ChangeKind.CREATE,
-                ChangeKind.UPDATE,
-            ):
+            # Resolve membership IDs only after all creates in this plan have
+            # completed and enterprise discovery has refreshed their real IDs.
+            for change in plan.ordered():
+                if change.resource_type == "enterprise_team" and change.kind in (
+                    ChangeKind.CREATE,
+                    ChangeKind.UPDATE,
+                ):
 
-                def reconcile_team(current_change: Change = change) -> None:
-                    self._reconcile_enterprise_team_memberships(current_change, ctx)
+                    def reconcile_team(current_change: Change = change) -> None:
+                        self._reconcile_enterprise_team_memberships(current_change, ctx)
 
-                self._with_keeper_session_refresh(reconcile_team)
-
-        if not dry_run:
-            self._sync_enterprise_ownership_sidecar(plan, ctx, outcomes)
+                    self._with_keeper_session_refresh(reconcile_team)
+        except BaseException as exc:
+            apply_exc = exc
+            raise
+        finally:
+            if not dry_run:
+                if apply_exc is None:
+                    self._sync_enterprise_ownership_sidecar(plan, ctx, outcomes)
+                elif completed_changes:
+                    committed_plan = Plan(
+                        manifest_name=plan.manifest_name,
+                        changes=completed_changes,
+                        order=list(plan.order),
+                    )
+                    try:
+                        self._sync_enterprise_ownership_sidecar(committed_plan, ctx, outcomes)
+                    except Exception:  # noqa: BLE001 - preserve original mutation exception
+                        LOGGER.warning(
+                            "enterprise apply: ownership sidecar flush failed after partial mutation error",
+                            exc_info=True,
+                        )
 
         return outcomes
 

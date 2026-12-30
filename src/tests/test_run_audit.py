@@ -170,7 +170,7 @@ def test_write_audit_record_default_stderr_is_best_effort() -> None:
     write_audit_record(record, sink=None)
 
 
-def test_write_audit_record_explicit_sink_fails_closed() -> None:
+def test_write_audit_record_explicit_sink_fails_closed(tmp_path: Path) -> None:
     """An explicit --audit-sink failure raises AuditSinkError (compliance opt-in)."""
     import pytest as _pytest
 
@@ -188,9 +188,11 @@ def test_write_audit_record_explicit_sink_fails_closed() -> None:
         expires_at=None,
         child_argv=["true"],
     )
+    blocker = tmp_path / "blocker"
+    blocker.write_text("file-not-dir", encoding="utf-8")
     # Explicit file sink that will fail to write - must raise.
     with _pytest.raises(AuditSinkError, match="fail-closed for compliance"):
-        write_audit_record(record, sink="/dev/null/impossible/path")
+        write_audit_record(record, sink=str(blocker / "impossible" / "path"))
 
 
 def test_audit_record_does_not_contain_credential_values() -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -26,6 +27,7 @@ def test_rt45_sbom_files_reject_dot_and_dotdot_and_parse() -> None:
         assert '!= "."' in text and '!= ".."' in text and "!= *..*" in text
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only: executes bash script attach-sboms.sh")
 @pytest.mark.parametrize("bad_id", [".", "..", "a..b", "a/../b", ""])
 def test_rt45_attach_sboms_rejects_traversal_product_id(bad_id: str) -> None:
     script = _REPO_ROOT / ".github/actions/link-sbom/attach-sboms.sh"
@@ -45,6 +47,7 @@ def test_rt45_attach_sboms_rejects_traversal_product_id(bad_id: str) -> None:
     assert res.returncode != 0
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only: executes bash regex expression")
 def test_rt45_id_check_accepts_valid_tokens() -> None:
     check = (
         'ID_RE="^[A-Za-z0-9._-]+$"; '

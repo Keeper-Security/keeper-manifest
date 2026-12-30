@@ -26,6 +26,9 @@ dependencies = [
   "keeper-manifest>=1.2.0,<1.3.0",
 ]
 
+[project.scripts]
+keeper-manifest-drift-watch = "keeper_manifest_drift_watch.cli:main"
+
 [project.urls]
 Documentation = "https://docs.keeper.io/keeperpam/keeper-manifest/"
 Homepage = "https://github.com/Keeper-Security/keeper-manifest"

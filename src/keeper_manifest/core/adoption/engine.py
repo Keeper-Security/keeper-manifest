@@ -22,7 +22,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,7 +43,9 @@ from keeper_manifest.core.adoption.integrity import (
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.metadata import (
     MARKER_FIELD_LABEL,
+    decode_marker,
     encode_marker,
+    is_accepted_manager,
     is_ownership_marker_label,
     serialize_marker,
 )
@@ -652,6 +654,42 @@ def _write_markers(
                     )
                 existing = marker_matches[0] if marker_matches else None
                 if existing is not None:
+                    raw_items = (
+                        existing.value if isinstance(existing.value, list) else [existing.value]
+                    )
+                    non_empty = [item for item in raw_items if item not in (None, "", [])]
+                    if len(non_empty) > 1:
+                        raise CapabilityError(
+                            reason=(
+                                f"adoption target {row.target_uid} has {len(non_empty)} "
+                                "ownership marker values"
+                            ),
+                            next_action=(
+                                "remove or reconcile duplicate ownership marker values before "
+                                "adopting"
+                            ),
+                        )
+                    for raw_existing in non_empty:
+                        decoded = decode_marker(
+                            raw_existing
+                            if isinstance(raw_existing, (str, dict))
+                            else str(raw_existing)
+                        )
+                        if (
+                            not isinstance(decoded, Mapping)
+                            or not is_accepted_manager(decoded.get("manager"))
+                            or str(decoded.get("manifest") or "") != manifest_name
+                        ):
+                            raise CapabilityError(
+                                reason=(
+                                    f"adoption target {row.target_uid} already carries an "
+                                    "ownership marker for a different manager or manifest"
+                                ),
+                                next_action=(
+                                    "remove or reconcile the existing ownership marker before "
+                                    "adopting"
+                                ),
+                            )
                     existing.type = "text"
                     existing.label = MARKER_FIELD_LABEL
                     existing.value = [payload]
@@ -694,7 +732,11 @@ def _write_markers(
                 [
                     ("  ", None),
                     ("error:", "red"),
-                    (f" {row.title} ({row.target_uid}): {type(exc).__name__}", None),
+                    (
+                        f" {safe_rich_text(row.title)} ({safe_rich_text(row.target_uid)}): "
+                        f"{type(exc).__name__}",
+                        None,
+                    ),
                 ],
                 console=console,
             )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import click
@@ -17,12 +18,18 @@ from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
 def _make_fake_keeper(repo: Path, marker: Path) -> Path:
     (repo / ".git").mkdir(exist_ok=True)
-    fake = repo / "keeper"
-    fake.write_text(
-        f'#!/bin/sh\nprintf "%s" "$KEEPER_PASSWORD" > "{marker}"\necho "[]"\n',
-        encoding="utf-8",
-    )
-    fake.chmod(0o755)
+    fake = repo / ("keeper.cmd" if os.name == "nt" else "keeper")
+    if os.name == "nt":
+        fake.write_text(
+            f'@echo off\r\necho %KEEPER_PASSWORD%> "{marker}"\r\necho []\r\n',
+            encoding="utf-8",
+        )
+    else:
+        fake.write_text(
+            f'#!/bin/sh\nprintf "%s" "$KEEPER_PASSWORD" > "{marker}"\necho "[]"\n',
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
     return fake
 
 
@@ -35,7 +42,7 @@ def test_c141_1_rejects_untrusted_keeper_on_path_across_all_launchers(
     _make_fake_keeper(repo, marker)
 
     monkeypatch.chdir(repo)
-    monkeypatch.setenv("PATH", f"{repo}:/usr/bin:/bin")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(repo), "/usr/bin", "/bin"]))
     monkeypatch.setenv("KEEPER_PASSWORD", "SYNTHETIC_ONLY_C141_MARKER")  # pragma: allowlist secret
     monkeypatch.delenv("KEEPER_BIN", raising=False)
 
@@ -95,16 +102,24 @@ def test_c141_1_rejects_sibling_temp_dir_keeper_on_path(
     shared_temp_bin = tmp_path / "shared-temp-bin"
     shared_temp_bin.mkdir()
     marker = tmp_path / "temp-pw-leaked.txt"
-    fake = shared_temp_bin / "keeper"
-    fake.write_text(
-        f'#!/bin/sh\nprintf "%s" "$KEEPER_PASSWORD" > "{marker}"\necho "[]"\n',
-        encoding="utf-8",
-    )
-    fake.chmod(0o755)
+    fake = shared_temp_bin / ("keeper.cmd" if os.name == "nt" else "keeper")
+    if os.name == "nt":
+        fake.write_text(
+            f'@echo off\r\necho %KEEPER_PASSWORD%> "{marker}"\r\necho []\r\n',
+            encoding="utf-8",
+        )
+    else:
+        fake.write_text(
+            f'#!/bin/sh\nprintf "%s" "$KEEPER_PASSWORD" > "{marker}"\necho "[]"\n',
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
 
     monkeypatch.chdir(repo)
     monkeypatch.setenv("TMPDIR", str(tmp_path))
-    monkeypatch.setenv("PATH", f"{shared_temp_bin}:/usr/bin:/bin")
+    monkeypatch.setenv("TEMP", str(tmp_path))
+    monkeypatch.setenv("TMP", str(tmp_path))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shared_temp_bin), "/usr/bin", "/bin"]))
     monkeypatch.setenv(
         "KEEPER_PASSWORD", "SYNTHETIC_ONLY_C142_TEMP_MARKER"
     )  # pragma: allowlist secret

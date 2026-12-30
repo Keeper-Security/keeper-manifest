@@ -434,3 +434,63 @@ def test_team_create_exact_uid_is_not_confused_by_same_name() -> None:
         )
         == "created"
     )
+
+
+def test_enterprise_apply_flushes_committed_sidecar_in_finally_on_partial_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from keeper_manifest.providers._commander_handlers._enterprise_apply import (
+        _EnterpriseApplyMixin,
+    )
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    prov = CommanderCliProvider.__new__(CommanderCliProvider)
+    params = _params()
+    prov._get_keeper_params = lambda: params
+    prov._ensure_keepercommander_version_for_apply = lambda: None
+    prov._resolve_target_mc = lambda _m=None: None
+    prov._with_mc_context = lambda _mc, fn: fn(params)
+    prov._apply_enterprise_fallback_change = lambda *_a: None
+
+    c1 = Change(
+        ChangeKind.CREATE, "node.one", "enterprise_node", "Node One", after={"name": "Node One"}
+    )
+    c2 = Change(
+        ChangeKind.CREATE, "node.two", "enterprise_node", "Node Two", after={"name": "Node Two"}
+    )
+    plan = Plan("lab", [c1, c2], ["node.one", "node.two"])
+
+    def fake_node_handler(change: Change, _after: dict[str, Any]) -> ApplyOutcome:
+        if change.uid_ref == "node.one":
+            return ApplyOutcome("node.one", "42", "create")
+        raise CapabilityError(reason="second mutation failed")
+
+    flushed: list[tuple[list[str], list[str]]] = []
+    monkeypatch.setattr(
+        _EnterpriseApplyMixin,
+        "_enterprise_apply_handlers",
+        lambda _self, _ctx: {"enterprise_node": fake_node_handler},
+    )
+    monkeypatch.setattr(
+        _EnterpriseApplyMixin,
+        "_sync_enterprise_ownership_sidecar",
+        lambda _self, p, _ctx, outs: flushed.append(
+            ([c.uid_ref or "" for c in p.changes], [o.uid_ref for o in outs])
+        ),
+    )
+
+    with pytest.raises(CapabilityError, match="second mutation failed"):
+        prov._apply_enterprise_plan_inner(plan, None, None, dry_run=False)
+    assert flushed == [(["node.one"], ["node.one"])]
+
+    # When sidecar flush also raises, log and preserve the original mutation exception.
+    monkeypatch.setattr(
+        _EnterpriseApplyMixin,
+        "_sync_enterprise_ownership_sidecar",
+        lambda *_a: (_ for _ in ()).throw(RuntimeError("sidecar save failed")),
+    )
+    caplog.clear()
+    with pytest.raises(CapabilityError, match="second mutation failed"):
+        prov._apply_enterprise_plan_inner(plan, None, None, dry_run=False)
+    assert any("ownership sidecar flush failed" in rec.getMessage() for rec in caplog.records)

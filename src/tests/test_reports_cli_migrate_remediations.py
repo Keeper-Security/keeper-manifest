@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -120,7 +121,7 @@ def test_c2c_local01_public_apply_refuses_alias_dag_before_credential_walk(
     from keeper_manifest.core.errors import ManifestError
 
     path = tmp_path / "alias-dag.yaml"
-    path.write_text(_c2c_local01_alias_input(25), encoding="utf-8")
+    path.write_text(_c2c_local01_alias_input(25), encoding="utf-8", newline="\n")
     assert path.stat().st_size == 594
     with pytest.raises(ManifestError, match="node budget"):
         read_manifest_document(path)
@@ -2436,7 +2437,8 @@ def test_km38_s3c_ct03_scanner_bridge_verdict_allowlist_and_redaction_across_cli
     bridge_disk = (ss_out / "secret-scanner-bridge.yaml").read_text(encoding="utf-8")
     receipt_path = ss_out / "migration-receipt.json"
     assert receipt_path.is_file()
-    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
     receipt_disk = receipt_path.read_text(encoding="utf-8")
     for text_surface in (bridge_disk, receipt_disk):
         assert canary_verdict not in text_surface
@@ -2637,7 +2639,8 @@ def test_km38_s3c_ct03_from_cyberark_validates_stub_redacts_delegated_json_and_k
     assert parsed_json["executed"] is True
 
     assert ok_stub_path.is_file()
-    assert stat.S_IMODE(ok_stub_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(ok_stub_path.stat().st_mode) == 0o600
     assert (
         validate_manifest(yaml.safe_load(ok_stub_path.read_text("utf-8"))) == "pam-environment.v1"
     )

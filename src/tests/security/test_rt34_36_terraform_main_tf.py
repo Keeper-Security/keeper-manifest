@@ -55,6 +55,7 @@ def _extract_local_exec_command(hcl: str, marker: str) -> str:
     return "\n".join(out) + "\n"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only: tests main.tf /bin/sh local-exec script")
 def test_rt34_local_exec_rejects_bare_tmp_cwd_and_evil_path_python(tmp_path: Path) -> None:
     hcl = _MAIN_TF.read_text(encoding="utf-8")
     marker_file = tmp_path / "evil-ran"
@@ -318,23 +319,31 @@ def test_tf_bridge_live_auto_approve_requires_approved_plan_artifact(
 
     log_file = tmp_path / "calls.jsonl"
     fake_sha = "c" * 64
-    fake_km = tmp_path / "fake_km.py"
-    fake_km.write_text(
+    fake_km_py = tmp_path / "fake_km.py"
+    fake_km_py.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, os, sys\n"
+        "import json, os, pathlib, sys\n"
         f"with open({str(log_file)!r}, 'a', encoding='utf-8') as fh:\n"
         "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "if 'plan' in sys.argv[1:]:\n"
-        "    out_path = sys.argv[sys.argv.index('--out') + 1]\n"
-        "    with open(out_path, 'w', encoding='utf-8') as pf:\n"
-        "        pf.write('{}\\n')\n"
-        "    os.chmod(out_path, 0o600)\n"
+        "    out_path = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n"
+        "    if os.name == 'nt':\n"
+        "        from keeper_manifest.core.path_guard import atomic_write_text\n"
+        "        atomic_write_text(out_path, '{}\\n', mode=0o600)\n"
+        "    else:\n"
+        "        out_path.write_text('{}\\n', encoding='utf-8')\n"
+        "        os.chmod(out_path, 0o600)\n"
         f"    print(json.dumps({{'summary': {{'create': 1}}, 'plan_sha256': {fake_sha!r}}}))\n"
         "    sys.exit(2)\n"
         "sys.exit(0)\n",
         encoding="utf-8",
     )
-    fake_km.chmod(0o755)
+    if os.name == "nt":
+        fake_km = tmp_path / "fake_km.cmd"
+        fake_km.write_text(f'@"{sys.executable}" "{fake_km_py}" %*\r\n', encoding="utf-8")
+    else:
+        fake_km = fake_km_py
+        fake_km.chmod(0o755)
     monkeypatch.setattr(mod, "_resolve_safe_km_bin", lambda _n: str(fake_km))
     for k, v in base_env.items():
         monkeypatch.setenv(k, v)
@@ -375,9 +384,15 @@ def test_rt34_36_rejects_leading_space_dash_manifest_and_folder_uid(
 
 
 def test_rt34_exec_apply_blocks_cwd_bin_in_subprocess(tmp_path: Path) -> None:
-    evil = tmp_path / "keeper-manifest"
-    evil.write_text("#!/bin/sh\necho EVIL_RAN\nexit 0\n", encoding="utf-8")
-    evil.chmod(evil.stat().st_mode | stat.S_IXUSR)
+    evil = tmp_path / ("keeper-manifest.cmd" if os.name == "nt" else "keeper-manifest")
+    evil.write_text(
+        "@echo off\r\necho EVIL_RAN\r\nexit /b 0\r\n"
+        if os.name == "nt"
+        else "#!/bin/sh\necho EVIL_RAN\nexit 0\n",
+        encoding="utf-8",
+    )
+    if os.name != "nt":
+        evil.chmod(evil.stat().st_mode | stat.S_IXUSR)
     env = os.environ.copy()
     env.update(
         {

@@ -871,7 +871,7 @@ def _validate_schema_only_family(inputs: _ValidateInputs) -> None:
     else:
         km_output.emit_terminal(
             f"ok: schema-valid ({family}); uid_ref graph + online stages skipped "
-            f"(PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land)."
+            "(see docs/capabilities/CAPABILITY_MATRIX.md for provider slices)."
         )
 
 

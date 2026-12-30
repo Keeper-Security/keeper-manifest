@@ -14,6 +14,7 @@ default network binds, and YAML loading so they cannot regress.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -507,8 +508,9 @@ def test_secret_scanner_bridge_hardening(monkeypatch: pytest.MonkeyPatch, tmp_pa
     _, scoped_path = secret_scanner_bridge._scoped_rotation_manifest("pam_user_db", str(manifest))
     try:
         assert scoped_path is not None
-        mode = stat.S_IMODE(scoped_path.stat().st_mode)
-        assert mode == 0o600
+        if os.name != "nt":
+            mode = stat.S_IMODE(scoped_path.stat().st_mode)
+            assert mode == 0o600
     finally:
         if scoped_path is not None:
             scoped_path.unlink(missing_ok=True)
@@ -598,7 +600,8 @@ def test_k8s_eso_provider_enforces_0600_on_temp_yaml(monkeypatch: pytest.MonkeyP
     plan = K8sEsoProvider.offline_plan(manifest)
     outcomes = provider.apply(plan, dry_run=False)
     assert len(outcomes) >= 1
-    assert observed_modes == [0o600, 0o600]
+    if os.name != "nt":
+        assert observed_modes == [0o600, 0o600]
 
 
 # ---------------------------------------------------------------------------
@@ -636,7 +639,8 @@ def test_export_split_sealed_enforces_0600_on_seed_file(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     seed_file = tmp_path / "safe-seed.yaml"
     assert seed_file.exists()
-    assert stat.S_IMODE(seed_file.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(seed_file.stat().st_mode) == 0o600
 
 
 def test_checkpoint_save_enforces_0600(tmp_path: Path) -> None:
@@ -649,7 +653,8 @@ def test_checkpoint_save_enforces_0600(tmp_path: Path) -> None:
     cp.mark_applied("rec_1", "create")
     cp_path = Path(str(manifest_file) + ".keeper-manifest-checkpoint")
     assert cp_path.exists()
-    assert stat.S_IMODE(cp_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(cp_path.stat().st_mode) == 0o600
 
 
 def test_commander_library_provider_enforces_0700_dir_and_0600_file(
@@ -680,8 +685,9 @@ def test_commander_library_provider_enforces_0700_dir_and_0600_file(
         dry_run=True,
         has_existing=False,
     )
-    assert observed["file_mode"] == 0o600
-    assert observed["dir_mode"] == 0o700
+    if os.name != "nt":
+        assert observed["file_mode"] == 0o600
+        assert observed["dir_mode"] == 0o700
 
 
 def test_resolve_credential_refs_in_memory_writes_no_tmpfile(

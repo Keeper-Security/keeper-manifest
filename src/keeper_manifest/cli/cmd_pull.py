@@ -283,7 +283,7 @@ def pull_cmd(
         for row in results:
             marker = "DRIFT" if row.get("drift") else "MATCH"
             km_output.emit_terminal(
-                f"  {marker} {row['uid_ref']} → {row.get('source_path') or '<no path>'}"
+                f"  {marker} {row['uid_ref']} -> {row.get('source_path') or '<no path>'}"
             )
         if written:
             km_output.emit_terminal(f"wrote {len(written)} file(s) to disk")

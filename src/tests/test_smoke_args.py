@@ -239,7 +239,7 @@ def test_build_smoke_envs_profile_strips_conflicting_env_creds() -> None:
 
     assert sdk_env["KEEPER_MANIFEST_LOGIN_HELPER"] == "ksm"
     assert sdk_env["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] == "RECUID1234567890123456"
-    assert sdk_env["KEEPER_MANIFEST_KSM_CONFIG"] == "/tmp/ksm.json"
+    assert sdk_env["KEEPER_MANIFEST_KSM_CONFIG"] == str(Path("/tmp/ksm.json"))
     assert sdk_env["KEEPER_SERVER"] == "keepersecurity.com"
     for var in ("KEEPER_EMAIL", "KEEPER_PASSWORD", "KEEPER_TOTP_SECRET"):
         assert var not in sdk_env
@@ -293,6 +293,8 @@ def test_runner_prepared_plan_helper_enforces_plan_sha_allow_delete_and_cleanup(
 
     import _runner
 
+    from keeper_manifest.core.path_guard import atomic_write_text
+
     calls: list[list[str]] = []
     created_paths: list[tuple[Path, Path]] = []
 
@@ -305,8 +307,9 @@ def test_runner_prepared_plan_helper_enforces_plan_sha_allow_delete_and_cleanup(
         plan_file = Path(args[out_idx])
         created_paths.append((plan_file.parent, plan_file))
         payload = {"schema": "keeper-manifest.prepared-plan.v1", "operations": []}
-        plan_file.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.chmod(plan_file, 0o600)
+        atomic_write_text(
+            plan_file, json.dumps(payload, indent=2, sort_keys=True) + "\n", mode=0o600
+        )
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return 2, json.dumps({"plan_sha256": digest, "plan_out": str(plan_file)})
@@ -317,7 +320,8 @@ def test_runner_prepared_plan_helper_enforces_plan_sha_allow_delete_and_cleanup(
         plan_file = Path(args[args.index("--plan") + 1])
         st = os.lstat(plan_file)
         assert stat.S_ISREG(st.st_mode)
-        assert (st.st_mode & 0o077) == 0
+        if os.name != "nt":
+            assert (st.st_mode & 0o077) == 0
 
     monkeypatch.setattr(_runner, "_sdk_capture", fake_sdk_capture)
     monkeypatch.setattr(_runner, "_sdk", fake_sdk)
@@ -365,6 +369,8 @@ def test_runner_prepared_plan_helper_rejects_raw_sha_and_broad_mode_and_cleans_u
 
     import _runner
 
+    from keeper_manifest.core.path_guard import atomic_write_text
+
     seen: list[tuple[Path, Path]] = []
 
     def fake_raw_sha_capture(
@@ -375,8 +381,7 @@ def test_runner_prepared_plan_helper_rejects_raw_sha_and_broad_mode_and_cleans_u
         seen.append((plan_file.parent, plan_file))
         payload = {"schema": "keeper-manifest.prepared-plan.v1", "operations": []}
         text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-        plan_file.write_text(text, encoding="utf-8")
-        os.chmod(plan_file, 0o600)
+        atomic_write_text(plan_file, text, mode=0o600)
         raw_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
         return 2, json.dumps({"plan_sha256": raw_sha})
 
@@ -399,6 +404,6 @@ def test_runner_prepared_plan_helper_rejects_raw_sha_and_broad_mode_and_cleans_u
         return 2, json.dumps({"plan_sha256": digest})
 
     monkeypatch.setattr(_runner, "_sdk_capture", fake_broad_mode_capture)
-    with pytest.raises(_runner.SmokeError, match="permissions too broad"):
+    with pytest.raises(_runner.SmokeError, match=r"permissions (?:too broad|check failed)"):
         _runner._prepare_plan_artifact(Path("m.yaml"), env={})
     assert not seen[-1][1].exists() and not seen[-1][0].exists()

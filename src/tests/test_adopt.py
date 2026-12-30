@@ -124,7 +124,19 @@ def test_write_markers_writes_owned_target_after_native_sync(
 
     ctx = marker_write_context
     if existing_marker:
-        ctx.record.custom.append(vault.TypedField.new_field("text", "old", MARKER_FIELD_LABEL))
+        ctx.record.custom.append(
+            vault.TypedField.new_field(
+                "text",
+                json.dumps(
+                    {
+                        "manager": "keeper-manifest",
+                        "manifest": "migration",
+                        "uid_ref": "adopt.login.old",
+                    }
+                ),
+                MARKER_FIELD_LABEL,
+            )
+        )
 
     def sync(params: Any) -> None:
         params.record_owner_cache = {ctx.target_uid: SimpleNamespace(owner=True)}
@@ -181,6 +193,80 @@ def test_write_markers_refuses_loaded_record_uid_mismatch(
 
     assert outcomes[0]["status"] == "error"
     ctx.update.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "existing_payload",
+    [
+        "not-json-foreign-marker",
+        json.dumps({"manager": "terraform", "manifest": "migration", "uid_ref": "x"}),
+        json.dumps({"manager": "keeper-manifest", "manifest": "other-manifest", "uid_ref": "x"}),
+    ],
+)
+def test_write_markers_refuses_foreign_or_unparseable_existing_marker_and_escapes_rich_error(
+    marker_write_context: SimpleNamespace, existing_payload: str
+) -> None:
+    from keepercommander import vault
+
+    from keeper_manifest.core.adoption.engine import _AdoptionRow, _write_markers
+    from keeper_manifest.core.metadata import MARKER_FIELD_LABEL
+
+    ctx = marker_write_context
+    ctx.params.record_owner_cache = {ctx.target_uid: SimpleNamespace(owner=True)}
+    ctx.record.custom.append(
+        vault.TypedField.new_field("text", existing_payload, MARKER_FIELD_LABEL)
+    )
+    buf = io.StringIO()
+    row = _AdoptionRow("source", ctx.target_uid, "[bold red]Evil Title[/]", "login", False)
+
+    outcomes = _write_markers([row], "migration", Console(file=buf, force_terminal=False), False)
+
+    assert outcomes[0]["status"] == "error"
+    assert outcomes[0]["reason"] == "CapabilityError"
+    ctx.update.assert_not_called()
+    assert "\\[bold red]" in buf.getvalue() or "[bold red]" in buf.getvalue()
+    assert ctx.record.custom[0].value[0] == existing_payload
+
+
+@pytest.mark.parametrize(
+    "multi_values",
+    [
+        [
+            "",
+            json.dumps({"manager": "terraform", "manifest": "tf-prod", "uid_ref": "x"}),
+        ],
+        [
+            json.dumps({"manager": "keeper-manifest", "manifest": "migration", "uid_ref": "a"}),
+            json.dumps({"manager": "terraform", "manifest": "tf-prod", "uid_ref": "b"}),
+        ],
+        [
+            json.dumps({"manager": "keeper-manifest", "manifest": "migration", "uid_ref": "a"}),
+            json.dumps({"manager": "keeper-manifest", "manifest": "migration", "uid_ref": "b"}),
+        ],
+    ],
+)
+def test_write_markers_refuses_multi_element_marker_value_lists(
+    marker_write_context: SimpleNamespace,
+    multi_values: list[str],
+) -> None:
+    from keepercommander import vault
+
+    from keeper_manifest.core.adoption.engine import _AdoptionRow, _write_markers
+    from keeper_manifest.core.metadata import MARKER_FIELD_LABEL
+
+    ctx = marker_write_context
+    ctx.params.record_owner_cache = {ctx.target_uid: SimpleNamespace(owner=True)}
+    field = vault.TypedField.new_field("text", multi_values[0], MARKER_FIELD_LABEL)
+    field.value = list(multi_values)
+    ctx.record.custom.append(field)
+    row = _AdoptionRow("source", ctx.target_uid, "Multi marker", "login", False)
+
+    outcomes = _write_markers([row], "migration", Console(file=io.StringIO()), False)
+
+    assert outcomes[0]["status"] == "error"
+    assert outcomes[0]["reason"] == "CapabilityError"
+    ctx.update.assert_not_called()
+    assert ctx.record.custom[0].value == multi_values
 
 
 def _make_run_dir(

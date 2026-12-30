@@ -6,6 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +27,9 @@ def test_reusable_action_has_no_credential_or_live_apply_path() -> None:
     assert "KEEPER_TOTP_SECRET" not in str(action)
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX-only: executes GitHub composite action bash boundary"
+)
 def test_reusable_action_rejects_inherited_keeper_credentials_before_install(
     tmp_path: Path,
 ) -> None:
@@ -65,6 +69,10 @@ def test_reusable_action_installs_hash_locked_dependencies_and_never_echoes_raw_
     assert 'echo "$OUTPUT"' not in str(action)
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes GitHub composite action bash script and #!/bin/bash stub",
+)
 def test_reusable_action_suppresses_secret_output_and_rejects_live_apply(tmp_path: Path) -> None:
     action = yaml.safe_load((ROOT / ".github/actions/keeper-manifest/action.yml").read_text())
     run = action["runs"]["steps"][-1]["run"]

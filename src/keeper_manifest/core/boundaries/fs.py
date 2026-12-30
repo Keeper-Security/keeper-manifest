@@ -18,7 +18,7 @@ import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, BinaryIO, Self
 
 from keeper_manifest.core.boundaries import _win_ntfs
@@ -210,6 +210,9 @@ class _TypedRootBase:
         if "\x00" in raw:
             raise ValueError(f"{self.label} target path contains a NUL byte")
         candidate = Path(raw)
+        win_candidate = PureWindowsPath(raw)
+        if ".." in candidate.parts or ".." in win_candidate.parts:
+            raise ValueError(f"{self.label} target must not contain '..': {raw}")
         if candidate.is_absolute():
             # Convert only syntactically against the pinned canonical path; never
             # re-resolve the possibly swapped path on disk.
@@ -219,9 +222,19 @@ class _TypedRootBase:
                 candidate = cand_norm.relative_to(root_norm)
             except ValueError as exc:
                 raise ValueError(f"{self.label} target escapes root: {raw}") from exc
-        if ".." in candidate.parts:
+            win_candidate = PureWindowsPath(candidate)
+        elif (
+            raw.startswith(("/", "\\"))
+            or bool(candidate.drive)
+            or bool(candidate.root)
+            or win_candidate.is_absolute()
+            or bool(win_candidate.drive)
+            or bool(win_candidate.root)
+        ):
+            raise ValueError(f"{self.label} target escapes root: {raw}")
+        if ".." in candidate.parts or ".." in win_candidate.parts:
             raise ValueError(f"{self.label} target must not contain '..': {raw}")
-        for part in candidate.parts:
+        for part in (*candidate.parts, *win_candidate.parts):
             unsafe = is_windows_unsafe_path_name(part)
             if unsafe is not None:
                 raise ValueError(f"{self.label} target rejected: {unsafe}")
@@ -483,6 +496,14 @@ def _is_symlink_open_error(
     return stat.S_ISLNK(st.st_mode)
 
 
+def _validate_rel_segment(segment: str, *, label: str) -> None:
+    if segment == ".." or "/" in segment or "\\" in segment or "\x00" in segment:
+        raise ValueError(f"{label} contains forbidden path segment: {segment!r}")
+    win_seg = PureWindowsPath(segment)
+    if win_seg.is_absolute() or bool(win_seg.drive) or bool(win_seg.root):
+        raise ValueError(f"{label} contains rooted/drive path segment: {segment!r}")
+
+
 def _walk_dirfd(
     root: TypedRoot,
     segments: tuple[str, ...],
@@ -497,8 +518,7 @@ def _walk_dirfd(
         for segment in segments:
             if segment in {"", "."}:
                 continue
-            if segment == "..":
-                raise ValueError(f"{label} contains forbidden '..' segment")
+            _validate_rel_segment(segment, label=label)
             if create:
                 try:
                     os.mkdir(segment, mode, dir_fd=cur_fd)
@@ -532,8 +552,7 @@ def _resolve_dir_no_dirfd(
     for segment in segments:
         if segment in {"", "."}:
             continue
-        if segment == "..":
-            raise ValueError(f"{label} contains forbidden '..' segment")
+        _validate_rel_segment(segment, label=label)
         if os.name == "nt":
             unsafe_reason = is_windows_unsafe_path_name(segment)
             if unsafe_reason is not None:
@@ -1986,6 +2005,9 @@ def _open_sub_dirfd(
     cur_fd = os.dup(root_fd)
     try:
         for idx, seg in enumerate(parts):
+            if seg in {"", "."}:
+                continue
+            _validate_rel_segment(seg, label=label)
             try:
                 next_fd = os.open(seg, flags, dir_fd=cur_fd)
             except FileNotFoundError:
@@ -2662,7 +2684,28 @@ def publish_staged_bundle(
         or max_file_bytes <= 0
     ):
         raise ValueError(f"{limit_name} must be a positive integer")
-    for _rel_posix, _content, file_mode in normalized_items:
+    for rel_posix, _content, file_mode in normalized_items:
+        rel_str = rel_posix.as_posix()
+        if "\x00" in rel_str:
+            raise ValueError(f"{label} target path contains a NUL byte")
+        win_rel = PureWindowsPath(rel_str)
+        if (
+            not rel_posix.parts
+            or rel_str.startswith(("/", "\\"))
+            or rel_posix.is_absolute()
+            or bool(rel_posix.root)
+            or bool(rel_posix.drive)
+            or win_rel.is_absolute()
+            or bool(win_rel.drive)
+            or bool(win_rel.root)
+            or ".." in rel_posix.parts
+            or ".." in win_rel.parts
+        ):
+            raise ValueError(f"{label} target escapes root: {rel_str}")
+        for part in (*rel_posix.parts, *win_rel.parts):
+            unsafe = is_windows_unsafe_path_name(part)
+            if unsafe is not None:
+                raise ValueError(f"{label} target rejected: {unsafe}")
         _validate_mode(
             file_mode,
             label=label,

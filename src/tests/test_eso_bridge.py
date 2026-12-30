@@ -76,7 +76,7 @@ def test_resolve_uid_ref_parses_fields(monkeypatch) -> None:
         }
     )
     with (
-        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value=sys.executable),
         patch.object(
             eso_bridge.UserCommandExec,
             "run",
@@ -243,7 +243,7 @@ def test_resolve_via_commander_malformed_json_returns_none(monkeypatch: pytest.M
     monkeypatch.delenv("KSM_CONFIG_FILE", raising=False)
     monkeypatch.delenv("KEEPER_CREDENTIAL", raising=False)
     with (
-        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value=sys.executable),
         patch.object(
             eso_bridge.UserCommandExec,
             "run",
@@ -270,7 +270,7 @@ def test_resolve_via_commander_timeout_returns_none(monkeypatch: pytest.MonkeyPa
         raise subprocess.TimeoutExpired(cmd=["keeper", "get"], timeout=_COMMANDER_TIMEOUT_SECONDS)
 
     with (
-        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value=sys.executable),
         patch.object(eso_bridge.UserCommandExec, "run", side_effect=timeout_run),
     ):
         assert _resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") is None
@@ -291,7 +291,7 @@ def test_resolve_via_commander_accepts_at_json_byte_cap(
     seen_cwds: list[str] = []
     monkeypatch.setenv("KEEPER_MANIFEST_ESO_BRIDGE_MAX_RECORD_JSON_BYTES", str(len(payload)))
     with (
-        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value=sys.executable),
         patch.object(
             eso_bridge.UserCommandExec,
             "run",
@@ -318,7 +318,7 @@ def test_resolve_via_commander_rejects_just_over_json_byte_cap(
     )
     monkeypatch.setenv("KEEPER_MANIFEST_ESO_BRIDGE_MAX_RECORD_JSON_BYTES", str(len(payload) - 1))
     with (
-        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value=sys.executable),
         patch.object(
             eso_bridge.UserCommandExec,
             "run",
@@ -1165,7 +1165,7 @@ def test_km25_commander_v2_v3_and_ksm_fields_with_strict_missing_field_404(
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(
-        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: "/usr/bin/true"
+        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: sys.executable
     )
     monkeypatch.setattr(eso_bridge.UserCommandExec, "run", _fake_cmd_run)
 
@@ -1306,7 +1306,7 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
         return MagicMock(returncode=1, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(
-        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: "/usr/bin/true"
+        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: sys.executable
     )
     monkeypatch.setattr(eso_bridge.UserCommandExec, "run", _fake_cmd_run)
 
@@ -1528,7 +1528,7 @@ def test_commander_rejects_wrong_native_record_before_extracting_fields(
         "password": "wrong-record-secret-canary",  # pragma: allowlist secret
     }
     with (
-        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value=sys.executable),
         patch.object(
             eso_bridge.UserCommandExec,
             "run",
@@ -1551,7 +1551,7 @@ def test_commander_accepts_exact_native_record_uid() -> None:
     uid = "AAAAAAAAAAAAAAAAAAAAAA"
     payload = {"record_uid": uid, "fields": [{"type": "password", "value": ["expected"]}]}
     with (
-        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value="/usr/bin/true"),
+        patch.object(eso_bridge, "resolve_safe_keeper_executable", return_value=sys.executable),
         patch.object(
             eso_bridge.UserCommandExec,
             "run",
@@ -1612,7 +1612,7 @@ def test_commander_sdk_projection_cannot_forge_native_identity(
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(
-        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: "/usr/bin/true"
+        eso_bridge, "resolve_safe_keeper_executable", lambda *_a, **_kw: sys.executable
     )
     monkeypatch.setattr(eso_bridge.UserCommandExec, "run", run_sdk)
     result = eso_bridge._resolve_via_commander(requested)
@@ -2054,3 +2054,140 @@ def test_sanitize_log_redacts_raw_exception_text(
     assert isinstance(captured_configs[0], fake_in_memory)
     assert secret_msg not in caplog.text
     assert "RuntimeError" in caplog.text
+
+
+def test_user_command_exec_windows_job_object_and_taskkill_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows UserCommandExec.run uses Job Objects and taskkill /T /F fallback on timeout."""
+    import subprocess
+
+    from keeper_manifest.core.boundaries import exec as km_exec
+
+    events: list[tuple[str, object]] = []
+
+    class _FakeJob:
+        def __init__(self) -> None:
+            events.append(("job_init", None))
+
+        def assign_process(self, pid: int) -> None:
+            events.append(("assign", pid))
+
+        def resume_process_threads(self, pid: int) -> int:
+            events.append(("resume", pid))
+            return 1
+
+        def terminate(self, exit_code: int = 1) -> bool:
+            events.append(("terminate", exit_code))
+            return True
+
+        def close(self) -> None:
+            events.append(("close", None))
+
+    class _FakeProc:
+        def __init__(self, *_a: object, **_kw: object) -> None:
+            self.pid = 4242
+            self._alive = True
+            events.append(("popen", _kw.get("creationflags")))
+
+        def poll(self) -> int | None:
+            return None if self._alive else 1
+
+        def wait(self, timeout: float | None = None) -> int:
+            events.append(("wait", timeout))
+            if self._alive:
+                raise subprocess.TimeoutExpired(cmd=["cmd"], timeout=timeout or 1.0)
+            return 1
+
+        def kill(self) -> None:
+            self._alive = False
+            events.append(("kill", self.pid))
+
+    def _fake_terminate_job(_job: object, proc: _FakeProc) -> None:
+        events.append(("terminate_job", proc.pid))
+        proc._alive = False
+
+    monkeypatch.setattr(km_exec, "_WindowsJobObject", _FakeJob)
+    monkeypatch.setattr(km_exec.subprocess, "Popen", _FakeProc)
+    monkeypatch.setattr(km_exec, "_terminate_windows_job_and_reap", _fake_terminate_job)
+    monkeypatch.setattr(km_exec, "_win32_process_is_alive", lambda _pid: False)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        km_exec._run_with_windows_job_object(
+            [sys.executable, "-c", "pass"],
+            cwd=str(tmp_path),
+            env={},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=0.5,
+        )
+
+    assert ("job_init", None) in events
+    assert ("assign", 4242) in events
+    assert ("resume", 4242) in events
+    assert ("terminate_job", 4242) in events
+    assert ("close", None) in events
+
+    # If Job Object init fails (e.g. nested job restriction), taskkill /PID <pid> /T /F runs.
+    taskkill_calls: list[list[str]] = []
+
+    def _fail_job() -> _FakeJob:
+        raise OSError("nested job denied")
+
+    def _fake_taskkill(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[bytes]:
+        taskkill_calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(km_exec, "_WindowsJobObject", _fail_job)
+    monkeypatch.setattr(
+        km_exec, "_resolve_windows_taskkill", lambda: r"C:\Windows\System32\taskkill.exe"
+    )
+    monkeypatch.setattr(km_exec, "_STDLIB_SUBPROCESS_RUN", _fake_taskkill)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        km_exec._run_with_windows_job_object(
+            [sys.executable, "-c", "pass"],
+            cwd=str(tmp_path),
+            env={},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=0.25,
+        )
+
+    assert taskkill_calls == [[r"C:\Windows\System32\taskkill.exe", "/PID", "4242", "/T", "/F"]]
+
+
+def test_resolve_windows_taskkill_ignores_systemroot_and_checks_trust(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_resolve_windows_taskkill must never fall back to ambient SYSTEMROOT and must check trust."""
+    from keeper_manifest.core.boundaries import exec as km_exec
+
+    spoof_root = tmp_path / "spoof_sysroot"
+    (spoof_root / "System32").mkdir(parents=True)
+    (spoof_root / "System32" / "taskkill.exe").write_text("fake", encoding="utf-8")
+    monkeypatch.setenv("SYSTEMROOT", str(spoof_root))
+
+    monkeypatch.setattr(km_exec, "trusted_system_path_dirs", lambda: ())
+    assert km_exec._resolve_windows_taskkill() is None
+
+    trusted_dir = tmp_path / "trusted_sys32"
+    trusted_dir.mkdir()
+    taskkill = trusted_dir / "taskkill.exe"
+    taskkill.write_text("real", encoding="utf-8")
+    monkeypatch.setattr(km_exec, "trusted_system_path_dirs", lambda: (str(trusted_dir),))
+    monkeypatch.setattr(km_exec, "is_symlink_or_junction", lambda _p: False)
+    seen: list[tuple[str, str, bool]] = []
+
+    def _fake_trust(
+        name: str, resolved: str, *, treat_drive_root_as_ancestor: bool = False
+    ) -> None:
+        seen.append((name, resolved, treat_drive_root_as_ancestor))
+
+    monkeypatch.setattr(km_exec, "_check_windows_executable_trust", _fake_trust)
+    assert km_exec._resolve_windows_taskkill() == str(taskkill)
+    assert seen == [("taskkill.exe", str(taskkill), True)]

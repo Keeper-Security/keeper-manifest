@@ -15,7 +15,7 @@ Global flags go **before** the command: `keeper-manifest --provider commander di
 
 For convenience, `--provider {mock,commander,service}` is also accepted **after** `validate`, `plan`, `apply`, `diff`, `audit` (and `audit nhi`), and `report` (group and subcommands). `--folder-uid` is accepted before **or** after `validate`, `plan`, `apply`, and `diff`. Two exceptions apply:
 
-- **`keeper-run`:** `--provider commander` **must** appear before `keeper-run` (arguments after `keeper-run` are forwarded verbatim to Commander; placing `--provider` after `keeper-run` exits with a placement hint). On Windows, single-string commands are parsed with `shlex.split(..., posix=False)` to preserve backslashes.
+- **`keeper-run`:** `--provider commander` **must** appear before `keeper-run` (arguments after `keeper-run` are forwarded verbatim to Commander; placing `--provider` after `keeper-run` exits with a placement hint). On Windows, single-string commands are parsed with `shlex.split(..., posix=False)` to preserve backslashes; in Windows PowerShell 5.1, single-quoted args strip inner `"` before reaching native executables, so pass tokens as separate arguments or escape `\"`.
 - **`drift-watch`:** runs live without a `--provider` flag (preview-gated via `KEEPER_MANIFEST_PREVIEW=drift-watch`).
 
 When `KEEPER_CONFIG` (and `KEEPER_COMMANDER_CONFIG`) are unset, Keeper Manifest autodiscovers `~/.keeper/config.json`. Set `KEEPER_CONFIG` explicitly when your config lives elsewhere; surrounding whitespace and one matching pair of outer quotes are stripped automatically:
@@ -122,6 +122,8 @@ See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md).
 | 3 | Reference error or dependency cycle. |
 | 4 | Plan conflict (including missing managed `uid_ref` found in Keeper Trash — run `trash restore <uid>` or permanently delete from Trash before recreating — and duplicate ownership markers). |
 | 5 | Provider/capability error (including conflicting `KEEPER_PASSWORD` vs Commander config password, untrusted `KEEPER_BIN`, or 100% deletion without `--allow-empty-delete` / `--max-deletes`). |
+
+> **Windows PowerShell 5.1:** Check `$LASTEXITCODE` for exit code `2` (changes or drift detected), since `powershell.exe -Command` converts non-zero native exit codes into exit `1`.
 
 ### Lifecycle and isolation safeguards
 

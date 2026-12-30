@@ -48,6 +48,7 @@ from keeper_manifest.providers._commander_mixins.transport_service_mode import (
 from keeper_manifest.providers._commander_pace import (
     sync_down_coalesced,
 )
+from keeper_manifest.providers._gateway._contracts_ksm import _verify_ksm_app_owned
 
 if TYPE_CHECKING:
     pass
@@ -248,6 +249,13 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
             buf_out = io.StringIO()
             buf_err = io.StringIO()
             api.sync_down(params)
+            _verify_ksm_app_owned(
+                params,
+                KSMCommand,
+                app_uid,
+                label="secrets-manager share",
+                require_command_identity=True,
+            )
             try:
                 # Suppress "already shared" ERROR logs from Commander internals.
                 # logging.StreamHandler stores the original sys.stderr reference so
@@ -271,6 +279,8 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
 
         try:
             return self._with_keeper_session_refresh(run_once)
+        except (CapabilityError, OwnershipError):
+            raise
         except Exception as exc:
             raise CapabilityError(
                 reason=f"in-process keeper {argv_str} failed: {type(exc).__name__}: {exc}",
@@ -321,6 +331,8 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
 
         try:
             return self._with_keeper_session_refresh(run_once)
+        except (CapabilityError, OwnershipError):
+            raise
         except Exception as exc:
             raise CapabilityError(
                 reason=f"in-process keeper {argv_str} failed: {type(exc).__name__}: {exc}",
@@ -390,6 +402,8 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
 
         try:
             return self._with_keeper_session_refresh(run_once)
+        except (CapabilityError, OwnershipError):
+            raise
         except Exception as exc:
             raise CapabilityError(
                 reason=f"in-process keeper {' '.join(args)} failed: {type(exc).__name__}: {exc}",
@@ -926,6 +940,8 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
 
         try:
             return self._with_keeper_session_refresh(run_once)
+        except (CapabilityError, OwnershipError):
+            raise
         except Exception as exc:
             raise CapabilityError(
                 reason=f"in-process keeper ls failed: {type(exc).__name__}: {exc}",
@@ -1030,6 +1046,8 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
 
         try:
             return self._with_keeper_session_refresh(run_once)
+        except (CapabilityError, OwnershipError):
+            raise
         except Exception as exc:
             raise CapabilityError(
                 reason=f"in-process keeper get failed: {type(exc).__name__}: {exc}",

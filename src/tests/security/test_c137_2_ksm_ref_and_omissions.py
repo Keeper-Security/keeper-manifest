@@ -47,7 +47,8 @@ def test_c137_2_ksm_ref_inject_output_writes_0600_under_umask_022(tmp_path: Path
 
     assert res.exit_code == 0, res.output
     assert out.is_file() and not out.is_symlink()
-    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600
     assert "KM_SYNTH_MARKER" in out.read_text(encoding="utf-8")
 
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -101,8 +102,8 @@ def _init_repo(tmp_path: Path) -> Path:
         "export SECRET=abcdef1234567890\n",
         encoding="utf-8",  # pragma: allowlist secret
     )
-    (repo / "safe_hooks").symlink_to(repo / ".git" / "hooks")
-    (repo / "deps").symlink_to(repo / "node_modules" / "pkg")
+    (repo / "safe_hooks").symlink_to(repo / ".git" / "hooks", target_is_directory=True)
+    (repo / "deps").symlink_to(repo / "node_modules" / "pkg", target_is_directory=True)
     (repo / "link_to_git_config").symlink_to(repo / ".git" / "config")
     return repo
 
@@ -297,7 +298,8 @@ def test_apply_plan_refuses_overwrite_of_existing_extra_file(tmp_path: Path) -> 
         expected_plan_sha256=load_rewrite_plan_sha256(plan_dir),
     )
     assert existing.read_text(encoding="utf-8") == valid_env_sh
-    assert stat.S_IMODE(existing.stat().st_mode) == 0o700
+    if os.name != "nt":
+        assert stat.S_IMODE(existing.stat().st_mode) == 0o700
 
 
 def test_apply_plan_writes_allowed_extra_files_with_verified_modes(tmp_path: Path) -> None:
@@ -385,13 +387,14 @@ def test_apply_plan_writes_allowed_extra_files_with_verified_modes(tmp_path: Pat
         backup=True,
         expected_plan_sha256=load_rewrite_plan_sha256(plan_dir),
     )
-    for rel in ("ksm-env.sh", "scripts/rotate-github-secrets.sh"):
-        mode = stat.S_IMODE((repo / rel).stat().st_mode)
-        assert mode == 0o700, f"{rel} had mode {oct(mode)}"
-    for rel in ("app/ksm_init.py", "k8s/k8s-eso-secret.yaml"):
-        mode = stat.S_IMODE((repo / rel).stat().st_mode)
-        assert mode == 0o644, f"{rel} had mode {oct(mode)}"
-        assert not (mode & 0o111)
+    if os.name != "nt":
+        for rel in ("ksm-env.sh", "scripts/rotate-github-secrets.sh"):
+            mode = stat.S_IMODE((repo / rel).stat().st_mode)
+            assert mode == 0o700, f"{rel} had mode {oct(mode)}"
+        for rel in ("app/ksm_init.py", "k8s/k8s-eso-secret.yaml"):
+            mode = stat.S_IMODE((repo / rel).stat().st_mode)
+            assert mode == 0o644, f"{rel} had mode {oct(mode)}"
+            assert not (mode & 0o111)
 
 
 def test_apply_plan_blocks_tampered_extra_files_and_shows_full_dry_run(tmp_path: Path) -> None:
@@ -540,7 +543,7 @@ def test_symlinked_project_root_succeeds_while_internal_symlink_fails(tmp_path: 
         "API_KEY=PlaceholderSecret1234\n", encoding="utf-8"
     )  # pragma: allowlist secret
     linked_root = tmp_path / "linked_repo"
-    linked_root.symlink_to(repo)
+    linked_root.symlink_to(repo, target_is_directory=True)
 
     p_ok = _write_plan(
         tmp_path,
@@ -887,14 +890,17 @@ def test_inject_sdk_rejects_symlinks_fifo_and_forbidden_dirs(tmp_path: Path) -> 
     out = repo / "sdk_out"
     written = inject_sdk(out, "shell", ["API_KEY"])
     assert len(written) == 1
-    assert stat.S_IMODE(written[0].stat().st_mode) == 0o600
-    chk = subprocess.run(
-        ["bash", "-n", str(written[0])], capture_output=True, text=True, check=False
-    )
-    assert chk.returncode == 0, chk.stderr
+    if os.name != "nt":
+        assert stat.S_IMODE(written[0].stat().st_mode) == 0o600
+        if shutil.which("bash"):
+            chk = subprocess.run(
+                ["bash", "-n", str(written[0])], capture_output=True, text=True, check=False
+            )
+            assert chk.returncode == 0, chk.stderr
     py_written = inject_sdk(out, "python", ["API_KEY"])
     assert len(py_written) == 1
-    assert stat.S_IMODE(py_written[0].stat().st_mode) == 0o644
+    if os.name != "nt":
+        assert stat.S_IMODE(py_written[0].stat().st_mode) == 0o644
     # 4. Pre-existing symlink target file refused
     sym_dir = repo / "sym_file_dir"
     sym_dir.mkdir()

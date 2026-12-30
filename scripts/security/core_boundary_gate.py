@@ -95,6 +95,10 @@ RULE_REMEDIATION: dict[str, str] = {
         "Use select_unique_by_key or verify_numeric_id_first instead of first-match next(...) "
         "by name/title/email/label."
     ),
+    "forbid-name-keyed-dict-comp": (
+        "Use index_unique_by_key or key by canonical native/manifest UID instead of silent "
+        "last-write-wins DictComp keyed by mutable name/title/email/alias on IAM collections."
+    ),
 }
 
 _FORBIDDEN_MANIFEST_KEYS: frozenset[str] = frozenset(
@@ -267,7 +271,17 @@ _NAME_MATCH_KEYS: frozenset[str] = frozenset(
         "role_name",
         "app_name",
         "node_name",
+        "display_name",
+        "displayname",
+        "username",
+        "alias",
+        "user_email",
+        "policy_name",
     }
+)
+_IAM_DICT_COMP_COLLECTION_RE = re.compile(
+    r"(?:role|team|node|user|group|member|principal|policy|policies|folder|share|grantee|approver|admin|managed_compan|account|enterprise|msp|scim|iam)",
+    re.I,
 )
 _NORM_STR_METHODS: frozenset[str] = frozenset({"lower", "casefold", "strip"})
 _YAML_LOAD_SINKS: frozenset[str] = frozenset(
@@ -671,6 +685,18 @@ class _GateVisitor(ast.NodeVisitor):
         self._check_evidence_minting(node, name)
         self._check_first_match_by_name(node, name)
 
+        self.generic_visit(node)
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        key = _matched_name_key(node.key)
+        if key is not None and any(
+            _IAM_DICT_COMP_COLLECTION_RE.search(ast.unparse(gen.iter)) for gen in node.generators
+        ):
+            self._record(
+                node.lineno,
+                "forbid-name-keyed-dict-comp",
+                f"{{{key}: ... for ...}}",
+            )
         self.generic_visit(node)
 
     def _check_dynamic_keepercommander_import(self, node: ast.Call, name: str) -> None:

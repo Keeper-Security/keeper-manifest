@@ -67,6 +67,10 @@ def _wide_console() -> Console:
 # ── Unit tests for shared shell-hint helpers ──────────────────────────────────
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes /bin/sh roundtrip for POSIX shell hints",
+)
 @pytest.mark.parametrize(
     ("raw", "is_path", "expected_arg"),
     [
@@ -167,6 +171,10 @@ def test_markdown_code_fence_expands_for_backticks() -> None:
 # ── End-to-end CLI copy-command hint tests ────────────────────────────────────
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: tests POSIX shell hints via /bin/sh and POSIX filename chars",
+)
 @pytest.mark.parametrize(
     ("filename", "expected_name"),
     [
@@ -210,6 +218,10 @@ def test_migrate_scan_next_step_is_shell_safe_and_preserves_exit_code(
     assert expected_name.lstrip("./") in argv[2]
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: newline in filename is forbidden on Windows NTFS",
+)
 def test_migrate_scan_omits_command_for_newline_filename(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -232,6 +244,10 @@ def test_migrate_scan_omits_command_for_newline_filename(
     assert "Next step: keeper-manifest" not in output
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes POSIX next-step hints via /bin/sh",
+)
 def test_migrate_plan_next_steps_are_shell_safe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -270,6 +286,10 @@ def test_migrate_plan_next_steps_are_shell_safe(
         assert argv[0] in {"apply", "migrate"}
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes POSIX next-step hints via /bin/sh",
+)
 @pytest.mark.parametrize(
     ("filename", "expected_arg"),
     [
@@ -315,6 +335,10 @@ def test_ksm_ref_scan_next_step_is_shell_safe(
     assert argv == ["ksm-ref", "inject", expected_arg, "--interactive"]
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: newline in filename is forbidden on Windows NTFS",
+)
 def test_ksm_ref_scan_omits_command_for_newline_filename(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -343,6 +367,10 @@ def test_ksm_ref_scan_omits_command_for_newline_filename(
     assert "Next step: keeper-manifest" not in output
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes POSIX verify hint via /bin/sh",
+)
 def test_ksm_ref_inject_verify_hint_is_shell_safe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -390,6 +418,10 @@ def test_ksm_ref_inject_verify_hint_is_shell_safe(
     assert argv == ["ksm-ref", "scan", str(out_path)]
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes POSIX inject-sdk hint via /bin/sh",
+)
 @pytest.mark.parametrize(
     ("source_root", "expected_arg"),
     [
@@ -439,6 +471,10 @@ def test_migration_guide_omits_command_for_control_char_source_root() -> None:
     assert "printf INJECTED" not in guide
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: newline in filename is forbidden on Windows NTFS",
+)
 def test_migration_guide_escapes_hostile_dotenv_and_python_filenames(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -557,21 +593,30 @@ def test_audit_sink_refuses_symlinked_parent_and_nested_ancestor(tmp_path: Path)
     outside = tmp_path / "outside"
     outside.mkdir(mode=0o700)
     alias = tmp_path / "alias"
-    alias.symlink_to(outside)
+    alias.symlink_to(outside, target_is_directory=True)
 
-    with pytest.raises(AuditSinkError, match="symlink or junction refused"):
+    with pytest.raises(
+        AuditSinkError,
+        match=r"symlink or junction refused|must not traverse symlink or junction",
+    ):
         write_audit_record(_sample_record(), sink=str(alias / "audit.jsonl"))
     assert list(outside.iterdir()) == []
 
-    with pytest.raises(AuditSinkError, match="symlink or junction refused"):
+    with pytest.raises(
+        AuditSinkError,
+        match=r"symlink or junction refused|must not traverse symlink or junction",
+    ):
         write_audit_record(_sample_record(), sink=str(alias / "newsub" / "audit.jsonl"))
     assert list(outside.iterdir()) == []
 
 
 def test_audit_sink_refuses_dangling_symlink_parent_and_symlink_leaf(tmp_path: Path) -> None:
     dangling = tmp_path / "dangling"
-    dangling.symlink_to(tmp_path / "does-not-exist")
-    with pytest.raises(AuditSinkError, match="symlink or junction refused"):
+    dangling.symlink_to(tmp_path / "does-not-exist", target_is_directory=True)
+    with pytest.raises(
+        AuditSinkError,
+        match=r"symlink or junction refused|must not traverse symlink or junction",
+    ):
         write_audit_record(_sample_record(), sink=str(dangling / "audit.jsonl"))
 
     real_file = tmp_path / "real.jsonl"
@@ -583,6 +628,10 @@ def test_audit_sink_refuses_dangling_symlink_parent_and_symlink_leaf(tmp_path: P
     assert real_file.read_text(encoding="utf-8") == ""
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: checks POSIX chmod 0o777 non-sticky directory mode bits",
+)
 def test_audit_sink_refuses_non_sticky_world_writable_parent(tmp_path: Path) -> None:
     unsafe_dir = tmp_path / "world_writable"
     unsafe_dir.mkdir(mode=0o700)
@@ -600,7 +649,7 @@ def test_audit_sink_fallback_without_dir_fd_refuses_symlink_ancestor(
     outside = tmp_path / "outside"
     outside.mkdir(mode=0o700)
     alias = tmp_path / "alias"
-    alias.symlink_to(outside)
+    alias.symlink_to(outside, target_is_directory=True)
 
     monkeypatch.setattr(run_audit, "_SUPPORTS_DIR_FD", False)
     with pytest.raises(AuditSinkError, match="symlink or junction"):
@@ -620,8 +669,9 @@ def test_audit_sink_creates_private_nested_dir_and_appends(tmp_path: Path) -> No
 
     lines = sink.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2
-    assert stat.S_IMODE(sink.stat().st_mode) == 0o600
-    assert stat.S_IMODE(sink.parent.stat().st_mode) == 0o700
+    if os.name != "nt":
+        assert stat.S_IMODE(sink.stat().st_mode) == 0o600
+        assert stat.S_IMODE(sink.parent.stat().st_mode) == 0o700
 
 
 def test_cli_run_refuses_symlinked_audit_sink_ancestor(
@@ -649,7 +699,7 @@ def test_cli_run_refuses_symlinked_audit_sink_ancestor(
     outside = tmp_path / "outside"
     outside.mkdir(mode=0o700)
     alias = tmp_path / "alias"
-    alias.symlink_to(outside)
+    alias.symlink_to(outside, target_is_directory=True)
 
     import keeper_manifest.cli._run.acquire as run_acquire
     import keeper_manifest.cli._run.exec_child as run_exec_child
@@ -689,3 +739,27 @@ def test_cli_run_refuses_symlinked_audit_sink_ancestor(
     assert result.exit_code == 5
     assert exec_calls == []
     assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "bad_sink",
+    [
+        "/dev/null",
+        "/dev/null/sub",
+        "C:/dev/null",
+        r"c:\dev\null",
+        r"\\?\C:\dev\null",
+        r"\\?\dev\null",
+        "/dev//null",
+        "/dev/./null",
+        " /dev/null",
+        "/dev/null ",
+        "FILE:///dev/null",
+    ],
+)
+def test_audit_sink_windows_dev_null_variants_rejected(
+    monkeypatch: pytest.MonkeyPatch, bad_sink: str
+) -> None:
+    monkeypatch.setattr(run_audit.os, "name", "nt")
+    with pytest.raises(AuditSinkError, match="/dev/null"):
+        write_audit_record(_sample_record(), sink=bad_sink)

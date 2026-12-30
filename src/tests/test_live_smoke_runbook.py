@@ -21,6 +21,7 @@ from keeper_manifest.core.apply_state import DurableContextIdentity
 from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.boundaries import untrusted_input as km_untrusted
 from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.path_guard import atomic_write_text
 from keeper_manifest.core.planner import Plan, PreparedPlan
 
 
@@ -73,8 +74,7 @@ def test_phase_apply_propagates_global_flags_and_uses_saved_plan_contract(
                 assert stat.S_IMODE(plan_path.parent.stat().st_mode) == 0o700
             payload = {"manifest_name": "smoke", "ops": []}
             expected_digest = km_untrusted.compute_canonical_sha256(payload)
-            plan_path.write_text(json.dumps(payload), encoding="utf-8")
-            plan_path.chmod(0o600)
+            atomic_write_text(plan_path, json.dumps(payload), mode=0o600)
             return 2, json.dumps({"plan_sha256": expected_digest}), ""
         if "apply" in cmd:
             plan_path = Path(cmd[cmd.index("--plan") + 1])
@@ -280,8 +280,7 @@ def test_phase_apply_fails_closed_on_invalid_saved_plan(
             if mode == "missing_file":
                 return 2, json.dumps({"plan_sha256": digest}), ""
             if mode == "plan_rc_conflict":
-                plan_path.write_text(json.dumps(payload), encoding="utf-8")
-                plan_path.chmod(0o600)
+                atomic_write_text(plan_path, json.dumps(payload), mode=0o600)
                 return 4, json.dumps({"plan_sha256": digest}), "conflict"
             if mode == "symlink":
                 plan_path.symlink_to(target_file)
@@ -289,8 +288,11 @@ def test_phase_apply_fails_closed_on_invalid_saved_plan(
             if mode == "hardlink":
                 os.link(target_file, plan_path)
                 return 2, json.dumps({"plan_sha256": digest}), ""
-            plan_path.write_text(json.dumps(payload), encoding="utf-8")
-            plan_path.chmod(0o644 if mode == "broad_permissions" else 0o600)
+            if mode == "broad_permissions":
+                plan_path.write_text(json.dumps(payload), encoding="utf-8")
+                plan_path.chmod(0o644)
+            else:
+                atomic_write_text(plan_path, json.dumps(payload), mode=0o600)
             if mode == "missing_stdout_digest":
                 return 2, json.dumps({"ok": True}), ""
             if mode == "mismatched_digest":

@@ -307,7 +307,57 @@ def test_policy_role_enforcement_apply_fails_closed_without_snapshot(
 
 
 def test_policy_apply_non_audit_create_update_delete_enforcement_flags() -> None:
+    import json
+
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander import enterprise as ent_mod
+
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
+    params = SimpleNamespace(
+        enterprise={
+            "enterprise_id": 999,
+            "roles": [{"role_id": 7, "data": {"displayname": "Admins"}}],
+        },
+        record_cache={},
+        record_owner_cache={},
+    )
+    title = ent_mod._enterprise_sidecar_title(params, "policy")
+    params.record_cache["SC_1"] = {
+        "data_unencrypted": json.dumps(
+            {
+                "type": "general",
+                "title": title,
+                "notes": json.dumps(
+                    {
+                        "kind": "km_sidecar_index",
+                        "family": "keeper-enterprise.v1",
+                        "enterprise_id": "999",
+                        "manifest": "policy",
+                        "managed": {
+                            "nodes": {},
+                            "roles": {
+                                "7": {
+                                    "uid_ref": "Admins",
+                                    "keeper_uid": "7",
+                                    "name": "Admins",
+                                    "marker": encode_marker(
+                                        uid_ref="Admins",
+                                        manifest="policy",
+                                        resource_type="enterprise_role",
+                                        last_applied_at="",
+                                    ),
+                                }
+                            },
+                            "teams": {},
+                            "users": {},
+                        },
+                    }
+                ),
+            }
+        )
+    }
+    params.record_owner_cache["SC_1"] = SimpleNamespace(owner=True, account="self")
+    provider._get_keeper_params = lambda: params  # type: ignore[method-assign]
     calls: list[tuple[str, list[str]]] = []
     provider._apply_role_enforcements = (  # type: ignore[method-assign]
         lambda role, flags: calls.append((role, list(flags)))
@@ -349,7 +399,7 @@ def test_policy_apply_non_audit_create_update_delete_enforcement_flags() -> None
     assert [outcome.action for outcome in outcomes] == ["create", "update", "delete"]
     assert calls == [
         (
-            "Admins",
+            "7",
             [
                 "master_password_minimum_length:20",
                 "allow_alternate_passwords:false",
@@ -357,7 +407,7 @@ def test_policy_apply_non_audit_create_update_delete_enforcement_flags() -> None
         ),
         ("7", ["restrict_sharing_all:true"]),
         (
-            "Admins",
+            "7",
             [
                 "restrict_ip_addresses:",
                 "restrict_vault_ip_addresses:",

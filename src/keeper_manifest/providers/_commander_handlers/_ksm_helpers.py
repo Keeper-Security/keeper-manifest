@@ -12,6 +12,7 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError, ManifestError
 from keeper_manifest.core.indexing import insert_unique
+from keeper_manifest.core.metadata import MARKER_VERSION, is_accepted_manager
 from keeper_manifest.providers._commander.ksm import (
     _ksm_change_bool,
     _ksm_change_name,
@@ -1152,17 +1153,56 @@ def _ksm_read_app_marker(
     extract_marker_field: Any,
     decode_marker_fn: Any,
     load_sidecar_markers: Any,
+    get_keeper_params: Any = None,
+    manifest_name: str | None = None,
 ) -> dict[str, Any] | None:
-    """Best-effort read of the SDK ownership marker from a KSM app record or sidecar."""
+    """Read the verified SDK ownership marker from an owned KSM app record or sidecar."""
+    if not callable(get_keeper_params):
+        return None
+    try:
+        params = get_keeper_params()
+    except (CapabilityError, AttributeError, RuntimeError):
+        return None
+    if params is None:
+        return None
+
+    owners = getattr(params, "record_owner_cache", None)
+    if not isinstance(owners, Mapping) or getattr(owners.get(app_uid), "owner", None) is not True:
+        return None
+    record_cache = getattr(params, "record_cache", None)
+    rec = record_cache.get(app_uid) if isinstance(record_cache, Mapping) else None
+    if isinstance(rec, Mapping) and _ksm_sidecar_is_shared(params, app_uid, rec):
+        return None
+
     try:
         raw = run_cmd(["get", app_uid, "--format", "json"])
         item = load_json(raw, command="get <ksm_app_uid> --format json")
     except CapabilityError:
         item = None
-    if isinstance(item, dict):
+    if isinstance(item, dict) and item.get("shared") is not True:
         marker = decode_marker_fn(extract_marker_field(item))
-        if isinstance(marker, dict):
+        if (
+            isinstance(marker, dict)
+            and is_accepted_manager(marker.get("manager"))
+            and marker.get("version") == MARKER_VERSION
+            and marker.get("resource_type") == _KSM_APP_RESOURCE_TYPE
+            and (
+                marker.get("manifest") == manifest_name
+                if manifest_name
+                else isinstance(marker.get("manifest"), str) and bool(marker.get("manifest"))
+            )
+        ):
             return marker
+
     sidecar_markers = load_sidecar_markers()
     sidecar_marker = sidecar_markers.get(app_uid)
-    return dict(sidecar_marker) if isinstance(sidecar_marker, dict) else None
+    if not isinstance(sidecar_marker, dict):
+        return None
+    if not is_accepted_manager(sidecar_marker.get("manager")):
+        return None
+    sidecar_manifest = sidecar_marker.get("manifest")
+    if not isinstance(sidecar_manifest, str) or not sidecar_manifest:
+        return None
+    if manifest_name and sidecar_manifest != manifest_name:
+        return None
+    return dict(sidecar_marker)

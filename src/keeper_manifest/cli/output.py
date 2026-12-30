@@ -79,11 +79,11 @@ def _emit_credential_leakage_warning(
         km_output.emit_err(f"   \u2026 and {len(findings) - 5} more.")
     click.echo(
         "\n   Preferred patterns:\n"
-        "   \u2022 Rotated users  → omit 'password' (rotation sets it on first run)\n"
-        "   \u2022 Non-rotated    → add 'generate: true' (provider auto-generates)\n"
-        "   \u2022 Bulk seed      → add 'sealed: true' at manifest top + "
+        "   * Rotated users  -> omit 'password' (rotation sets it on first run)\n"
+        "   * Non-rotated    -> add 'generate: true' (provider auto-generates)\n"
+        "   * Bulk seed      -> add 'sealed: true' at manifest top + "
         "apply with --ack-sealed\n"
-        "   \u2022 Snapshot flow  → keeper-manifest export --split-sealed\n",
+        "   * Snapshot flow  -> keeper-manifest export --split-sealed\n",
         err=True,
     )
 

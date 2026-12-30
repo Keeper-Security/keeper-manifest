@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +33,36 @@ def _extract_bash_command(body: str) -> str:
 def _run_pr_apply_command(
     tmp_path: Path, cmd: str
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    if os.name == "nt":
+        py_script = tmp_path / "stub_keeper_manifest.py"
+        py_script.write_text(
+            "import json, sys\nprint('STUB_ARGV=' + json.dumps(sys.argv[1:]))\n",
+            encoding="utf-8",
+        )
+        outputs: list[str] = []
+        last_rc = 0
+        for raw_line in cmd.splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            tokens = shlex.split(stripped, posix=True)
+            assert tokens and tokens[0] == "keeper-manifest", tokens
+            proc = subprocess.run(
+                [sys.executable, str(py_script), *tokens[1:]],
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=tmp_path,
+            )
+            last_rc = proc.returncode
+            outputs.append(proc.stdout)
+        combined = "".join(outputs)
+        lines = combined.strip().splitlines()
+        assert len(lines) == 2 and all(line.startswith("STUB_ARGV=") for line in lines), combined
+        return subprocess.CompletedProcess([cmd], last_rc, combined, ""), [
+            json.loads(line.removeprefix("STUB_ARGV=")) for line in lines
+        ]
+
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     stub = bin_dir / "keeper-manifest"

@@ -831,3 +831,42 @@ def test_drift_watch_security_sweep_regressions(
         assert _notify_servicenow(DriftResult("m.yaml", True, {"create": 1}), sn_cfg) is None
     mock_sn.assert_not_called()
     assert sn_secret not in caplog.text
+
+
+def test_drift_watch_cli_invalid_dedup_ttl_env_uses_parser_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from keeper_manifest_drift_watch import cli
+
+    monkeypatch.setenv("KEEPER_MANIFEST_DRIFT_WATCH_DEDUP_TTL_SECONDS", "not-an-int")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["m.yaml"])
+    assert exc.value.code == 2
+    assert "KEEPER_MANIFEST_DRIFT_WATCH_DEDUP_TTL_SECONDS" in capsys.readouterr().err
+
+
+def test_drift_watch_cli_disables_abbrev_and_uses_exact_preview_token(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from keeper_manifest_drift_watch import cli
+
+    # Prefix abbreviation '--inter' must be rejected (allow_abbrev=False).
+    with pytest.raises(SystemExit) as exc_abbrev:
+        cli.build_parser().parse_args(["--inter", "60", "m.yaml"])
+    assert exc_abbrev.value.code == 2
+    assert "unrecognized arguments: --inter" in capsys.readouterr().err
+
+    # Substring match like 'not-drift-watch-really' must NOT unlock preview gate.
+    monkeypatch.setenv("KEEPER_MANIFEST_PREVIEW", "other,not-drift-watch-really")
+    with pytest.raises(SystemExit) as exc_preview:
+        cli.main(["m.yaml"])
+    assert exc_preview.value.code == 2
+    assert "preview-gated" in capsys.readouterr().err
+
+    # Exact comma-separated token must pass preview gate.
+    monkeypatch.setenv("KEEPER_MANIFEST_PREVIEW", "foo, drift-watch , bar")
+    with patch("keeper_manifest_drift_watch.cli.watch_loop") as mock_loop:
+        assert cli.main(["--once", "m.yaml"]) == 0
+    mock_loop.assert_called_once()

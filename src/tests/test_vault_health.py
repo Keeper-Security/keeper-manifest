@@ -602,3 +602,30 @@ def test_coerce_utc_aware_datetime_converts() -> None:
     result = _coerce_utc(aware)
     assert result.tzinfo == UTC
     assert result.hour == 12
+
+
+def test_reused_password_record_uids_groups_in_memory_without_weak_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import hmac
+    import inspect
+
+    import keeper_manifest.cli._report.vault_health as vh
+
+    src = inspect.getsource(vh._reused_password_record_uids)
+    assert "pbkdf2_hmac" not in src
+    assert "hmac.new" not in src
+    assert "hashlib.sha256" not in src
+
+    def _forbid_hash(*_a: object, **_kw: object) -> object:
+        raise AssertionError("password hashing must not be called")
+
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", _forbid_hash)
+    monkeypatch.setattr(hmac, "new", _forbid_hash)
+    rows = [
+        {"record_uid": "R1", "password": "SharedPassword123!"},  # pragma: allowlist secret
+        {"record_uid": "R2", "password": "SharedPassword123!"},  # pragma: allowlist secret
+        {"record_uid": "R3", "password": "UniquePassword456!"},  # pragma: allowlist secret
+    ]
+    assert vh._reused_password_record_uids(rows) == {"R1", "R2"}

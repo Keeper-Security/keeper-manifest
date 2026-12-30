@@ -107,7 +107,9 @@ def test_terraform_provider_providerless_convergence(tmp_path: Path) -> None:
     assert len(p1.noops) == 0
 
     # 2. Matching generated file without .terraform/ -> NOOP
-    (tmp_path / GENERATED_TF).write_text(render_terraform_hcl(manifest), encoding="utf-8")
+    (tmp_path / GENERATED_TF).write_text(
+        render_terraform_hcl(manifest), encoding="utf-8", newline="\n"
+    )
     p2 = provider.plan(manifest)
     assert len(p2.creates) == 0
     assert len(p2.updates) == 0

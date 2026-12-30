@@ -494,7 +494,7 @@ class EnterpriseMutationMixin:
                 kwargs[f"add_{option}"] = sorted(desired_ids - current_ids)
             if current_ids - desired_ids:
                 kwargs[f"remove_{option}"] = sorted(current_ids - desired_ids)
-        if "hide_shared_folders" in payload and "add_user" in kwargs:
+        if payload.get("hide_shared_folders") is not None and "add_user" in kwargs:
             kwargs["hide_shared_folders"] = "on" if payload["hide_shared_folders"] else "off"
         if len(kwargs) == 2:
             return
@@ -604,42 +604,15 @@ class EnterpriseMutationMixin:
                     break
 
         has_nodes_delta = "managed_node_uid_refs" in payload_after
-        has_cascade_delta = "cascade_node_management" in payload_after
+        explicit_cascade_after = (
+            payload_after.get("cascade_node_management")
+            if "cascade_node_management" in payload_after
+            else None
+        )
+        has_cascade_delta = isinstance(explicit_cascade_after, bool)
         has_privs_delta = "privileges" in payload_after
         if not (has_nodes_delta or has_cascade_delta or has_privs_delta):
             return
-
-        raw_desired_nodes: list[str]
-        if has_nodes_delta:
-            raw_desired_nodes = [
-                str(ref) for ref in (payload_after.get("managed_node_uid_refs") or []) if ref
-            ]
-        elif manifest_role is not None:
-            raw_desired_nodes = [
-                str(ref)
-                for ref in (_row_field(manifest_role, "managed_node_uid_refs") or [])
-                if ref
-            ]
-        else:
-            raw_desired_nodes = []
-
-        raw_before_nodes = [
-            str(ref) for ref in ((change.before or {}).get("managed_node_uid_refs") or []) if ref
-        ]
-
-        desired_node_set = set(raw_desired_nodes)
-        before_node_set = set(raw_before_nodes)
-        add_node_refs = sorted(desired_node_set - before_node_set)
-        remove_node_refs = sorted(before_node_set - desired_node_set) if has_nodes_delta else []
-
-        if has_cascade_delta:
-            cascade_flag = bool(payload_after.get("cascade_node_management"))
-            if raw_desired_nodes:
-                add_node_refs = sorted(desired_node_set)
-        elif manifest_role is not None:
-            cascade_flag = bool(_row_field(manifest_role, "cascade_node_management"))
-        else:
-            cascade_flag = False
 
         def _resolve_node_target(ref: str) -> str:
             ent_snap = getattr(ctx.active_params(), "enterprise", None)
@@ -656,38 +629,208 @@ class EnterpriseMutationMixin:
                 uid_ref=change.uid_ref,
             )
 
-        add_admin_targets = [_resolve_node_target(ref) for ref in add_node_refs]
-        remove_admin_targets = [_resolve_node_target(ref) for ref in remove_node_refs]
-
-        grant_admin_or_privs = bool(add_admin_targets)
-        if not grant_admin_or_privs and desired_node_set:
-            _preview_des_privs = [
-                str(p).strip().lower()
-                for p in (
-                    (payload_after.get("privileges") or [])
-                    if has_privs_delta
-                    else (
-                        (_row_field(manifest_role, "privileges") or [])
-                        if add_node_refs and manifest_role is not None
-                        else []
-                    )
-                )
-                if p
-            ]
-            _preview_bef_privs = {
-                str(p).strip().lower() for p in ((change.before or {}).get("privileges") or []) if p
-            }
-            _new_nodes = set(desired_node_set - before_node_set)
-            grant_admin_or_privs = any(
-                (
-                    bool(_preview_des_privs)
-                    if n_ref in _new_nodes
-                    else bool(set(_preview_des_privs) - _preview_bef_privs)
-                )
-                for n_ref in sorted(desired_node_set)
+        ent_live = getattr(ctx.active_params(), "enterprise", None)
+        if not isinstance(ent_live, Mapping):
+            raise CapabilityError(
+                reason="enterprise managed_nodes/role_privileges readback is unavailable",
+                uid_ref=change.uid_ref,
+            )
+        if "managed_nodes" not in ent_live or ent_live.get("managed_nodes") is None:
+            raise CapabilityError(
+                reason="enterprise managed_nodes readback is unavailable",
+                uid_ref=change.uid_ref,
+            )
+        raw_managed_rows = ent_live.get("managed_nodes")
+        if not isinstance(raw_managed_rows, list) or any(
+            not isinstance(row, Mapping) for row in raw_managed_rows
+        ):
+            raise CapabilityError(
+                reason="enterprise managed_nodes readback is malformed",
+                uid_ref=change.uid_ref,
+            )
+        if "role_privileges" not in ent_live or ent_live.get("role_privileges") is None:
+            raise CapabilityError(
+                reason="enterprise role_privileges readback is unavailable",
+                uid_ref=change.uid_ref,
+            )
+        raw_priv_rows = ent_live.get("role_privileges")
+        if not isinstance(raw_priv_rows, list) or any(
+            not isinstance(row, Mapping) for row in raw_priv_rows
+        ):
+            raise CapabilityError(
+                reason="enterprise role_privileges readback is malformed",
+                uid_ref=change.uid_ref,
             )
 
-        if add_admin_targets or remove_admin_targets or grant_admin_or_privs:
+        role_id_str = str(role_target).strip()
+        live_managed_map: dict[str, bool] = {}
+        duplicate_cascade_nodes: set[str] = set()
+        for row in raw_managed_rows:
+            if str(row.get("role_id") or "").strip() != role_id_str:
+                continue
+            mn_id = row.get("managed_node_id")
+            if mn_id is None:
+                continue
+            mn_id_str = str(mn_id).strip()
+            raw_cascade = row.get("cascade_node_management", False)
+            cascade_val = (
+                raw_cascade
+                if isinstance(raw_cascade, bool)
+                else str(raw_cascade).strip().lower() in {"1", "true", "yes", "on"}
+                if isinstance(raw_cascade, str)
+                else bool(raw_cascade)
+            )
+            if mn_id_str in live_managed_map:
+                if live_managed_map[mn_id_str] != cascade_val:
+                    duplicate_cascade_nodes.add(mn_id_str)
+                live_managed_map[mn_id_str] = live_managed_map[mn_id_str] or cascade_val
+            else:
+                live_managed_map[mn_id_str] = cascade_val
+
+        if duplicate_cascade_nodes:
+            raise CapabilityError(
+                reason=(
+                    f"refusing flat role-level update on role {role_id_str!r}: "
+                    f"duplicate managed_nodes rows with conflicting cascade_node_management "
+                    f"on node(s) {', '.join(sorted(duplicate_cascade_nodes))}"
+                ),
+                uid_ref=change.uid_ref,
+            )
+
+        live_privs_by_node: dict[str, set[str]] = {nid: set() for nid in live_managed_map}
+        has_unscoped_live_priv = False
+        has_orphan_live_priv = False
+        for row in raw_priv_rows:
+            if str(row.get("role_id") or "").strip() != role_id_str:
+                continue
+            priv = str(row.get("privilege") or "").strip().lower()
+            if not priv:
+                continue
+            mn_id = row.get("managed_node_id")
+            if mn_id is None:
+                has_unscoped_live_priv = True
+                continue
+            mn_id_str = str(mn_id).strip()
+            if mn_id_str not in live_managed_map:
+                has_orphan_live_priv = True
+            live_privs_by_node.setdefault(mn_id_str, set()).add(priv)
+
+        if (has_privs_delta or has_nodes_delta) and has_orphan_live_priv:
+            raise CapabilityError(
+                reason=(
+                    f"refusing flat role-level privilege/managed_node update on role "
+                    f"{role_id_str!r} with heterogeneous/orphan role_privileges rows outside "
+                    f"managed_nodes"
+                ),
+                uid_ref=change.uid_ref,
+            )
+
+        # Defense-in-depth / TOCTOU / saved --plan guard on heterogeneous multi-node roles.
+        if len(live_managed_map) > 1:
+            privs_differ = (
+                len({frozenset(live_privs_by_node.get(nid, set())) for nid in live_managed_map}) > 1
+                or has_unscoped_live_priv
+            )
+            if (has_privs_delta or has_nodes_delta) and privs_differ:
+                raise CapabilityError(
+                    reason=(
+                        f"refusing flat role-level privilege/managed_node update on role "
+                        f"{role_id_str!r} with heterogeneous per-node privileges across "
+                        f"{len(live_managed_map)} managed nodes"
+                    ),
+                    uid_ref=change.uid_ref,
+                )
+            cascade_differ = len(set(live_managed_map.values())) > 1
+            if (has_cascade_delta or has_nodes_delta) and cascade_differ:
+                raise CapabilityError(
+                    reason=(
+                        f"refusing flat role-level cascade/managed_node update on role "
+                        f"{role_id_str!r} with heterogeneous per-node cascade_node_management "
+                        f"across {len(live_managed_map)} managed nodes"
+                    ),
+                    uid_ref=change.uid_ref,
+                )
+
+        raw_desired_nodes: list[str]
+        if has_nodes_delta:
+            raw_desired_nodes = [
+                str(ref) for ref in (payload_after.get("managed_node_uid_refs") or []) if ref
+            ]
+        elif manifest_role is not None:
+            raw_desired_nodes = [
+                str(ref)
+                for ref in (_row_field(manifest_role, "managed_node_uid_refs") or [])
+                if ref
+            ]
+        else:
+            raw_desired_nodes = []
+
+        if raw_desired_nodes:
+            desired_node_ids = {_resolve_node_target(ref) for ref in raw_desired_nodes}
+        elif not has_nodes_delta and manifest_role is None:
+            desired_node_ids = set(live_managed_map)
+        else:
+            desired_node_ids = set()
+
+        genuinely_new_node_ids = sorted(desired_node_ids - set(live_managed_map))
+        genuinely_new_node_id_set = set(genuinely_new_node_ids)
+        remove_admin_targets = (
+            sorted(set(live_managed_map) - desired_node_ids) if has_nodes_delta else []
+        )
+
+        if has_cascade_delta:
+            cascade_flag = bool(explicit_cascade_after)
+        elif manifest_role is not None:
+            cascade_flag = bool(_row_field(manifest_role, "cascade_node_management"))
+        else:
+            cascade_flag = False
+
+        add_admin_targets = list(genuinely_new_node_ids)
+        if has_cascade_delta:
+            for nid in sorted(desired_node_ids & set(live_managed_map)):
+                if live_managed_map[nid] != cascade_flag:
+                    add_admin_targets.append(nid)
+        add_admin_targets = sorted(set(add_admin_targets))
+
+        if has_privs_delta:
+            raw_desired_privs = [
+                str(p).strip().lower() for p in (payload_after.get("privileges") or []) if p
+            ]
+        elif genuinely_new_node_ids and has_nodes_delta and manifest_role is not None:
+            raw_desired_privs = [
+                str(p).strip().lower() for p in (_row_field(manifest_role, "privileges") or []) if p
+            ]
+        else:
+            raw_desired_privs = []
+
+        raw_before_privs = [
+            str(p).strip().lower() for p in ((change.before or {}).get("privileges") or []) if p
+        ]
+        desired_priv_set = set(raw_desired_privs)
+        before_priv_set = set(raw_before_privs)
+        requested_add_privs = (desired_priv_set - before_priv_set) if has_privs_delta else set()
+        requested_remove_privs = (before_priv_set - desired_priv_set) if has_privs_delta else set()
+
+        per_node_priv_ops: dict[str, tuple[list[str], list[str]]] = {}
+        for nid in sorted(desired_node_ids):
+            if nid in genuinely_new_node_id_set:
+                add_privs = (
+                    sorted(desired_priv_set) if has_nodes_delta else sorted(requested_add_privs)
+                )
+                remove_privs: list[str] = []
+            else:
+                node_live_privs = live_privs_by_node.get(nid, set())
+                add_privs = sorted(requested_add_privs - node_live_privs)
+                remove_privs = sorted(requested_remove_privs & node_live_privs)
+            if add_privs or remove_privs:
+                per_node_priv_ops[nid] = (add_privs, remove_privs)
+
+        grant_admin_or_privs = bool(add_admin_targets) or any(
+            bool(add_list) for add_list, _ in per_node_priv_ops.values()
+        )
+        has_any_mutation = bool(add_admin_targets or remove_admin_targets or per_node_priv_ops)
+
+        if has_any_mutation:
             _ent_check_params = ctx.active_params()
             _ent_check_snap = getattr(_ent_check_params, "enterprise", None)
             if not isinstance(_ent_check_snap, Mapping):
@@ -744,10 +887,8 @@ class EnterpriseMutationMixin:
                     if p
                 }
                 requested_privs = {
-                    str(p).strip().lower() for p in (payload_after.get("privileges") or []) if p
+                    priv for add_list, _ in per_node_priv_ops.values() for priv in add_list
                 }
-                if not requested_privs and add_node_refs:
-                    requested_privs = declared_privs
                 unplanned_privs = sorted(requested_privs - declared_privs)
                 if unplanned_privs:
                     raise CapabilityError(
@@ -801,39 +942,10 @@ class EnterpriseMutationMixin:
                     next_action="verify Commander session has role-admin permissions and target nodes exist",
                 ) from exc
 
-        if has_privs_delta:
-            raw_desired_privs = [
-                str(p).strip().lower() for p in (payload_after.get("privileges") or []) if p
-            ]
-        elif add_node_refs and manifest_role is not None:
-            raw_desired_privs = [
-                str(p).strip().lower() for p in (_row_field(manifest_role, "privileges") or []) if p
-            ]
-        else:
-            raw_desired_privs = []
-
-        raw_before_privs = [
-            str(p).strip().lower() for p in ((change.before or {}).get("privileges") or []) if p
-        ]
-        desired_priv_set = set(raw_desired_privs)
-        before_priv_set = set(raw_before_privs)
-        remove_privs = sorted(before_priv_set - desired_priv_set) if has_privs_delta else []
-
-        target_node_refs = sorted(desired_node_set)
-        if not target_node_refs:
-            return
-        newly_added_node_set = set(desired_node_set - before_node_set)
-        for node_ref in target_node_refs:
-            add_privs = (
-                sorted(desired_priv_set)
-                if node_ref in newly_added_node_set
-                else sorted(desired_priv_set - before_priv_set)
-            )
-            if not add_privs and not remove_privs:
-                continue
+        for nid, (add_privs, remove_privs) in per_node_priv_ops.items():
             priv_kwargs: dict[str, Any] = {
                 "role": [role_target],
-                "node": _resolve_node_target(node_ref),
+                "node": nid,
                 "force": True,
             }
             if add_privs:
@@ -874,8 +986,10 @@ class EnterpriseMutationMixin:
         payload_after: dict[str, Any],
         *,
         role_name: str,
+        manifest: Any = None,
+        node_uid_to_keeper_uid: Mapping[str, str] | None = None,
     ) -> tuple[str | None, list[str]]:
-        """Verify declared role fields materialized in ``params.enterprise`` when hydrated."""
+        """Verify declared role fields materialized per-node in ``params.enterprise``."""
         if params is None:
             return None, []
         enterprise = getattr(params, "enterprise", None)
@@ -926,35 +1040,106 @@ class EnterpriseMutationMixin:
                 if str(key).lower() not in live_enf_map:
                     missing.append(f"enforcements.{key}")
 
-        desired_managed = [
-            str(ref) for ref in (payload_after.get("managed_node_uid_refs") or []) if ref
-        ]
-        live_managed_rows = [
-            row
-            for row in (enterprise.get("managed_nodes") or [])
-            if isinstance(row, dict) and str(row.get("role_id") or "") == resolved_role_id
-        ]
-        if desired_managed and not live_managed_rows:
-            missing.append("managed_node_uid_refs")
-        if (
-            payload_after.get("cascade_node_management") is True
-            and (desired_managed or live_managed_rows)
-            and not any(bool(r.get("cascade_node_management")) for r in live_managed_rows)
-        ):
-            missing.append("cascade_node_management")
+        live_managed_by_node: dict[str, bool] = {}
+        for row in enterprise.get("managed_nodes") or []:
+            if isinstance(row, dict) and str(row.get("role_id") or "") == resolved_role_id:
+                mn_id = row.get("managed_node_id")
+                if mn_id is not None:
+                    live_managed_by_node[str(mn_id).strip()] = bool(
+                        row.get("cascade_node_management")
+                    )
 
-        desired_privs = [
-            str(p).strip().lower() for p in (payload_after.get("privileges") or []) if p
-        ]
-        if desired_privs:
-            live_privs = {
-                str(row.get("privilege") or "").strip().lower()
-                for row in (enterprise.get("role_privileges") or [])
-                if isinstance(row, dict) and str(row.get("role_id") or "") == resolved_role_id
-            }
+        live_privs_by_node: dict[str, set[str]] = {nid: set() for nid in live_managed_by_node}
+        for row in enterprise.get("role_privileges") or []:
+            if isinstance(row, dict) and str(row.get("role_id") or "") == resolved_role_id:
+                mn_id = row.get("managed_node_id")
+                priv = str(row.get("privilege") or "").strip().lower()
+                if mn_id is not None and priv:
+                    live_privs_by_node.setdefault(str(mn_id).strip(), set()).add(priv)
+
+        manifest_role: Any = None
+        if manifest is not None and change.uid_ref:
+            for item in getattr(manifest, "roles", None) or []:
+                if str(_row_field(item, "uid_ref") or "") == str(change.uid_ref):
+                    manifest_role = item
+                    break
+
+        has_nodes_delta = "managed_node_uid_refs" in payload_after
+        if has_nodes_delta:
+            desired_node_refs = [
+                str(ref) for ref in (payload_after.get("managed_node_uid_refs") or []) if ref
+            ]
+        elif manifest_role is not None:
+            desired_node_refs = [
+                str(ref)
+                for ref in (_row_field(manifest_role, "managed_node_uid_refs") or [])
+                if ref
+            ]
+        else:
+            desired_node_refs = []
+
+        def _post_node_id(ref: str) -> str:
+            if isinstance(enterprise.get("nodes"), list):
+                return _resolve_and_verify_enterprise_node_target(
+                    enterprise,
+                    ref,
+                    manifest=manifest,
+                    node_uid_to_keeper_uid=node_uid_to_keeper_uid or {},
+                    uid_ref=change.uid_ref,
+                )
+            slug = ref.removeprefix("keeper-enterprise:nodes:")
+            return slug.removeprefix("node.")
+
+        if desired_node_refs:
+            desired_node_ids = {_post_node_id(ref) for ref in desired_node_refs}
+        elif not has_nodes_delta and manifest_role is None:
+            desired_node_ids = set(live_managed_by_node)
+        else:
+            desired_node_ids = set()
+
+        explicit_cascade_after = (
+            payload_after.get("cascade_node_management")
+            if "cascade_node_management" in payload_after
+            else None
+        )
+        has_cascade_delta = isinstance(explicit_cascade_after, bool)
+        has_privs_delta = "privileges" in payload_after
+
+        desired_privs = (
+            [str(p).strip().lower() for p in (payload_after.get("privileges") or []) if p]
+            if has_privs_delta
+            else (
+                [
+                    str(p).strip().lower()
+                    for p in (_row_field(manifest_role, "privileges") or [])
+                    if p
+                ]
+                if (has_nodes_delta and manifest_role is not None)
+                else []
+            )
+        )
+        before_priv_set = {
+            str(p).strip().lower() for p in ((change.before or {}).get("privileges") or []) if p
+        }
+        removed_privs = sorted(before_priv_set - set(desired_privs)) if has_privs_delta else []
+
+        if has_nodes_delta:
+            for unexpected_nid in sorted(set(live_managed_by_node) - desired_node_ids):
+                missing.append(f"managed_node_removed.{unexpected_nid}")
+
+        for nid in sorted(desired_node_ids):
+            if nid not in live_managed_by_node:
+                missing.append(f"managed_node_uid_refs.{nid}")
+                continue
+            if has_cascade_delta and live_managed_by_node[nid] != explicit_cascade_after:
+                missing.append(f"cascade_node_management.{nid}")
+            node_privs = live_privs_by_node.get(nid, set())
             for priv in desired_privs:
-                if priv not in live_privs:
-                    missing.append(f"privileges.{priv}")
+                if priv not in node_privs:
+                    missing.append(f"privileges.{nid}.{priv}")
+            for priv in removed_privs:
+                if priv in node_privs:
+                    missing.append(f"privileges_still_present.{nid}.{priv}")
 
         return resolved_role_id or None, missing
 
@@ -1313,6 +1498,8 @@ class EnterpriseMutationMixin:
             observed_params[-1] if observed_params else None,
             payload_after,
             role_name=role_name,
+            manifest=ctx.manifest,
+            node_uid_to_keeper_uid=ctx.node_uid_to_keeper_uid,
         )
         if missing_fields:
             return mismatch_outcome(

@@ -2432,7 +2432,7 @@ class _PamCoreApplyMixin:
                     ) from exc
                 for outcome_idx, _change, live, _marker in pending_batch_markers:
                     outcomes[outcome_idx].details["marker_written"] = bool(
-                        written_map.get(live.keeper_uid, True)
+                        written_map.get(live.keeper_uid, False)
                     )
 
             try:

@@ -200,6 +200,7 @@ class WatchConfig:
     require_clean_git: bool = True
     state_file: str | None = None
     dedup_ttl_seconds: int = _DEFAULT_DEDUP_TTL_SECONDS
+    once: bool = False
 
     def __init__(
         self,
@@ -221,6 +222,7 @@ class WatchConfig:
         require_clean_git: bool = True,
         state_file: str | None = None,
         dedup_ttl_seconds: int | None = None,
+        once: bool = False,
         **_: object,
     ) -> None:
         if servicenow_basic_credentials is None and servicenow_api_key is not None:
@@ -255,6 +257,7 @@ class WatchConfig:
         self.require_clean_git = bool(require_clean_git)
         self.state_file = state_file
         self.dedup_ttl_seconds = resolved_ttl
+        self.once = bool(once)
 
     @property
     def servicenow_api_key(self) -> str | None:
@@ -831,6 +834,7 @@ def _format_pr_body(drift: DriftResult) -> str:
         ],
         surface="plain",
         path_indices=frozenset({2}),
+        shell="posix",  # nosec B604 -- quoting dialect only, not subprocess shell
     )
     apply_cmd = safe_shell_command_hint(
         [
@@ -845,6 +849,7 @@ def _format_pr_body(drift: DriftResult) -> str:
         ],
         surface="plain",
         path_indices=frozenset({2}),
+        shell="posix",  # nosec B604 -- quoting dialect only, not subprocess shell
     )
     local_apply_lines = (
         ["Or locally:", markdown_code_fence(f"{plan_cmd}\n{apply_cmd}", lang="bash")]
@@ -1566,10 +1571,13 @@ def _save_watch_state(
                     mode=0o600,
                 )
             except ValueError as exc:
-                logger.error(
-                    "Refusing drift-watch state write: %s",
-                    _scrub_drift_text(exc, extra_secrets=extra_secrets),
-                )
+                safe_exc = _scrub_drift_text(exc, extra_secrets=extra_secrets)
+                logger.error("Refusing drift-watch state write: %s", safe_exc)
+                if os.name != "nt" and "group/world-writable" in str(exc):
+                    logger.error(
+                        "Hint: tighten state directory permissions (e.g. 'chmod 0700 ~/.keeper' "
+                        "or set 'umask 0022') or pass --state-file in a 0700 directory."
+                    )
                 return False
             return True
 
@@ -1821,5 +1829,8 @@ def watch_loop(config: WatchConfig) -> None:
                     "No drift detected. Polling interval is already at max cap %.1fs.",
                     current_interval,
                 )
+
+        if getattr(config, "once", False):
+            break
 
         time.sleep(current_interval)

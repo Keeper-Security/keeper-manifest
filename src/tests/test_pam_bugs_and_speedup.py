@@ -1813,3 +1813,105 @@ def test_live_dogfood_regressions_port_type_db_field_and_rbi_uid_ref() -> None:
         users_folder_name="Proj - Users",
     )
     assert ext["pam_data"]["resources"][0]["pam_settings"]["connection"]["protocol"] == "sql-server"
+
+
+def test_pam_core_apply_batch_marker_defaults_missing_uid_to_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.providers._commander_handlers import vault as vault_handler_mod
+
+    uid_1 = "PAM_BATCH_NEW_UID_AAA1"
+    uid_2 = "PAM_BATCH_NEW_UID_AAA2"
+    fake_params = types.SimpleNamespace(
+        record_cache={},
+        record_owner_cache={
+            uid_1: types.SimpleNamespace(owner=True),
+            uid_2: types.SimpleNamespace(owner=True),
+        },
+    )
+    live_rows = [
+        LiveRecord(
+            keeper_uid=uid_1,
+            title="box-1",
+            resource_type="pamMachine",
+            folder_uid="FOLDER_1",
+            payload={"title": "box-1", "_vault_owner_verified": True},
+            owned=True,
+        ),
+        LiveRecord(
+            keeper_uid=uid_2,
+            title="box-2",
+            resource_type="pamMachine",
+            folder_uid="FOLDER_1",
+            payload={"title": "box-2", "_vault_owner_verified": True},
+            owned=True,
+        ),
+    ]
+    provider = CommanderCliProvider(
+        folder_uid="FOLDER_1",
+        manifest_source={
+            "schema": "pam-environment.v1",
+            "name": "pam-batch-test",
+            "resources": [
+                {"uid_ref": "res.box1", "type": "pamMachine", "title": "box-1"},
+                {"uid_ref": "res.box2", "type": "pamMachine", "title": "box-2"},
+            ],
+        },
+    )
+    discover_calls = [0]
+
+    def fake_discover() -> list[LiveRecord]:
+        discover_calls[0] += 1
+        return [] if discover_calls[0] == 1 else list(live_rows)
+
+    handler = provider._pam_core_handler()
+    monkeypatch.setattr(handler, "_get_keeper_params", lambda: fake_params)
+    monkeypatch.setattr(handler, "_get_cached_keeper_params", lambda: fake_params)
+    monkeypatch.setattr(handler, "_with_keeper_session_refresh", lambda fn: fn())
+    monkeypatch.setattr(handler, "_discover", fake_discover)
+    monkeypatch.setattr(handler, "_pam_scaffold_folders", lambda *_a, **_kw: {})
+    monkeypatch.setattr(handler, "_resolve_project_resources_folder", lambda _name: "FOLDER_1")
+    monkeypatch.setattr(handler, "_apply_rotation_settings", lambda *_a, **_kw: [])
+    monkeypatch.setattr(handler, "_run_cmd", lambda _argv: "")
+    monkeypatch.setattr(
+        handler,
+        "_ensure_keepercommander_version_for_apply",
+        lambda: None,
+    )
+
+    class FakeMarkerHandler:
+        def write_markers_batch(self, _items: list[tuple[str, dict[str, Any]]]) -> dict[str, bool]:
+            # Return uid_1=True, omit uid_2 -> uid_2 marker_written must default to False.
+            return {uid_1: True}
+
+    monkeypatch.setattr(
+        vault_handler_mod.VaultHandler,
+        "for_marker_writes",
+        staticmethod(lambda **_kw: FakeMarkerHandler()),
+    )
+
+    plan = Plan(
+        "pam-batch-test",
+        [
+            Change(
+                kind=ChangeKind.CREATE,
+                uid_ref="res.box1",
+                resource_type="pamMachine",
+                title="box-1",
+                after={"title": "box-1"},
+            ),
+            Change(
+                kind=ChangeKind.CREATE,
+                uid_ref="res.box2",
+                resource_type="pamMachine",
+                title="box-2",
+                after={"title": "box-2"},
+            ),
+        ],
+        ["res.box1", "res.box2"],
+    )
+    outcomes = handler.apply_plan(plan)
+    assert len(outcomes) == 2
+    by_ref = {o.uid_ref: o for o in outcomes}
+    assert by_ref["res.box1"].details["marker_written"] is True
+    assert by_ref["res.box2"].details["marker_written"] is False

@@ -35,15 +35,21 @@ _MAIN_TF_PATH = _REPO_ROOT / "integrations/terraform/modules/keeper_pam_environm
 def _write_stub_km(tmp_path: Path, body: str) -> Path:
     bin_dir = tmp_path / "km-bin"
     bin_dir.mkdir(exist_ok=True)
-    stub = bin_dir / "keeper-manifest"
-    py_script = tmp_path / "stub-keeper-manifest.py"
+    py_script = tmp_path / "stub-km.py"
     py_script.write_text(f"{body}\n", encoding="utf-8")
-    # Use /bin/sh wrapper so paths containing spaces (e.g. "Cursor tests") work cleanly.
-    stub.write_text(
-        f'#!/bin/sh\nexec "{sys.executable}" "{py_script}" "$@"\n',
-        encoding="utf-8",
-    )
-    stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    if os.name == "nt":
+        stub = bin_dir / "keeper-manifest.cmd"
+        stub.write_text(
+            f'@echo off\r\n"{sys.executable}" "{py_script}" %*\r\n',
+            encoding="utf-8",
+        )
+    else:
+        stub = bin_dir / "keeper-manifest"
+        stub.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{py_script}" "$@"\n',
+            encoding="utf-8",
+        )
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return stub
 
 
@@ -345,7 +351,7 @@ def test_tf09_plan_diffs_hcl_before_invoking_terraform_plan(
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", run_mock)
     monkeypatch.setattr(
         "keeper_manifest.providers.terraform_provider._resolve_terraform_bin",
-        lambda _workdir: "/usr/bin/true",
+        lambda _workdir: sys.executable,
     )
 
     provider = TerraformProvider(workdir=tmp_path, allow_execution=True)
@@ -355,7 +361,9 @@ def test_tf09_plan_diffs_hcl_before_invoking_terraform_plan(
     assert [c.kind for c in p_missing.changes] == [ChangeKind.CREATE]
 
     # 2. Write v1 HCL -> matching file runs terraform plan -> NOOP
-    (tmp_path / GENERATED_TF).write_text(render_terraform_hcl(manifest_v1), encoding="utf-8")
+    (tmp_path / GENERATED_TF).write_text(
+        render_terraform_hcl(manifest_v1), encoding="utf-8", newline="\n"
+    )
     p_clean = provider.plan(manifest_v1)
     assert [c.kind for c in p_clean.changes] == [ChangeKind.NOOP]
 
@@ -402,7 +410,7 @@ def test_tf10_apply_terraform_manifest_with_commander_provider_needs_no_keeper_a
 
     monkeypatch.setattr(
         "keeper_manifest.providers.terraform_provider._resolve_terraform_bin",
-        lambda _workdir: "/usr/bin/true",
+        lambda _workdir: sys.executable,
     )
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", _fake_tf_run)
 
@@ -437,12 +445,12 @@ def test_tf10_apply_terraform_manifest_with_commander_provider_needs_no_keeper_a
     )
     assert res.exit_code == 0, res.output
     assert (tmp_path / GENERATED_TF).is_file()
-    real_tf_calls = [c for c in tf_calls if c and c[0] == "/usr/bin/true"]
+    real_tf_calls = [c for c in tf_calls if c and c[0] == sys.executable]
     assert len(real_tf_calls) == 2
-    assert real_tf_calls[0][:2] == ["/usr/bin/true", "plan"]
+    assert real_tf_calls[0][:2] == [sys.executable, "plan"]
     assert real_tf_calls[0][2].startswith("-out=")
     saved_plan = real_tf_calls[0][2].removeprefix("-out=")
-    assert real_tf_calls[1] == ["/usr/bin/true", "apply", saved_plan]
+    assert real_tf_calls[1] == [sys.executable, "apply", saved_plan]
     assert "-auto-approve" not in real_tf_calls[1]
 
 

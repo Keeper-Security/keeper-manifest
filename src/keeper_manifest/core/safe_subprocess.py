@@ -7,11 +7,11 @@ import ctypes
 import math
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -98,11 +98,164 @@ def _is_blocked_env_key(key: str) -> bool:
     return upper in _BLOCKED_ENV_KEYS or upper.startswith(_BLOCKED_ENV_PREFIXES)
 
 
+# Exact Commander v18.2.2 top-level option strings from keepercommander/__main__.py:279-350.
+COMMANDER_TOP_LEVEL_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "--config",
+        "--batch-file",
+        "--data-dir",
+        "--server",
+        "--proxy",
+        "--user",
+        "--password",
+        "--launched-with-shortcut",
+        "-ks",
+        "-ku",
+        "-kp",
+        "-lwsc",
+    }
+)
+COMMANDER_TOP_LEVEL_BOOL_FLAGS: frozenset[str] = frozenset(
+    {
+        "--version",
+        "--debug",
+        "--silent",
+        "--batch-mode",
+        "--skip-scan",
+        "--unmask-all",
+        "--fail-on-throttle",
+        "--new-login",
+        "--config-file",
+    }
+)
+COMMANDER_TOP_LEVEL_FLAGS: frozenset[str] = (
+    COMMANDER_TOP_LEVEL_VALUE_FLAGS | COMMANDER_TOP_LEVEL_BOOL_FLAGS
+)
+_COMMANDER_SHORT_VALUE_FLAGS: tuple[str, ...] = ("-ks", "-ku", "-kp", "-lwsc")
+_ALLOWED_SUBCOMMAND_SHARED_FLAGS: dict[tuple[str, ...], frozenset[str]] = {
+    ("pam", "project", "extend"): frozenset({"--config"}),
+    ("pam", "project", "update"): frozenset({"--config"}),
+    ("pam", "project", "import"): frozenset({"--config"}),
+    ("pam", "project", "kcm-cleanup"): frozenset({"--config"}),
+    ("pam", "rotation", "edit"): frozenset({"--config"}),
+    ("pam", "saas", "set"): frozenset({"--user"}),
+    ("pam", "action", "service", "add"): frozenset({"--user"}),
+    ("pam", "action", "service", "remove"): frozenset({"--user"}),
+}
+_SUBCOMMAND_BOOL_FLAGS: frozenset[str] = frozenset(
+    {
+        "--force",
+        "--dry-run",
+        "--enable",
+        "--disable",
+        "--on-demand",
+        "--schedule-only",
+    }
+)
+
+
+def _normalize_commander_flag_token(token: str) -> str:
+    """Normalize NFKC/whitespace/invisible characters on a CLI token for fail-closed matching."""
+    nfkc = unicodedata.normalize("NFKC", token)
+    cleaned = "".join(
+        ch for ch in nfkc if unicodedata.category(ch) not in {"Cc", "Cf", "Zs", "Zl", "Zp"}
+    )
+    return cleaned.strip().lower()
+
+
+def _match_commander_top_level_flag(token: str) -> str | None:
+    """Return the matched Commander top-level flag name if *token* matches one, else None."""
+    norm = _normalize_commander_flag_token(token)
+    head, _, _ = norm.partition("=")
+    if head in COMMANDER_TOP_LEVEL_FLAGS:
+        return head
+    for short_flag in _COMMANDER_SHORT_VALUE_FLAGS:
+        if head.startswith(short_flag):
+            return short_flag
+    return None
+
+
+def _allowed_shared_flags_for_argv(args: Sequence[str]) -> frozenset[str]:
+    norm_tokens = [_normalize_commander_flag_token(tok) for tok in args[:4]]
+    for prefix_len in (4, 3):
+        if len(norm_tokens) >= prefix_len:
+            prefix = tuple(norm_tokens[:prefix_len])
+            if prefix in _ALLOWED_SUBCOMMAND_SHARED_FLAGS:
+                return _ALLOWED_SUBCOMMAND_SHARED_FLAGS[prefix]
+    return frozenset()
+
+
+_FORBIDDEN_ARGV_LINEBREAK_CHARS: tuple[str, ...] = (
+    "\x00",
+    "\n",
+    "\r",
+    "\x0b",
+    "\x0c",
+    "\u0085",
+    "\u2028",
+    "\u2029",
+)
+
+
+def validate_commander_subcommand_argv(args: Sequence[str]) -> list[str]:
+    """Fail-closed validation of Commander subcommand argv against top-level flag hoisting.
+
+    Rejects empty argvs, non-subcommand first tokens (``-...`` or ``shell``),
+    control/invisible chars in flag tokens, and any Commander top-level flag
+    except explicitly allowlisted subcommand-scoped shared flags (``--config``
+    for ``pam project`` / ``pam rotation edit``; ``--user`` for ``pam saas set``
+    / ``pam action service``) appearing in option position rather than as an
+    operand value.
+    """
+    if not args:
+        raise ValueError("Commander subcommand argv must not be empty")
+    validated: list[str] = []
+    for idx, token in enumerate(args):
+        if not isinstance(token, str) or any(ch in token for ch in _FORBIDDEN_ARGV_LINEBREAK_CHARS):
+            raise ValueError(f"Commander argv[{idx}] must be a string without NUL or newline bytes")
+        validated.append(token)
+
+    first_norm = _normalize_commander_flag_token(validated[0])
+    if not first_norm or first_norm.startswith("-") or first_norm == "shell":
+        raise ValueError(
+            f"Commander subcommand must begin with a subcommand verb, got {validated[0]!r}"
+        )
+
+    allowed_shared = _allowed_shared_flags_for_argv(validated)
+    for idx, token in enumerate(validated):
+        matched = _match_commander_top_level_flag(token)
+        if matched is None:
+            continue
+        is_exact_unobfuscated = token == matched or token.startswith(f"{matched}=")
+        prev_token = validated[idx - 1] if idx > 0 else ""
+        prev_awaits_value = (
+            bool(prev_token)
+            and prev_token.startswith("-")
+            and "=" not in prev_token
+            and prev_token not in _SUBCOMMAND_BOOL_FLAGS
+        )
+        if matched in allowed_shared and is_exact_unobfuscated and not prev_awaits_value:
+            continue
+        raise ValueError(
+            f"refused Commander top-level flag {matched!r} in subcommand argv token {token!r}"
+        )
+    return validated
+
+
+def build_safe_commander_argv(base: Sequence[str], args: Sequence[str]) -> list[str]:
+    """Validate *args* and return ``[*base, '--', *args]`` so Commander stops option parsing."""
+    validated_args = validate_commander_subcommand_argv(args)
+    base_list = list(base)
+    if base_list and base_list[-1] == "--":
+        return [*base_list, *validated_args]
+    return [*base_list, "--", *validated_args]
+
+
 def reject_leading_dash(value: str, *, label: str) -> str:
     """Reject strings starting with ``-`` or containing NUL/newlines to prevent option injection."""
-    if not isinstance(value, str) or any(ch in value for ch in ("\x00", "\n", "\r")):
+    if not isinstance(value, str) or any(ch in value for ch in _FORBIDDEN_ARGV_LINEBREAK_CHARS):
         raise ValueError(f"{label} must be a string without NUL or newline bytes")
-    if value.startswith("-"):
+    if value.startswith("-") or _normalize_commander_flag_token(value).startswith("-"):
         raise ValueError(f"{label} must not start with '-'")
     return value
 
@@ -466,8 +619,16 @@ def _check_single_candidate_path(
     if not in_active_keeper_venv:
         for root in untrusted_roots:
             if _is_path_within(candidate_path, root):
+                hint = ""
+                if os.name != "nt":
+                    try:
+                        home_dir = os.path.realpath(os.path.expanduser("~"))
+                        if os.path.normcase(os.path.realpath(root)) == os.path.normcase(home_dir):
+                            hint = " (hint: cd into a project subdirectory outside $HOME)"
+                    except OSError:
+                        pass
                 raise FileNotFoundError(
-                    f"Executable {name!r} {kind} inside untrusted directory: {root}"
+                    f"Executable {name!r} {kind} inside untrusted directory: {root}{hint}"
                 )
         git_root = _find_git_root(candidate_path)
         if git_root is not None and not _is_homebrew_root_git_exempt(candidate_path, git_root):
@@ -1294,7 +1455,10 @@ def _check_writable_untrusted_parent(name: str, resolved: str) -> None:
             if not stat.S_ISREG(file_st.st_mode):
                 raise FileNotFoundError(f"Executable {name!r} is not a regular file: {candidate}")
             if _is_mode_writable_untrusted(target_path, file_st):
-                raise FileNotFoundError(f"Executable {name!r} is group/world-writable: {candidate}")
+                hint = f" (hint: run 'chmod go-w {candidate}')" if os.name != "nt" else ""
+                raise FileNotFoundError(
+                    f"Executable {name!r} is group/world-writable: {candidate}{hint}"
+                )
             if file_st.st_uid not in allowed_owners:
                 raise FileNotFoundError(f"Executable {name!r} has untrusted owner: {candidate}")
         cur = os.path.dirname(candidate)
@@ -1309,8 +1473,13 @@ def _check_writable_untrusted_parent(name: str, resolved: str) -> None:
                         f"Executable {name!r} ancestor directory could not be inspected: {cur}"
                     ) from exc
                 if _is_mode_writable_untrusted(cur, st):
+                    hint = (
+                        f" (hint: run 'chmod go-w {cur}' or set 'umask 0022')"
+                        if os.name != "nt"
+                        else ""
+                    )
                     raise FileNotFoundError(
-                        f"Executable {name!r} resides in group/world-writable directory: {cur}"
+                        f"Executable {name!r} resides in group/world-writable directory: {cur}{hint}"
                     )
                 if st.st_uid not in allowed_owners:
                     raise FileNotFoundError(
@@ -1381,6 +1550,30 @@ def _reject_untrusted_executable(
                 pending.append((next_path, True, active_chain | {next_norm}))
 
 
+def _which_in_dirs(name: str, dirs: Sequence[str]) -> str | None:
+    """Resolve *name* strictly within *dirs* without implicitly searching ``cwd``."""
+    if os.name == "nt":
+        raw_pathext = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        pathext = [ext for ext in raw_pathext.split(os.pathsep) if ext]
+        if not pathext:
+            pathext = [".COM", ".EXE", ".BAT", ".CMD"]
+        lower_name = name.lower()
+        if any(lower_name.endswith(ext.lower()) for ext in pathext):
+            candidates: tuple[str, ...] = (name,)
+        else:
+            candidates = tuple(f"{name}{ext.lower()}" for ext in pathext)
+    else:
+        candidates = (name,)
+    for directory in dirs:
+        if not directory or not os.path.isdir(directory):
+            continue
+        for cand_name in candidates:
+            candidate = os.path.join(directory, cand_name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
 def resolve_executable(
     name: str,
     *,
@@ -1413,7 +1606,7 @@ def resolve_executable(
     ]
     if not safe_dirs:
         raise FileNotFoundError(f"Executable {name!r} not found in safe PATH")
-    found = shutil.which(name, path=os.pathsep.join(safe_dirs))
+    found = _which_in_dirs(name, safe_dirs)
     if not found:
         raise FileNotFoundError(f"Executable {name!r} not found in safe PATH")
     resolved = os.path.abspath(found)
@@ -1570,7 +1763,10 @@ def _check_explicit_pin_executable(name: str, resolved: str) -> None:
             if not os.access(cand, os.X_OK):
                 raise FileNotFoundError(f"Executable {name!r} is not executable: {cand}")
             if _is_mode_writable_untrusted(target_path, file_st):
-                raise FileNotFoundError(f"Executable {name!r} is group/world-writable: {cand}")
+                hint = f" (hint: run 'chmod go-w {cand}')" if os.name != "nt" else ""
+                raise FileNotFoundError(
+                    f"Executable {name!r} is group/world-writable: {cand}{hint}"
+                )
             if allowed_owners is not None and file_st.st_uid not in allowed_owners:
                 raise FileNotFoundError(f"Executable {name!r} has untrusted owner: {cand}")
         cur = os.path.dirname(cand)
@@ -1585,8 +1781,13 @@ def _check_explicit_pin_executable(name: str, resolved: str) -> None:
                         f"Executable {name!r} ancestor directory could not be inspected: {cur}"
                     ) from exc
                 if _is_mode_writable_untrusted(cur, st):
+                    hint = (
+                        f" (hint: run 'chmod go-w {cur}' or set 'umask 0022')"
+                        if os.name != "nt"
+                        else ""
+                    )
                     raise FileNotFoundError(
-                        f"Executable {name!r} resides in group/world-writable directory: {cur}"
+                        f"Executable {name!r} resides in group/world-writable directory: {cur}{hint}"
                     )
                 if allowed_owners is not None and st.st_uid not in allowed_owners:
                     raise FileNotFoundError(
@@ -1701,7 +1902,7 @@ def resolve_safe_keeper_executable(
             for entry in raw_path.split(os.pathsep)
             if entry and entry != "." and os.path.isabs(entry)
         ]
-        first_hit = shutil.which(name, path=os.pathsep.join(safe_dirs)) if safe_dirs else None
+        first_hit = _which_in_dirs(name, safe_dirs) if safe_dirs else None
         if first_hit is not None:
             first_abs = os.path.abspath(first_hit)
             if _is_in_active_interpreter_bin(first_abs):
@@ -1709,7 +1910,7 @@ def resolve_safe_keeper_executable(
                 for dir_entry in safe_dirs:
                     if os.path.normcase(os.path.abspath(dir_entry)) == first_parent:
                         continue
-                    alt_hit = shutil.which(name, path=dir_entry)
+                    alt_hit = _which_in_dirs(name, [dir_entry])
                     if not alt_hit:
                         continue
                     try:
@@ -1834,7 +2035,11 @@ def run_isolated(
 
 
 __all__ = [
+    "COMMANDER_TOP_LEVEL_BOOL_FLAGS",
+    "COMMANDER_TOP_LEVEL_FLAGS",
+    "COMMANDER_TOP_LEVEL_VALUE_FLAGS",
     "DEFAULT_SAFE_ENV_KEYS",
+    "build_safe_commander_argv",
     "reject_leading_dash",
     "resolve_executable",
     "resolve_keeper_cli",
@@ -1844,4 +2049,5 @@ __all__ = [
     "scrubbed_env",
     "trusted_system_path",
     "trusted_system_path_dirs",
+    "validate_commander_subcommand_argv",
 ]

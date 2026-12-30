@@ -91,7 +91,8 @@ def test_cold_import_cli_main_stays_lazy_and_fast() -> None:
     data = json.loads(proc.stdout.strip())
     assert data["cmd_mods"] == [], f"Unexpected eager subcommand imports: {data['cmd_mods']}"
     assert data["km_count"] < 150, f"Expected <150 keeper_manifest modules, got {data}"
-    assert data["ms"] < 500.0, f"Expected <500ms cold import, got {data}"
+    cli_budget_ms = 2000.0 if os.name == "nt" else 500.0
+    assert data["ms"] < cli_budget_ms, f"Expected <{cli_budget_ms}ms cold import, got {data}"
 
 
 def test_help_lists_all_expected_commands_without_importing_subcommands() -> None:
@@ -197,4 +198,5 @@ def test_core_cold_import_module_budget() -> None:
     _ = time.perf_counter() - t0
     data = json.loads(proc.stdout.strip())
     assert data["km_count"] < 75, f"Expected <75 km modules on core import, got {data}"
-    assert data["ms"] < 400.0, f"Expected <400ms core import, got {data}"
+    core_budget_ms = 1500.0 if os.name == "nt" else 400.0
+    assert data["ms"] < core_budget_ms, f"Expected <{core_budget_ms}ms core import, got {data}"

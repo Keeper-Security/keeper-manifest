@@ -644,9 +644,15 @@ print(json.dumps({
         "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
         "HOME": str(tmp_path),
         "TMPDIR": str(tmp_path),
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
         "PYTHONDONTWRITEBYTECODE": "1",
         "KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY": "0",
     }
+    if os.name == "nt":
+        for win_key in ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERPROFILE"):
+            if win_key in os.environ:
+                clean_env[win_key] = os.environ[win_key]
     proc = subprocess.run(
         [sys.executable, "-B", "-c", child_code],
         env=clean_env,

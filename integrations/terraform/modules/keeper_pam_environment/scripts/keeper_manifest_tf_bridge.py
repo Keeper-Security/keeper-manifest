@@ -735,7 +735,12 @@ def _win_normalize_local_path(raw_target: str) -> str | None:
     return raw_target
 
 
-def _win_has_trusted_dacl(path: Path, *, treat_drive_root_as_ancestor: bool = False) -> bool:
+def _win_has_trusted_dacl(
+    path: Path,
+    *,
+    treat_drive_root_as_ancestor: bool = False,
+    allow_file_symlink: bool = False,
+) -> bool:
     """Fail-closed Win32 SID/DACL and reparse-point check for an executable and its ancestors."""
     if os.name != "nt":
         return False
@@ -895,7 +900,7 @@ def _win_has_trusted_dacl(path: Path, *, treat_drive_root_as_ancestor: bool = Fa
     invalid_handle = ctypes.c_void_p(-1).value
     open_flags = _WIN_FILE_FLAG_BACKUP_SEMANTICS | _WIN_FILE_FLAG_OPEN_REPARSE_POINT
 
-    def _check_one(target: str, role: str) -> bool:
+    def _check_one(target: str, role: str, *, allow_reparse_file: bool = False) -> bool:
         handle = kernel32.CreateFileW(
             target,
             _WIN_READ_CONTROL,
@@ -914,7 +919,12 @@ def _win_has_trusted_dacl(path: Path, *, treat_drive_root_as_ancestor: bool = Fa
                 return False
             attrs = int(info.dwFileAttributes)
             if attrs & _WIN_FILE_ATTRIBUTE_REPARSE_POINT:
-                return False
+                if not (
+                    allow_reparse_file
+                    and role == "file"
+                    and not (attrs & _WIN_FILE_ATTRIBUTE_DIRECTORY)
+                ):
+                    return False
             is_dir = bool(attrs & _WIN_FILE_ATTRIBUTE_DIRECTORY)
             if role == "file" and is_dir:
                 return False
@@ -978,14 +988,24 @@ def _win_has_trusted_dacl(path: Path, *, treat_drive_root_as_ancestor: bool = Fa
                 kernel32.LocalFree(p_sd)
             kernel32.CloseHandle(handle)
 
+    abs_cand = os.path.abspath(path)
+    real_cand = os.path.realpath(path)
     checked: dict[str, int] = {}
-    for raw_cand in (os.path.abspath(path), os.path.realpath(path)):
+    for idx, raw_cand in enumerate((abs_cand, real_cand)):
         clean = _win_normalize_local_path(raw_cand)
         if not clean:
             return False
         norm = os.path.normcase(clean)
         if checked.get(norm, 0) < 3:
-            if not _check_one(clean, "file"):
+            if not _check_one(
+                clean,
+                "file",
+                allow_reparse_file=(
+                    allow_file_symlink
+                    and idx == 0
+                    and os.path.normcase(abs_cand) != os.path.normcase(real_cand)
+                ),
+            ):
                 return False
             checked[norm] = 3
         cur = os.path.dirname(clean)
@@ -1690,7 +1710,7 @@ def _has_trusted_owner_and_mode(path: Path) -> bool:
     euid = _euid()
     if euid is None:
         if os.name == "nt":
-            return _win_has_trusted_dacl(path)
+            return _win_has_trusted_dacl(path, allow_file_symlink=True)
         return False
     allowed = {0, euid}
     checked_dirs: set[str] = set()
@@ -1734,6 +1754,11 @@ def _resolve_safe_km_bin(km_bin: str) -> str:
     if os.path.isabs(km_bin) or km_bin.startswith(".") or ":" in km_bin:
         raise ValueError("keeper_manifest_bin must be a bare executable name on PATH")
     base_name = km_bin.removesuffix(".exe")
+    if os.name == "nt":
+        for suffix in (".cmd", ".bat"):
+            if base_name.lower().endswith(suffix):
+                base_name = base_name[: -len(suffix)]
+                break
     if base_name not in _ALLOWED_KM_BIN_NAMES:
         raise ValueError(
             f"keeper_manifest_bin executable {km_bin!r} is not allowed; "
@@ -1750,6 +1775,11 @@ def _resolve_safe_km_bin(km_bin: str) -> str:
         temp_roots.add(Path("/tmp"))  # nosec B108
         temp_roots.add(Path("/tmp").resolve(strict=False))  # nosec B108
 
+    if os.name == "nt" and Path(km_bin).suffix.lower() not in {".exe", ".cmd", ".bat"}:
+        candidate_names = (km_bin, f"{km_bin}.exe", f"{km_bin}.cmd", f"{km_bin}.bat")
+    else:
+        candidate_names = (km_bin,)
+
     raw_path = os.environ.get("PATH", "")
     for entry in raw_path.split(os.pathsep):
         if not entry or entry == "." or not os.path.isabs(entry):
@@ -1760,17 +1790,18 @@ def _resolve_safe_km_bin(km_bin: str) -> str:
         ):
             continue
         entry_resolved = entry_path.resolve(strict=False)
-        candidate = entry_resolved / km_bin
-        if not _symlink_chain_is_trusted(
-            candidate, cwd=cwd, git_root=git_root, temp_roots=temp_roots
-        ):
-            continue
-        cand_resolved = candidate.resolve(strict=False)
-        if not cand_resolved.is_file() or not os.access(cand_resolved, os.X_OK):
-            continue
-        if not _has_trusted_owner_and_mode(candidate):
-            continue
-        return str(cand_resolved)
+        for cand_name in candidate_names:
+            candidate = entry_resolved / cand_name
+            if not _symlink_chain_is_trusted(
+                candidate, cwd=cwd, git_root=git_root, temp_roots=temp_roots
+            ):
+                continue
+            cand_resolved = candidate.resolve(strict=False)
+            if not cand_resolved.is_file() or not os.access(cand_resolved, os.X_OK):
+                continue
+            if not _has_trusted_owner_and_mode(candidate):
+                continue
+            return str(cand_resolved)
     raise FileNotFoundError(
         f"keeper-manifest executable {km_bin!r} not found in any safe absolute PATH directory "
         "(outside cwd, git root, and temp directories)"

@@ -40,7 +40,7 @@ Crossplane XRD manifests map similar parameters under [`crossplane/xrds/`](https
 
 ## Upstream surface
 
-Packaged **`Function`/controller container**, stable input contract replacing provisional `KeeperManifestCliReconcile`, credential ergonomics eliminating secret echoes in etcd events/logs, deterministic delete semantics honoring Keeper Manifest markers, sanitized live smoke proofs under `docs/live-proof/`.
+Packaged **`Function`/controller container**, stable input contract replacing provisional `KeeperManifestCliReconcile`, credential ergonomics eliminating secret echoes in etcd events/logs, deterministic delete semantics honoring Keeper Manifest markers, sanitized live smoke proofs in [docs/capabilities/LIVE_TEST_RESULTS.md](../capabilities/LIVE_TEST_RESULTS.md).
 
 Comparison with Upjet (<https://github.com/crossplane/upjet>) generators remains conceptual. The planned approach favors a manifest wrapper over Terraform-schema regeneration because Keeper-first lifecycle commitments drive the ownership model.
 

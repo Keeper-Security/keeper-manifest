@@ -72,6 +72,12 @@ def _plant_hostile_workspace(root: Path, marker: Path) -> None:
         )
         if os.name == "posix":
             script.chmod(0o755)
+        elif os.name == "nt":
+            cmd_script = root / f"{tool}.cmd"
+            cmd_script.write_text(
+                f'@echo off\r\necho {tool} >> "{marker}"\r\nexit /b 99\r\n',
+                encoding="utf-8",
+            )
     (root / "sitecustomize.py").write_text(
         f"open({str(marker)!r}, 'a', encoding='utf-8').write('sitecustomize\\n')\n",
         encoding="utf-8",
@@ -151,7 +157,7 @@ class TestHostileFolderAttacker:
                 resolve_safe_keeper_executable(
                     tool,
                     cwd=str(hostile),
-                    search_path=f".:{hostile}",
+                    search_path=f".{os.pathsep}{hostile}",
                 )
 
         # TrustedToolExec.run_python isolates from sitecustomize.py & shadowed packages in cwd.
@@ -1269,6 +1275,12 @@ class TestDeterministicBoundaryFuzzing:
                 with pytest.raises(ValueError):
                     fs.write_text_atomic(root, "fuzz.txt", "x", mode=bad_mode)
 
+            for hostile in ("/·0('$", "\\foo", "C:foo", "C:", "\\\\server\\share"):
+                with pytest.raises(ValueError):
+                    root._validate_rel(hostile, check_repo_policy=False)
+                with pytest.raises(ValueError):
+                    root.display_path(hostile)
+
         # 2. exec boundary: dangerous env keys never leak through RepoToolExec or UserCommandExec.
         danger_prefixes = ("LD_", "DYLD_", "BASH_FUNC_", "GIT_CONFIG_", "PYTHON")
         cmd = km_exec.UserCommandExec.resolve_and_audit(
@@ -1341,3 +1353,17 @@ class TestDeterministicBoundaryFuzzing:
                 untrusted_input.parse_json_bounded(deep_json, max_depth=32)
             with pytest.raises(ResourceLimitError):
                 untrusted_input.parse_yaml_bounded("a: 1\na: 2\n")
+
+    def test_validate_rel_rejects_driveless_rooted_and_drive_relative_windows_paths(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pathlib import PureWindowsPath
+
+        with fs.WorkspaceRoot(tmp_path) as root:
+            monkeypatch.setattr(fs, "Path", PureWindowsPath)
+            for hostile in ("/·0('$", "\\foo", "C:foo", "C:"):
+                assert not PureWindowsPath(hostile).is_absolute()
+                with pytest.raises(ValueError, match="escapes root|rejected"):
+                    root._validate_rel(hostile, check_repo_policy=False)
+                with pytest.raises(ValueError, match="escapes root|rejected"):
+                    root.display_path(hostile)

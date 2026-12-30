@@ -55,6 +55,8 @@ def _install_fake_darwin_tree(
     euid: int = 501,
 ) -> None:
     """Patch filesystem inspection helpers in ``safe_subprocess`` to model exact OS layouts."""
+    if os.name != "posix":
+        pytest.skip("POSIX path and uid/gid layout required")
     symlinks = symlinks or {}
     git_dirs = git_dirs or set()
 
@@ -106,6 +108,10 @@ def _install_fake_darwin_tree(
     def _fake_isfile(raw: str | os.PathLike[str]) -> bool:
         return _resolve_real(raw) in files
 
+    def _fake_isdir(raw: str | os.PathLike[str]) -> bool:
+        real = _resolve_real(raw)
+        return real in dirs or real == "/"
+
     def _fake_access(raw: str | os.PathLike[str], mode: int) -> bool:
         real = _resolve_real(raw)
         if real in files:
@@ -113,16 +119,6 @@ def _install_fake_darwin_tree(
         if real in dirs:
             return True
         return False
-
-    def _fake_which(name: str, path: str | None = None) -> str | None:
-        for entry in (path or "").split(os.pathsep):
-            if not entry:
-                continue
-            cand = os.path.join(entry, name)
-            real = _resolve_real(cand)
-            if real in files and (files[real][0] & 0o111):
-                return cand
-        return None
 
     def _fake_find_git_root(raw: str) -> str | None:
         cur = Path(_norm(raw))
@@ -144,8 +140,8 @@ def _install_fake_darwin_tree(
     monkeypatch.setattr(safe_subprocess.os, "readlink", _fake_readlink)
     monkeypatch.setattr(safe_subprocess.os.path, "realpath", _resolve_real)
     monkeypatch.setattr(safe_subprocess.os.path, "isfile", _fake_isfile)
+    monkeypatch.setattr(safe_subprocess.os.path, "isdir", _fake_isdir)
     monkeypatch.setattr(safe_subprocess.os, "access", _fake_access)
-    monkeypatch.setattr(safe_subprocess.shutil, "which", _fake_which)
 
 
 @pytest.mark.parametrize(

@@ -64,9 +64,15 @@ def test_rt26_rejects_evil_keeper_manifest_in_temp_and_cwd_and_relative_path(
 ) -> None:
     mod = _load_pulumi_mod("keeper_pam_rt26_bin")
     marker = tmp_path / "evil-ran"
-    evil = tmp_path / "keeper-manifest"
-    evil.write_text(f'#!/bin/sh\necho ran > "{marker}"\n', encoding="utf-8")
-    evil.chmod(0o755)
+    evil = tmp_path / ("keeper-manifest.cmd" if os.name == "nt" else "keeper-manifest")
+    evil.write_text(
+        f'@echo off\r\necho ran > "{marker}"\r\n'
+        if os.name == "nt"
+        else f'#!/bin/sh\necho ran > "{marker}"\n',
+        encoding="utf-8",
+    )
+    if os.name != "nt":
+        evil.chmod(0o755)
 
     # Even if attacker places binary in tempdir on parent PATH, refuse it.
     monkeypatch.setenv("PATH", str(tmp_path))
@@ -93,11 +99,13 @@ def test_rt26_rejects_evil_keeper_manifest_in_temp_and_cwd_and_relative_path(
 def test_rt26_normal_safe_path_invokes_resolved_binary() -> None:
     mod = _load_pulumi_mod("keeper_pam_rt26_ok")
     fake = MagicMock(returncode=0, stdout='{"summary": {}}', stderr="")
+    fake_bin = os.path.abspath("/usr/local/bin/keeper-manifest")
+    fake_path = os.pathsep.join([os.path.abspath("/usr/bin"), os.path.abspath("/bin")])
     with (
         patch.object(
             mod,
             "_resolve_keeper_manifest_executable",
-            return_value=("/usr/local/bin/keeper-manifest", "/usr/bin:/bin"),
+            return_value=(fake_bin, fake_path),
         ),
         patch("subprocess.run", return_value=fake) as mock_run,
     ):

@@ -20,6 +20,7 @@ H6  C3 contract: provider.unsupported_capabilities() results appear as
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -286,6 +287,10 @@ def test_get_keeper_params_no_helper_falls_back_to_env_helper(
     assert "KEEPER_EMAIL" in exc.value.reason
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: login helper file trust checks require POSIX os.getuid and O_NOFOLLOW",
+)
 def test_get_keeper_params_helper_path_missing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

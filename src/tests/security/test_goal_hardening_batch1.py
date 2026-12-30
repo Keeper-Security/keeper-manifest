@@ -270,6 +270,7 @@ class TestVaultMigrationHardening:
 
 
 class TestFileAndProcessHardening:
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX-only: _posix_process_start_stamp")
     def test_lock_process_start_stamp_uses_private_cwd_and_resolved_binary(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -289,7 +290,9 @@ class TestFileAndProcessHardening:
         assert captured["cwd"] != str(Path.cwd())
         assert captured["env"] is not None
 
-    @pytest.mark.skipif(not hasattr(os, "fchmod"), reason="POSIX mode check only")
+    @pytest.mark.skipif(
+        os.name == "nt" or not hasattr(os, "fchmod"), reason="POSIX mode check only"
+    )
     def test_checkpoint_save_does_not_chmod_destination_after_replace(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -323,6 +326,7 @@ class TestFileAndProcessHardening:
     ) -> None:
         monkeypatch.delenv("SystemRoot", raising=False)
         monkeypatch.delenv("WINDIR", raising=False)
+        monkeypatch.setattr(lock_module, "trusted_system_path_dirs", lambda: ())
         called = False
 
         def fail_run(*_a, **_k):

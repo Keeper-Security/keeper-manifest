@@ -230,7 +230,7 @@ def test_sec27_7_compliance_writes_0600_and_rejects_symlinks(tmp_path: Path) -> 
     )
     handler.apply_compliance_evidence_export(ok_change, dry_run=False)
     written = ev_dir / "clean.json"
-    if hasattr(os, "fchmod"):
+    if os.name != "nt":
         assert stat.S_IMODE(written.stat().st_mode) == 0o600
         assert stat.S_IMODE(real_manifest.stat().st_mode) == 0o600
 

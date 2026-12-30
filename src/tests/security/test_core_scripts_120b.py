@@ -15,6 +15,10 @@ from rich.console import Console
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes scripts/gitops/sync.sh via bash",
+)
 def test_cs01_sync_sh_blocks_cwd_shadow_symlinks_dash_and_unknown_args(tmp_path: Path) -> None:
     m_dir = tmp_path / "manifests"
     m_dir.mkdir()
@@ -92,6 +96,10 @@ def test_cs02_cs11_rocky_scripts_hardened_patterns() -> None:
     assert "grep -iF --" in health
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: tests dir_fd TOCTOU anchoring (os.supports_dir_fd unavailable on Windows)",
+)
 def test_cs03_apply_state_write_anchored_on_dirfd(tmp_path: Path) -> None:
     from keeper_manifest.core import apply_state
 
@@ -110,7 +118,7 @@ def test_cs03_apply_state_write_anchored_on_dirfd(tmp_path: Path) -> None:
         if str(path).startswith(".state.json.") and sub.exists() and not sub.is_symlink():
             swapped = True
             shutil.move(str(sub), str(tmp_path / "sub_orig"))
-            sub.symlink_to(outside)
+            sub.symlink_to(outside, target_is_directory=True)
         return orig_open(path, flags, *args, **kwargs)
 
     with mock.patch("keeper_manifest.core.path_guard.os.open", side_effect=swap_before_tmp):
@@ -121,6 +129,10 @@ def test_cs03_apply_state_write_anchored_on_dirfd(tmp_path: Path) -> None:
     assert (tmp_path / "sub_orig" / "state.json").exists()
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: tests dir_fd TOCTOU anchoring (os.supports_dir_fd unavailable on Windows)",
+)
 def test_cs04_checkpoint_save_and_clear_anchored_on_dirfd(tmp_path: Path) -> None:
     from keeper_manifest.core.checkpoint import ApplyCheckpoint
 
@@ -136,7 +148,7 @@ def test_cs04_checkpoint_save_and_clear_anchored_on_dirfd(tmp_path: Path) -> Non
     def swap_before_tmp(path, flags, *args, **kwargs):
         if str(path).startswith(".m.yaml.") and sub.exists() and not sub.is_symlink():
             shutil.move(str(sub), str(tmp_path / "sub_orig"))
-            sub.symlink_to(outside)
+            sub.symlink_to(outside, target_is_directory=True)
         return orig_open(path, flags, *args, **kwargs)
 
     with mock.patch("keeper_manifest.core.path_guard.os.open", side_effect=swap_before_tmp):
@@ -153,6 +165,10 @@ def test_cs04_checkpoint_save_and_clear_anchored_on_dirfd(tmp_path: Path) -> Non
     assert victim.exists()
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: tests dir_fd TOCTOU anchoring (os.supports_dir_fd unavailable on Windows)",
+)
 def test_cs05_ensure_private_dir_anchored_on_dirfd(tmp_path: Path) -> None:
     from keeper_manifest.core.path_guard import ensure_private_dir
 
@@ -168,7 +184,7 @@ def test_cs05_ensure_private_dir_anchored_on_dirfd(tmp_path: Path) -> None:
     def swap_before_mkdir(path, mode=0o777, *, dir_fd=None):
         if path == "priv" and sub.exists() and not sub.is_symlink():
             shutil.move(str(sub), str(tmp_path / "sub_orig"))
-            sub.symlink_to(outside)
+            sub.symlink_to(outside, target_is_directory=True)
         return orig_mkdir(path, mode, dir_fd=dir_fd)
 
     with mock.patch("keeper_manifest.core.path_guard.os.mkdir", side_effect=swap_before_mkdir):
@@ -188,7 +204,7 @@ def test_cs06_adoption_write_output_rejects_ancestor_symlink_outside_cwd(
     outside = tmp_path / "outside"
     outside.mkdir()
     link_parent = tmp_path / "parent_link"
-    link_parent.symlink_to(outside)
+    link_parent.symlink_to(outside, target_is_directory=True)
     nested = link_parent / "sub"
     nested.mkdir()
     out_file = nested / "out.yaml"

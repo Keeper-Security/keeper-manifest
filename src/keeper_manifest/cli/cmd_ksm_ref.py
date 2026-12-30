@@ -193,10 +193,10 @@ def ksm_ref_show(uid: str, ksm_config_path: str | None, emit_json: bool) -> None
     Example output::
 
         Record: DB Root Password (AbCdEf12...)
-        ───────────────────────────────────────
+        ---------------------------------------
         password_ksm_ref: "AbCdEf1234567890123456"
         password_ksm_ref: "AbCdEf1234567890123456:password"
-        password_ksm_ref: "AbCdEf1234567890123456:login"      ← for the username
+        password_ksm_ref: "AbCdEf1234567890123456:login"      <- for the username
         otp_ksm_ref:      "AbCdEf1234567890123456:oneTimeCode"
     """
     resolver = CredentialResolver(ksm_config_path=ksm_config_path)
@@ -247,9 +247,16 @@ def ksm_ref_show(uid: str, ksm_config_path: str | None, emit_json: bool) -> None
     _console.print("\nCopy-paste into your manifest YAML:\n")
 
     # First row: shorthand (password only)
-    _console.print(
-        f'  [cyan]password_ksm_ref:[/cyan] [green]"{safe_rich_text(uid)}"[/green]'
-        "    [dim]# shorthand → resolves password field[/dim]"
+    km_output.emit_rich_segments(
+        [
+            ("  ", None),
+            ("password_ksm_ref:", "cyan"),
+            (" ", None),
+            (f'"{uid}"', "green"),
+            (f"    # shorthand {_status_glyph('→', '->')} resolves password field", "dim"),
+        ],
+        console=_console,
+        redact_secrets=False,
     )
 
     for row in rows:
@@ -359,7 +366,11 @@ def ksm_ref_scan(manifest: str, emit_json: bool, show_linked: bool) -> None:
             console=_console,
         )
         km_output.emit_rich_segments(
-            [("       → add ", None), (f.ref_key, "green"), (': "<KSM_RECORD_UID>"', None)],
+            [
+                (f"       {_status_glyph('→', '->')} add ", None),
+                (f.ref_key, "green"),
+                (': "<KSM_RECORD_UID>"', None),
+            ],
             console=_console,
         )
         if f.current_ref:
@@ -372,7 +383,10 @@ def ksm_ref_scan(manifest: str, emit_json: bool, show_linked: bool) -> None:
     if plain_count:
         km_output.emit_rich_segments(
             [
-                (f"⚠  {plain_count} plain-text credential(s) found.", "bold red"),
+                (
+                    f"{_status_glyph('⚠', '[!]')}  {plain_count} plain-text credential(s) found.",
+                    "bold red",
+                ),
                 (" Use --ack-sealed when applying, then switch to KSM refs.", None),
             ],
             console=_console,
@@ -594,7 +608,7 @@ def ksm_ref_inject(
         _console.print()
         for u_ref, note in applied:
             km_output.emit_rich_segments(
-                [(f"  {u_ref} → ", None), (note, "green")],
+                [(f"  {u_ref} {_status_glyph('→', '->')} ", None), (note, "green")],
                 console=_console,
             )
         _console.print("[dim]Manifest body omitted to avoid exposing unrelated secrets.[/dim]")
@@ -742,11 +756,16 @@ def _auto_match(
         }
         if len(exact_by_uid) == 1:
             best_rec = next(iter(exact_by_uid.values()))
-            _console.print(
-                f"[dim]Auto-match[/dim] [cyan]{safe_rich_text(field.uid_ref)}[/cyan] "
-                f"→ [green]{safe_rich_text(best_rec['uid'][:8])}... "
-                f"{safe_rich_text(repr(best_rec['title']))}[/green] "
-                "(unique exact title; review only)"
+            km_output.emit_rich_segments(
+                [
+                    ("Auto-match", "dim"),
+                    (" ", None),
+                    (field.uid_ref, "cyan"),
+                    (f" {_status_glyph('→', '->')} ", None),
+                    (f"{best_rec['uid'][:8]}... {best_rec['title']!r}", "green"),
+                    (" (unique exact title; review only)", None),
+                ],
+                console=_console,
             )
             mappings.append((field.uid_ref, best_rec["uid"], "password"))
         else:

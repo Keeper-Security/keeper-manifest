@@ -174,11 +174,7 @@ def test_recovers_stale_pid(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    try:
-        os.kill(999999, 0)
-    except OSError:
-        pass
-    else:
+    if parallel_guard._pid_alive(999999):
         pytest.skip("pid 999999 is alive on this machine")
     profile = _profile(tmp_path)
     stale_path = _lock_path(tmp_path)

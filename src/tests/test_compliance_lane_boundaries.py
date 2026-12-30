@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -291,7 +292,8 @@ def test_km22_generate_bundle_memoizes_duplicate_reports_and_deepcopies_nested_e
         cid = str(ctrl["control_id"])
         ev_path = out_dir / str(ctrl["evidence_file"])
         assert ev_path.is_file()
-        assert stat.S_IMODE(ev_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(ev_path.stat().st_mode) == 0o600
         ev_doc = json.loads(ev_path.read_text(encoding="utf-8"))
         assert ev_doc["_control_id"] == cid
         assert ev_doc["_description"] == str(ctrl["description"])

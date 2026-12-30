@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import os
 import socket
 import ssl
 import threading
@@ -66,6 +67,10 @@ def _server_context(tmp_path):
     return context, certificate
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: uses socket.AF_UNIX socketpair for TLS handshake test",
+)
 @pytest.mark.parametrize(
     "host,trusted,success",
     [
@@ -131,6 +136,10 @@ def test_pinned_connection_keeps_real_sni_hostname_and_certificate_validation(
         thread.join(3)
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: uses socket.AF_UNIX socketpair for TLS handshake test",
+)
 def test_guarded_https_handler_pins_address_and_blocks_credential_redirects(tmp_path, monkeypatch):
     server_context, certificate = _server_context(tmp_path)
     client_socket, server_socket = socket.socketpair()

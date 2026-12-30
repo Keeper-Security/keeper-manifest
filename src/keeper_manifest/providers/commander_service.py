@@ -932,18 +932,17 @@ def _live_record_from_row(row: dict[str, Any]) -> LiveRecord | None:
 
 
 def _marker_from_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
-    direct = row.get(MARKER_FIELD_LABEL)
-    if isinstance(direct, str):
-        return decode_marker(direct)
+    candidate_values: list[Any] = []
     for key, value in row.items():
-        if is_primary_marker_label(key) and isinstance(value, str):
-            return decode_marker(value)
+        if is_primary_marker_label(key):
+            candidate_values.append(value)
+
     custom = row.get("custom_fields") or row.get("custom") or row.get("fields")
     if isinstance(custom, Mapping):
         for key, value in custom.items():
-            if is_primary_marker_label(key) and isinstance(value, str):
-                return decode_marker(value)
-    if isinstance(custom, list):
+            if is_primary_marker_label(key):
+                candidate_values.append(value)
+    elif isinstance(custom, list):
         for item in custom:
             if not isinstance(item, Mapping):
                 continue
@@ -951,12 +950,64 @@ def _marker_from_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
                 item.get("name")
             ):
                 continue
-            value = item.get("value")
-            if isinstance(value, list) and value:
-                value = value[0]
-            if isinstance(value, str):
-                return decode_marker(value)
-    return None
+            candidate_values.append(item.get("value"))
+
+    decoded_markers: list[dict[str, Any]] = []
+    has_corrupt = False
+    has_non_str_non_list = False
+    for raw_value in candidate_values:
+        if isinstance(raw_value, str):
+            decoded = decode_marker(raw_value)
+            if decoded is not None:
+                decoded_markers.append(decoded)
+            else:
+                has_corrupt = True
+        elif isinstance(raw_value, list):
+            if not raw_value:
+                continue
+            if len(raw_value) == 1:
+                elem = raw_value[0]
+                if not isinstance(elem, str):
+                    raise _service_error("ownership marker field contains non-string element")
+                decoded = decode_marker(elem)
+                if decoded is not None:
+                    decoded_markers.append(decoded)
+                else:
+                    has_corrupt = True
+                continue
+            list_decoded: list[dict[str, Any]] = []
+            for elem in raw_value:
+                if not isinstance(elem, str):
+                    raise _service_error("corrupt multi-element ownership marker field")
+                decoded = decode_marker(elem)
+                if decoded is None:
+                    raise _service_error("corrupt multi-element ownership marker field")
+                if not is_accepted_manager(decoded.get("manager")):
+                    raise _service_error("foreign manager in multi-element ownership marker field")
+                list_decoded.append(decoded)
+            first = list_decoded[0]
+            if any(entry != first for entry in list_decoded[1:]):
+                raise _service_error("conflicting multi-element ownership marker field")
+            decoded_markers.append(first)
+        elif raw_value is None:
+            has_corrupt = True
+        else:
+            has_non_str_non_list = True
+
+    if has_non_str_non_list:
+        raise _service_error("ownership marker field must be a string or list")
+    if not decoded_markers:
+        return None
+    if has_corrupt:
+        raise _service_error("corrupt duplicate ownership marker field")
+    if len(decoded_markers) > 1:
+        first = decoded_markers[0]
+        if any(
+            not is_accepted_manager(entry.get("manager")) or entry != first
+            for entry in decoded_markers
+        ):
+            raise _service_error("conflicting duplicate ownership marker field")
+    return decoded_markers[0]
 
 
 def _delete_command(change: Change) -> str:

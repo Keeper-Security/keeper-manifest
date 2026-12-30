@@ -83,7 +83,8 @@ def test_rt59_accepts_valid_inline_and_regular_file_with_0600(tmp_path: Path) ->
     assert res1.returncode == 0
     out1 = rt1 / "keeper-manifest-drift-ksm.json"
     assert out1.is_file() and not out1.is_symlink()
-    assert (out1.stat().st_mode & 0o777) == 0o600
+    if os.name != "nt":
+        assert (out1.stat().st_mode & 0o777) == 0o600
 
     src = tmp_path / "regular.json"
     src.write_text(json.dumps({"clientId": "file-ok"}), encoding="utf-8")

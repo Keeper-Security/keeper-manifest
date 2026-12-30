@@ -6,7 +6,7 @@ Keeper Manifest uses `uv` for every supported install and contributor workflow. 
 
 - **Python** 3.11 or newer (3.12 and 3.13 are routinely tested).
 - **uv** for environment management, editable installs, and tool installs.
-- **keepercommander** from the dependency window in `pyproject.toml` (`keepercommander==18.2.2` on `1.2.1`) when using the live `commander` provider; install time wins over older docs. Do not install `keeper` inside temporary directories (`/tmp`, `/var/tmp`, `/private/tmp`) or symlinked temp roots; executable-trust checks refuse them.
+- **keepercommander** from the dependency window in `pyproject.toml` (`keepercommander==18.2.2` on `1.2.0`) when using the live `commander` provider; install time wins over older docs. Do not install `keeper` inside temporary directories (`/tmp`, `/var/tmp`, `/private/tmp`) or symlinked temp roots; executable-trust checks refuse them.
 
 Optional extras (defined in `pyproject.toml`): `[dev]` (contributor tooling), `[hcl]` (HCL validation / export), `[ksm]` (KSM client libraries for bridges), `[spiffe]`, `[slack]`, `[langchain]`, `[service]` (HTTPS service-provider client), `[integrations]`, `[mcp]`, and `[full]` (everything). The MCP server and drift-watch ship as sibling distributions.
 
@@ -65,6 +65,8 @@ The subprocess resolver (`src/keeper_manifest/core/safe_subprocess.py`) supports
 - **Off-`PATH` sibling resolution (`drift-watch`):** when `keeper` or `keeper-manifest` is installed beside the active virtualenv's interpreter (for example, in `uv tool` / `pipx` / `.venv/bin` without that directory on `PATH`), sibling lookup resolves it from the active venv when trust checks pass.
 
 > **Windows note:** On Windows, executable trust uses an `icacls.exe` DACL check that fails closed if broad write/modify/full-control permissions are detected or if the check cannot run. Normal Windows Server install-layout validation against real Windows Server hosts is still pending; verify `keeper-manifest doctor` on target Windows environments before unattended rollout.
+>
+> **RHEL / Rocky / Fedora Linux note:** Default `umask 0002` creates `.venv/bin` or `~/.keeper` with `0775` (group-writable), which executable-trust and `drift-watch` state checks refuse (`doctor` / `drift-watch`). Tighten permissions with `chmod go-w .venv/bin` and `chmod 0700 ~/.keeper` (or set `umask 0022` before creating the virtualenv). Also avoid running from `$HOME` when `KEEPER_BIN` is under `~/.local/bin` (`cd` into a project directory first).
 
 ---
 
@@ -73,12 +75,12 @@ The subprocess resolver (`src/keeper_manifest/core/safe_subprocess.py`) supports
 Pin to an immutable release tag (or full 40-char commit SHA) and compile a hash-locked requirements file for CI/automation; avoid mutable branch refs such as `@main`:
 
 ```bash
-uv pip install "git+https://github.com/Keeper-Security/keeper-manifest.git@keeper-manifest-v1.1.3"
+uv pip install "git+https://github.com/Keeper-Security/keeper-manifest.git@keeper-manifest-v1.2.0"
 ```
 
-## Runtime split: Python `1.2.1` vs Rust `v0.2.0`
+## Runtime split: Python `1.2.0` vs Rust `v0.2.0`
 
-- **Python CLI (`keeper-manifest` `1.2.1`, `keepercommander==18.2.2`):** Full Commander-backed lifecycle including whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP), which are **Python-only in this release**.
+- **Python CLI (`keeper-manifest` `1.2.0`, `keepercommander==18.2.2`):** Full Commander-backed lifecycle including whole-tenant `export --tenant` and 6-family ownership-only `import` (vault, PAM, sharing, KSM, enterprise, MSP), which are **Python-only in this release**.
 - **Rust CLI (`keeper-manifest-rs` `v0.2.0`):** Includes `mcp serve` (17 read/propose tools), case-insensitive `ots_re` `(?i)` share-link redaction, and `holds_secret()` export/value checks; whole-tenant `export --tenant` and 6-family `import` are not yet implemented in Rust.
 
 For a controlled fork or mirror, point `uv pip install` at your internal URL and ref:

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
+from keeper_manifest.core.boundaries.exec import reject_leading_dash
 from keeper_manifest.core.diff import ChangeKind
 
 logger = logging.getLogger(__name__)
@@ -85,12 +87,47 @@ def _allowed_days_csv(days: Any) -> str | None:
     return ",".join(tokens) if tokens else None
 
 
+def _validate_time_bound(value: str, *, label: str) -> str:
+    reject_leading_dash(value, label=label)
+    if any(
+        ch.isspace()
+        or ord(ch) < 32
+        or 0x7F <= ord(ch) <= 0x9F
+        or unicodedata.category(ch) in {"Cc", "Cf", "Zs", "Zl", "Zp"}
+        for ch in value
+    ):
+        raise ValueError(
+            f"{label} must not contain whitespace, control, or invisible format characters"
+        )
+    return value
+
+
 def _time_range(ws: Mapping[str, Any]) -> str | None:
     start = ws.get("allowed_from_time")
     end = ws.get("allowed_to_time")
     if isinstance(start, str) and isinstance(end, str) and start.strip() and end.strip():
-        return f"{start.strip()}-{end.strip()}"
+        start_s = _validate_time_bound(start.strip(), label="workflow allowed_from_time")
+        end_s = _validate_time_bound(end.strip(), label="workflow allowed_to_time")
+        return f"{start_s}-{end_s}"
     return None
+
+
+def _validate_approver_email(email: str) -> str:
+    """Fail-closed validation for workflow approver emails passed to ``pam workflow -u``."""
+    reject_leading_dash(email, label="workflow approver email")
+    if not email:
+        raise ValueError("workflow approver email must not be empty")
+    if any(
+        ch.isspace()
+        or ord(ch) < 32
+        or 0x7F <= ord(ch) <= 0x9F
+        or unicodedata.category(ch) in {"Cc", "Cf", "Zs", "Zl", "Zp"}
+        for ch in email
+    ):
+        raise ValueError(
+            "workflow approver email must not contain whitespace, control, or invisible format characters"
+        )
+    return email
 
 
 def _resolve_approver_emails(
@@ -112,7 +149,7 @@ def _resolve_approver_emails(
                 f"approver_uid_ref {ref!r} has no pamUser login/title in manifest to pass "
                 f"to pam workflow --approver/--user"
             )
-        emails.append(email)
+        emails.append(_validate_approver_email(email))
     return emails
 
 
@@ -202,6 +239,7 @@ def _build_workflow_create_argv(
             "`pam workflow create` (no --timezone option); remove allowed_timezone "
             "before applying (C322)"
         )
+    reject_leading_dash(record_uid, label="workflow record_uid")
     argv = ["pam", "workflow", "create", record_uid]
     an = ws.get("approvals_needed")
     if an is not None:
@@ -229,7 +267,7 @@ def _build_workflow_create_argv(
     if tr:
         argv.extend(["--time-range", tr])
     for email in emails:
-        argv.extend(["-u", email])
+        argv.extend(["-u", _validate_approver_email(email)])
     return argv
 
 
@@ -241,6 +279,7 @@ def _build_workflow_update_argv(record_uid: str, ws: dict[str, Any]) -> list[str
             "`pam workflow update` (no --timezone option); remove allowed_timezone "
             "before applying (C322)"
         )
+    reject_leading_dash(record_uid, label="workflow record_uid")
     argv = ["pam", "workflow", "update", record_uid]
     had = False
     if ws.get("approvals_needed") is not None:

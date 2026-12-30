@@ -273,7 +273,7 @@ def load_manifest_string(raw: str, *, suffix: str = ".yaml", validate: bool = Tr
                 next_action=(
                     "for keeper-vault.v1 use load_declarative_manifest(); "
                     "for schema-only checks use read_manifest_document + validate_manifest; "
-                    "see docs/PAM_PARITY_PROGRAM.md for other families."
+                    "see docs/capabilities/CAPABILITY_MATRIX.md for other families."
                 ),
             )
         # Schema accepts more than the SDK implements; the preview gate
@@ -786,7 +786,7 @@ def _raise_unsupported_declarative_family(family: str) -> NoReturn:
         ),
         next_action=(
             "use `keeper-manifest validate` for schema-only checks on other families; "
-            "see docs/PAM_PARITY_PROGRAM.md"
+            "see docs/capabilities/CAPABILITY_MATRIX.md"
         ),
     )
 

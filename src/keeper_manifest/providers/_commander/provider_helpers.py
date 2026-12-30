@@ -18,10 +18,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries.exec import reject_leading_dash
 from keeper_manifest.core.boundaries.identity import select_unique_by_key
 from keeper_manifest.core.diff import Change
 from keeper_manifest.core.domains.vault.vault_diff import (
@@ -547,12 +549,23 @@ def _inverse_on_off(value: Any) -> str | None:
     return str(value)
 
 
+_NEGATIVE_INT_RE = re.compile(r"^-\d+$")
+
+
 def _append_option(argv: list[str], flag: str, value: Any) -> None:
     if value is None:
         return
     rendered = str(value)
-    if rendered:
-        argv.extend([flag, rendered])
+    if not rendered:
+        return
+    if not (
+        (isinstance(value, int) and not isinstance(value, bool))
+        or _NEGATIVE_INT_RE.fullmatch(rendered.strip())
+    ):
+        reject_leading_dash(rendered, label=f"option {flag} value")
+    elif any(ch in rendered for ch in ("\x00", "\n", "\r")):
+        raise ValueError(f"option {flag} value must not contain NUL or newline bytes")
+    argv.extend([flag, rendered])
 
 
 def _append_ref(

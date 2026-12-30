@@ -15,7 +15,7 @@ WORKFLOW = (
 
 
 def workflow():
-    return yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    return yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 
 def test_release_only_triggers():
@@ -25,6 +25,10 @@ def test_release_only_triggers():
     assert triggers["workflow_dispatch"]["inputs"]["tag"]["required"] == "true"
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes GitHub Actions bash workflow steps",
+)
 @pytest.mark.parametrize(
     ("tag", "version", "track"),
     [

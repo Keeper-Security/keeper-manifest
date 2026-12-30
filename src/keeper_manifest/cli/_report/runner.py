@@ -473,6 +473,14 @@ def run_keeper_batch(
     from keeper_manifest.core.errors import CapabilityError
 
     with _obs.phase_span("report"):
+        try:
+            km_exec.validate_commander_subcommand_argv(argv)
+        except ValueError as exc:
+            _obs.record_metric("errors_count", 1, stage="report", outcome="error")
+            raise CapabilityError(
+                reason=f"refused unsafe Commander report argv: {exc}",
+                next_action="pass a valid Commander report subcommand without top-level flag overrides",
+            ) from exc
         active_session = _ACTIVE_REPORT_SESSION.get()
         if (
             active_session is not None
@@ -506,10 +514,11 @@ def run_keeper_batch(
         if pwd:
             env["KEEPER_PASSWORD"] = pwd
         result: _BoundedResult | None = None
+        cmd = km_exec.build_safe_commander_argv(base, argv)
         try:
             for attempt in range(2):
                 _obs.record_metric("commander_subprocess_calls", 1, stage="transport", outcome="ok")
-                result = _run_bounded(base + argv, timeout=_KEEPER_REPORT_TIMEOUT_SECONDS, env=env)
+                result = _run_bounded(cmd, timeout=_KEEPER_REPORT_TIMEOUT_SECONDS, env=env)
                 if result.returncode == 0 or attempt == 1:
                     break
                 if not _is_retryable_keeper_session_text(result.stdout, result.stderr):
@@ -591,19 +600,31 @@ def run_keeper_passthrough(
     resolved_cfg = os.path.abspath(os.path.expanduser(cfg)) if cfg else None
     if resolved_cfg:
         base += ["--config", resolved_cfg]
-    if argv and argv[0].startswith("-"):
+    if argv:
         allowed_top_flags = (["--help"], ["-h"], ["--version"], ["-v"])
-        if argv not in allowed_top_flags and not (argv[0] == "--" and len(argv) >= 2):
-            raise CapabilityError(
-                reason=(
-                    f"keeper-run refuses top-level Commander flag override {argv[0]!r}; "
-                    "pass a subcommand instead"
-                ),
-                next_action=(
-                    "configure credentials via KEEPER_CONFIG / keeper-manifest options "
-                    "instead of top-level Commander flags"
-                ),
-            )
+        if argv not in allowed_top_flags:
+            if argv[0].strip().startswith("-") and not (argv[0] == "--" and len(argv) >= 2):
+                raise CapabilityError(
+                    reason=(
+                        f"keeper-run refuses top-level Commander flag override {argv[0]!r}; "
+                        "pass a subcommand instead"
+                    ),
+                    next_action=(
+                        "configure credentials via KEEPER_CONFIG / keeper-manifest options "
+                        "instead of top-level Commander flags"
+                    ),
+                )
+            sub_argv = argv[1:] if argv[0] == "--" else argv
+            try:
+                km_exec.validate_commander_subcommand_argv(sub_argv)
+            except ValueError as exc:
+                raise CapabilityError(
+                    reason=f"keeper-run refuses top-level Commander flag override: {exc}",
+                    next_action=(
+                        "configure credentials via KEEPER_CONFIG / keeper-manifest options "
+                        "instead of top-level Commander flags"
+                    ),
+                ) from exc
     from keeper_manifest.core.child_cwd import child_env_for_private_cwd  # noqa: PLC0415
 
     env = child_env_for_private_cwd(os.environ.copy())

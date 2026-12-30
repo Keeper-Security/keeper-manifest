@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
@@ -358,6 +359,7 @@ def test_cmd_drift_watch_helper_builds_config_kwargs() -> None:
         "require_clean_git": True,
         "state_file": None,
         "dedup_ttl_seconds": 86400,
+        "once": False,
     }
 
 
@@ -715,8 +717,9 @@ def test_km27_restart_persistent_0600_dedup_and_row_intent_sensitivity(tmp_path)
     _run_one_tick_with_plan(plan_alpha)
     assert (len(slack_Deliveries), len(sn_Deliveries), len(pr_Deliveries)) == (1, 1, 1)
     assert state_file.exists()
-    mode = stat.S_IMODE(state_file.stat().st_mode)
-    assert mode == 0o600, f"expected 0600 permissions on persisted state file, got {oct(mode)}"
+    if os.name != "nt":
+        mode = stat.S_IMODE(state_file.stat().st_mode)
+        assert mode == 0o600, f"expected 0600 permissions on persisted state file, got {oct(mode)}"
     raw_state = state_file.read_text(encoding="utf-8")
     assert gh_secret not in raw_state
     assert sn_secret not in raw_state
@@ -910,18 +913,26 @@ def test_km27_corrupt_unknown_oversize_symlink_and_unwritable_state_refuse_side_
     assert _exercise_state_path(symlink_state) == (0, 0, 0)
     assert victim.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
 
-    # (e) Read-only directory write refusal logs scrubbed error and performs 0 side effects.
-    ro_dir = tmp_path / "ro_state_dir"
-    ro_dir.mkdir()
-    ro_state = ro_dir / "state.json"
-    ro_dir.chmod(0o500)
-    try:
+    # (e) Read-only / unwritable parent directory refusal logs scrubbed error and performs 0 side effects.
+    if os.name != "nt":
+        ro_dir = tmp_path / "ro_state_dir"
+        ro_dir.mkdir()
+        ro_state = ro_dir / "state.json"
+        ro_dir.chmod(0o500)
+        try:
+            caplog.clear()
+            assert _exercise_state_path(ro_state) == (0, 0, 0)
+            assert "ghp_StateGuardSecret1234567890" not in caplog.text
+            assert caplog.text.strip() != ""
+        finally:
+            ro_dir.chmod(0o700)
+    else:
+        blocker_parent = tmp_path / "file_not_dir"
+        blocker_parent.write_text("blocker", encoding="utf-8")
         caplog.clear()
-        assert _exercise_state_path(ro_state) == (0, 0, 0)
+        assert _exercise_state_path(blocker_parent / "state.json") == (0, 0, 0)
         assert "ghp_StateGuardSecret1234567890" not in caplog.text
         assert caplog.text.strip() != ""
-    finally:
-        ro_dir.chmod(0o700)
 
 
 def test_km27_shim_watch_config_without_repo_dir_opens_pr_cleanly_in_watch_loop(
@@ -957,10 +968,12 @@ def test_km27_shim_watch_config_without_repo_dir_opens_pr_cleanly_in_watch_loop(
 
     def _fake_subprocess_run(cmd: list[str], **_kwargs: object) -> MagicMock:
         seen_cmds.append(list(cmd))
-        exe = Path(cmd[0]).name
-        if exe == "keeper-manifest" and cmd[1] == "plan":
+        exe = Path(cmd[0]).name.lower()
+        if exe in {"keeper-manifest", "keeper-manifest.exe"} and cmd[1:2] == ["plan"]:
             return MagicMock(returncode=2, stdout=json.dumps(drift_doc), stderr="")
-        if exe == "gh" and cmd[1:3] == ["pr", "create"]:
+        if len(cmd) >= 5 and cmd[1:4] == ["-P", "-m", "keeper_manifest.cli"] and cmd[4] == "plan":
+            return MagicMock(returncode=2, stdout=json.dumps(drift_doc), stderr="")
+        if exe in {"gh", "gh.exe"} and cmd[1:3] == ["pr", "create"]:
             return MagicMock(
                 returncode=0, stdout="https://github.com/org/repo/pull/42\n", stderr=""
             )
@@ -1145,3 +1158,64 @@ def mock_dns(monkeypatch):
     monkeypatch.setattr(
         socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))]
     )
+
+
+def test_drift_watch_once_runs_single_tick_without_sleeping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--once runs exactly one evaluation pass and exits cleanly without sleeping."""
+    import subprocess
+    import sys
+
+    from click.testing import CliRunner
+    from keeper_manifest.cli.main import main as km_cli
+
+    from keeper_manifest_drift_watch.cli import main as standalone_main
+    from keeper_manifest_drift_watch.drift_watch import watch_loop
+
+    mf = tmp_path / "pam.yaml"
+    mf.write_text("schema: pam-environment.v1\nname: demo\n", encoding="utf-8")
+    state_file = tmp_path / "once-state.json"
+
+    sleep_mock = MagicMock()
+    plan_mock = MagicMock(return_value=DriftResult(manifest_path=str(mf), has_drift=False))
+    cfg = WatchConfig(
+        manifest_paths=[str(mf)],
+        dry_run=True,
+        require_clean_git=False,
+        state_file=str(state_file),
+        once=True,
+    )
+    with (
+        patch("keeper_manifest_drift_watch.drift_watch._run_keeper_manifest_plan", plan_mock),
+        patch("keeper_manifest_drift_watch.drift_watch.time.sleep", sleep_mock),
+    ):
+        watch_loop(cfg)
+
+    assert plan_mock.call_count == 1
+    sleep_mock.assert_not_called()
+
+    monkeypatch.setenv("KEEPER_MANIFEST_PREVIEW", "drift-watch")
+    monkeypatch.setenv("KEEPER_MANIFEST_DRIFT_WATCH_STATE_FILE", str(state_file))
+    with (
+        patch("keeper_manifest_drift_watch.drift_watch._run_keeper_manifest_plan", plan_mock),
+        patch("keeper_manifest_drift_watch.drift_watch.time.sleep", sleep_mock),
+    ):
+        cli_res = CliRunner().invoke(
+            km_cli, ["drift-watch", str(mf), "--dry-run", "--once"], catch_exceptions=False
+        )
+        assert cli_res.exit_code == 0, cli_res.output
+        assert standalone_main([str(mf), "--dry-run", "--once"]) == 0
+
+    assert plan_mock.call_count == 3
+    sleep_mock.assert_not_called()
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "keeper_manifest_drift_watch", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "--once" in proc.stdout

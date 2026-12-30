@@ -14,6 +14,7 @@ from typing import Any
 from keeper_manifest.core.boundaries import exec as km_exec
 from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.boundaries.exec import resolve_safe_keeper_executable
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord, Provider
@@ -30,12 +31,14 @@ _TERRAFORM_TIMEOUT_SECONDS = 300
 
 
 def _terraform_child_env() -> dict[str, str]:
-    """Copy the current environment without ``KEEPER_*``, ``KSM_*``, or ``TF_CLI_ARGS*`` vars."""
-    return {
-        k: v
-        for k, v in os.environ.items()
-        if not k.upper().startswith(("KEEPER_", "KSM_", "TF_CLI_ARGS"))
-    }
+    """Copy the current environment without ``KEEPER_*``, ``KSM_*``, ``TF_CLI_ARGS*``, or loader hooks."""
+    return child_env_for_private_cwd(
+        {
+            k: v
+            for k, v in os.environ.items()
+            if not k.upper().startswith(("KEEPER_", "KSM_", "TF_CLI_ARGS"))
+        }
+    )
 
 
 def _resolve_terraform_bin(workdir: Path) -> str:

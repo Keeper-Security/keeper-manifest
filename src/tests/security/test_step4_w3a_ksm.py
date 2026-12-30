@@ -915,3 +915,13 @@ def test_ksm_raw_readback_enforces_target_mc_scope() -> None:
             APP_UID,
             KsmAppDeleteReadbackSnapshot(params=good_params, app_rows=()),
         )
+
+
+def test_verify_ksm_app_owned_rejects_shared_true() -> None:
+    from keeper_manifest.providers._gateway._contracts_ksm import _verify_ksm_app_owned
+
+    params = _params(tenant="t1", mc="root")
+    params.record_cache[APP_UID]["shared"] = True
+    cmd = SimpleNamespace(get_app_record=lambda p, u: p.record_cache.get(u))
+    with pytest.raises(OwnershipError, match="unverified"):
+        _verify_ksm_app_owned(params, cmd, APP_UID, label="test-shared-ksm")

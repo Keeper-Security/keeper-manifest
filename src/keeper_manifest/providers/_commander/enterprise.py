@@ -335,8 +335,9 @@ def _enterprise_role_enforcements_from_params(
         if not cleaned_enfs:
             continue
         role_id_str = str(role_id)
-        by_role[role_id_str] = cleaned_enfs
-        by_role[_enterprise_uid_ref("role", role_id_str)] = cleaned_enfs
+        merged = by_role.setdefault(role_id_str, {})
+        merged.update(cleaned_enfs)
+        by_role[_enterprise_uid_ref("role", role_id_str)] = merged
     return by_role
 
 
@@ -361,6 +362,10 @@ def _enterprise_role_managed_nodes_and_privileges_from_params(
 
     nodes_by_role: dict[str, set[str]] = {}
     cascade_by_role: dict[str, list[bool]] = {}
+    cascade_by_node_by_role: dict[str, dict[str, bool]] = {}
+    privs_by_node_by_role: dict[str, dict[str, set[str]]] = {}
+    unscoped_priv_roles: set[str] = set()
+    duplicate_cascade_conflict_roles: set[str] = set()
     for row in raw_managed:
         if not isinstance(row, Mapping):
             continue
@@ -368,12 +373,20 @@ def _enterprise_role_managed_nodes_and_privileges_from_params(
         managed_node_id = row.get("managed_node_id")
         if role_id is None or managed_node_id is None:
             continue
-        rid = str(role_id)
+        rid = str(role_id).strip()
+        nid = str(managed_node_id).strip()
         node_ref = _enterprise_ref("nodes", _enterprise_uid_ref("node", managed_node_id))
+        cascade_val = _enterprise_bool(row.get("cascade_node_management", False))
         nodes_by_role.setdefault(rid, set()).add(node_ref)
-        cascade_by_role.setdefault(rid, []).append(
-            _enterprise_bool(row.get("cascade_node_management", False))
-        )
+        cascade_by_role.setdefault(rid, []).append(cascade_val)
+        role_cascades = cascade_by_node_by_role.setdefault(rid, {})
+        if nid in role_cascades:
+            if role_cascades[nid] != cascade_val:
+                duplicate_cascade_conflict_roles.add(rid)
+            role_cascades[nid] = role_cascades[nid] or cascade_val
+        else:
+            role_cascades[nid] = cascade_val
+        privs_by_node_by_role.setdefault(rid, {}).setdefault(nid, set())
 
     privs_by_role: dict[str, set[str]] = {}
     for row in raw_privs:
@@ -386,7 +399,15 @@ def _enterprise_role_managed_nodes_and_privileges_from_params(
         cleaned_priv = str(privilege).strip().lower()
         if not cleaned_priv:
             continue
-        privs_by_role.setdefault(str(role_id), set()).add(cleaned_priv)
+        rid = str(role_id).strip()
+        privs_by_role.setdefault(rid, set()).add(cleaned_priv)
+        managed_node_id = row.get("managed_node_id")
+        if managed_node_id is not None:
+            privs_by_node_by_role.setdefault(rid, {}).setdefault(
+                str(managed_node_id).strip(), set()
+            ).add(cleaned_priv)
+        else:
+            unscoped_priv_roles.add(rid)
 
     by_role: dict[str, dict[str, Any]] = {}
     all_rids = set(nodes_by_role) | set(privs_by_role)
@@ -398,6 +419,30 @@ def _enterprise_role_managed_nodes_and_privileges_from_params(
             entry["cascade_node_management"] = any(cascades)
         if rid in privs_by_role:
             entry["privileges"] = sorted(privs_by_role[rid])
+        cascade_by_node = cascade_by_node_by_role.get(rid) or {}
+        privs_by_node = privs_by_node_by_role.get(rid) or {}
+        has_dup_cascade_conflict = rid in duplicate_cascade_conflict_roles
+        has_orphan_priv = bool(set(privs_by_node) - set(cascade_by_node))
+        if (
+            len(cascade_by_node) > 1
+            or len(privs_by_node) > 1
+            or has_dup_cascade_conflict
+            or has_orphan_priv
+        ):
+            entry["_privileges_by_managed_node"] = {
+                nid: sorted(privs) for nid, privs in sorted(privs_by_node.items())
+            }
+            entry["_cascade_by_managed_node"] = {
+                nid: bool(c) for nid, c in sorted(cascade_by_node.items())
+            }
+            entry["_has_heterogeneous_privileges"] = (
+                (len(privs_by_node) > 1 and len({frozenset(p) for p in privs_by_node.values()}) > 1)
+                or (rid in unscoped_priv_roles and len(cascade_by_node) > 1)
+                or has_orphan_priv
+            )
+            entry["_has_heterogeneous_cascade"] = (
+                len(cascade_by_node) > 1 and len(set(cascade_by_node.values())) > 1
+            ) or has_dup_cascade_conflict
         if entry:
             by_role[rid] = entry
             by_role[_enterprise_uid_ref("role", rid)] = entry
