@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,10 @@ def _references(script: str) -> dict[str, str]:
     return ast.literal_eval(assignment.value)
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes generated bash ksm-env.sh script",
+)
 def test_multiple_dotenv_and_shell_files_share_complete_export_helper(tmp_path: Path):
     import os
     import subprocess

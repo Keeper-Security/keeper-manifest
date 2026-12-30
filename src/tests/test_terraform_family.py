@@ -202,8 +202,10 @@ def test_c317_terraform_apply_binds_to_private_saved_plan_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """C317: apply writes plan to a private 0700 temp file and runs apply <planfile>."""
+    import os
     import stat
     import subprocess
+    import sys
 
     observed: list[tuple[list[str], int | None, bool]] = []
 
@@ -221,7 +223,7 @@ def test_c317_terraform_apply_binds_to_private_saved_plan_file(
 
     monkeypatch.setattr(
         "keeper_manifest.providers.terraform_provider._resolve_terraform_bin",
-        lambda _workdir: "/usr/bin/true",
+        lambda _workdir: sys.executable,
     )
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", fake_run)
 
@@ -232,12 +234,13 @@ def test_c317_terraform_apply_binds_to_private_saved_plan_file(
     assert len(observed) == 2
     plan_cmd, parent_mode, _ = observed[0]
     apply_cmd, _, apply_saw_file = observed[1]
-    assert plan_cmd[:2] == ["/usr/bin/true", "plan"]
+    assert plan_cmd[:2] == [sys.executable, "plan"]
     out_arg = plan_cmd[2]
     assert out_arg.startswith("-out=")
     plan_file = Path(out_arg.removeprefix("-out="))
-    assert parent_mode == 0o700
-    assert apply_cmd == ["/usr/bin/true", "apply", str(plan_file)]
+    if os.name != "nt":
+        assert parent_mode == 0o700
+    assert apply_cmd == [sys.executable, "apply", str(plan_file)]
     assert "-auto-approve" not in apply_cmd
     assert apply_saw_file is True
     assert not plan_file.exists()
@@ -406,6 +409,7 @@ def test_c317_terraform_apply_fails_closed_if_saved_plan_missing(
 ) -> None:
     """C317: apply must not run if terraform plan fails to create the saved plan file."""
     import subprocess
+    import sys
 
     calls: list[list[str]] = []
 
@@ -415,7 +419,7 @@ def test_c317_terraform_apply_fails_closed_if_saved_plan_missing(
 
     monkeypatch.setattr(
         "keeper_manifest.providers.terraform_provider._resolve_terraform_bin",
-        lambda _workdir: "/usr/bin/true",
+        lambda _workdir: sys.executable,
     )
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", fake_run)
 
@@ -425,3 +429,40 @@ def test_c317_terraform_apply_fails_closed_if_saved_plan_missing(
         provider.apply(plan)
     assert len(calls) == 1
     assert calls[0][1] == "plan"
+
+
+def test_terraform_provider_scrubs_ambient_bash_func_before_user_command_exec(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rocky Linux BASH_FUNC_* and PROMPT_COMMAND must not trip UserCommandExec."""
+    import subprocess
+    import sys
+
+    from keeper_manifest.core.boundaries import exec as km_exec
+
+    monkeypatch.setenv("BASH_FUNC_which%%", "() { echo pwned; }")
+    monkeypatch.setenv("PROMPT_COMMAND", "echo pwned")
+    (tmp_path / ".terraform").mkdir()
+    seen_envs: list[dict[str, str]] = []
+
+    def _fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        seen_envs.append(dict(kwargs.get("env") or {}))  # type: ignore[arg-type]
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=b'{"type":"change_summary","changes":{"add":0,"change":0,"remove":0}}\n',
+            stderr=b"",
+        )
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.terraform_provider._resolve_terraform_bin",
+        lambda _workdir: sys.executable,
+    )
+    monkeypatch.setattr(km_exec.subprocess, "run", _fake_run)
+
+    provider = TerraformProvider(workdir=tmp_path, allow_execution=True)
+    provider.plan(_terraform_manifest())
+    assert seen_envs
+    assert "BASH_FUNC_which%%" not in seen_envs[0]
+    assert "PROMPT_COMMAND" not in seen_envs[0]

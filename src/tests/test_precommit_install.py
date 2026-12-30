@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from keeper_manifest.cli._precommit.group import precommit_group
@@ -59,6 +61,10 @@ def test_install_creates_hook_file(tmp_path: Path) -> None:
     assert "keeper-manifest pre-commit scan" in text
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: Windows st_mode lacks S_IXUSR on extensionless scripts",
+)
 def test_install_hook_is_executable(tmp_path: Path) -> None:
     _run_install(str(tmp_path))
     hook = tmp_path / "pre-commit"

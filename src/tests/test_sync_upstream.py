@@ -248,6 +248,9 @@ def test_main_smoke_writes_both_files(tmp_path: Path, monkeypatch: pytest.Monkey
             )
         raise ImportError(name)
 
+    from scripts.sync import extractor as _extractor
+
+    monkeypatch.setattr(_extractor, "resolve_trusted_executable", lambda name: name)
     monkeypatch.setattr(sync_upstream.importlib, "import_module", fake_import)
 
     # Stub subprocess.run so we don't need a real git repo at the fake path.

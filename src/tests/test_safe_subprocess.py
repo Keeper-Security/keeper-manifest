@@ -92,21 +92,31 @@ def test_scrubbed_env_strips_secrets_and_loader_vars(monkeypatch: pytest.MonkeyP
 def test_resolve_executable_ignores_relative_and_dot_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    def _bin_name(name: str) -> str:
+        return f"{name}.cmd" if os.name == "nt" else name
+
+    def _write_stub(path: Path, label: str) -> None:
+        if os.name == "nt":
+            path.write_text(f"@echo off\r\necho {label}\r\n", encoding="utf-8")
+        else:
+            path.write_text(f"#!/bin/sh\necho {label}\n", encoding="utf-8")
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
     fake_cwd = tmp_path / "cwd"
     fake_cwd.mkdir()
-    decoy = fake_cwd / "km-test-bin"
-    decoy.write_text("#!/bin/sh\necho decoy\n", encoding="utf-8")
-    decoy.chmod(decoy.stat().st_mode | stat.S_IXUSR)
+    decoy = fake_cwd / _bin_name("km-test-bin")
+    _write_stub(decoy, "decoy")
 
     real_bin_dir = tmp_path / "bin"
     real_bin_dir.mkdir()
-    real_bin = real_bin_dir / "km-test-bin"
-    real_bin.write_text("#!/bin/sh\necho real\n", encoding="utf-8")
-    real_bin.chmod(real_bin.stat().st_mode | stat.S_IXUSR)
+    real_bin = real_bin_dir / _bin_name("km-test-bin")
+    _write_stub(real_bin, "real")
 
     monkeypatch.chdir(fake_cwd)
     monkeypatch.setenv("PATH", f".{os.pathsep}{os.pathsep}cwd{os.pathsep}{real_bin_dir}")
-    assert resolve_executable("km-test-bin") == os.path.abspath(real_bin)
+    assert os.path.normcase(resolve_executable("km-test-bin")) == os.path.normcase(
+        os.path.abspath(real_bin)
+    )
 
     with pytest.raises(ValueError, match="Relative executable path"):
         resolve_executable("./km-test-bin")
@@ -114,7 +124,7 @@ def test_resolve_executable_ignores_relative_and_dot_path(
         resolve_executable("definitely-missing-km-binary")
 
     # Symlink in PATH pointing inside cwd must be rejected.
-    cwd_link = real_bin_dir / "km-cwd-link"
+    cwd_link = real_bin_dir / _bin_name("km-cwd-link")
     cwd_link.symlink_to(decoy)
     with pytest.raises(FileNotFoundError, match="symlink"):
         resolve_executable("km-cwd-link")
@@ -123,12 +133,13 @@ def test_resolve_executable_ignores_relative_and_dot_path(
     # must succeed when target is a regular executable file.
     outside_dir = tmp_path / "outside"
     outside_dir.mkdir()
-    outside_bin = outside_dir / "km-outside-bin"
-    outside_bin.write_text("#!/bin/sh\necho outside\n", encoding="utf-8")
-    outside_bin.chmod(outside_bin.stat().st_mode | stat.S_IXUSR)
-    outside_link = real_bin_dir / "km-outside-link"
+    outside_bin = outside_dir / _bin_name("km-outside-bin")
+    _write_stub(outside_bin, "outside")
+    outside_link = real_bin_dir / _bin_name("km-outside-link")
     outside_link.symlink_to(outside_bin)
-    assert resolve_executable("km-outside-link") == os.path.abspath(outside_link)
+    assert os.path.normcase(resolve_executable("km-outside-link")) == os.path.normcase(
+        os.path.abspath(outside_link)
+    )
 
 
 def test_run_isolated_env_cwd_input_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -175,9 +186,15 @@ def test_run_isolated_rejects_checkout_bin_stub_on_path_c118_2(
     stub_dir = checkout / "bin"
     stub_dir.mkdir()
     marker = tmp_path / "stub-executed"
-    stub = stub_dir / "git"
-    stub.write_text(f"#!/bin/sh\ntouch '{marker}'\necho PWNED\n", encoding="utf-8")
-    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    stub = stub_dir / ("git.cmd" if os.name == "nt" else "git")
+    stub.write_text(
+        f'@echo off\r\necho PWNED > "{marker}"\r\n'
+        if os.name == "nt"
+        else f"#!/bin/sh\ntouch '{marker}'\necho PWNED\n",
+        encoding="utf-8",
+    )
+    if os.name != "nt":
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
 
     monkeypatch.setenv("PATH", f"{stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     with pytest.raises((FileNotFoundError, ValueError)):

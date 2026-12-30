@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -118,7 +119,12 @@ def test_run_keeper_batch_adds_config_flag_when_config_file_set(
                 password=None,
             )
     cmd = m.call_args[0][0]
-    assert cmd[:4] == ["/usr/bin/keeper", "--batch-mode", "--config", "/path/cfg.json"]
+    assert cmd[:4] == [
+        os.path.abspath("/usr/bin/keeper"),
+        "--batch-mode",
+        "--config",
+        os.path.abspath("/path/cfg.json"),
+    ]
 
 
 def test_run_keeper_batch_adds_config_from_keeper_config_env(
@@ -131,7 +137,7 @@ def test_run_keeper_batch_adds_config_from_keeper_config_env(
             run_keeper_batch(["p"], keeper_bin=None, config_file=None, password=None)
     cmd = m.call_args[0][0]
     assert "--config" in cmd
-    assert "/env/keeper.json" in cmd
+    assert os.path.abspath("/env/keeper.json") in cmd
 
 
 @pytest.mark.parametrize(

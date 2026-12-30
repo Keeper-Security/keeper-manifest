@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -190,7 +191,12 @@ def test_read_bytes_limited_checks_actual_read_size_after_open(
     def _fake_fstat(fd: int) -> Any:
         st = real_fstat(fd)
         if stat.S_ISREG(st.st_mode):
-            return SimpleNamespace(st_size=1, st_mode=stat.S_IFREG | 0o600)
+            return SimpleNamespace(
+                st_size=1,
+                st_mode=stat.S_IFREG | 0o600,
+                st_dev=st.st_dev,
+                st_ino=st.st_ino,
+            )
         return st
 
     monkeypatch.setattr(
@@ -331,11 +337,11 @@ def test_read_text_confined_dirfd_guards_and_no_fd_leak(tmp_path: Path, monkeypa
     nested = root / "a" / "b"
     nested.mkdir(parents=True)
     target = nested / "ok.yaml"
-    target.write_text("hello: world\n", encoding="utf-8")
+    target.write_text("hello: world\n", encoding="utf-8", newline="\n")
     outside = tmp_path / "outside"
     outside.mkdir()
     outside_file = outside / "secret.yaml"
-    outside_file.write_text("secret: yes\n", encoding="utf-8")
+    outside_file.write_text("secret: yes\n", encoding="utf-8", newline="\n")
 
     # Happy path works and does not leak descriptors.
     fd_dir = Path("/dev/fd")
@@ -352,7 +358,7 @@ def test_read_text_confined_dirfd_guards_and_no_fd_leak(tmp_path: Path, monkeypa
 
     # Parent symlink and leaf symlink are both refused.
     sym_parent = root / "sym"
-    sym_parent.symlink_to(outside)
+    sym_parent.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ResourceLimitError, match="symlink"):
         open_confined_regular_fd(root, sym_parent / "secret.yaml", label="manifest")
 
@@ -362,20 +368,25 @@ def test_read_text_confined_dirfd_guards_and_no_fd_leak(tmp_path: Path, monkeypa
         open_confined_regular_fd(root, sym_leaf, label="manifest")
 
     # Directory and '..' segments are refused.
-    with pytest.raises(ResourceLimitError, match="non-regular"):
+    with pytest.raises(
+        ResourceLimitError,
+        match=r"non-regular|must be a regular file|is a directory",
+    ):
         open_confined_regular_fd(root, nested, label="manifest")
     with pytest.raises(ResourceLimitError, match="outside workspace root"):
         open_confined_regular_fd(root, nested / ".." / "b" / "ok.yaml", label="manifest")
 
-    # Fail closed when platform lacks dir_fd support.
-    monkeypatch.setattr(os, "supports_dir_fd", set())
-    with pytest.raises(ResourceLimitError, match="not supported"):
-        open_confined_regular_fd(root, target, label="manifest")
+    # Fail closed when platform lacks dir_fd support (on Windows _open_confined_regular_fd_win is used).
+    if os.name != "nt":
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+        with pytest.raises(ResourceLimitError, match="not supported"):
+            open_confined_regular_fd(root, target, label="manifest")
 
     if before is not None:
         assert len(list(fd_dir.iterdir())) == before
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only: dir_fd symlink swap test")
 def test_open_confined_refuses_root_and_ancestor_symlink_swap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -387,11 +398,11 @@ def test_open_confined_refuses_root_and_ancestor_symlink_swap(
     parent = tmp_path / "holder"
     root = parent / "root"
     root.mkdir(parents=True)
-    (root / "manifest.yaml").write_text("INSIDE\n", encoding="utf-8")
+    (root / "manifest.yaml").write_text("INSIDE\n", encoding="utf-8", newline="\n")
 
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "manifest.yaml").write_text("OUTSIDE_CANARY\n", encoding="utf-8")
+    (outside / "manifest.yaml").write_text("OUTSIDE_CANARY\n", encoding="utf-8", newline="\n")
 
     # Swap workspace root segment right before it is opened.
     real_open = os.open
@@ -402,7 +413,7 @@ def test_open_confined_refuses_root_and_ancestor_symlink_swap(
         if not swapped["done"] and os.fspath(path) == "root" and dir_fd is not None:
             swapped["done"] = True
             root.rename(former_root)
-            root.symlink_to(outside)
+            root.symlink_to(outside, target_is_directory=True)
         if dir_fd is None:
             return real_open(path, flags, mode)
         return real_open(path, flags, mode, dir_fd=dir_fd)
@@ -429,7 +440,7 @@ def test_open_confined_refuses_root_and_ancestor_symlink_swap(
         if not swapped_anc["done"] and os.fspath(path) == "holder" and dir_fd is not None:
             swapped_anc["done"] = True
             parent.rename(former_parent)
-            parent.symlink_to(outside_parent)
+            parent.symlink_to(outside_parent, target_is_directory=True)
         if dir_fd is None:
             return real_open(path, flags, mode)
         return real_open(path, flags, mode, dir_fd=dir_fd)

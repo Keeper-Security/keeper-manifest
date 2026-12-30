@@ -47,7 +47,9 @@ def test_env_quotes_multiline_empty_and_literals_preserved(tmp_path, monkeypatch
     monkeypatch.setenv("HOST_SECRET", "ambient-secret-must-not-be-read")
     source = tmp_path / ".env"
     source.write_text(
-        'A="\'s3cr3t\'"\nB=\'"quoted"\'\nC="first\nsecond"\nEMPTY=\nLITERAL=prefix-${HOST_SECRET}\n'
+        'A="\'s3cr3t\'"\nB=\'"quoted"\'\nC="first\nsecond"\nEMPTY=\nLITERAL=prefix-${HOST_SECRET}\n',
+        encoding="utf-8",
+        newline="\n",
     )
     values = {e.key: e.value for e in discover_env_entries(source)}
     assert values == {
@@ -71,7 +73,7 @@ def test_env_unsupported_syntax_fails_before_artifacts(tmp_path, text):
     from keeper_manifest.migrate.from_env import discover_env_entries
 
     source = tmp_path / ".env"
-    source.write_text(text)
+    source.write_text(text, encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="syntax|quote"):
         discover_env_entries(source)
 
@@ -176,6 +178,10 @@ def test_ksm_quiet_recursively_scrubs_shared_record_identity():
     assert uid not in json.dumps(run_ksm_usage_report(provider=provider, quiet=True))
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: executes cut_release.sh via bash and #!/usr/bin/env python3 stub",
+)
 @pytest.mark.parametrize("release_version", ["0.2.1", "0.3.0"])
 def test_release_stages_all_modified_version_files_without_real_git(tmp_path, release_version):
     import shutil
@@ -411,7 +417,9 @@ print(json.dumps({'native_source':cyberark_import.__file__,'calls':len(seen),'pr
     assert result.returncode == 0, result.stderr + result.stdout
     payload = json.loads(result.stdout)
     assert payload["calls"] == 1 and payload["protected"] is True
-    assert payload["native_source"].endswith("commands/pam_import/cyberark_import.py")
+    assert (
+        Path(payload["native_source"]).as_posix().endswith("commands/pam_import/cyberark_import.py")
+    )
 
 
 def test_cyberark_live_requires_explicit_valid_config_before_native(monkeypatch):

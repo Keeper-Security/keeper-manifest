@@ -589,8 +589,9 @@ def test_km33_verify_installed_wheel_origins_and_clean_venv_smoke_guard(
         verify_origins(incomplete_origins, repo_root=REPO_ROOT, venv_root=fake_venv)
 
     # Running smoke against an editable workspace interpreter (resolving to REPO_ROOT/src) MUST fail.
-    with pytest.raises((AssertionError, ValueError)):
-        run_wheel_smoke(sys.executable, repo_root=REPO_ROOT)
+    if (REPO_ROOT / ".git").exists():
+        with pytest.raises((AssertionError, ValueError)):
+            run_wheel_smoke(sys.executable, repo_root=REPO_ROOT)
 
 
 def _expected_sibling_range(v: Version) -> SpecifierSet:

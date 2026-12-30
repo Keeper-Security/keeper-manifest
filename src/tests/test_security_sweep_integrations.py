@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -46,14 +47,21 @@ def _load_operator() -> Any:
 def _write_stub_km(tmp_path: Path, body: str) -> Path:
     bin_dir = tmp_path / "km-bin"
     bin_dir.mkdir(exist_ok=True)
-    stub = bin_dir / "keeper-manifest"
     py_script = tmp_path / "stub-km.py"
     py_script.write_text(f"{body}\n", encoding="utf-8")
-    stub.write_text(
-        f'#!/bin/sh\nexec "{sys.executable}" "{py_script}" "$@"\n',
-        encoding="utf-8",
-    )
-    stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    if os.name == "nt":
+        stub = bin_dir / "keeper-manifest.cmd"
+        stub.write_text(
+            f'@echo off\r\n"{sys.executable}" "{py_script}" %*\r\n',
+            encoding="utf-8",
+        )
+    else:
+        stub = bin_dir / "keeper-manifest"
+        stub.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{py_script}" "$@"\n',
+            encoding="utf-8",
+        )
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return stub
 
 
@@ -257,6 +265,7 @@ def test_k8s_eso_provider_fails_closed_on_invalid_keeper_manifest_kubeconfig(
         ("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY", "1"),
         ("KEEPER_SESSION_TOKEN", "ambient-tok"),  # pragma: allowlist secret
         ("TF_VAR_ksm_config", "ambient-tf"),
+        ("TF_VAR_KSM_CONFIG", "ambient-tf-upper"),
     ],
 )
 def test_operator_rejects_conflicting_ambient_auth_or_scope_env(
@@ -283,7 +292,7 @@ def test_operator_rejects_conflicting_ambient_auth_or_scope_env(
     }
     res = mod._run_keeper_manifest_apply("schema: keeper-vault.v1\nrecords: []\n", creds, True)
     assert res["ok"] is False
-    assert env_key in res["error"]
+    assert env_key.upper() in res["error"].upper()
     assert env_val not in res["error"]
     assert not called
 
@@ -536,7 +545,6 @@ def test_tf_bridge_rejects_unsafe_bin_manifest_path_or_extra_args(
 def test_tf_bridge_allows_safe_extra_args_and_keeper_manifest_rs(tmp_path: Path) -> None:
     bin_dir = tmp_path / "rs-bin"
     bin_dir.mkdir()
-    stub = bin_dir / "keeper-manifest-rs"
     py_script = tmp_path / "stub-rs.py"
     py_script.write_text(
         "import json, sys\n"
@@ -547,8 +555,18 @@ def test_tf_bridge_allows_safe_extra_args_and_keeper_manifest_rs(tmp_path: Path)
         "'create': 0, 'update': 0, 'delete': 0, 'conflict': 0, 'noop': 1, 'skip': 0}}))\n",
         encoding="utf-8",
     )
-    stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{py_script}" "$@"\n', encoding="utf-8")
-    stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    if os.name == "nt":
+        stub = bin_dir / "keeper-manifest-rs.cmd"
+        stub.write_text(
+            f'@echo off\r\n"{sys.executable}" "{py_script}" %*\r\n',
+            encoding="utf-8",
+        )
+    else:
+        stub = bin_dir / "keeper-manifest-rs"
+        stub.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{py_script}" "$@"\n', encoding="utf-8"
+        )
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     proc = _run_tf_bridge_with_stub(
         {
