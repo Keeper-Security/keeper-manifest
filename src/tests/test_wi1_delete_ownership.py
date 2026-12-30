@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -785,6 +786,13 @@ def test_wi1_ksm_mock_and_commander_discovery_propagate_markers(
     handler = KsmHandler.__new__(KsmHandler)
     handler._get_manifest_source = lambda: {}
     handler._get_manifest_name = lambda: "m1"
+    handler._get_keeper_params = lambda: SimpleNamespace(
+        record_owner_cache={
+            "UID_A1": SimpleNamespace(owner=True),
+            "UID_UNMARKED": SimpleNamespace(owner=True),
+        },
+        record_cache={},
+    )
     handler._vault_record_ref_for_uid = lambda uid: f"keeper-vault:records:{uid}"
     handler._app_rows = lambda: [
         {"app_uid": "UID_A1", "app_title": "App One"},

@@ -293,6 +293,7 @@ def _verify_ksm_app_owned(
         or not isinstance(record, Mapping)
         or record.get("version") != 5
         or record.get("record_uid") != checked_uid
+        or record.get("shared") is True
     ):
         raise OwnershipError(
             reason=(

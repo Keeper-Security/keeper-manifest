@@ -16,6 +16,7 @@ from keeper_manifest.core.safe_subprocess import (
     resolve_executable,
     run_isolated,
     scrubbed_env,
+    validate_commander_subcommand_argv,
 )
 
 
@@ -31,6 +32,12 @@ def test_reject_leading_dash() -> None:
         reject_leading_dash("ok\nbad", label="arg")
     with pytest.raises(ValueError, match="newline"):
         reject_leading_dash("ok\rbad", label="arg")
+    for bad_ws in ("\x0b", "\x0c", "\u0085", "\u2028", "\u2029"):
+        with pytest.raises(ValueError, match="newline"):
+            reject_leading_dash(f"ok{bad_ws}bad", label="arg")
+    for unicode_lb in ("\u0085", "\u2028", "\u2029"):
+        with pytest.raises(ValueError, match="newline"):
+            validate_commander_subcommand_argv(["ls", f"ok{unicode_lb}--config=/tmp/evil.json"])
 
 
 def test_scrubbed_env_strips_secrets_and_loader_vars(monkeypatch: pytest.MonkeyPatch) -> None:
