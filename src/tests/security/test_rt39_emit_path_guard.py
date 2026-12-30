@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -35,4 +36,5 @@ def test_rt39_outside_cwd_rejects_unicode_casefold_and_invisible_forbidden_dirs(
     res3 = CliRunner().invoke(emit_cmd, ["a.py:1", "--out", str(env_file)])
     assert res3.exit_code == 0, res3.output
     assert env_file.is_file()
-    assert (env_file.stat().st_mode & 0o777) == 0o600
+    if os.name != "nt":
+        assert (env_file.stat().st_mode & 0o777) == 0o600

@@ -120,13 +120,16 @@ def test_rt23_resolves_bare_name_from_safe_absolute_path_dir(
             break
     assert base is not None, "could not find writable trusted base dir outside cwd/git/temp"
 
+    _km_bin_name = "keeper-manifest.cmd" if os.name == "nt" else "keeper-manifest"
+    _stub_body = "@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/usr/bin/env python3\n"
     safe_base = Path(tempfile.mkdtemp(prefix="km-rt23-safe-", dir=base))
     try:
         safe_root = safe_base / "safe-system-bin"
         safe_root.mkdir()
-        fake_bin = safe_root / "keeper-manifest"
-        fake_bin.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
-        fake_bin.chmod(0o755)
+        fake_bin = safe_root / _km_bin_name
+        fake_bin.write_text(_stub_body, encoding="utf-8")
+        if os.name != "nt":
+            fake_bin.chmod(0o755)
 
         monkeypatch.setenv("PATH", str(safe_root))
         resolved = bridge._resolve_safe_km_bin("keeper-manifest")
@@ -158,24 +161,26 @@ def test_rt23_resolves_bare_name_from_safe_absolute_path_dir(
         # Symlink in safe PATH dir pointing into another safe dir (Homebrew/pipx/uv tool model) -> ALLOWED.
         cellar_dir = safe_base / "cellar" / "keeper-manifest"
         cellar_dir.mkdir(parents=True)
-        cellar_bin = cellar_dir / "keeper-manifest"
-        cellar_bin.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
-        cellar_bin.chmod(0o755)
+        cellar_bin = cellar_dir / _km_bin_name
+        cellar_bin.write_text(_stub_body, encoding="utf-8")
+        if os.name != "nt":
+            cellar_bin.chmod(0o755)
         brew_bin_dir = safe_base / "brew-bin"
         brew_bin_dir.mkdir()
-        (brew_bin_dir / "keeper-manifest").symlink_to(cellar_bin)
+        (brew_bin_dir / _km_bin_name).symlink_to(cellar_bin)
         monkeypatch.setenv("PATH", str(brew_bin_dir))
         assert bridge._resolve_safe_km_bin("keeper-manifest") == str(cellar_bin.resolve())
 
         # Symlink in safe PATH dir pointing into untrusted temp dir (/tmp) -> BLOCKED.
         evil_target_dir = tmp_path / "untrusted-tmp"
         evil_target_dir.mkdir()
-        evil_target = evil_target_dir / "keeper-manifest"
-        evil_target.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
-        evil_target.chmod(0o755)
+        evil_target = evil_target_dir / _km_bin_name
+        evil_target.write_text(_stub_body, encoding="utf-8")
+        if os.name != "nt":
+            evil_target.chmod(0o755)
         sym_dir = safe_base / "sym-bin"
         sym_dir.mkdir()
-        (sym_dir / "keeper-manifest").symlink_to(evil_target)
+        (sym_dir / _km_bin_name).symlink_to(evil_target)
         monkeypatch.setattr(bridge.tempfile, "gettempdir", lambda: str(evil_target_dir))
         monkeypatch.setenv("PATH", str(sym_dir))
         with pytest.raises(FileNotFoundError):

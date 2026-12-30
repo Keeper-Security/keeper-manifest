@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -30,7 +31,7 @@ def test_rt48_all_tools_scrub_env_resolve_safe_bin_and_use_private_cwd(
     monkeypatch.setenv("UNRELATED_HOST_SECRET", "SHOULD_NOT_PASS")
     monkeypatch.setenv("KEEPER_MANIFEST_LOGIN_HELPER", "/evil/helper")
     monkeypatch.setenv("SSL_CERT_FILE", "/evil/ca.pem")
-    monkeypatch.setenv("PATH", f".:/usr/bin:/bin:{tmp_path}")
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "/usr/bin", "/bin", str(tmp_path)]))
 
     captured: dict[str, object] = {}
 
@@ -43,20 +44,21 @@ def test_rt48_all_tools_scrub_env_resolve_safe_bin_and_use_private_cwd(
         captured["env"] = kw.get("env")
         return MagicMock(returncode=0, stdout='{"summary": {}}', stderr="")
 
+    expected_bin = os.path.abspath("/usr/local/bin/keeper-manifest")
     with (
         patch.object(lc, "_require_langchain", lambda: None),
-        patch.object(lc, "_resolve_km_bin", return_value="/usr/local/bin/keeper-manifest"),
+        patch.object(lc, "_resolve_km_bin", return_value=expected_bin),
         patch.object(lc.UserCommandExec, "resolve_and_audit", side_effect=fake_resolve),
         patch.object(lc.UserCommandExec, "run", side_effect=fake_run),
     ):
         tool_cls()._run(str(manifest), **kwargs)
 
-    assert captured["cmd"][0] == "/usr/local/bin/keeper-manifest"  # type: ignore[index]
+    assert captured["cmd"][0] == expected_bin  # type: ignore[index]
     env = captured["env"]
     assert isinstance(env, dict)
     assert "UNRELATED_HOST_SECRET" not in env
     assert "KEEPER_MANIFEST_LOGIN_HELPER" not in env
     assert "SSL_CERT_FILE" not in env
-    assert "." not in env.get("PATH", "").split(":")
+    assert "." not in env.get("PATH", "").split(os.pathsep)
     assert captured["cwd"] is not None
     assert Path(str(captured["cwd"])).resolve() != tmp_path.resolve()

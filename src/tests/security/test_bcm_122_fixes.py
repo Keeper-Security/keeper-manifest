@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 import types
@@ -367,9 +368,13 @@ def test_pam_post_import_tuning_refuses_foreign_unowned_duplicate_and_skipped_cr
 def _make_temp_bin(tmp_path: Path, name: str, marker: Path) -> Path:
     bin_dir = tmp_path / "temp-bin"
     bin_dir.mkdir(exist_ok=True)
-    exe = bin_dir / name
-    exe.write_text(f'#!/bin/sh\necho ran > "{marker}"\n', encoding="utf-8")
-    exe.chmod(0o755)
+    if os.name == "nt":
+        exe = bin_dir / f"{name}.cmd"
+        exe.write_text(f'@echo off\r\necho ran > "{marker}"\r\n', encoding="utf-8")
+    else:
+        exe = bin_dir / name
+        exe.write_text(f'#!/bin/sh\necho ran > "{marker}"\n', encoding="utf-8")
+        exe.chmod(0o755)
     return bin_dir
 
 
@@ -382,6 +387,8 @@ def test_remaining_executable_lookups_reject_temp_root_binaries(
         bin_dir = _make_temp_bin(tmp_path, tool_name, marker)
 
     monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("TEMP", str(tmp_path))
+    monkeypatch.setenv("TMP", str(tmp_path))
     monkeypatch.setenv("PATH", str(bin_dir))
 
     # eso_bridge
@@ -390,7 +397,8 @@ def test_remaining_executable_lookups_reject_temp_root_binaries(
 
     # langchain
     with pytest.raises(
-        FileNotFoundError, match=r"(?:temp directory|group/world-writable directory)"
+        FileNotFoundError,
+        match=r"(?:temp directory|group/world-writable directory|untrusted Windows (?:owner|principal))",
     ):
         langchain._resolve_km_bin()
     assert not marker.exists()
@@ -415,7 +423,8 @@ def test_remaining_executable_lookups_reject_temp_root_binaries(
     from keeper_manifest_drift_watch import drift_watch as dw
 
     with pytest.raises(
-        FileNotFoundError, match=r"(?:temp directory|group/world-writable directory)"
+        FileNotFoundError,
+        match=r"(?:temp directory|group/world-writable directory|untrusted Windows (?:owner|principal))",
     ):
         dw._run_safe_git(["status"], cwd=None, empty_hooks_dir=str(tmp_path))
     assert not marker.exists()
@@ -424,7 +433,9 @@ def test_remaining_executable_lookups_reject_temp_root_binaries(
     manifest.write_text("schema: pam-environment.v1\n", encoding="utf-8")
     res = dw._run_keeper_manifest_plan(str(manifest), repo_dir=None)
     assert res.error is not None and (
-        "temp directory" in res.error or "group/world-writable directory" in res.error
+        "temp directory" in res.error
+        or "group/world-writable directory" in res.error
+        or "untrusted Windows" in res.error
     )
     assert not marker.exists()
 
@@ -447,7 +458,11 @@ def test_remaining_executable_lookups_reject_temp_root_binaries(
         True,
     )
     assert out["ok"] is False
-    assert "temp directory" in out["error"] or "group/world-writable directory" in out["error"]
+    assert (
+        "temp directory" in out["error"]
+        or "group/world-writable directory" in out["error"]
+        or "untrusted Windows" in out["error"]
+    )
     assert not marker.exists()
 
 

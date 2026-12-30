@@ -18,6 +18,8 @@ def test_atomic_write_text_fallback_refuses_ancestor_swap_and_allows_normal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Non-dirfd fallback refuses swapped parent/ancestor during mkdir."""
+    from keeper_manifest.core.boundaries import _win_ntfs
+
     monkeypatch.setattr(path_guard, "_SUPPORTS_DIR_FD", False)
     parent = tmp_path / "out"
     capture = tmp_path / "capture"
@@ -35,16 +37,24 @@ def test_atomic_write_text_fallback_refuses_ancestor_swap_and_allows_normal(
         if not swapped["done"] and self == parent:
             swapped["done"] = True
             parent.rename(former)
-            parent.symlink_to(capture)
+            parent.symlink_to(capture, target_is_directory=True)
 
-    monkeypatch.setattr(Path, "mkdir", _swap_mkdir)
-    with pytest.raises(ValueError, match="symlink|junction"):
-        path_guard.atomic_write_text(target, "CANARY\n", mode=0o600)
+    with monkeypatch.context() as mp:
+        mp.setattr(_win_ntfs, "is_available", lambda: False)
+        mp.setattr(Path, "mkdir", _swap_mkdir)
+        with pytest.raises(ValueError, match="symlink|junction"):
+            path_guard.atomic_write_text(target, "CANARY\n", mode=0o600)
     assert not (capture / "sub" / "file.txt").exists()
     assert not (capture / "file.txt").exists()
 
+    if os.name == "nt":
+        nt_parent = tmp_path / "nt_out"
+        nt_parent.symlink_to(capture, target_is_directory=True)
+        with pytest.raises(ValueError, match="symlink|junction"):
+            path_guard.atomic_write_text(nt_parent / "sub" / "file.txt", "CANARY\n", mode=0o600)
+        assert not (capture / "sub" / "file.txt").exists()
+
     # Positive normal write works on non-dirfd fallback.
-    monkeypatch.setattr(Path, "mkdir", real_mkdir)
     normal = tmp_path / "normal" / "ok.txt"
     path_guard.atomic_write_text(normal, "HELLO\n", mode=0o600)
     assert normal.read_text(encoding="utf-8") == "HELLO\n"
@@ -54,6 +64,7 @@ def test_drift_watch_and_terraform_fallback_refuse_ancestor_swap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fallback paths in drift_watch and terraform_provider reject swaps."""
+    from keeper_manifest.core.boundaries import _win_ntfs
     from keeper_manifest.providers.terraform_provider import _write_generated_hcl
     from keeper_manifest_drift_watch.drift_watch import _save_watch_state
 
@@ -76,22 +87,36 @@ def test_drift_watch_and_terraform_fallback_refuse_ancestor_swap(
         if not swapped["dw"] and self == dw_parent:
             swapped["dw"] = True
             dw_parent.rename(dw_former)
-            dw_parent.symlink_to(capture)
+            dw_parent.symlink_to(capture, target_is_directory=True)
         elif not swapped["tf"] and self == tf_parent:
             swapped["tf"] = True
             tf_parent.rename(tf_former)
-            tf_parent.symlink_to(capture)
+            tf_parent.symlink_to(capture, target_is_directory=True)
 
-    monkeypatch.setattr(Path, "mkdir", _swap_mkdir)
-    assert _save_watch_state(dw_parent / "state.json", {"healthy": True, "manifests": {}}) is False
-    assert not (capture / "state.json").exists()
+    with monkeypatch.context() as mp:
+        mp.setattr(_win_ntfs, "is_available", lambda: False)
+        mp.setattr(Path, "mkdir", _swap_mkdir)
+        assert (
+            _save_watch_state(dw_parent / "state.json", {"healthy": True, "manifests": {}}) is False
+        )
+        assert not (capture / "state.json").exists()
 
-    with pytest.raises(ValueError, match="symlink|junction"):
-        _write_generated_hcl(tf_parent / "generated.tf", "locals {}\n")
-    assert not (capture / "generated.tf").exists()
+        with pytest.raises(ValueError, match="symlink|junction"):
+            _write_generated_hcl(tf_parent / "generated.tf", "locals {}\n")
+        assert not (capture / "generated.tf").exists()
+
+    if os.name == "nt":
+        nt_dw = tmp_path / "nt_dw"
+        nt_dw.symlink_to(capture, target_is_directory=True)
+        assert _save_watch_state(nt_dw / "state.json", {"healthy": True, "manifests": {}}) is False
+        assert not (capture / "state.json").exists()
+        nt_tf = tmp_path / "nt_tf"
+        nt_tf.symlink_to(capture, target_is_directory=True)
+        with pytest.raises(ValueError, match="symlink|junction"):
+            _write_generated_hcl(nt_tf / "generated.tf", "locals {}\n")
+        assert not (capture / "generated.tf").exists()
 
     # Normal positive writes succeed.
-    monkeypatch.setattr(Path, "mkdir", real_mkdir)
     ok_state = tmp_path / "dw_ok" / "state.json"
     assert _save_watch_state(ok_state, {"healthy": True, "manifests": {}}) is True
     assert json.loads(ok_state.read_text(encoding="utf-8"))["healthy"] is True
@@ -121,7 +146,7 @@ def test_compliance_evidence_export_rejects_parent_swap(
     def _run_cmd_swaps(_cmd: list[str]) -> str:
         evidence_dir.mkdir(parents=True, exist_ok=True)
         evidence_dir.rename(former)
-        evidence_dir.symlink_to(capture)
+        evidence_dir.symlink_to(capture, target_is_directory=True)
         return json.dumps({"ok": True})
 
     handler._run_cmd = _run_cmd_swaps  # type: ignore[attr-defined]
@@ -141,7 +166,10 @@ def test_compliance_evidence_export_rejects_parent_swap(
     assert not (capture / "out.json").exists()
 
     # Positive normal export works.
-    evidence_dir.unlink()
+    if os.name == "nt" and evidence_dir.is_dir():
+        evidence_dir.rmdir()
+    else:
+        evidence_dir.unlink()
     former.rename(evidence_dir)
     handler._run_cmd = lambda _cmd: json.dumps({"ok": True})  # type: ignore[attr-defined]
     outcome = handler.apply_compliance_evidence_export(change, dry_run=False)
@@ -151,6 +179,7 @@ def test_compliance_evidence_export_rejects_parent_swap(
     )
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only: dir_fd rename swap test")
 def test_publish_migration_bundle_dirfd_cannot_escape_on_target_swap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -175,7 +204,7 @@ def test_publish_migration_bundle_dirfd_cannot_escape_on_target_swap(
         if not swapped["done"] and os.fspath(dst) == "note.txt" and dst_dir_fd is not None:
             swapped["done"] = True
             target_dir.rename(former)
-            target_dir.symlink_to(capture)
+            target_dir.symlink_to(capture, target_is_directory=True)
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
     monkeypatch.setattr(os, "rename", _swap_rename)

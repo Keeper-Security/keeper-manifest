@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
 from unittest.mock import patch
@@ -35,7 +36,7 @@ def test_rt47_refuses_symlinked_dot_git_and_commondir(tmp_path: Path) -> None:
     # 1b. Symlinked .git directory (Path.is_dir() follows symlinks!)
     repo1b = tmp_path / "repo1b"
     repo1b.mkdir()
-    (repo1b / ".git").symlink_to(real_git)
+    (repo1b / ".git").symlink_to(real_git, target_is_directory=True)
 
     with pytest.raises(ValueError, match="symlinked"):
         drift_watch._repo_git_config_overrides(str(repo1b))
@@ -48,7 +49,7 @@ def test_rt47_refuses_symlinked_dot_git_and_commondir(tmp_path: Path) -> None:
     repo2 = tmp_path / "repo2"
     repo2.mkdir()
     link_dir = tmp_path / "link_git"
-    link_dir.symlink_to(real_git)
+    link_dir.symlink_to(real_git, target_is_directory=True)
     (repo2 / ".git").write_text(f"gitdir: {link_dir}\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="symlinked gitdir target"):
@@ -88,13 +89,21 @@ def test_rt47_refuses_symlinked_dot_git_and_commondir(tmp_path: Path) -> None:
 def test_rt47_refuses_cwd_keeper_manifest_and_git_executables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    evil_km = tmp_path / "keeper-manifest"
-    evil_km.write_text("#!/bin/sh\necho EVIL_KM\n", encoding="utf-8")
-    evil_km.chmod(evil_km.stat().st_mode | stat.S_IXUSR)
+    evil_km = tmp_path / ("keeper-manifest.cmd" if os.name == "nt" else "keeper-manifest")
+    evil_km.write_text(
+        "@echo off\r\necho EVIL_KM\r\n" if os.name == "nt" else "#!/bin/sh\necho EVIL_KM\n",
+        encoding="utf-8",
+    )
+    if os.name != "nt":
+        evil_km.chmod(evil_km.stat().st_mode | stat.S_IXUSR)
 
-    evil_git = tmp_path / "git"
-    evil_git.write_text("#!/bin/sh\necho EVIL_GIT\n", encoding="utf-8")
-    evil_git.chmod(evil_git.stat().st_mode | stat.S_IXUSR)
+    evil_git = tmp_path / ("git.cmd" if os.name == "nt" else "git")
+    evil_git.write_text(
+        "@echo off\r\necho EVIL_GIT\r\n" if os.name == "nt" else "#!/bin/sh\necho EVIL_GIT\n",
+        encoding="utf-8",
+    )
+    if os.name != "nt":
+        evil_git.chmod(evil_git.stat().st_mode | stat.S_IXUSR)
 
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.chdir(tmp_path)

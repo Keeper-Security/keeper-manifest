@@ -245,6 +245,8 @@ class TestObsLogSanitization:
 
 def test_gitignore_ignores_runtime_state_file() -> None:
     repo_root = Path(__file__).resolve().parents[3]
+    if not (repo_root / ".git").exists():
+        pytest.skip("requires a .git checkout")
     for sample in ("env.yaml.keeper-manifest-state", "manifests/prod.yaml.keeper-manifest-state"):
         proc = subprocess.run(
             ["git", "-C", str(repo_root), "check-ignore", "-v", sample],

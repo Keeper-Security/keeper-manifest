@@ -33,6 +33,6 @@ def test_rt42_rejects_symlink_and_oversized_and_reads_regular(tmp_path: Path) ->
 
     # Normal regular file succeeds; missing file returns None.
     normal = tmp_path / "ok.yaml"
-    normal.write_text("schema: keeper-vault.v1\n", encoding="utf-8")
+    normal.write_text("schema: keeper-vault.v1\n", encoding="utf-8", newline="\n")
     assert _adopt._read_manifest_optional(normal) == "schema: keeper-vault.v1\n"
     assert _adopt._read_manifest_optional(tmp_path / "missing.yaml") is None

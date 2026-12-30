@@ -18,11 +18,15 @@ def test_rt51_sanitize_path_strips_dot_relative_and_cwd(tmp_path: Path, monkeypa
     sub.mkdir()
     monkeypatch.chdir(sub)
 
-    cleaned = sanitize_path(f".:relative:{sub}:{repo}:/usr/bin:/bin")
-    assert cleaned == "/usr/bin:/bin"
+    usr_bin = os.path.abspath("/usr/bin")
+    bin_dir = os.path.abspath("/bin")
+    cleaned = sanitize_path(
+        os.pathsep.join([".", "relative", str(sub), str(repo), usr_bin, bin_dir])
+    )
+    assert cleaned == os.pathsep.join([usr_bin, bin_dir])
 
-    env = child_env_for_private_cwd({"PATH": f".:{sub}:/usr/bin"})
-    assert env["PATH"] == "/usr/bin"
+    env = child_env_for_private_cwd({"PATH": os.pathsep.join([".", str(sub), usr_bin])})
+    assert env["PATH"] == usr_bin
 
 
 def test_rt51_eso_ksm_worker_scrubs_env_and_commander_uses_safe_resolve(
@@ -35,12 +39,19 @@ def test_rt51_eso_ksm_worker_scrubs_env_and_commander_uses_safe_resolve(
     monkeypatch.setenv("KEEPER_TOTP_SECRET", "tt-should-drop")  # pragma: allowlist secret
     monkeypatch.setenv("OPENSSL_CONF", "/evil.cnf")
     monkeypatch.setenv("LD_PRELOAD", "/evil.so")
-    monkeypatch.setenv("PATH", f".:{repo}:/usr/bin:/bin")
+    monkeypatch.setenv(
+        "PATH",
+        os.pathsep.join([".", str(repo), os.path.abspath("/usr/bin"), os.path.abspath("/bin")]),
+    )
 
     # Commander branch rejects untrusted keeper binary in cwd via resolve_executable.
-    evil_keeper = repo / "keeper"
-    evil_keeper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    evil_keeper.chmod(0o755)
+    evil_keeper = repo / ("keeper.cmd" if os.name == "nt" else "keeper")
+    evil_keeper.write_text(
+        "@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n",
+        encoding="utf-8",
+    )
+    if os.name != "nt":
+        evil_keeper.chmod(0o755)
     uid = "A" * 21 + "A"
     assert eso_bridge._resolve_via_commander(uid) is None
 

@@ -166,7 +166,8 @@ def test_scim_structural_node_create_via_apply(keeper_manifest_params: object) -
                 )
             st = os.lstat(plan_file)
             assert stat.S_ISREG(st.st_mode), "prepared plan must be a regular non-symlink file"
-            assert (st.st_mode & 0o077) == 0, "prepared plan must have mode 0600"
+            if os.name != "nt":
+                assert (st.st_mode & 0o077) == 0, "prepared plan must have mode 0600"
             plan_json = json.loads(plan_result.stdout)
             plan_sha256 = plan_json.get("plan_sha256", "")
             assert isinstance(plan_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", plan_sha256)

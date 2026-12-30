@@ -1104,3 +1104,38 @@ def test_win_ntfs_unprotected_child_protected_vs_modifiable_ancestors(tmp_path: 
         assert existing_file.read_bytes() == b"KEEP-ME"
     finally:
         shutil.rmtree(mod_parent, ignore_errors=True)
+
+
+def test_workspace_root_confined_abs_and_publish_staged_bundle_unsafe_names(
+    tmp_path: Path,
+) -> None:
+    """Confined absolute paths inside root succeed while escapes/unsafe names fail closed."""
+    from pathlib import PurePosixPath
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    inside = ws / "sub" / "hello.txt"
+    inside.parent.mkdir()
+    inside.write_text("ok", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("nope", encoding="utf-8")
+
+    with km_fs.WorkspaceRoot(ws, label="manifest") as root:
+        data, _st = km_fs.read_bytes_with_stat(root, inside, label="manifest")
+        assert data == b"ok"
+        with pytest.raises(ValueError, match="escapes root"):
+            km_fs.read_bytes_with_stat(root, outside, label="manifest")
+        for hostile in ("/·0('$", "\\foo", "C:foo", "C:", "\\\\server\\share"):
+            with pytest.raises(ValueError):
+                root._validate_rel(hostile, check_repo_policy=False)
+
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    for bad_rel in ("CON", "sub/foo:stream", "bad\x00name"):
+        with pytest.raises(ValueError, match=r"rejected|NUL"):
+            km_fs.publish_staged_bundle(
+                bundle_dir,
+                [(PurePosixPath(bad_rel), "x", 0o600)],
+                receipt_filename="receipt.json",
+                build_receipt=lambda items: ({"items": len(items)}, "{}"),
+            )
