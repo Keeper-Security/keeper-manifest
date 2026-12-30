@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,6 +22,10 @@ def _provider_with_ksm_json(manifest_source: dict[str, Any]) -> CommanderCliProv
     provider._manifest_source = manifest_source
     provider._ksm_app_rows_cache = None
     provider._vault_record_ref_for_uid = lambda uid: f"keeper-vault:records:{uid}"
+    provider._get_keeper_params = lambda: SimpleNamespace(
+        record_owner_cache={"APP_UID": SimpleNamespace(owner=True)},
+        record_cache={},
+    )
     provider._ksm_test_calls = []
 
     payloads = {
@@ -444,3 +449,271 @@ def test_ksm_manifest_rejects_duplicate_application_names() -> None:
                 ],
             }
         )
+
+
+def test_ksm_discover_skips_title_fallback_and_marker_for_unowned_app() -> None:
+    import types
+
+    from keeper_manifest.core.metadata import encode_marker, serialize_marker
+
+    provider = _provider_with_ksm_json(_manifest_doc())
+    unowned_uid = "APP_UNOWNED_0000000001"
+    forged_marker = serialize_marker(
+        encode_marker(uid_ref="app.api", manifest="ksm", resource_type="ksm_app")
+    )
+    provider._get_keeper_params = lambda: types.SimpleNamespace(
+        record_owner_cache={unowned_uid: types.SimpleNamespace(owner=False)},
+        record_cache={unowned_uid: {"record_uid": unowned_uid, "version": 5}},
+    )
+    provider._ksm_app_rows = lambda: [{"app_uid": unowned_uid, "app_title": "API Service"}]
+    provider.ksm_app_detail = lambda _uid: {}
+    provider._ksm_app_share_rows = lambda _uid, *, app_uid_ref: []
+    provider._run_cmd = lambda argv: (
+        json.dumps(
+            {"clients": [{"app_name": "API Service", "device_name": "bootstrap", "short_id": "C1"}]}
+        )
+        if argv[:3] == ["secrets-manager", "client", "list"]
+        else json.dumps({"custom": [{"label": "km_marker", "value": [forged_marker]}]})
+    )
+
+    state = provider.discover_ksm_state()
+    assert state["apps"][0]["uid_ref"] == unowned_uid
+    assert "marker" not in state["apps"][0]
+    assert state["clients"] == []
+
+
+def test_ksm_read_app_marker_and_vault_record_ref_fail_closed_when_unowned_or_shared() -> None:
+    import types
+
+    from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker, serialize_marker
+    from keeper_manifest.providers._commander_handlers._ksm_helpers import _ksm_read_app_marker
+
+    valid_marker = serialize_marker(
+        encode_marker(uid_ref="app.api", manifest="ksm", resource_type="ksm_app")
+    )
+    foreign_marker = serialize_marker(
+        {
+            "manager": "other-tool",
+            "version": "1",
+            "uid_ref": "app.api",
+            "manifest": "ksm",
+            "resource_type": "ksm_app",
+        }
+    )
+    app_uid = "APP_UID_00000000000001"
+
+    # Unowned in record_owner_cache -> None
+    unowned_params = types.SimpleNamespace(
+        record_owner_cache={app_uid: types.SimpleNamespace(owner=False)},
+        record_cache={app_uid: {"record_uid": app_uid, "version": 5}},
+    )
+    assert (
+        _ksm_read_app_marker(
+            app_uid,
+            run_cmd=lambda _argv: json.dumps(
+                {"custom": [{"label": MARKER_FIELD_LABEL, "value": [valid_marker]}]}
+            ),
+            load_json=lambda raw, **_kw: json.loads(raw),
+            extract_marker_field=lambda item: item["custom"][0]["value"][0],
+            decode_marker_fn=lambda raw: json.loads(raw),
+            load_sidecar_markers=lambda: {},
+            get_keeper_params=lambda: unowned_params,
+            manifest_name="ksm",
+        )
+        is None
+    )
+
+    # Owned + unshared + accepted manager + matching manifest -> returns decoded marker
+    owned_params = types.SimpleNamespace(
+        record_owner_cache={app_uid: types.SimpleNamespace(owner=True)},
+        record_cache={app_uid: {"record_uid": app_uid, "version": 5}},
+    )
+    assert (
+        _ksm_read_app_marker(
+            app_uid,
+            run_cmd=lambda _argv: json.dumps(
+                {"custom": [{"label": MARKER_FIELD_LABEL, "value": [valid_marker]}]}
+            ),
+            load_json=lambda raw, **_kw: json.loads(raw),
+            extract_marker_field=lambda item: item["custom"][0]["value"][0],
+            decode_marker_fn=lambda raw: json.loads(raw),
+            load_sidecar_markers=lambda: {},
+            get_keeper_params=lambda: owned_params,
+            manifest_name="ksm",
+        )["uid_ref"]
+        == "app.api"
+    )
+
+    # Foreign manager -> None
+    assert (
+        _ksm_read_app_marker(
+            app_uid,
+            run_cmd=lambda _argv: json.dumps(
+                {"custom": [{"label": MARKER_FIELD_LABEL, "value": [foreign_marker]}]}
+            ),
+            load_json=lambda raw, **_kw: json.loads(raw),
+            extract_marker_field=lambda item: item["custom"][0]["value"][0],
+            decode_marker_fn=lambda raw: json.loads(raw),
+            load_sidecar_markers=lambda: {},
+            get_keeper_params=lambda: owned_params,
+            manifest_name="ksm",
+        )
+        is None
+    )
+
+    # vault_record_ref_for_uid refuses unowned, shared, or foreign-manager records
+    rec_uid = "REC_UID_00000000000001"
+    vault_marker = serialize_marker(
+        encode_marker(uid_ref="db.prod", manifest="vault-m", resource_type="login")
+    )
+    prov = CommanderCliProvider.__new__(CommanderCliProvider)
+    prov._manifest_name = "vault-m"
+    prov._run_cmd = lambda _argv: json.dumps(
+        {"custom": [{"label": MARKER_FIELD_LABEL, "value": [vault_marker]}]}
+    )
+    prov._get_keeper_params = lambda: types.SimpleNamespace(
+        record_owner_cache={rec_uid: types.SimpleNamespace(owner=False)},
+        record_cache={},
+    )
+    assert prov._vault_record_ref_for_uid(rec_uid) == f"keeper-vault:records:{rec_uid}"
+
+    prov._get_keeper_params = lambda: types.SimpleNamespace(
+        record_owner_cache={rec_uid: types.SimpleNamespace(owner=True)},
+        record_cache={rec_uid: {"record_uid": rec_uid, "shared": True}},
+    )
+    assert prov._vault_record_ref_for_uid(rec_uid) == f"keeper-vault:records:{rec_uid}"
+
+    prov._get_keeper_params = lambda: types.SimpleNamespace(
+        record_owner_cache={rec_uid: types.SimpleNamespace(owner=True)},
+        record_cache={rec_uid: {"record_uid": rec_uid, "shared": False}},
+    )
+    assert prov._vault_record_ref_for_uid(rec_uid) == "keeper-vault:records:db.prod"
+
+
+def test_ksm_ownership_checks_fail_closed_when_params_or_owner_cache_missing() -> None:
+    from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker, serialize_marker
+    from keeper_manifest.providers._commander_handlers._ksm_helpers import _ksm_read_app_marker
+
+    app_uid = "APP_MISSING_CACHE_0001"
+    rec_uid = "REC_MISSING_CACHE_0001"
+    valid_marker_dict = encode_marker(uid_ref="app.api", manifest="ksm", resource_type="ksm_app")
+    valid_marker = serialize_marker(valid_marker_dict)
+
+    # H1: missing/broken record_owner_cache fails closed (blocks title fallback & app_refs_by_name)
+    for broken_getter in (
+        lambda: (_ for _ in ()).throw(CapabilityError(reason="no session")),
+        lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+        lambda: SimpleNamespace(record_owner_cache=None, record_cache={}),
+        lambda: SimpleNamespace(record_owner_cache="not-a-mapping", record_cache={}),
+    ):
+        provider = _provider_with_ksm_json(_manifest_doc())
+        provider._get_keeper_params = broken_getter
+        provider._ksm_app_rows = lambda: [{"app_uid": app_uid, "app_title": "API Service"}]
+        provider.ksm_app_detail = lambda _uid: {}
+        provider._ksm_app_share_rows = lambda _uid, *, app_uid_ref: []
+        provider._run_cmd = lambda argv: (
+            json.dumps(
+                {
+                    "clients": [
+                        {"app_name": "API Service", "device_name": "bootstrap", "short_id": "C1"}
+                    ]
+                }
+            )
+            if argv[:3] == ["secrets-manager", "client", "list"]
+            else json.dumps(
+                {
+                    "user_permissions": {"owner": True},
+                    "custom": [{"label": MARKER_FIELD_LABEL, "value": [valid_marker]}],
+                }
+            )
+        )
+        state = provider.discover_ksm_state()
+        assert state["apps"][0]["uid_ref"] == app_uid
+        assert "marker" not in state["apps"][0]
+        assert state["clients"] == []
+
+    # M1: _ksm_read_app_marker fails closed on broken params/owner_cache and invalid sidecar markers
+    for bad_params_getter in (
+        None,
+        lambda: (_ for _ in ()).throw(CapabilityError(reason="no session")),
+        lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+        lambda: None,
+        lambda: SimpleNamespace(record_owner_cache=None, record_cache={}),
+    ):
+        assert (
+            _ksm_read_app_marker(
+                app_uid,
+                run_cmd=lambda _argv: json.dumps(
+                    {
+                        "user_permissions": {"owner": True},
+                        "custom": [{"label": MARKER_FIELD_LABEL, "value": [valid_marker]}],
+                    }
+                ),
+                load_json=lambda raw, **_kw: json.loads(raw),
+                extract_marker_field=lambda item: item["custom"][0]["value"][0],
+                decode_marker_fn=lambda raw: json.loads(raw),
+                load_sidecar_markers=lambda: {app_uid: dict(valid_marker_dict)},
+                get_keeper_params=bad_params_getter,
+                manifest_name="ksm",
+            )
+            is None
+        )
+
+    owned_params = SimpleNamespace(
+        record_owner_cache={app_uid: SimpleNamespace(owner=True)},
+        record_cache={app_uid: {"record_uid": app_uid, "version": 5}},
+    )
+    for bad_sidecar in (
+        {"uid_ref": "app.api", "manifest": "ksm", "resource_type": "ksm_app"},
+        {"manager": "other-tool", "uid_ref": "app.api", "manifest": "ksm"},
+        {"manager": valid_marker_dict["manager"], "uid_ref": "app.api", "manifest": None},
+        {"manager": valid_marker_dict["manager"], "uid_ref": "app.api"},
+        {"manager": valid_marker_dict["manager"], "uid_ref": "app.api", "manifest": "other"},
+    ):
+        assert (
+            _ksm_read_app_marker(
+                app_uid,
+                run_cmd=lambda _argv: json.dumps({}),
+                load_json=lambda raw, **_kw: json.loads(raw),
+                extract_marker_field=lambda _item: None,
+                decode_marker_fn=lambda _raw: None,
+                load_sidecar_markers=lambda bad=bad_sidecar: {app_uid: dict(bad)},
+                get_keeper_params=lambda: owned_params,
+                manifest_name="ksm",
+            )
+            is None
+        )
+
+    assert (
+        _ksm_read_app_marker(
+            app_uid,
+            run_cmd=lambda _argv: json.dumps({}),
+            load_json=lambda raw, **_kw: json.loads(raw),
+            extract_marker_field=lambda _item: None,
+            decode_marker_fn=lambda _raw: None,
+            load_sidecar_markers=lambda: {app_uid: dict(valid_marker_dict)},
+            get_keeper_params=lambda: owned_params,
+            manifest_name="ksm",
+        )["uid_ref"]
+        == "app.api"
+    )
+
+    # L4: vault_record_ref_for_uid fails closed when params/record_owner_cache unavailable
+    vault_marker = serialize_marker(
+        encode_marker(uid_ref="db.prod", manifest="vault-m", resource_type="login")
+    )
+    for bad_getter in (
+        lambda: (_ for _ in ()).throw(CapabilityError(reason="no session")),
+        lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+        lambda: SimpleNamespace(record_owner_cache=None, record_cache={}),
+    ):
+        prov = CommanderCliProvider.__new__(CommanderCliProvider)
+        prov._manifest_name = "vault-m"
+        prov._run_cmd = lambda _argv: json.dumps(
+            {
+                "user_permissions": {"owner": True},
+                "custom": [{"label": MARKER_FIELD_LABEL, "value": [vault_marker]}],
+            }
+        )
+        prov._get_keeper_params = bad_getter
+        assert prov._vault_record_ref_for_uid(rec_uid) == f"keeper-vault:records:{rec_uid}"

@@ -26,6 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="keeper-manifest-drift-watch",
         description="Autonomous PAM drift detection daemon for Keeper Manifest.",
+        allow_abbrev=False,
     )
     parser.add_argument(
         "manifest_paths",
@@ -128,7 +129,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--interval must be >= 10 seconds")
     if args.dedup_ttl_seconds < 0:
         parser.error("--dedup-ttl-seconds must be >= 0")
-    if _PREVIEW_KEY not in os.environ.get("KEEPER_MANIFEST_PREVIEW", ""):
+    preview_tokens = {
+        t.strip() for t in os.environ.get("KEEPER_MANIFEST_PREVIEW", "").split(",") if t.strip()
+    }
+    if _PREVIEW_KEY not in preview_tokens:
         parser.error(_PREVIEW_GATE_ERROR)
 
     logging.basicConfig(

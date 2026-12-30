@@ -16,6 +16,7 @@ from keeper_manifest.providers.commander_cli import CommanderCliProvider
 def provider() -> CommanderCliProvider:
     prov = CommanderCliProvider.__new__(CommanderCliProvider)
     prov._bin = "keeper"
+    prov._bin_path = "/usr/bin/keeper"
     prov._config = "/path/to/config.json"
     prov._password = "secret_password"
     prov._service_timeout = 30
@@ -44,7 +45,12 @@ def test_run_batch_cmds_happy_path(provider: CommanderCliProvider) -> None:
         called_kwargs = mock_sub.call_args[1]
 
         # Verify correct batch-mode arguments and stdin feed input
-        assert called_args == ["keeper", "--batch-mode", "--config", "/path/to/config.json"]
+        assert called_args == [
+            "/usr/bin/keeper",
+            "--batch-mode",
+            "--config",
+            "/path/to/config.json",
+        ]
         # Every argument is quoted unconditionally: conditional quoting cannot be
         # correct against Commander's whitespace-normalizing line parser.
         assert called_kwargs["input"] == (
@@ -116,6 +122,20 @@ def test_run_batch_cmds_failure_raises_capability_error(provider: CommanderCliPr
         with pytest.raises(CapabilityError) as exc_info:
             provider._run_batch_cmds([["mkdir", "My Folder"]])
         assert "keeper batch execution failed" in str(exc_info.value)
+
+
+def test_run_batch_and_enterprise_info_require_verified_bin_path(
+    provider: CommanderCliProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider._bin_path = None
+    monkeypatch.setattr(provider, "_can_attempt_in_process_login", lambda: False)
+
+    with pytest.raises(CapabilityError, match="keeper CLI not found or refused on PATH"):
+        provider._run_batch_cmds([["ls"]])
+
+    with pytest.raises(CapabilityError, match="keeper CLI not found or refused on PATH"):
+        provider._run_enterprise_info_cmd(["enterprise-info"], command="enterprise-info")
 
 
 def test_b2_01_batch_and_vault_failures_scrub_unlabelled_known_secrets_preserving_uids(

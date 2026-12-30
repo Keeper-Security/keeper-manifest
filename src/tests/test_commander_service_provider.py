@@ -1307,3 +1307,113 @@ def test_km23_provider_supports_deadline_only_partial_kwarg_client_and_raw_timeo
     with pytest.raises(ServiceOperationTimeoutError) as exc_info:
         raw_provider._execute(f"record-add --title=t --password {pw_canary}")
     assert pw_canary not in str(exc_info.value)
+
+
+def test_marker_from_row_inspects_all_multi_element_values_and_refuses_corrupt_or_conflicting() -> (
+    None
+):
+    from keeper_manifest.providers.commander_service import _marker_from_row
+
+    m1 = serialize_marker(
+        encode_marker(uid_ref="res.db", manifest="m", resource_type="pamDatabase")
+    )
+    m2 = serialize_marker(
+        encode_marker(uid_ref="res.other", manifest="m", resource_type="pamDatabase")
+    )
+    foreign = serialize_marker(
+        {
+            "manager": "foreign-tool",
+            "version": "1",
+            "uid_ref": "res.db",
+            "manifest": "m",
+            "resource_type": "pamDatabase",
+        }
+    )
+
+    # Identical valid multi-element values succeed.
+    assert (
+        _marker_from_row({"custom": [{"label": MARKER_FIELD_LABEL, "value": [m1, m1]}]})["uid_ref"]
+        == "res.db"
+    )
+
+    # Corrupt, foreign, or conflicting trailing elements are refused.
+    for bad_values in ([m1, "not-json"], [m1, foreign], [m1, m2], [m1, 123]):
+        with pytest.raises(CapabilityError, match="multi-element ownership marker"):
+            _marker_from_row({"custom": [{"label": MARKER_FIELD_LABEL, "value": bad_values}]})
+
+    # Conflicting duplicate marker field entries in custom list are also refused.
+    with pytest.raises(CapabilityError, match="duplicate ownership marker"):
+        _marker_from_row(
+            {
+                "custom": [
+                    {"label": MARKER_FIELD_LABEL, "value": [m1]},
+                    {"label": MARKER_FIELD_LABEL, "value": [m2]},
+                ]
+            }
+        )
+
+
+def test_marker_from_row_rejects_leading_corrupt_non_str_and_top_level_shadowing() -> None:
+    from keeper_manifest.providers.commander_service import _marker_from_row
+
+    m1 = serialize_marker(
+        encode_marker(uid_ref="res.db", manifest="m", resource_type="pamDatabase")
+    )
+    m2 = serialize_marker(
+        encode_marker(uid_ref="res.other", manifest="m", resource_type="pamDatabase")
+    )
+
+    # 3b: leading corrupt string before valid marker in custom list
+    for bad_row in (
+        {
+            "custom": [
+                {"label": MARKER_FIELD_LABEL, "value": "not-json"},
+                {"label": MARKER_FIELD_LABEL, "value": m1},
+            ]
+        },
+        {
+            "custom": [
+                {"label": MARKER_FIELD_LABEL, "value": ["not-json"]},
+                {"label": MARKER_FIELD_LABEL, "value": [m1]},
+            ]
+        },
+        {MARKER_FIELD_LABEL: "not-json", "custom": [{"label": MARKER_FIELD_LABEL, "value": [m1]}]},
+    ):
+        with pytest.raises(CapabilityError, match="corrupt duplicate ownership marker"):
+            _marker_from_row(bad_row)
+
+    # 3c: top-level MARKER_FIELD_LABEL must not shadow conflicting custom marker
+    for shadow_row in (
+        {
+            MARKER_FIELD_LABEL: m1,
+            "custom": [{"label": MARKER_FIELD_LABEL, "value": [m2]}],
+        },
+        {
+            MARKER_FIELD_LABEL: m1,
+            "custom": {MARKER_FIELD_LABEL: m2},
+        },
+    ):
+        with pytest.raises(CapabilityError, match="conflicting duplicate ownership marker"):
+            _marker_from_row(shadow_row)
+
+    # 3d: duplicate primary-marker-label keys in top-level row or custom Mapping
+    for dup_key_row in (
+        {MARKER_FIELD_LABEL: m1, "KEEPER_DECLARATIVE_MANAGER": m2},
+        {"custom": {MARKER_FIELD_LABEL: m1, "KEEPER_DECLARATIVE_MANAGER": m2}},
+    ):
+        with pytest.raises(CapabilityError, match="conflicting duplicate ownership marker"):
+            _marker_from_row(dup_key_row)
+
+    # 3f: non-str/non-list value paired with valid marker (or standalone)
+    for non_str_row in (
+        {
+            "custom": [
+                {"label": MARKER_FIELD_LABEL, "value": 12345},
+                {"label": MARKER_FIELD_LABEL, "value": m1},
+            ]
+        },
+        {"custom": [{"label": MARKER_FIELD_LABEL, "value": 12345}]},
+        {MARKER_FIELD_LABEL: 12345, "custom": [{"label": MARKER_FIELD_LABEL, "value": [m1]}]},
+    ):
+        with pytest.raises(CapabilityError, match="string or list"):
+            _marker_from_row(non_str_row)

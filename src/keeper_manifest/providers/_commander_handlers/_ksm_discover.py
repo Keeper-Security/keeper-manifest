@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.metadata import decode_marker
+from keeper_manifest.core.metadata import decode_marker, is_accepted_manager
 from keeper_manifest.providers._commander_cli_helpers import (
     _extract_marker_field,
     _load_json,
@@ -81,7 +81,6 @@ class _KsmDiscoverMixin:
         app_rows = list(self._app_rows())
         seen_names: dict[str, str] = {}
         seen_uids: set[str] = set()
-        details = self._bulk_app_details(sorted(seen_uids))
         for row in app_rows:
             app_uid = str(row.get("app_uid") or "")
             app_name = str(row.get("app_title") or row.get("app_name") or "").strip()
@@ -103,17 +102,25 @@ class _KsmDiscoverMixin:
             if not app_uid:
                 continue
 
-            marker = self.ksm_app_marker(app_uid) or {}
-            uid_ref = self._ksm_uid_ref_for_live_app(
-                app_uid=app_uid,
-                app_name=app_name,
-                marker=marker,
-                desired=desired,
+            is_unowned = self._ksm_app_is_unowned(app_uid)
+            marker = {} if is_unowned else (self.ksm_app_marker(app_uid) or {})
+            uid_ref = (
+                app_uid
+                if is_unowned
+                else self._ksm_uid_ref_for_live_app(
+                    app_uid=app_uid,
+                    app_name=app_name,
+                    marker=marker,
+                    desired=desired,
+                )
             )
             app_uid_ref = f"keeper-ksm:apps:{uid_ref}"
             app_refs_by_uid[app_uid] = app_uid_ref
-            if app_name:
-                app_refs_by_name[app_name.casefold()] = app_uid_ref
+            if app_name and not is_unowned:
+                app_name_key = app_name.casefold()
+                if app_name_key in app_refs_by_name:
+                    raise CapabilityError(reason="ambiguous KSM application name")
+                app_refs_by_name[app_name_key] = app_uid_ref
             app_entry: dict[str, Any] = {
                 "uid_ref": uid_ref,
                 "name": app_name or uid_ref,
@@ -383,12 +390,56 @@ class _KsmDiscoverMixin:
         cached = cache.get(app_uid) if isinstance(cache, Mapping) else None
         return isinstance(cached, Mapping) and cached.get("version") == 5
 
+    def _ksm_app_is_unowned(self, app_uid: str) -> bool:
+        try:
+            params = self._get_keeper_params()
+        except (CapabilityError, AttributeError, RuntimeError):
+            return True
+        if params is None:
+            return True
+        owners = getattr(params, "record_owner_cache", None)
+        if not isinstance(owners, Mapping):
+            return True
+        return getattr(owners.get(app_uid), "owner", None) is not True
+
     def ksm_app_marker(self, app_uid: str) -> dict[str, Any] | None:
         """Best-effort read of the SDK ownership marker from a KSM app record or sidecar."""
+        from keeper_manifest.providers._commander_handlers._ksm_helpers import (  # noqa: PLC0415
+            _ksm_sidecar_is_shared,
+        )
+
+        manifest_name = (
+            self._get_manifest_name()
+            if callable(getattr(self, "_get_manifest_name", None))
+            else None
+        )
         if self._is_application_record(app_uid):
+            try:
+                params = self._get_keeper_params()
+            except (CapabilityError, AttributeError, RuntimeError):
+                return None
+            owners = getattr(params, "record_owner_cache", None)
+            if (
+                not isinstance(owners, Mapping)
+                or getattr(owners.get(app_uid), "owner", None) is not True
+            ):
+                return None
+            cache = getattr(params, "record_cache", None)
+            rec = cache.get(app_uid) if isinstance(cache, Mapping) else None
+            if isinstance(rec, Mapping) and _ksm_sidecar_is_shared(params, app_uid, rec):
+                return None
             # An application record has no custom fields, so only the note can hold a marker.
             marker = self._load_ksm_sidecar_markers().get(app_uid)
-            return dict(marker) if isinstance(marker, dict) else None
+            if not isinstance(marker, dict):
+                return None
+            if not is_accepted_manager(marker.get("manager")):
+                return None
+            marker_manifest = marker.get("manifest")
+            if not isinstance(marker_manifest, str) or not marker_manifest:
+                return None
+            if manifest_name and marker_manifest != manifest_name:
+                return None
+            return dict(marker)
         return _ksm_read_app_marker(
             app_uid,
             run_cmd=self._run_cmd,
@@ -396,6 +447,8 @@ class _KsmDiscoverMixin:
             extract_marker_field=_extract_marker_field,
             decode_marker_fn=decode_marker,
             load_sidecar_markers=self._load_ksm_sidecar_markers,
+            get_keeper_params=getattr(self, "_get_keeper_params", None),
+            manifest_name=manifest_name,
         )
 
     def ksm_app_share_rows(self, app_uid: str, *, app_uid_ref: str) -> list[dict[str, Any]]:

@@ -385,7 +385,7 @@ async def list_tool_metadata() -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="keeper-manifest-mcp-server")
+    parser = argparse.ArgumentParser(prog="keeper-manifest-mcp-server", allow_abbrev=False)
     parser.add_argument("--test-list-tools", action="store_true", help="print tool metadata and exit")
     args = parser.parse_args(argv)
     if args.test_list_tools:

@@ -1246,3 +1246,68 @@ def test_epm_create_pre_snapshots_fail_closed_with_capability_error(
         provider.apply_epm_policy_plan(_plan(pol_change))
 
     assert add_calls == []
+
+
+def test_epm_manifest_watchlist_name_maps_rejects_duplicate_names_and_uid_refs() -> None:
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.providers._commander_mixins.workflow_epm_epm import (
+        _epm_manifest_watchlist_name_maps,
+        _normalize_discovered_collection_refs,
+    )
+
+    with pytest.raises(CapabilityError, match="ambiguous duplicate EPM watchlist name"):
+        _epm_manifest_watchlist_name_maps(
+            {
+                "watchlists": [
+                    {"uid_ref": "wl.1", "name": "dup-wl"},
+                    {"uid_ref": "wl.2", "name": "dup-wl"},
+                ]
+            }
+        )
+
+    with pytest.raises(CapabilityError, match="ambiguous duplicate EPM watchlist name"):
+        _epm_manifest_watchlist_name_maps(
+            {
+                "watchlists": [
+                    {"uid_ref": "wl.1", "name": "Prod"},
+                    {"uid_ref": "wl.2", "name": " prod "},
+                ]
+            }
+        )
+
+    with pytest.raises(CapabilityError, match="duplicate EPM watchlist uid_ref"):
+        _epm_manifest_watchlist_name_maps(
+            {
+                "watchlists": [
+                    {"uid_ref": "wl.1", "name": "wl-one"},
+                    {"uid_ref": "wl.1", "name": "wl-two"},
+                ]
+            }
+        )
+
+    uid_ref_to_name, name_to_uid_ref = _epm_manifest_watchlist_name_maps(
+        {"watchlists": [{"uid_ref": "wl.prod", "name": "Prod"}]}
+    )
+    assert uid_ref_to_name == {"wl.prod": "Prod"}
+    assert _normalize_discovered_collection_refs(
+        ["COLL_UID_1"],
+        uid_to_name={"COLL_UID_1": "Prod"},
+        name_to_uid_ref=name_to_uid_ref,
+        desired_refs={"wl.prod"},
+    ) == ["wl.prod"]
+
+
+def test_rotation_ref_resolver_rejects_duplicate_plan_title_on_fallback_only() -> None:
+    from keeper_manifest.providers._commander_cli_builders import _RotationRefResolver
+
+    c1 = Change(ChangeKind.NOOP, "u1", "pamUser", "svc", keeper_uid="UID1")
+    c2 = Change(ChangeKind.CREATE, "u2", "pamUser", "svc")
+    resolver = _RotationRefResolver(plan=Plan("m", [c1, c2], ["u1", "u2"]), live_records=[])
+
+    # Exact uid_ref lookup still succeeds when two nested pamUsers share a title.
+    assert resolver.plan_change(uid_ref="u1", title="svc", resource_type="pamUser") is c1
+    assert resolver.plan_change(uid_ref="u2", title="svc", resource_type="pamUser") is c2
+
+    # Title-only fallback refuses ambiguous collision instead of LWW overwrite.
+    with pytest.raises(ValueError, match="duplicate plan match"):
+        resolver.plan_change(uid_ref=None, title="svc", resource_type="pamUser")

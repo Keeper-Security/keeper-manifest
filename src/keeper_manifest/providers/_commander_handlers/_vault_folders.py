@@ -13,7 +13,9 @@ from typing import Any
 from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.metadata import (
     MARKER_FIELD_LABEL,
+    MARKER_VERSION,
     decode_marker,
+    is_accepted_manager,
     is_ownership_marker_label,
     serialize_marker,
 )
@@ -33,7 +35,10 @@ from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_vault_session_synced,
     _is_live_commander_params,
 )
-from keeper_manifest.providers._gateway.authority import IntentAuthorityIssuer
+from keeper_manifest.providers._gateway.authority import (
+    IntentAuthorityIssuer,
+    _record_is_shared,
+)
 from keeper_manifest.providers._gateway.executor import (
     execute_sealed_operation,
 )
@@ -1253,10 +1258,38 @@ class _VaultFoldersMixin:
             item = _load_json(raw, command="get <record_uid> --format json")
         except CapabilityError:
             return f"keeper-vault:records:{record_uid}"
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("shared") is True:
             return f"keeper-vault:records:{record_uid}"
+
+        get_params = getattr(self, "_get_keeper_params", None)
+        if not callable(get_params):
+            return f"keeper-vault:records:{record_uid}"
+        try:
+            params = get_params()
+        except (CapabilityError, AttributeError, RuntimeError):
+            return f"keeper-vault:records:{record_uid}"
+        if params is None:
+            return f"keeper-vault:records:{record_uid}"
+
+        owners = getattr(params, "record_owner_cache", None)
+        if (
+            not isinstance(owners, Mapping)
+            or getattr(owners.get(record_uid), "owner", None) is not True
+        ):
+            return f"keeper-vault:records:{record_uid}"
+        record_cache = getattr(params, "record_cache", None)
+        rec = record_cache.get(record_uid) if isinstance(record_cache, Mapping) else None
+        if isinstance(rec, Mapping) and _record_is_shared(params, record_uid, rec):
+            return f"keeper-vault:records:{record_uid}"
+
         marker = decode_marker(_extract_marker_field(item))
-        uid_ref = marker.get("uid_ref") if isinstance(marker, dict) else None
+        if (
+            not isinstance(marker, Mapping)
+            or not is_accepted_manager(marker.get("manager"))
+            or marker.get("version") != MARKER_VERSION
+        ):
+            return f"keeper-vault:records:{record_uid}"
+        uid_ref = marker.get("uid_ref")
         if isinstance(uid_ref, str) and uid_ref:
             return f"keeper-vault:records:{uid_ref}"
         return f"keeper-vault:records:{record_uid}"

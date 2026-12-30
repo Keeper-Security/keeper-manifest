@@ -157,11 +157,24 @@ def _epm_manifest_watchlist_name_maps(
         if name in (None, ""):
             continue
         name_str = str(name).strip()
+        name_key = name_str.casefold()
         uid_ref = str(row.get("uid_ref") or name_str).strip()
         if name_str:
             if uid_ref:
+                if uid_ref in uid_ref_to_name:
+                    raise CapabilityError(
+                        reason=f"duplicate EPM watchlist uid_ref {uid_ref!r}",
+                        resource_type="epm_watchlist",
+                        next_action="use unique uid_ref values for EPM watchlists",
+                    )
+                if name_key in name_to_uid_ref:
+                    raise CapabilityError(
+                        reason=f"ambiguous duplicate EPM watchlist name {name_str!r}",
+                        resource_type="epm_watchlist",
+                        next_action="rename or deduplicate EPM watchlists in the manifest",
+                    )
                 uid_ref_to_name[uid_ref] = name_str
-                name_to_uid_ref[name_str] = uid_ref
+                name_to_uid_ref[name_key] = uid_ref
     return uid_ref_to_name, name_to_uid_ref
 
 
@@ -360,7 +373,9 @@ def _normalize_discovered_collection_refs(
         else:
             cname = uid_to_name.get(ref)
             if cname:
-                wl_uid_ref = name_to_uid_ref.get(cname)
+                wl_uid_ref = name_to_uid_ref.get(cname) or name_to_uid_ref.get(
+                    cname.strip().casefold()
+                )
                 if wl_uid_ref and wl_uid_ref in desired_refs and cname not in desired_refs:
                     mapped = wl_uid_ref
                 else:

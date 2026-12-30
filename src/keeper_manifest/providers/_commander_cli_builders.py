@@ -738,13 +738,15 @@ class _RotationRefResolver:
         self._pre_existing_uids = frozenset(pre_existing_uids)
         self._created_uids_by_ref: dict[str, str] = dict(created_uids_by_ref or {})
         self._require_owned = require_owned
-        self._plan_by_ref: dict[str, Change] = {}
-        self._plan_by_title: dict[tuple[str, str], Change] = {}
+        self._plan_by_ref: dict[str, list[Change]] = {}
+        self._plan_by_title: dict[tuple[str, str], list[Change]] = {}
         if plan is not None:
             for change in plan.changes:
                 if change.uid_ref:
-                    self._plan_by_ref[change.uid_ref] = change
-                self._plan_by_title[(change.resource_type, change.title)] = change
+                    self._plan_by_ref.setdefault(change.uid_ref, []).append(change)
+                self._plan_by_title.setdefault((change.resource_type, change.title), []).append(
+                    change
+                )
 
         self._live_by_ref: dict[str, list[LiveRecord]] = {}
         self._live_by_title, self._live_by_any_title = _index_live_records_for_title_matching(
@@ -755,6 +757,12 @@ class _RotationRefResolver:
             if marker_ref:
                 self._live_by_ref.setdefault(marker_ref, []).append(live)
 
+    @staticmethod
+    def _unique_plan_change(changes: list[Change], *, ident: str) -> Change | None:
+        if len(changes) > 1:
+            raise ValueError(f"duplicate plan match for {ident}")
+        return changes[0] if changes else None
+
     def plan_change(
         self,
         *,
@@ -763,9 +771,14 @@ class _RotationRefResolver:
         resource_type: str,
     ) -> Change | None:
         if uid_ref and uid_ref in self._plan_by_ref:
-            return self._plan_by_ref[uid_ref]
+            return self._unique_plan_change(
+                self._plan_by_ref[uid_ref], ident=f"uid_ref={uid_ref!r}"
+            )
         if title:
-            return self._plan_by_title.get((resource_type, title))
+            return self._unique_plan_change(
+                self._plan_by_title.get((resource_type, title), []),
+                ident=f"title={title!r} ({resource_type})",
+            )
         return None
 
     def _assert_live_record_allowed(
@@ -837,7 +850,9 @@ class _RotationRefResolver:
             if uid:
                 return uid
             if not self._require_owned:
-                change = self._plan_by_ref.get(uid_ref)
+                change = self._unique_plan_change(
+                    self._plan_by_ref.get(uid_ref, []), ident=f"uid_ref={uid_ref!r}"
+                )
                 if change and change.keeper_uid:
                     return change.keeper_uid
 
@@ -848,7 +863,10 @@ class _RotationRefResolver:
             if uid:
                 return uid
             if not self._require_owned:
-                change = self._plan_by_title.get((resource_type, title))
+                change = self._unique_plan_change(
+                    self._plan_by_title.get((resource_type, title), []),
+                    ident=f"title={title!r} ({resource_type})",
+                )
                 if change and change.keeper_uid:
                     return change.keeper_uid
 

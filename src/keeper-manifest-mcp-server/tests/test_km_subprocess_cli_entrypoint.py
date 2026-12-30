@@ -550,3 +550,14 @@ def test_km24_post_pipe_eof_cancellation_reaps_process_group_with_zero_asyncio_e
     finally:
         asyncio_logger.removeHandler(handler)
         _force_cleanup_pids(all_spawned_pids)
+
+
+def test_mcp_server_cli_disables_prefix_abbreviation(capsys) -> None:  # type: ignore[no-untyped-def]
+    import pytest
+
+    from keeper_manifest_mcp_server import server as server_mod
+
+    with pytest.raises(SystemExit) as exc:
+        server_mod.main(["--test-list"])
+    assert exc.value.code == 2
+    assert "unrecognized arguments: --test-list" in capsys.readouterr().err
