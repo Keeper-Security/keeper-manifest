@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import types
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -41,7 +43,53 @@ class _WorkflowProvider(_WorkflowEpmMixin):
         self.role_enforcement_calls: list[tuple[str, list[str]]] = []
 
     def _get_keeper_params(self) -> object:
-        return object()
+        from keeper_manifest.providers._commander import enterprise as ent_mod
+
+        params = SimpleNamespace(
+            enterprise={
+                "enterprise_id": 999,
+                "roles": [{"role_id": 7, "data": {"displayname": "Admins"}}],
+            },
+            record_cache={},
+            record_owner_cache={},
+        )
+        title = ent_mod._enterprise_sidecar_title(params, "policy")
+        params.record_cache["SC_1"] = {
+            "data_unencrypted": json.dumps(
+                {
+                    "type": "general",
+                    "title": title,
+                    "notes": json.dumps(
+                        {
+                            "kind": "km_sidecar_index",
+                            "family": "keeper-enterprise.v1",
+                            "enterprise_id": "999",
+                            "manifest": "policy",
+                            "managed": {
+                                "nodes": {},
+                                "roles": {
+                                    "7": {
+                                        "uid_ref": "Admins",
+                                        "keeper_uid": "7",
+                                        "name": "Admins",
+                                        "marker": encode_marker(
+                                            uid_ref="Admins",
+                                            manifest="policy",
+                                            resource_type="enterprise_role",
+                                            last_applied_at="",
+                                        ),
+                                    }
+                                },
+                                "teams": {},
+                                "users": {},
+                            },
+                        }
+                    ),
+                }
+            )
+        }
+        params.record_owner_cache["SC_1"] = SimpleNamespace(owner=True, account="self")
+        return params
 
     def _with_keeper_session_refresh(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         return fn(*args, **kwargs)
@@ -661,4 +709,4 @@ def test_policy_plan_audit_gap_role_validation_and_enforcement_paths() -> None:
 
     assert [outcome.action for outcome in live_outcomes] == ["noop", "create"]
     assert live_outcomes[0].details == {"dry_run": False, "role": "Admins", "skipped": "empty"}
-    assert provider.role_enforcement_calls == [("Admins", ["master_password_minimum_digits:2"])]
+    assert provider.role_enforcement_calls == [("7", ["master_password_minimum_digits:2"])]

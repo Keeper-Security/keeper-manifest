@@ -346,6 +346,28 @@ class _EnterpriseObject:
         # ``external`` is read from the raw payload before normalisation strips
         # ``None``-valued fields. Default ``False`` matches the schema default.
         self.is_external = bool(payload.get("external", False))
+        raw_priv_map = payload.get("_privileges_by_managed_node")
+        self.privileges_by_managed_node: dict[str, list[str]] | None = (
+            {str(k): list(v or []) for k, v in raw_priv_map.items()}
+            if block == "roles" and isinstance(raw_priv_map, Mapping)
+            else None
+        )
+        raw_cascade_map = payload.get("_cascade_by_managed_node")
+        self.cascade_by_managed_node: dict[str, bool] | None = (
+            {str(k): bool(v) for k, v in raw_cascade_map.items()}
+            if block == "roles" and isinstance(raw_cascade_map, Mapping)
+            else None
+        )
+        self.has_heterogeneous_privileges: bool | None = (
+            bool(payload["_has_heterogeneous_privileges"])
+            if block == "roles" and "_has_heterogeneous_privileges" in payload
+            else None
+        )
+        self.has_heterogeneous_cascade: bool | None = (
+            bool(payload["_has_heterogeneous_cascade"])
+            if block == "roles" and "_has_heterogeneous_cascade" in payload
+            else None
+        )
         self.payload = _normalise_payload(payload)
         self.uid_ref = str(self.payload["uid_ref"])
         self.resource_type = _RESOURCE_BY_BLOCK[block]
@@ -1321,6 +1343,35 @@ def _change_for_desired_with_live(
 
     before, after = _field_delta(live_payload, desired_obj.payload)
     if before or after:
+        if desired_obj.block == "roles":
+            mutated_admin_fields = sorted(
+                (set(before) | set(after))
+                & {"privileges", "cascade_node_management", "managed_node_uid_refs"}
+            )
+            if mutated_admin_fields:
+                has_het_privs, has_het_cascade = _role_has_heterogeneous_per_node_state(live_obj)
+                if has_het_privs or has_het_cascade:
+                    het_dims: list[str] = []
+                    if has_het_privs:
+                        het_dims.append("privileges")
+                    if has_het_cascade:
+                        het_dims.append("cascade_node_management")
+                    return Change(
+                        kind=ChangeKind.CONFLICT,
+                        uid_ref=desired_obj.uid_ref,
+                        resource_type=desired_obj.resource_type,
+                        title=desired_obj.title,
+                        keeper_uid=live_obj.keeper_uid,
+                        before=before,
+                        after=after,
+                        reason=(
+                            f"refusing flat role-level edit to {', '.join(mutated_admin_fields)}: "
+                            f"live role manages multiple nodes with heterogeneous per-node "
+                            f"{' and '.join(het_dims)}; flat edits risk broadcasting permissions "
+                            "or cascade across nodes"
+                        ),
+                        manifest_name=manifest_name,
+                    )
         return Change(
             kind=ChangeKind.UPDATE,
             uid_ref=desired_obj.uid_ref,
@@ -1417,11 +1468,49 @@ def _duplicate_live_conflict_changes(
     return changes
 
 
+def _role_has_heterogeneous_per_node_state(live_obj: _EnterpriseObject) -> tuple[bool, bool]:
+    """Return ``(has_het_privs, has_het_cascade)`` when a live role manages >1 node."""
+    managed_refs = live_obj.payload.get("managed_node_uid_refs") or []
+    priv_map = live_obj.privileges_by_managed_node
+    cascade_map = live_obj.cascade_by_managed_node
+
+    has_het_privs = bool(live_obj.has_heterogeneous_privileges)
+    if not has_het_privs and isinstance(priv_map, Mapping) and len(priv_map) > 1:
+        unique_priv_sets = {
+            frozenset(str(p).strip().lower() for p in (privs or []) if p)
+            for privs in priv_map.values()
+        }
+        has_het_privs = len(unique_priv_sets) > 1
+    if (
+        not live_obj.has_heterogeneous_privileges
+        and len(managed_refs) <= 1
+        and (not isinstance(priv_map, Mapping) or len(priv_map) <= 1)
+    ):
+        has_het_privs = False
+
+    has_het_cascade = bool(live_obj.has_heterogeneous_cascade)
+    if not has_het_cascade and isinstance(cascade_map, Mapping) and len(cascade_map) > 1:
+        unique_cascades = {bool(v) for v in cascade_map.values()}
+        has_het_cascade = len(unique_cascades) > 1
+    if (
+        not live_obj.has_heterogeneous_cascade
+        and len(managed_refs) <= 1
+        and (not isinstance(cascade_map, Mapping) or len(cascade_map) <= 1)
+    ):
+        has_het_cascade = False
+
+    return has_het_privs, has_het_cascade
+
+
 def _normalise_payload(payload: dict[str, Any]) -> dict[str, Any]:
     out = {key: _normalise_value(value) for key, value in payload.items() if value is not None}
     out.pop("keeper_uid", None)
     out.pop("manager", None)
     out.pop("marker", None)
+    out.pop("_privileges_by_managed_node", None)
+    out.pop("_cascade_by_managed_node", None)
+    out.pop("_has_heterogeneous_privileges", None)
+    out.pop("_has_heterogeneous_cascade", None)
     # ``external`` is an author-side marker for adoption semantics. It never
     # appears in live tenant snapshots, so leaving it in the diff payload would
     # produce spurious ``before=None, after=False`` UPDATE rows on every

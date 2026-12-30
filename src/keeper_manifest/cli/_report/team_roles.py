@@ -195,13 +195,18 @@ def _binding_rows_from_team_role_lists(
     team_rows: list[dict[str, Any]],
     role_rows: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Pair enterprise-info team rows with role rows by role display name.
+    """Pair enterprise-info team rows with role rows.
 
-    Commander team JSON exposes bound roles as **names** only; pairing uses the
-    role ``name`` field (first match wins if duplicate names exist).
+    Prefers native ``role_id`` join when present (``role_ids`` list, dict items
+    with ``role_id``, integer IDs, or string IDs matching ``role_id``), falling
+    back to ``role_by_name`` when Commander team JSON exposes only role names.
     """
+    role_by_id: dict[str, dict[str, Any]] = {}
     role_by_name: dict[str, dict[str, Any]] = {}
     for r in role_rows:
+        rid = r.get("role_id")
+        if rid is not None and str(rid):
+            role_by_id.setdefault(str(rid), r)
         name = r.get("name")
         if isinstance(name, str) and name:
             role_by_name.setdefault(name, r)
@@ -220,15 +225,34 @@ def _binding_rows_from_team_role_lists(
                 "restricts": t.get("restricts"),
             }
         )
-        role_names = t.get("roles") or []
-        if not isinstance(role_names, list):
-            role_names = []
-        for rn in role_names:
-            if not isinstance(rn, str):
-                continue
-            rr = role_by_name.get(rn)
-            if not rr:
-                continue
+        matched_roles: list[dict[str, Any]] = []
+        raw_role_ids = t.get("role_ids")
+        if isinstance(raw_role_ids, list) and raw_role_ids:
+            for rid in raw_role_ids:
+                if rid is None or isinstance(rid, bool):
+                    continue
+                rr = role_by_id.get(str(rid))
+                if rr:
+                    matched_roles.append(rr)
+        else:
+            role_entries = t.get("roles") or []
+            if not isinstance(role_entries, list):
+                role_entries = []
+            for entry in role_entries:
+                rr = None
+                if isinstance(entry, dict):
+                    rid = entry.get("role_id")
+                    if rid is not None and not isinstance(rid, bool):
+                        rr = role_by_id.get(str(rid))
+                    if rr is None and isinstance(entry.get("name"), str):
+                        rr = role_by_name.get(entry["name"])
+                elif isinstance(entry, int) and not isinstance(entry, bool):
+                    rr = role_by_id.get(str(entry))
+                elif isinstance(entry, str):
+                    rr = role_by_id.get(entry) or role_by_name.get(entry)
+                if rr:
+                    matched_roles.append(rr)
+        for rr in matched_roles:
             bindings.append(
                 {
                     "team_uid": team_uid,

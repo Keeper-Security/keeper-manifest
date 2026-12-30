@@ -9,7 +9,7 @@ callables so class- or instance-level monkeypatches on
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -661,6 +661,217 @@ class WorkflowEpmHandler(_WorkflowEpmDiscoverMixin):
         """Apply ``epm-policy.v1`` / policy rows from ``keeper-epm.v1`` through PEDM."""
         return _epm_apply_policy_plan(self, plan, dry_run=dry_run)
 
+    def _resolve_and_verify_policy_role_target(
+        self,
+        plan: Plan,
+        change: Change,
+        payload: Mapping[str, Any],
+    ) -> str:
+        """Resolve native role_id and verify enterprise sidecar ownership (Vector #13)."""
+        from keeper_manifest.core.domains.vault._diff_helpers import (  # noqa: PLC0415
+            _owned_by_current_manifest,
+        )
+        from keeper_manifest.providers._commander.enterprise import (  # noqa: PLC0415
+            _is_valid_enterprise_sidecar_entry,
+            _load_enterprise_ownership_index,
+        )
+        from keeper_manifest.providers._commander_facade import (  # noqa: PLC0415
+            enterprise_role_command_class,
+        )
+        from keeper_manifest.providers._commander_handlers._enterprise_discover import (  # noqa: PLC0415
+            _ensure_enterprise_snapshot_for_role_enforcement,
+        )
+        from keeper_manifest.providers._commander_handlers._enterprise_helpers import (  # noqa: PLC0415
+            _live_role_displayname,
+        )
+
+        try:
+            enterprise_role_command_class()
+        except CapabilityError as exc:
+            raise CapabilityError.from_command(
+                family="keeper-enterprise.v1",
+                command="enterprise-role --enforcement",
+                exc=exc,
+                reason=f"Commander EnterpriseRoleCommand is unavailable: {exc}",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action=(
+                    "upgrade keepercommander to a version that provides "
+                    "`enterprise-role --enforcement`"
+                ),
+            ) from exc
+
+        params = self._get_keeper_params()
+        if self._ensure_enterprise_queried_fn is not None:
+            self._ensure_enterprise_queried_fn(params)
+        _ensure_enterprise_snapshot_for_role_enforcement(
+            params,
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+        )
+        ent = getattr(params, "enterprise", None)
+        if not isinstance(ent, Mapping) or not isinstance(ent.get("roles"), list):
+            raise CapabilityError(
+                reason="enterprise role native ID readback is unavailable for policy apply",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+        live_roles = ent["roles"]
+        if any(
+            not isinstance(r, Mapping)
+            or (r.get("data") is not None and not isinstance(r.get("data"), Mapping))
+            for r in live_roles
+        ):
+            raise CapabilityError(
+                reason="enterprise role native ID readback is malformed for policy apply",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+
+        def _role_id_text(value: Any) -> str:
+            if value is None or isinstance(value, bool):
+                return ""
+            return str(value).strip()
+
+        explicit_role_id = _role_id_text(payload.get("role_id"))
+        explicit_role_name = str(payload.get("role_name") or "").strip()
+        raw_role_ref = str(payload.get("role_uid_ref") or "").strip()
+        stripped_ref = raw_role_ref
+        for prefix in ("keeper-enterprise:roles:", "enterprise:roles:"):
+            if stripped_ref.startswith(prefix):
+                stripped_ref = stripped_ref[len(prefix) :]
+                break
+
+        matched_role: Mapping[str, Any]
+        if explicit_role_id:
+            id_matches = [
+                r for r in live_roles if _role_id_text(r.get("role_id")) == explicit_role_id
+            ]
+            if len(id_matches) != 1:
+                raise CapabilityError(
+                    reason=f"enterprise role native ID {explicit_role_id!r} is missing or ambiguous",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                )
+            matched_role = id_matches[0]
+            if explicit_role_name:
+                live_disp = _live_role_displayname(matched_role)
+                if live_disp.casefold() != explicit_role_name.casefold():
+                    raise CapabilityError(
+                        reason=(
+                            f"enterprise role native ID {explicit_role_id!r} displayname "
+                            f"{live_disp!r} does not match declared role_name {explicit_role_name!r}"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                    )
+        elif explicit_role_name:
+            folded = explicit_role_name.casefold()
+            name_matches = [r for r in live_roles if _live_role_displayname(r).casefold() == folded]
+            if len(name_matches) != 1:
+                raise CapabilityError(
+                    reason=(
+                        f"policy role_name {explicit_role_name!r} matched {len(name_matches)} "
+                        "live roles (expected exactly 1)"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                )
+            matched_role = name_matches[0]
+            target_id_check = _role_id_text(matched_role.get("role_id"))
+            if any(
+                _role_id_text(r.get("role_id")) != target_id_check
+                and _role_id_text(r.get("role_id")).casefold() == folded
+                for r in live_roles
+            ):
+                raise CapabilityError(
+                    reason=(
+                        f"policy role_name {explicit_role_name!r} collides with another role's "
+                        "native role_id"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                )
+        else:
+            id_matches = [r for r in live_roles if _role_id_text(r.get("role_id")) == stripped_ref]
+            folded = stripped_ref.casefold()
+            name_matches = [r for r in live_roles if _live_role_displayname(r).casefold() == folded]
+            distinct_ids = {_role_id_text(r.get("role_id")) for r in (*id_matches, *name_matches)}
+            if len(distinct_ids) != 1:
+                raise CapabilityError(
+                    reason=(
+                        f"policy role reference {stripped_ref!r} did not resolve to a unique "
+                        "live enterprise role"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                )
+            matched_role = id_matches[0] if id_matches else name_matches[0]
+
+        target_role_id = _role_id_text(matched_role.get("role_id"))
+        if not target_role_id:
+            raise CapabilityError(
+                reason="resolved enterprise role has empty native role_id",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+        if any(
+            _role_id_text(r.get("role_id")) != target_role_id
+            and _live_role_displayname(r).casefold() == target_role_id.casefold()
+            for r in live_roles
+        ):
+            raise CapabilityError(
+                reason=(
+                    f"enterprise role native ID {target_role_id!r} collides with another "
+                    "role displayname"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+
+        manifest_name = (
+            str(
+                self._policy_manifest_name
+                or (self._get_manifest_name() if self._get_manifest_name is not None else None)
+                or getattr(plan, "manifest_name", None)
+                or ""
+            ).strip()
+            or "keeper-enterprise"
+        )
+        index = _load_enterprise_ownership_index(params, manifest_name)
+        entry = (index.get("roles") or {}).get(target_role_id)
+        if not _is_valid_enterprise_sidecar_entry(
+            target_role_id,
+            entry,
+            block="roles",
+            params=params,
+            manifest_name=manifest_name,
+        ):
+            raise CapabilityError(
+                reason=(
+                    f"enterprise_role {target_role_id!r} is not owned by manifest "
+                    f"{manifest_name!r} in enterprise ownership sidecar"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+        marker = entry.get("marker") if isinstance(entry, Mapping) else None
+        if not _owned_by_current_manifest(
+            marker,
+            uid_ref=str((entry or {}).get("uid_ref") or target_role_id),
+            manifest_name=manifest_name,
+            resource_type="enterprise_role",
+        ):
+            raise CapabilityError(
+                reason=(
+                    f"enterprise_role {target_role_id!r} ownership marker does not match "
+                    f"manifest {manifest_name!r}"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+        return target_role_id
+
     def apply_policy_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Apply ``keeper-policy.v1`` rows through enterprise role enforcements."""
         outcomes: list[ApplyOutcome] = []
@@ -732,17 +943,18 @@ class WorkflowEpmHandler(_WorkflowEpmDiscoverMixin):
                     )
                 )
                 continue
-            self._apply_role_enforcements(role_identifier, enforcement_flags)
+            verified_role_id = self._resolve_and_verify_policy_role_target(plan, change, payload)
+            self._apply_role_enforcements(verified_role_id, enforcement_flags)
             outcomes.append(
                 _outcome(
                     change,
                     change.kind.value,
                     {
                         "dry_run": False,
-                        "role": role_identifier,
+                        "role": verified_role_id,
                         "enforcements": enforcement_flags,
                     },
-                    keeper_uid=change.keeper_uid or role_identifier,
+                    keeper_uid=change.keeper_uid or verified_role_id,
                 )
             )
         return outcomes

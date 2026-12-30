@@ -238,6 +238,7 @@ def _params_enterprise(
             "role_users": [],
             "role_teams": [],
             "managed_nodes": managed_nodes,
+            "role_privileges": [],
         },
     )
     return _attach_enterprise_sidecar(
@@ -2821,3 +2822,758 @@ def test_sync_enterprise_ownership_sidecar_uses_ctx_manifest_when_plan_manifest_
     )
     assert saved["manifest_name"] == "corp-prod"
     assert saved["managed"]["roles"][_VIEWER_ROLE_ID]["manifest"] == "corp-prod"
+
+
+# ---------------------------------------------------------------------------
+# Multi-node role privilege & cascade escalation regressions + #161 siblings
+# ---------------------------------------------------------------------------
+
+
+def _multi_node_role_params(
+    *,
+    heterogeneous_privs: bool = True,
+    heterogeneous_cascade: bool = True,
+    cascade_all: bool = True,
+    manifest_name: str = "multi-node-guard",
+) -> Any:
+    if heterogeneous_privs:
+        role_privileges = [
+            {"role_id": 2001, "managed_node_id": 1001, "privilege": "manage_nodes"},
+            {"role_id": 2001, "managed_node_id": 1001, "privilege": "manage_user"},
+            {"role_id": 2001, "managed_node_id": 1001, "privilege": "run_reports"},
+            {"role_id": 2001, "managed_node_id": 1002, "privilege": "manage_nodes"},
+        ]
+    else:
+        role_privileges = [
+            {"role_id": 2001, "managed_node_id": nid, "privilege": priv}
+            for nid in (1001, 1002, 1003)
+            for priv in ("manage_nodes", "manage_user", "run_reports")
+        ]
+    managed_nodes = [
+        {
+            "role_id": 2001,
+            "managed_node_id": 1001,
+            "cascade_node_management": True if heterogeneous_cascade else cascade_all,
+        },
+        {
+            "role_id": 2001,
+            "managed_node_id": 1002,
+            "cascade_node_management": False if heterogeneous_cascade else cascade_all,
+        },
+        {
+            "role_id": 2001,
+            "managed_node_id": 1003,
+            "cascade_node_management": False if heterogeneous_cascade else cascade_all,
+        },
+    ]
+    params = SimpleNamespace(
+        enterprise={
+            "enterprise_id": 777,
+            "nodes": [
+                {"node_id": 1001, "data": {"displayname": "NodeA"}},
+                {"node_id": 1002, "data": {"displayname": "NodeB"}},
+                {"node_id": 1003, "data": {"displayname": "NodeC"}},
+            ],
+            "roles": [
+                {
+                    "role_id": 2001,
+                    "node_id": 1001,
+                    "data": {"displayname": "MultiNodeRole"},
+                }
+            ],
+            "users": [],
+            "role_users": [],
+            "role_teams": [],
+            "managed_nodes": managed_nodes,
+            "role_privileges": role_privileges,
+            "role_enforcements": [],
+        }
+    )
+    return _attach_enterprise_sidecar(
+        params,
+        manifest_name=manifest_name,
+        roles=[("2001", "multi-role")],
+    )
+
+
+def _multi_node_manifest(
+    *,
+    privileges: list[str],
+    cascade_node_management: bool | None = True,
+    managed_node_uid_refs: list[str] | None = None,
+) -> EnterpriseManifestV1:
+    role_doc: dict[str, Any] = {
+        "uid_ref": "multi-role",
+        "name": "MultiNodeRole",
+        "node_uid_ref": "keeper-enterprise:nodes:n-a",
+        "managed_node_uid_refs": managed_node_uid_refs
+        or [
+            "keeper-enterprise:nodes:n-a",
+            "keeper-enterprise:nodes:n-b",
+            "keeper-enterprise:nodes:n-c",
+        ],
+        "privileges": privileges,
+    }
+    if cascade_node_management is not None:
+        role_doc["cascade_node_management"] = cascade_node_management
+    return EnterpriseManifestV1.model_validate(
+        {
+            "schema": "keeper-enterprise.v1",
+            "nodes": [
+                {"uid_ref": "n-a", "name": "NodeA", "external": True},
+                {"uid_ref": "n-b", "name": "NodeB", "external": True},
+                {"uid_ref": "n-c", "name": "NodeC", "external": True},
+            ],
+            "roles": [role_doc],
+        }
+    )
+
+
+def test_heterogeneous_3node_role_revocation_conflicts_at_diff_and_refuses_at_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander.enterprise import (
+        _enterprise_role_managed_nodes_and_privileges_from_params,
+    )
+
+    params = _multi_node_role_params(heterogeneous_privs=True, heterogeneous_cascade=True)
+    attrs = _enterprise_role_managed_nodes_and_privileges_from_params(params)
+    assert attrs["2001"]["_has_heterogeneous_privileges"] is True
+    assert attrs["2001"]["_has_heterogeneous_cascade"] is True
+    assert attrs["2001"]["_privileges_by_managed_node"] == {
+        "1001": ["manage_nodes", "manage_user", "run_reports"],
+        "1002": ["manage_nodes"],
+        "1003": [],
+    }
+    assert attrs["2001"]["_cascade_by_managed_node"] == {
+        "1001": True,
+        "1002": False,
+        "1003": False,
+    }
+
+    live = {
+        "nodes": [
+            {"uid_ref": "node.1001", "keeper_uid": "1001", "name": "NodeA"},
+            {"uid_ref": "node.1002", "keeper_uid": "1002", "name": "NodeB"},
+            {"uid_ref": "node.1003", "keeper_uid": "1003", "name": "NodeC"},
+        ],
+        "roles": [
+            {
+                "uid_ref": "role.2001",
+                "keeper_uid": "2001",
+                "name": "MultiNodeRole",
+                "node_uid_ref": "keeper-enterprise:nodes:node.1001",
+                "marker": encode_marker(
+                    uid_ref="role.2001",
+                    manifest="multi-node-guard",
+                    resource_type="enterprise_role",
+                ),
+                **attrs["2001"],
+            }
+        ],
+        "users": [],
+        "teams": [],
+    }
+
+    # Removing 1 privilege (whether keeping or omitting cascade) MUST emit CONFLICT.
+    for cascade_opt in (True, None):
+        manifest = _multi_node_manifest(
+            privileges=["manage_nodes", "manage_user"],
+            cascade_node_management=cascade_opt,
+        )
+        changes = compute_enterprise_diff(manifest, live, manifest_name="multi-node-guard")
+        role_chg = next(c for c in changes if c.uid_ref == "multi-role")
+        assert role_chg.kind is ChangeKind.CONFLICT
+        assert "heterogeneous" in (role_chg.reason or "")
+
+    # Unchanged admin fields stay NOOP even on heterogeneous multi-node roles.
+    noop_manifest = _multi_node_manifest(
+        privileges=["manage_nodes", "manage_user", "run_reports"],
+        cascade_node_management=True,
+    )
+    noop_changes = compute_enterprise_diff(noop_manifest, live, manifest_name="multi-node-guard")
+    assert next(c for c in noop_changes if c.uid_ref == "multi-role").kind is ChangeKind.NOOP
+
+    # Direct apply (e.g. saved --plan / TOCTOU) MUST fail closed with 0 Commander calls.
+    calls: list[dict[str, Any]] = []
+
+    class _FakeRoleCmd:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            calls.append(dict(kwargs))
+
+    _install_fake_commands(monkeypatch, role_cmd=_FakeRoleCmd)
+    provider = _make_provider(monkeypatch, params)
+    bypass_manifest = _multi_node_manifest(
+        privileges=["manage_nodes", "manage_user"],
+        cascade_node_management=True,
+    )
+    crafted_upd = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="multi-role",
+        resource_type="enterprise_role",
+        title="MultiNodeRole",
+        keeper_uid="2001",
+        before={"privileges": ["manage_nodes", "manage_user", "run_reports"]},
+        after={"privileges": ["manage_nodes", "manage_user"]},
+    )
+    with pytest.raises(CapabilityError, match="heterogeneous"):
+        provider.apply_enterprise_plan(
+            Plan("multi-node-guard", [crafted_upd], ["multi-role"]),
+            manifest=bypass_manifest,
+            dry_run=False,
+        )
+    assert calls == []
+
+
+def test_homogeneous_3node_role_revocation_and_omitted_cascade_no_escalation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander.enterprise import (
+        _enterprise_role_managed_nodes_and_privileges_from_params,
+    )
+
+    params = _multi_node_role_params(
+        heterogeneous_privs=False,
+        heterogeneous_cascade=False,
+        cascade_all=True,
+    )
+    attrs = _enterprise_role_managed_nodes_and_privileges_from_params(params)
+    assert attrs["2001"]["_has_heterogeneous_privileges"] is False
+    assert attrs["2001"]["_has_heterogeneous_cascade"] is False
+
+    live = {
+        "nodes": [
+            {"uid_ref": "node.1001", "keeper_uid": "1001", "name": "NodeA"},
+            {"uid_ref": "node.1002", "keeper_uid": "1002", "name": "NodeB"},
+            {"uid_ref": "node.1003", "keeper_uid": "1003", "name": "NodeC"},
+        ],
+        "roles": [
+            {
+                "uid_ref": "role.2001",
+                "keeper_uid": "2001",
+                "name": "MultiNodeRole",
+                "node_uid_ref": "keeper-enterprise:nodes:node.1001",
+                "marker": encode_marker(
+                    uid_ref="role.2001",
+                    manifest="multi-node-guard",
+                    resource_type="enterprise_role",
+                ),
+                **attrs["2001"],
+            }
+        ],
+        "users": [],
+        "teams": [],
+    }
+    # Omit cascade_node_management while removing 1 privilege.
+    manifest = _multi_node_manifest(
+        privileges=["manage_nodes", "manage_user"],
+        cascade_node_management=None,
+    )
+    changes = compute_enterprise_diff(manifest, live, manifest_name="multi-node-guard")
+    role_chg = next(c for c in changes if c.uid_ref == "multi-role")
+    assert role_chg.kind is ChangeKind.UPDATE
+
+    calls: list[dict[str, Any]] = []
+
+    class _FakeRoleCmd:
+        def execute(self, p: Any, **kwargs: Any) -> None:
+            calls.append(dict(kwargs))
+            nid = int(kwargs["node"])
+            for rem in kwargs.get("remove_privilege") or []:
+                p.enterprise["role_privileges"] = [
+                    r
+                    for r in p.enterprise["role_privileges"]
+                    if not (
+                        r["role_id"] == 2001
+                        and r["managed_node_id"] == nid
+                        and r["privilege"] == rem
+                    )
+                ]
+
+    _install_fake_commands(monkeypatch, role_cmd=_FakeRoleCmd)
+    provider = _make_provider(monkeypatch, params)
+    outcomes = provider.apply_enterprise_plan(
+        Plan("multi-node-guard", [role_chg], ["multi-role"]),
+        manifest=manifest,
+        dry_run=False,
+    )
+    assert [o.action for o in outcomes] == ["update"]
+    assert outcomes[0].accepted is True
+    assert len(calls) == 3
+    assert all("add_admin" not in c and "cascade" not in c for c in calls)
+    assert all("add_privilege" not in c for c in calls)
+    assert {c["node"] for c in calls} == {"1001", "1002", "1003"}
+    assert all(c["remove_privilege"] == ["run_reports"] for c in calls)
+    assert all(m["cascade_node_management"] is True for m in params.enterprise["managed_nodes"])
+
+
+def test_heterogeneous_cascade_toggle_conflicts_and_refuses_broadcast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander.enterprise import (
+        _enterprise_role_managed_nodes_and_privileges_from_params,
+    )
+
+    params = _multi_node_role_params(heterogeneous_privs=False, heterogeneous_cascade=True)
+    attrs = _enterprise_role_managed_nodes_and_privileges_from_params(params)
+    assert attrs["2001"]["_has_heterogeneous_privileges"] is False
+    assert attrs["2001"]["_has_heterogeneous_cascade"] is True
+
+    live = {
+        "nodes": [
+            {"uid_ref": "node.1001", "keeper_uid": "1001", "name": "NodeA"},
+            {"uid_ref": "node.1002", "keeper_uid": "1002", "name": "NodeB"},
+            {"uid_ref": "node.1003", "keeper_uid": "1003", "name": "NodeC"},
+        ],
+        "roles": [
+            {
+                "uid_ref": "role.2001",
+                "keeper_uid": "2001",
+                "name": "MultiNodeRole",
+                "node_uid_ref": "keeper-enterprise:nodes:node.1001",
+                "marker": encode_marker(
+                    uid_ref="role.2001",
+                    manifest="multi-node-guard",
+                    resource_type="enterprise_role",
+                ),
+                **attrs["2001"],
+            }
+        ],
+        "users": [],
+        "teams": [],
+    }
+    manifest = _multi_node_manifest(
+        privileges=["manage_nodes", "manage_user", "run_reports"],
+        cascade_node_management=False,
+    )
+    changes = compute_enterprise_diff(manifest, live, manifest_name="multi-node-guard")
+    assert next(c for c in changes if c.uid_ref == "multi-role").kind is ChangeKind.CONFLICT
+
+    calls: list[dict[str, Any]] = []
+
+    class _FakeRoleCmd:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            calls.append(dict(kwargs))
+
+    _install_fake_commands(monkeypatch, role_cmd=_FakeRoleCmd)
+    provider = _make_provider(monkeypatch, params)
+    crafted = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="multi-role",
+        resource_type="enterprise_role",
+        title="MultiNodeRole",
+        keeper_uid="2001",
+        before={"cascade_node_management": True},
+        after={"cascade_node_management": False},
+    )
+    with pytest.raises(CapabilityError, match="heterogeneous"):
+        provider.apply_enterprise_plan(
+            Plan("multi-node-guard", [crafted], ["multi-role"]),
+            manifest=manifest,
+            dry_run=False,
+        )
+    assert calls == []
+
+
+def test_role_postcondition_rejects_partial_per_node_privilege_materialization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    params = _multi_node_role_params(
+        heterogeneous_privs=False,
+        heterogeneous_cascade=False,
+        cascade_all=True,
+    )
+
+    class _PartialRoleCmd:
+        def execute(self, p: Any, **kwargs: Any) -> None:
+            # Drop privilege only on Node 1001, leave 1002 & 1003 stale!
+            if str(kwargs.get("node")) == "1001":
+                p.enterprise["role_privileges"] = [
+                    r
+                    for r in p.enterprise["role_privileges"]
+                    if not (r["managed_node_id"] == 1001 and r["privilege"] == "run_reports")
+                ]
+
+    _install_fake_commands(monkeypatch, role_cmd=_PartialRoleCmd)
+    provider = _make_provider(monkeypatch, params)
+    manifest = _multi_node_manifest(
+        privileges=["manage_nodes", "manage_user"],
+        cascade_node_management=True,
+    )
+    role_upd = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="multi-role",
+        resource_type="enterprise_role",
+        title="MultiNodeRole",
+        keeper_uid="2001",
+        before={"privileges": ["manage_nodes", "manage_user", "run_reports"]},
+        after={"privileges": ["manage_nodes", "manage_user"]},
+    )
+    outcomes = provider.apply_enterprise_plan(
+        Plan("multi-node-guard", [role_upd], ["multi-role"]),
+        manifest=manifest,
+        dry_run=False,
+    )
+    assert outcomes[0].verification_state == "mismatch"
+    unapplied = outcomes[0].details["unapplied_fields"]
+    assert "privileges_still_present.1002.run_reports" in unapplied
+    assert "privileges_still_present.1003.run_reports" in unapplied
+
+
+def test_enterprise_role_enforcements_from_params_merges_duplicate_role_rows() -> None:
+    from keeper_manifest.providers._commander.enterprise import (
+        _enterprise_role_enforcements_from_params,
+    )
+
+    params = SimpleNamespace(
+        enterprise={
+            "role_enforcements": [
+                {"role_id": 101, "enforcements": {"require_two_factor": True}},
+                {"role_id": 101, "enforcements": {"master_password_minimum_length": 16}},
+            ]
+        }
+    )
+    grouped = _enterprise_role_enforcements_from_params(params)
+    assert grouped["101"] == {
+        "require_two_factor": True,
+        "master_password_minimum_length": 16,
+    }
+
+
+def test_workflow_epm_policy_apply_refuses_unowned_or_ambiguous_role() -> None:
+    from keeper_manifest.core.models_policy import PASSWORD_POLICY
+
+    enforcement_calls: list[tuple[str, list[str]]] = []
+
+    def _build_provider(params: Any) -> CommanderCliProvider:
+        prov = CommanderCliProvider.__new__(CommanderCliProvider)
+        prov._get_keeper_params = lambda: params  # type: ignore[method-assign]
+        prov._apply_role_enforcements = (  # type: ignore[method-assign]
+            lambda role, flags: enforcement_calls.append((role, list(flags)))
+        )
+        return prov
+
+    policy_chg = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="pw.admin",
+        resource_type=PASSWORD_POLICY,
+        title="Password Policy",
+        after={"role_name": "SharedRole", "min_length": 20},
+    )
+    plan = Plan("policy-guard", [policy_chg], ["pw.admin"])
+
+    # 1. Duplicate role display names must fail closed.
+    dup_params = SimpleNamespace(
+        enterprise={
+            "enterprise_id": 777,
+            "roles": [
+                {"role_id": 10, "data": {"displayname": "SharedRole"}},
+                {"role_id": 20, "data": {"displayname": "SharedRole"}},
+            ],
+        },
+        record_cache={},
+        record_owner_cache={},
+    )
+    with pytest.raises(CapabilityError, match="expected exactly 1"):
+        _build_provider(dup_params).apply_policy_plan(plan, dry_run=False)
+
+    # 2. Unique role without enterprise sidecar ownership must fail closed.
+    unowned_params = SimpleNamespace(
+        enterprise={
+            "enterprise_id": 777,
+            "roles": [{"role_id": 10, "data": {"displayname": "SharedRole"}}],
+        },
+        record_cache={},
+        record_owner_cache={},
+    )
+    with pytest.raises(CapabilityError, match="not owned by manifest"):
+        _build_provider(unowned_params).apply_policy_plan(plan, dry_run=False)
+
+    assert enforcement_calls == []
+
+
+def test_py_m1_missing_or_none_managed_nodes_and_role_privileges_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class _FakeRoleCmd:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            calls.append(dict(kwargs))
+
+    _install_fake_commands(monkeypatch, role_cmd=_FakeRoleCmd)
+    manifest = _multi_node_manifest(
+        privileges=["manage_nodes", "manage_user"],
+        cascade_node_management=True,
+    )
+    role_upd = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="multi-role",
+        resource_type="enterprise_role",
+        title="MultiNodeRole",
+        keeper_uid="2001",
+        before={"privileges": ["manage_nodes", "manage_user", "run_reports"]},
+        after={"privileges": ["manage_nodes", "manage_user"]},
+    )
+
+    for key in ("managed_nodes", "role_privileges"):
+        for mode in ("missing", "none", "non_list"):
+            params = _multi_node_role_params(
+                heterogeneous_privs=False,
+                heterogeneous_cascade=False,
+            )
+            if mode == "missing":
+                params.enterprise.pop(key)
+            elif mode == "none":
+                params.enterprise[key] = None
+            else:
+                params.enterprise[key] = {}
+            provider = _make_provider(monkeypatch, params)
+            with pytest.raises(CapabilityError, match=key):
+                provider.apply_enterprise_plan(
+                    Plan("multi-node-guard", [role_upd], ["multi-role"]),
+                    manifest=manifest,
+                    dry_run=False,
+                )
+    assert calls == []
+
+
+@pytest.mark.parametrize("single_node", [False, True])
+def test_py_m2_duplicate_managed_nodes_conflicting_cascade_blocks_discovery_and_apply(
+    monkeypatch: pytest.MonkeyPatch,
+    single_node: bool,
+) -> None:
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander.enterprise import (
+        _enterprise_role_managed_nodes_and_privileges_from_params,
+    )
+
+    params = _multi_node_role_params(
+        heterogeneous_privs=False,
+        heterogeneous_cascade=False,
+        cascade_all=False,
+    )
+    if single_node:
+        params.enterprise["managed_nodes"] = [
+            {"role_id": 2001, "managed_node_id": 1001, "cascade_node_management": True},
+            {"role_id": 2001, "managed_node_id": 1001, "cascade_node_management": False},
+        ]
+        params.enterprise["role_privileges"] = [
+            {"role_id": 2001, "managed_node_id": 1001, "privilege": "manage_nodes"},
+            {"role_id": 2001, "managed_node_id": 1001, "privilege": "manage_user"},
+        ]
+    else:
+        params.enterprise["managed_nodes"] = [
+            {"role_id": 2001, "managed_node_id": 1001, "cascade_node_management": True},
+            {"role_id": 2001, "managed_node_id": 1001, "cascade_node_management": False},
+            {"role_id": 2001, "managed_node_id": 1002, "cascade_node_management": False},
+        ]
+
+    attrs = _enterprise_role_managed_nodes_and_privileges_from_params(params)
+    assert attrs["2001"]["cascade_node_management"] is True
+    assert attrs["2001"]["_cascade_by_managed_node"]["1001"] is True
+    assert attrs["2001"]["_has_heterogeneous_cascade"] is True
+
+    live = {
+        "nodes": [
+            {"uid_ref": "node.1001", "keeper_uid": "1001", "name": "NodeA"},
+            {"uid_ref": "node.1002", "keeper_uid": "1002", "name": "NodeB"},
+            {"uid_ref": "node.1003", "keeper_uid": "1003", "name": "NodeC"},
+        ],
+        "roles": [
+            {
+                "uid_ref": "role.2001",
+                "keeper_uid": "2001",
+                "name": "MultiNodeRole",
+                "node_uid_ref": "keeper-enterprise:nodes:node.1001",
+                "marker": encode_marker(
+                    uid_ref="role.2001",
+                    manifest="multi-node-guard",
+                    resource_type="enterprise_role",
+                ),
+                **attrs["2001"],
+            }
+        ],
+        "users": [],
+        "teams": [],
+    }
+    manifest = _multi_node_manifest(
+        privileges=["manage_nodes", "manage_user"],
+        cascade_node_management=False,
+        managed_node_uid_refs=(
+            ["keeper-enterprise:nodes:node.1001"]
+            if single_node
+            else ["keeper-enterprise:nodes:node.1001", "keeper-enterprise:nodes:node.1002"]
+        ),
+    )
+    changes = compute_enterprise_diff(manifest, live, manifest_name="multi-node-guard")
+    assert next(c for c in changes if c.uid_ref == "multi-role").kind is ChangeKind.CONFLICT
+
+    calls: list[dict[str, Any]] = []
+
+    class _FakeRoleCmd:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            calls.append(dict(kwargs))
+
+    _install_fake_commands(monkeypatch, role_cmd=_FakeRoleCmd)
+    provider = _make_provider(monkeypatch, params)
+    crafted = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="multi-role",
+        resource_type="enterprise_role",
+        title="MultiNodeRole",
+        keeper_uid="2001",
+        before={"cascade_node_management": True},
+        after={"cascade_node_management": False},
+    )
+    with pytest.raises(CapabilityError, match="duplicate managed_nodes rows"):
+        provider.apply_enterprise_plan(
+            Plan("multi-node-guard", [crafted], ["multi-role"]),
+            manifest=manifest,
+            dry_run=False,
+        )
+    assert calls == []
+
+
+def test_py_l1_orphan_role_privileges_node_id_blocks_discovery_and_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.providers._commander.enterprise import (
+        _enterprise_role_managed_nodes_and_privileges_from_params,
+    )
+
+    params = _multi_node_role_params(
+        heterogeneous_privs=False,
+        heterogeneous_cascade=False,
+        cascade_all=False,
+    )
+    params.enterprise["role_privileges"].append(
+        {"role_id": 2001, "managed_node_id": 9999, "privilege": "manage_users"}
+    )
+    attrs = _enterprise_role_managed_nodes_and_privileges_from_params(params)
+    assert attrs["2001"]["_has_heterogeneous_privileges"] is True
+
+    live = {
+        "nodes": [
+            {"uid_ref": "node.1001", "keeper_uid": "1001", "name": "NodeA"},
+            {"uid_ref": "node.1002", "keeper_uid": "1002", "name": "NodeB"},
+            {"uid_ref": "node.1003", "keeper_uid": "1003", "name": "NodeC"},
+        ],
+        "roles": [
+            {
+                "uid_ref": "role.2001",
+                "keeper_uid": "2001",
+                "name": "MultiNodeRole",
+                "node_uid_ref": "keeper-enterprise:nodes:node.1001",
+                "marker": encode_marker(
+                    uid_ref="role.2001",
+                    manifest="multi-node-guard",
+                    resource_type="enterprise_role",
+                ),
+                **attrs["2001"],
+            }
+        ],
+        "users": [],
+        "teams": [],
+    }
+    manifest = _multi_node_manifest(
+        privileges=["manage_nodes", "manage_user"],
+        cascade_node_management=False,
+    )
+    changes = compute_enterprise_diff(manifest, live, manifest_name="multi-node-guard")
+    assert next(c for c in changes if c.uid_ref == "multi-role").kind is ChangeKind.CONFLICT
+
+    calls: list[dict[str, Any]] = []
+
+    class _FakeRoleCmd:
+        def execute(self, _p: Any, **kwargs: Any) -> None:
+            calls.append(dict(kwargs))
+
+    _install_fake_commands(monkeypatch, role_cmd=_FakeRoleCmd)
+    provider = _make_provider(monkeypatch, params)
+    crafted = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="multi-role",
+        resource_type="enterprise_role",
+        title="MultiNodeRole",
+        keeper_uid="2001",
+        before={"privileges": ["manage_nodes", "manage_user", "run_reports"]},
+        after={"privileges": ["manage_nodes", "manage_user"]},
+    )
+    with pytest.raises(CapabilityError, match="orphan role_privileges"):
+        provider.apply_enterprise_plan(
+            Plan("multi-node-guard", [crafted], ["multi-role"]),
+            manifest=manifest,
+            dry_run=False,
+        )
+    assert calls == []
+
+
+def test_py_l3_workflow_epm_role_id_zero_not_treated_as_falsy() -> None:
+    from keeper_manifest.core.models_policy import PASSWORD_POLICY
+
+    enforcement_calls: list[tuple[str, list[str]]] = []
+
+    def _build_provider(params: Any) -> CommanderCliProvider:
+        prov = CommanderCliProvider.__new__(CommanderCliProvider)
+        prov._get_keeper_params = lambda: params  # type: ignore[method-assign]
+        prov._apply_role_enforcements = (  # type: ignore[method-assign]
+            lambda role, flags: enforcement_calls.append((role, list(flags)))
+        )
+        return prov
+
+    params = _attach_enterprise_sidecar(
+        SimpleNamespace(
+            enterprise={
+                "enterprise_id": 777,
+                "roles": [{"role_id": 666, "data": {"displayname": "OwnedRole"}}],
+            },
+            record_cache={},
+            record_owner_cache={},
+        ),
+        manifest_name="policy-guard",
+        roles=[("666", "owned-role")],
+    )
+    chg = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="pw.zero",
+        resource_type=PASSWORD_POLICY,
+        title="Password Policy",
+        after={"role_id": 0, "role_name": "OwnedRole", "min_length": 20},
+    )
+    with pytest.raises(CapabilityError, match="native ID '0' is missing or ambiguous"):
+        _build_provider(params).apply_policy_plan(
+            Plan("policy-guard", [chg], ["pw.zero"]),
+            dry_run=False,
+        )
+    assert enforcement_calls == []
+
+    # When live role_id=0 genuinely exists and is owned, it resolves to "0" without failing.
+    params_zero = _attach_enterprise_sidecar(
+        SimpleNamespace(
+            enterprise={
+                "enterprise_id": 777,
+                "roles": [{"role_id": 0, "data": {"displayname": "ZeroRole"}}],
+            },
+            record_cache={},
+            record_owner_cache={},
+        ),
+        manifest_name="policy-guard",
+        roles=[("0", "zero-role")],
+    )
+    chg_zero = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="pw.zero",
+        resource_type=PASSWORD_POLICY,
+        title="Password Policy",
+        after={"role_id": 0, "role_name": "ZeroRole", "min_length": 20},
+    )
+    _build_provider(params_zero).apply_policy_plan(
+        Plan("policy-guard", [chg_zero], ["pw.zero"]),
+        dry_run=False,
+    )
+    assert enforcement_calls == [("0", ["master_password_minimum_length:20"])]

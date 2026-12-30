@@ -546,7 +546,11 @@ def _enterprise(export: TenantExport, inventory: Mapping[str, Any]) -> None:
                     f"already managed by {owner}",
                 )
                 continue
-            row = {k: v for k, v in source.items() if k not in {"keeper_uid", "marker", "manager"}}
+            row = {
+                k: v
+                for k, v in source.items()
+                if k not in {"keeper_uid", "marker", "manager"} and not str(k).startswith("_")
+            }
             # The root node and the built-in admin role are named, never claimed.
             if block == "nodes" and not row.get("parent_uid_ref"):
                 row["external"] = True

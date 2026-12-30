@@ -1030,6 +1030,14 @@ class _PamCoreDiscoverMixin:
                             )
                         if "privileges" in matched_admin:
                             role["privileges"] = list(matched_admin["privileges"])
+                        for meta_key in (
+                            "_privileges_by_managed_node",
+                            "_cascade_by_managed_node",
+                            "_has_heterogeneous_privileges",
+                            "_has_heterogeneous_cascade",
+                        ):
+                            if meta_key in matched_admin:
+                                role[meta_key] = matched_admin[meta_key]
         except (CapabilityError, OwnershipError):
             raise
         except (AttributeError, TypeError, ValueError):

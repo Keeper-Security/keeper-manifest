@@ -55,6 +55,14 @@ RULE_REMEDIATION: dict[str, str] = {
         "Import and call validate_export_var_name from keeper_manifest.core.env_export "
         "before emitting shell export statements or eval command substitutions."
     ),
+    "fail-open-priv-bool-default": (
+        "Do not default privilege, cascade, or ACL booleans to True (`or True` / `.get(..., True)`); "
+        "fail closed to False or require explicit policy."
+    ),
+    "lossy-priv-flag-collapse": (
+        "Do not collapse per-scope/per-target privilege or cascade flags via any()/all(); "
+        "preserve (subject, scope, flag) tuples explicitly."
+    ),
 }
 
 _PATH_GUARD_FILE = "src/keeper_manifest/core/path_guard.py"
@@ -885,6 +893,147 @@ def _extract_exec_octal_modes(expr: ast.expr) -> list[int]:
     return []
 
 
+_PRIV_FLAG_RE = re.compile(
+    r"(?:cascade|manage_|can_edit|can_share|is_admin|restrict_|allow_|is_owner(?=$|_))",
+    re.I,
+)
+_BENIGN_ALLOW_RE = re.compile(
+    r"^allow_(?:retry|retries|log|logging|ui|empty|none|blank|missing|unknown|optional|trailing|whitespace|comments|extra|symlink|executable|backing)$",
+    re.I,
+)
+
+
+def _is_priv_identifier(name: str) -> bool:
+    if not name or _BENIGN_ALLOW_RE.match(name):
+        return False
+    return bool(_PRIV_FLAG_RE.search(name))
+
+
+def _expr_priv_identifiers(expr: ast.expr, *, loop_targets: set[str] | None = None) -> list[str]:
+    hits: list[str] = []
+    for sub in ast.walk(expr):
+        if isinstance(sub, ast.Attribute) and _is_priv_identifier(sub.attr):
+            hits.append(sub.attr)
+        elif (
+            isinstance(sub, ast.Subscript)
+            and isinstance(sub.slice, ast.Constant)
+            and isinstance(sub.slice.value, str)
+            and _is_priv_identifier(sub.slice.value)
+        ):
+            hits.append(sub.slice.value)
+        elif (
+            isinstance(sub, ast.Call)
+            and isinstance(sub.func, ast.Attribute)
+            and sub.func.attr == "get"
+            and sub.args
+            and isinstance(sub.args[0], ast.Constant)
+            and isinstance(sub.args[0].value, str)
+            and _is_priv_identifier(sub.args[0].value)
+        ):
+            hits.append(sub.args[0].value)
+        elif isinstance(sub, ast.Name) and _is_priv_identifier(sub.id):
+            if loop_targets is None or sub.id in loop_targets:
+                hits.append(sub.id)
+    return hits
+
+
+def _is_fail_open_or_true(expr: ast.expr) -> bool:
+    return (
+        isinstance(expr, ast.BoolOp)
+        and isinstance(expr.op, ast.Or)
+        and len(expr.values) >= 2
+        and any(_is_constant_true(val) for val in expr.values[1:])
+    )
+
+
+def _is_dict_get_true(expr: ast.expr) -> tuple[bool, str | None]:
+    if not (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Attribute)
+        and expr.func.attr == "get"
+    ):
+        return False, None
+    has_true_default = (len(expr.args) >= 2 and _is_constant_true(expr.args[1])) or any(
+        kw.arg == "default" and _is_constant_true(kw.value) for kw in expr.keywords
+    )
+    if not has_true_default:
+        return False, None
+    if expr.args and isinstance(expr.args[0], ast.Constant) and isinstance(expr.args[0].value, str):
+        return True, expr.args[0].value
+    return True, None
+
+
+def _is_type_check_expr(expr: ast.expr) -> bool:
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "isinstance"
+    ):
+        return True
+    if isinstance(expr, ast.Compare) and any(
+        isinstance(op, (ast.Is, ast.IsNot)) for op in expr.ops
+    ):
+        for side in (expr.left, *expr.comparators):
+            if (
+                isinstance(side, ast.Call)
+                and isinstance(side.func, ast.Name)
+                and side.func.id == "type"
+            ):
+                return True
+    return False
+
+
+def _is_dynamic_postcondition_compare(expr: ast.expr) -> bool:
+    if not isinstance(expr, ast.Compare):
+        return False
+    if not any(isinstance(op, (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)) for op in expr.ops):
+        return False
+    sides = (expr.left, *expr.comparators)
+    return all(not isinstance(side, ast.Constant) for side in sides)
+
+
+def _lossy_priv_collapse_target(
+    comp: ast.GeneratorExp | ast.ListComp | ast.SetComp, rel: str
+) -> str | None:
+    if rel.startswith("scripts/security/"):
+        return None
+    for gen in comp.generators:
+        if (
+            isinstance(gen.iter, (ast.Tuple, ast.List, ast.Set))
+            and gen.iter.elts
+            and all(
+                isinstance(item, ast.Constant) and isinstance(item.value, str)
+                for item in gen.iter.elts
+            )
+        ):
+            return None
+    loop_targets: set[str] = set()
+    for gen in comp.generators:
+        loop_targets.update(_iter_target_names(gen.target))
+
+    def _scan_elt(node: ast.expr) -> str | None:
+        if _is_type_check_expr(node) or _is_dynamic_postcondition_compare(node):
+            return None
+        if isinstance(node, ast.BoolOp):
+            for val in node.values:
+                hit = _scan_elt(val)
+                if hit is not None:
+                    return hit
+            return None
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return _scan_elt(node.operand)
+        if isinstance(node, ast.IfExp):
+            for branch in (node.test, node.body, node.orelse):
+                hit = _scan_elt(branch)
+                if hit is not None:
+                    return hit
+            return None
+        hits = _expr_priv_identifiers(node, loop_targets=loop_targets)
+        return hits[0] if hits else None
+
+    return _scan_elt(comp.elt)
+
+
 def _in_unbounded_read_scope(relative_path: str) -> bool:
     return any(relative_path.startswith(prefix) for prefix in _UNBOUNDED_READ_PREFIXES)
 
@@ -1424,6 +1573,20 @@ class _BoundaryVisitor(ast.NodeVisitor):
                 self.http_opener_locals[target.id] = opener_origin
             else:
                 self.http_opener_locals.pop(target.id, None)
+
+            if _is_priv_identifier(target.id):
+                if _is_fail_open_or_true(value) and not _expr_priv_identifiers(value):
+                    self._record(
+                        value.lineno, "fail-open-priv-bool-default", f"{target.id} or True"
+                    )
+                else:
+                    is_get_true, key_lit = _is_dict_get_true(value)
+                    if is_get_true and (key_lit is None or not _is_priv_identifier(key_lit)):
+                        self._record(
+                            value.lineno,
+                            "fail-open-priv-bool-default",
+                            f"{target.id}=.get(..., True)",
+                        )
         elif isinstance(target, (ast.Tuple, ast.List, ast.Starred)):
             for name in _iter_target_names(target):
                 self._invalidate_name(name)
@@ -1558,6 +1721,13 @@ class _BoundaryVisitor(ast.NodeVisitor):
             self._check_env_export_text(node.lineno, node.value, node=None)
         self.generic_visit(node)
 
+    def visit_BoolOp(self, node: ast.BoolOp) -> None:
+        if _is_fail_open_or_true(node):
+            hits = _expr_priv_identifiers(node)
+            if hits:
+                self._record(node.lineno, "fail-open-priv-bool-default", f"{hits[0]} or True")
+        self.generic_visit(node)
+
     def visit_Call(self, node: ast.Call) -> None:
         name = _qualified_name(node.func, self.aliases) or ""
         attr = node.func.attr if isinstance(node.func, ast.Attribute) else ""
@@ -1569,6 +1739,7 @@ class _BoundaryVisitor(ast.NodeVisitor):
         self._check_display_sink(node, name, attr)
         self._check_executable_mode(node, name, attr)
         self._check_unbounded_read(node, name, attr)
+        self._check_av13_call(node, name)
 
         self.generic_visit(node)
 
@@ -1759,6 +1930,20 @@ class _BoundaryVisitor(ast.NodeVisitor):
             if name in _BOUNDED_READ_QNAMES:
                 return
             self._record(node.lineno, "unbounded-file-read", f"Path.{attr}")
+
+    def _check_av13_call(self, node: ast.Call, name: str) -> None:
+        is_get_true, key_lit = _is_dict_get_true(node)
+        if is_get_true and key_lit is not None and _is_priv_identifier(key_lit):
+            self._record(node.lineno, "fail-open-priv-bool-default", f".get({key_lit!r}, True)")
+        if (
+            name in {"any", "all", "builtins.any", "builtins.all"}
+            and node.args
+            and isinstance(node.args[0], (ast.GeneratorExp, ast.ListComp, ast.SetComp))
+        ):
+            hit = _lossy_priv_collapse_target(node.args[0], self.relative_path)
+            if hit is not None:
+                fn = "any" if name.endswith("any") else "all"
+                self._record(node.lineno, "lossy-priv-flag-collapse", f"{fn}(...{hit}...)")
 
 
 def scan_source(source: str, relative_path: str) -> list[Finding]:
