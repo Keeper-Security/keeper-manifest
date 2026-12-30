@@ -21,14 +21,19 @@ from typing import Any
 from keeper_manifest.core.boundaries.env_export import validate_export_var_name
 from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.safe_subprocess import (
+    COMMANDER_TOP_LEVEL_BOOL_FLAGS,
+    COMMANDER_TOP_LEVEL_FLAGS,
+    COMMANDER_TOP_LEVEL_VALUE_FLAGS,
     DEFAULT_SAFE_ENV_KEYS,
     _check_windows_executable_trust,
+    build_safe_commander_argv,
     is_symlink_or_junction,
     reject_leading_dash,
     resolve_keeper_cli,
     resolve_safe_keeper_executable,
     run_isolated,
     trusted_system_path_dirs,
+    validate_commander_subcommand_argv,
 )
 from keeper_manifest.core.safe_subprocess import (
     resolve_executable as _resolve_executable,
@@ -1075,11 +1080,15 @@ def execvpe_replace(
 
 
 __all__ = [
+    "COMMANDER_TOP_LEVEL_BOOL_FLAGS",
+    "COMMANDER_TOP_LEVEL_FLAGS",
+    "COMMANDER_TOP_LEVEL_VALUE_FLAGS",
     "DEFAULT_SAFE_ENV_KEYS",
     "RepoToolExec",
     "ResolvedUserCommand",
     "TrustedToolExec",
     "UserCommandExec",
+    "build_safe_commander_argv",
     "execvpe_replace",
     "reject_leading_dash",
     "resolve_keeper_cli",
@@ -1087,4 +1096,5 @@ __all__ = [
     "run_bounded_popen_with_drain",
     "run_bounded_subprocess",
     "run_isolated",
+    "validate_commander_subcommand_argv",
 ]

@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from keeper_manifest.core.boundaries import exec as km_exec
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.redact import _redact_argv, redact_command_output
 from keeper_manifest.providers._commander.transport_helpers import (
@@ -252,15 +253,28 @@ class _TransportMixin(_TransportExecMixin):
         # globals), so when ``mc_params`` is provided we always go
         # in-process and pass the MC-scoped params to
         # ``EnterpriseInfoCommand.execute`` directly.
+        try:
+            km_exec.validate_commander_subcommand_argv(args)
+        except ValueError as exc:
+            raise CapabilityError(
+                reason=f"refused unsafe Commander enterprise-info argv: {exc}",
+                next_action="pass a valid enterprise-info subcommand without top-level flag overrides",
+            ) from exc
         if mc_params is not None or self._can_attempt_in_process_login():
             return self._run_enterprise_info_in_process(args, command=command, mc_params=mc_params)
-        base = [self._bin]
+        if not self._bin_path:
+            raise CapabilityError(
+                reason=f"keeper CLI not found or refused on PATH (looked up '{self._bin}')",
+                next_action="install Keeper Commander in a trusted directory or set KEEPER_BIN",
+            )
+        base = [self._bin_path]
         if self._config:
             base += ["--config", self._config]
+        cmd = km_exec.build_safe_commander_argv(base, args)
         env = self._subprocess_env()
         try:
             result = _bounded_subprocess_run(
-                base + args,
+                cmd,
                 timeout=_ENTERPRISE_INFO_TIMEOUT_SECONDS,
                 env=env,
             )
@@ -625,6 +639,13 @@ class _TransportMixin(_TransportExecMixin):
         self._vault_synced = False
 
     def _run_cmd(self, args: list[str]) -> str:
+        try:
+            km_exec.validate_commander_subcommand_argv(args)
+        except ValueError as exc:
+            raise CapabilityError(
+                reason=f"refused unsafe Commander subprocess argv: {exc}",
+                next_action="pass a valid Commander subcommand without top-level flag overrides",
+            ) from exc
         queued = self._enqueue_sharing_cmd_if_queued(args)
         if queued is not None:
             self._invalidate_local_vault_read_cache()
@@ -773,12 +794,19 @@ class _TransportMixin(_TransportExecMixin):
             base = [self._bin_path, "--batch-mode"]
             if self._config:
                 base += ["--config", self._config]
+            try:
+                cmd = km_exec.build_safe_commander_argv(base, args)
+            except ValueError as exc:
+                raise CapabilityError(
+                    reason=f"refused unsafe Commander subprocess argv: {exc}",
+                    next_action="pass a valid Commander subcommand without top-level flag overrides",
+                ) from exc
             env = self._subprocess_env()
             result = None
             for attempt in range(_COMMAND_RETRY_ATTEMPTS):
                 try:
                     result = _bounded_subprocess_run(
-                        base + args,
+                        cmd,
                         timeout=self._service_timeout,
                         env=env,
                     )
@@ -850,7 +878,12 @@ class _TransportMixin(_TransportExecMixin):
         stdin_payload = _build_batch_stdin_payload(command_lines)
         flat_batch_args = [token for line in command_lines for token in line]
 
-        base = [self._bin, "--batch-mode"]
+        if not self._bin_path:
+            raise CapabilityError(
+                reason=f"keeper CLI not found or refused on PATH (looked up '{self._bin}')",
+                next_action="install Keeper Commander in a trusted directory or set KEEPER_BIN",
+            )
+        base = [self._bin_path, "--batch-mode"]
         if self._config:
             base += ["--config", self._config]
 

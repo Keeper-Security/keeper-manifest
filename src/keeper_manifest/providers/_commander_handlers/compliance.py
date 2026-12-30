@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import unicodedata
 from base64 import urlsafe_b64encode
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.boundaries.exec import reject_leading_dash
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
@@ -261,7 +263,7 @@ class ComplianceHandler:
                         or change.uid_ref
                         or "evidence-stream"
                     ).strip()
-                    if not name or name.startswith("-"):
+                    if not name:
                         raise CapabilityError.from_command(
                             family=_EVIDENCE_STREAM_FAMILY,
                             command="audit-alert",
@@ -269,6 +271,43 @@ class ComplianceHandler:
                             uid_ref=change.uid_ref,
                             resource_type=change.resource_type,
                             next_action="set a non-empty alert title that does not start with '-'",
+                        )
+                    try:
+                        reject_leading_dash(name, label="alert name")
+                    except ValueError as exc:
+                        raise CapabilityError.from_command(
+                            family=_EVIDENCE_STREAM_FAMILY,
+                            command="audit-alert",
+                            reason=f"unsafe evidence-stream alert name {name!r}: {exc}",
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action="set a non-empty alert title that does not start with '-'",
+                        ) from exc
+                    try:
+                        reject_leading_dash(webhook_url, label="webhook_url")
+                    except ValueError as exc:
+                        raise CapabilityError.from_command(
+                            family=_EVIDENCE_STREAM_FAMILY,
+                            command="audit-alert",
+                            reason=f"unsafe evidence-stream webhook_url: {exc}",
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action="set an http:// or https:// webhook_url that does not start with '-'",
+                        ) from exc
+                    if any(
+                        ch.isspace()
+                        or ord(ch) < 32
+                        or 0x7F <= ord(ch) <= 0x9F
+                        or unicodedata.category(ch) in {"Cc", "Cf", "Zs", "Zl", "Zp"}
+                        for ch in webhook_url
+                    ) or not webhook_url.lower().startswith(("http://", "https://")):
+                        raise CapabilityError.from_command(
+                            family=_EVIDENCE_STREAM_FAMILY,
+                            command="audit-alert",
+                            reason="unsafe evidence-stream webhook_url: must be an http(s) URL without whitespace or control characters",
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action="set a valid http:// or https:// webhook_url",
                         )
                     extras = self._extra_secrets_fn() if self._extra_secrets_fn is not None else ()
                     if change.kind is ChangeKind.CREATE:

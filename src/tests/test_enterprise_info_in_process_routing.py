@@ -168,7 +168,7 @@ def test_discover_enterprise_falls_back_to_subprocess_when_no_in_process(
     )
 
     assert out == "[]"
-    assert captured["cmd"][1:] == ["enterprise-info", "-n", "-v", "--format", "json"]
+    assert captured["cmd"][1:] == ["--", "enterprise-info", "-n", "-v", "--format", "json"]
 
 
 def test_enterprise_info_in_process_handles_format_json(

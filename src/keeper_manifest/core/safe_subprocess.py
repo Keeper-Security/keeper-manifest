@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,11 +98,164 @@ def _is_blocked_env_key(key: str) -> bool:
     return upper in _BLOCKED_ENV_KEYS or upper.startswith(_BLOCKED_ENV_PREFIXES)
 
 
+# Exact Commander v18.2.2 top-level option strings from keepercommander/__main__.py:279-350.
+COMMANDER_TOP_LEVEL_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "--config",
+        "--batch-file",
+        "--data-dir",
+        "--server",
+        "--proxy",
+        "--user",
+        "--password",
+        "--launched-with-shortcut",
+        "-ks",
+        "-ku",
+        "-kp",
+        "-lwsc",
+    }
+)
+COMMANDER_TOP_LEVEL_BOOL_FLAGS: frozenset[str] = frozenset(
+    {
+        "--version",
+        "--debug",
+        "--silent",
+        "--batch-mode",
+        "--skip-scan",
+        "--unmask-all",
+        "--fail-on-throttle",
+        "--new-login",
+        "--config-file",
+    }
+)
+COMMANDER_TOP_LEVEL_FLAGS: frozenset[str] = (
+    COMMANDER_TOP_LEVEL_VALUE_FLAGS | COMMANDER_TOP_LEVEL_BOOL_FLAGS
+)
+_COMMANDER_SHORT_VALUE_FLAGS: tuple[str, ...] = ("-ks", "-ku", "-kp", "-lwsc")
+_ALLOWED_SUBCOMMAND_SHARED_FLAGS: dict[tuple[str, ...], frozenset[str]] = {
+    ("pam", "project", "extend"): frozenset({"--config"}),
+    ("pam", "project", "update"): frozenset({"--config"}),
+    ("pam", "project", "import"): frozenset({"--config"}),
+    ("pam", "project", "kcm-cleanup"): frozenset({"--config"}),
+    ("pam", "rotation", "edit"): frozenset({"--config"}),
+    ("pam", "saas", "set"): frozenset({"--user"}),
+    ("pam", "action", "service", "add"): frozenset({"--user"}),
+    ("pam", "action", "service", "remove"): frozenset({"--user"}),
+}
+_SUBCOMMAND_BOOL_FLAGS: frozenset[str] = frozenset(
+    {
+        "--force",
+        "--dry-run",
+        "--enable",
+        "--disable",
+        "--on-demand",
+        "--schedule-only",
+    }
+)
+
+
+def _normalize_commander_flag_token(token: str) -> str:
+    """Normalize NFKC/whitespace/invisible characters on a CLI token for fail-closed matching."""
+    nfkc = unicodedata.normalize("NFKC", token)
+    cleaned = "".join(
+        ch for ch in nfkc if unicodedata.category(ch) not in {"Cc", "Cf", "Zs", "Zl", "Zp"}
+    )
+    return cleaned.strip().lower()
+
+
+def _match_commander_top_level_flag(token: str) -> str | None:
+    """Return the matched Commander top-level flag name if *token* matches one, else None."""
+    norm = _normalize_commander_flag_token(token)
+    head, _, _ = norm.partition("=")
+    if head in COMMANDER_TOP_LEVEL_FLAGS:
+        return head
+    for short_flag in _COMMANDER_SHORT_VALUE_FLAGS:
+        if head.startswith(short_flag):
+            return short_flag
+    return None
+
+
+def _allowed_shared_flags_for_argv(args: Sequence[str]) -> frozenset[str]:
+    norm_tokens = [_normalize_commander_flag_token(tok) for tok in args[:4]]
+    for prefix_len in (4, 3):
+        if len(norm_tokens) >= prefix_len:
+            prefix = tuple(norm_tokens[:prefix_len])
+            if prefix in _ALLOWED_SUBCOMMAND_SHARED_FLAGS:
+                return _ALLOWED_SUBCOMMAND_SHARED_FLAGS[prefix]
+    return frozenset()
+
+
+_FORBIDDEN_ARGV_LINEBREAK_CHARS: tuple[str, ...] = (
+    "\x00",
+    "\n",
+    "\r",
+    "\x0b",
+    "\x0c",
+    "\u0085",
+    "\u2028",
+    "\u2029",
+)
+
+
+def validate_commander_subcommand_argv(args: Sequence[str]) -> list[str]:
+    """Fail-closed validation of Commander subcommand argv against top-level flag hoisting.
+
+    Rejects empty argvs, non-subcommand first tokens (``-...`` or ``shell``),
+    control/invisible chars in flag tokens, and any Commander top-level flag
+    except explicitly allowlisted subcommand-scoped shared flags (``--config``
+    for ``pam project`` / ``pam rotation edit``; ``--user`` for ``pam saas set``
+    / ``pam action service``) appearing in option position rather than as an
+    operand value.
+    """
+    if not args:
+        raise ValueError("Commander subcommand argv must not be empty")
+    validated: list[str] = []
+    for idx, token in enumerate(args):
+        if not isinstance(token, str) or any(ch in token for ch in _FORBIDDEN_ARGV_LINEBREAK_CHARS):
+            raise ValueError(f"Commander argv[{idx}] must be a string without NUL or newline bytes")
+        validated.append(token)
+
+    first_norm = _normalize_commander_flag_token(validated[0])
+    if not first_norm or first_norm.startswith("-") or first_norm == "shell":
+        raise ValueError(
+            f"Commander subcommand must begin with a subcommand verb, got {validated[0]!r}"
+        )
+
+    allowed_shared = _allowed_shared_flags_for_argv(validated)
+    for idx, token in enumerate(validated):
+        matched = _match_commander_top_level_flag(token)
+        if matched is None:
+            continue
+        is_exact_unobfuscated = token == matched or token.startswith(f"{matched}=")
+        prev_token = validated[idx - 1] if idx > 0 else ""
+        prev_awaits_value = (
+            bool(prev_token)
+            and prev_token.startswith("-")
+            and "=" not in prev_token
+            and prev_token not in _SUBCOMMAND_BOOL_FLAGS
+        )
+        if matched in allowed_shared and is_exact_unobfuscated and not prev_awaits_value:
+            continue
+        raise ValueError(
+            f"refused Commander top-level flag {matched!r} in subcommand argv token {token!r}"
+        )
+    return validated
+
+
+def build_safe_commander_argv(base: Sequence[str], args: Sequence[str]) -> list[str]:
+    """Validate *args* and return ``[*base, '--', *args]`` so Commander stops option parsing."""
+    validated_args = validate_commander_subcommand_argv(args)
+    base_list = list(base)
+    if base_list and base_list[-1] == "--":
+        return [*base_list, *validated_args]
+    return [*base_list, "--", *validated_args]
+
+
 def reject_leading_dash(value: str, *, label: str) -> str:
     """Reject strings starting with ``-`` or containing NUL/newlines to prevent option injection."""
-    if not isinstance(value, str) or any(ch in value for ch in ("\x00", "\n", "\r")):
+    if not isinstance(value, str) or any(ch in value for ch in _FORBIDDEN_ARGV_LINEBREAK_CHARS):
         raise ValueError(f"{label} must be a string without NUL or newline bytes")
-    if value.startswith("-"):
+    if value.startswith("-") or _normalize_commander_flag_token(value).startswith("-"):
         raise ValueError(f"{label} must not start with '-'")
     return value
 
@@ -1881,7 +2035,11 @@ def run_isolated(
 
 
 __all__ = [
+    "COMMANDER_TOP_LEVEL_BOOL_FLAGS",
+    "COMMANDER_TOP_LEVEL_FLAGS",
+    "COMMANDER_TOP_LEVEL_VALUE_FLAGS",
     "DEFAULT_SAFE_ENV_KEYS",
+    "build_safe_commander_argv",
     "reject_leading_dash",
     "resolve_executable",
     "resolve_keeper_cli",
@@ -1891,4 +2049,5 @@ __all__ = [
     "scrubbed_env",
     "trusted_system_path",
     "trusted_system_path_dirs",
+    "validate_commander_subcommand_argv",
 ]

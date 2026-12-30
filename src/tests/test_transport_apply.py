@@ -44,7 +44,7 @@ def test_apply_transport_subprocess_returns_stdout(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(transport_mixin.subprocess, "run", _run)
 
     assert provider._run_cmd(["whoami"]) == "ok\n"
-    assert seen == [["keeper", "--batch-mode", "whoami"]]
+    assert seen == [["keeper", "--batch-mode", "--", "whoami"]]
 
 
 def test_apply_transport_subprocess_error_raises_capability_error(

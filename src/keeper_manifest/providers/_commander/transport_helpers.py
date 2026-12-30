@@ -15,6 +15,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 from collections.abc import Callable
 from typing import Any
 
@@ -202,10 +203,22 @@ def _stderr_shows_rotation_set_record_rotation_http_500(stderr: str) -> bool:
     )
 
 
-def _validate_and_escape_batch_arg(arg: str) -> str:
+_NEGATIVE_INT_RE = re.compile(r"^-\d+$")
+_BATCH_ALLOWED_SHARED_FLAGS: frozenset[str] = frozenset({"--config", "--user"})
+
+
+def _validate_and_escape_batch_arg(arg: str, *, allow_flag: bool = True) -> str:
     """Validate and double-quote a single argument token for ``keeper --batch-mode`` stdin."""
-    if _BATCH_CONTROL_CHAR_RE.search(arg) or any(
-        ord(c) < 32 or 0x7F <= ord(c) <= 0x9F or (c.isspace() and c != " ") for c in arg
+    if (
+        not isinstance(arg, str)
+        or _BATCH_CONTROL_CHAR_RE.search(arg)
+        or any(
+            ord(c) < 32
+            or 0x7F <= ord(c) <= 0x9F
+            or (c.isspace() and c != " ")
+            or unicodedata.category(c) == "Cf"
+            for c in arg
+        )
     ):
         raise CapabilityError(
             reason=(
@@ -214,13 +227,39 @@ def _validate_and_escape_batch_arg(arg: str) -> str:
             ),
             next_action="Clean input parameters and retry",
         )
+    norm_arg = unicodedata.normalize("NFKC", arg).strip().lower()
+    head, _, _ = norm_arg.partition("=")
+    if head in km_exec.COMMANDER_TOP_LEVEL_FLAGS or any(
+        head.startswith(sf) for sf in ("-ks", "-ku", "-kp", "-lwsc")
+    ):
+        if not (
+            allow_flag
+            and head in _BATCH_ALLOWED_SHARED_FLAGS
+            and (arg == head or arg.startswith(f"{head}="))
+        ):
+            raise CapabilityError(
+                reason=f"Command injection vulnerability detected: Commander top-level flag {arg!r} is forbidden in batch arguments",
+                next_action="Clean input parameters and retry",
+            )
+    if not allow_flag and norm_arg.startswith("-") and not _NEGATIVE_INT_RE.fullmatch(norm_arg):
+        raise CapabilityError(
+            reason=f"Command injection vulnerability detected: option operand {arg!r} must not start with '-'",
+            next_action="Clean input parameters and retry",
+        )
     escaped_arg = arg.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped_arg}"'
 
 
 def _format_batch_command_line(cmd: list[str]) -> str:
     """Format a command argv list into a single escaped batch stdin line."""
-    return " ".join(_validate_and_escape_batch_arg(arg) for arg in cmd)
+    try:
+        validated_cmd = km_exec.validate_commander_subcommand_argv(cmd)
+    except ValueError as exc:
+        raise CapabilityError(
+            reason=f"Command injection vulnerability detected: {exc}",
+            next_action="Clean input parameters and retry",
+        ) from exc
+    return " ".join(_validate_and_escape_batch_arg(arg) for arg in validated_cmd)
 
 
 def _build_batch_stdin_payload(command_lines: list[list[str]]) -> str:

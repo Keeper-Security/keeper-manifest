@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import json
+import unicodedata
 from collections import deque
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+from keeper_manifest.core.boundaries.exec import reject_leading_dash
 from keeper_manifest.core.errors import (
     CapabilityError,
     OwnershipError,
@@ -1225,6 +1227,28 @@ class _PamCoreDiscoverMixin:
 
     def get_pam_rotation_state(self, uid: str) -> dict[str, Any]:
         """Return Commander rotation settings for a PAM user record."""
+        try:
+            reject_leading_dash(uid, label="record_uid")
+        except ValueError as exc:
+            raise CapabilityError.from_command(
+                family="keeper-pam.v1",
+                command="pam rotation info",
+                reason=f"unsafe PAM rotation record_uid: {exc}",
+                next_action="pass a valid non-flag PAM record UID",
+            ) from exc
+        if not uid or any(
+            ch.isspace()
+            or ord(ch) < 32
+            or 0x7F <= ord(ch) <= 0x9F
+            or unicodedata.category(ch) in {"Cc", "Cf", "Zs", "Zl", "Zp"}
+            for ch in uid
+        ):
+            raise CapabilityError.from_command(
+                family="keeper-pam.v1",
+                command="pam rotation info",
+                reason="unsafe PAM rotation record_uid: must be non-empty without whitespace or control characters",
+                next_action="pass a valid non-flag PAM record UID",
+            )
         if not self._supports_rotation_info_json():
             return {}
         raw = self._run_cmd(["pam", "rotation", "info", "--record-uid", uid, "--format", "json"])
