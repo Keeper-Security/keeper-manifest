@@ -223,6 +223,12 @@
   },
   {
     "path": "src/keeper_manifest/core/boundaries/exec.py",
+    "scope": "_run_with_windows_job_object",
+    "sink": "subprocess.Popen",
+    "count": 2
+  },
+  {
+    "path": "src/keeper_manifest/core/boundaries/exec.py",
     "scope": "execvpe_replace",
     "sink": "os.execvpe",
     "count": 1

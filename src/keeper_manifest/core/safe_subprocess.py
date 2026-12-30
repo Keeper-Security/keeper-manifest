@@ -7,7 +7,6 @@ import ctypes
 import math
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -466,8 +465,16 @@ def _check_single_candidate_path(
     if not in_active_keeper_venv:
         for root in untrusted_roots:
             if _is_path_within(candidate_path, root):
+                hint = ""
+                if os.name != "nt":
+                    try:
+                        home_dir = os.path.realpath(os.path.expanduser("~"))
+                        if os.path.normcase(os.path.realpath(root)) == os.path.normcase(home_dir):
+                            hint = " (hint: cd into a project subdirectory outside $HOME)"
+                    except OSError:
+                        pass
                 raise FileNotFoundError(
-                    f"Executable {name!r} {kind} inside untrusted directory: {root}"
+                    f"Executable {name!r} {kind} inside untrusted directory: {root}{hint}"
                 )
         git_root = _find_git_root(candidate_path)
         if git_root is not None and not _is_homebrew_root_git_exempt(candidate_path, git_root):
@@ -1294,7 +1301,10 @@ def _check_writable_untrusted_parent(name: str, resolved: str) -> None:
             if not stat.S_ISREG(file_st.st_mode):
                 raise FileNotFoundError(f"Executable {name!r} is not a regular file: {candidate}")
             if _is_mode_writable_untrusted(target_path, file_st):
-                raise FileNotFoundError(f"Executable {name!r} is group/world-writable: {candidate}")
+                hint = f" (hint: run 'chmod go-w {candidate}')" if os.name != "nt" else ""
+                raise FileNotFoundError(
+                    f"Executable {name!r} is group/world-writable: {candidate}{hint}"
+                )
             if file_st.st_uid not in allowed_owners:
                 raise FileNotFoundError(f"Executable {name!r} has untrusted owner: {candidate}")
         cur = os.path.dirname(candidate)
@@ -1309,8 +1319,13 @@ def _check_writable_untrusted_parent(name: str, resolved: str) -> None:
                         f"Executable {name!r} ancestor directory could not be inspected: {cur}"
                     ) from exc
                 if _is_mode_writable_untrusted(cur, st):
+                    hint = (
+                        f" (hint: run 'chmod go-w {cur}' or set 'umask 0022')"
+                        if os.name != "nt"
+                        else ""
+                    )
                     raise FileNotFoundError(
-                        f"Executable {name!r} resides in group/world-writable directory: {cur}"
+                        f"Executable {name!r} resides in group/world-writable directory: {cur}{hint}"
                     )
                 if st.st_uid not in allowed_owners:
                     raise FileNotFoundError(
@@ -1381,6 +1396,30 @@ def _reject_untrusted_executable(
                 pending.append((next_path, True, active_chain | {next_norm}))
 
 
+def _which_in_dirs(name: str, dirs: Sequence[str]) -> str | None:
+    """Resolve *name* strictly within *dirs* without implicitly searching ``cwd``."""
+    if os.name == "nt":
+        raw_pathext = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        pathext = [ext for ext in raw_pathext.split(os.pathsep) if ext]
+        if not pathext:
+            pathext = [".COM", ".EXE", ".BAT", ".CMD"]
+        lower_name = name.lower()
+        if any(lower_name.endswith(ext.lower()) for ext in pathext):
+            candidates: tuple[str, ...] = (name,)
+        else:
+            candidates = tuple(f"{name}{ext.lower()}" for ext in pathext)
+    else:
+        candidates = (name,)
+    for directory in dirs:
+        if not directory or not os.path.isdir(directory):
+            continue
+        for cand_name in candidates:
+            candidate = os.path.join(directory, cand_name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
 def resolve_executable(
     name: str,
     *,
@@ -1413,7 +1452,7 @@ def resolve_executable(
     ]
     if not safe_dirs:
         raise FileNotFoundError(f"Executable {name!r} not found in safe PATH")
-    found = shutil.which(name, path=os.pathsep.join(safe_dirs))
+    found = _which_in_dirs(name, safe_dirs)
     if not found:
         raise FileNotFoundError(f"Executable {name!r} not found in safe PATH")
     resolved = os.path.abspath(found)
@@ -1570,7 +1609,10 @@ def _check_explicit_pin_executable(name: str, resolved: str) -> None:
             if not os.access(cand, os.X_OK):
                 raise FileNotFoundError(f"Executable {name!r} is not executable: {cand}")
             if _is_mode_writable_untrusted(target_path, file_st):
-                raise FileNotFoundError(f"Executable {name!r} is group/world-writable: {cand}")
+                hint = f" (hint: run 'chmod go-w {cand}')" if os.name != "nt" else ""
+                raise FileNotFoundError(
+                    f"Executable {name!r} is group/world-writable: {cand}{hint}"
+                )
             if allowed_owners is not None and file_st.st_uid not in allowed_owners:
                 raise FileNotFoundError(f"Executable {name!r} has untrusted owner: {cand}")
         cur = os.path.dirname(cand)
@@ -1585,8 +1627,13 @@ def _check_explicit_pin_executable(name: str, resolved: str) -> None:
                         f"Executable {name!r} ancestor directory could not be inspected: {cur}"
                     ) from exc
                 if _is_mode_writable_untrusted(cur, st):
+                    hint = (
+                        f" (hint: run 'chmod go-w {cur}' or set 'umask 0022')"
+                        if os.name != "nt"
+                        else ""
+                    )
                     raise FileNotFoundError(
-                        f"Executable {name!r} resides in group/world-writable directory: {cur}"
+                        f"Executable {name!r} resides in group/world-writable directory: {cur}{hint}"
                     )
                 if allowed_owners is not None and st.st_uid not in allowed_owners:
                     raise FileNotFoundError(
@@ -1701,7 +1748,7 @@ def resolve_safe_keeper_executable(
             for entry in raw_path.split(os.pathsep)
             if entry and entry != "." and os.path.isabs(entry)
         ]
-        first_hit = shutil.which(name, path=os.pathsep.join(safe_dirs)) if safe_dirs else None
+        first_hit = _which_in_dirs(name, safe_dirs) if safe_dirs else None
         if first_hit is not None:
             first_abs = os.path.abspath(first_hit)
             if _is_in_active_interpreter_bin(first_abs):
@@ -1709,7 +1756,7 @@ def resolve_safe_keeper_executable(
                 for dir_entry in safe_dirs:
                     if os.path.normcase(os.path.abspath(dir_entry)) == first_parent:
                         continue
-                    alt_hit = shutil.which(name, path=dir_entry)
+                    alt_hit = _which_in_dirs(name, [dir_entry])
                     if not alt_hit:
                         continue
                     try:

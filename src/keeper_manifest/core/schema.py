@@ -5,7 +5,7 @@ Uses jsonschema if available; falls back to typed-model validation for
 
 Phase 0 (PAM parity program): every packaged ``*.v1`` family resolves via
 ``schema: <family>.v1`` (or legacy ``version`` + ``name`` for PAM). See
-``docs/PAM_PARITY_PROGRAM.md``.
+``docs/capabilities/CAPABILITY_MATRIX.md``.
 """
 
 from __future__ import annotations

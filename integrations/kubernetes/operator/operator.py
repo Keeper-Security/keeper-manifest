@@ -257,13 +257,18 @@ _EXACT_CONFLICTING_AUTH_ENV_VARS = frozenset(
         "TF_VAR_ksm_config",
     }
 )
+_EXACT_CONFLICTING_AUTH_ENV_VARS_UPPER = frozenset(
+    key.upper() for key in _EXACT_CONFLICTING_AUTH_ENV_VARS
+)
+_BENIGN_NON_AUTH_ENV_VARS_UPPER = frozenset(key.upper() for key in _BENIGN_NON_AUTH_ENV_VARS)
 
 
 def _is_keeper_or_ksm_env_var(name: str) -> bool:
+    upper = name.upper()
     return (
-        name in _EXACT_CONFLICTING_AUTH_ENV_VARS
-        or name.startswith("KSM_")
-        or (name.startswith("KEEPER_") and not name.startswith(_OPERATOR_TUNING_ENV_PREFIX))
+        upper in _EXACT_CONFLICTING_AUTH_ENV_VARS_UPPER
+        or upper.startswith("KSM_")
+        or (upper.startswith("KEEPER_") and not upper.startswith(_OPERATOR_TUNING_ENV_PREFIX))
     )
 
 
@@ -271,10 +276,11 @@ def _is_conflicting_ambient_auth_var(name: str, value: str) -> bool:
     cleaned = value.strip()
     if not cleaned:
         return False
-    if name in _BENIGN_NON_AUTH_ENV_VARS:
+    upper = name.upper()
+    if upper in _BENIGN_NON_AUTH_ENV_VARS_UPPER:
         return False
     # Disabling config autodiscovery explicitly ("0") is safe/hardened; any other value conflicts.
-    if name == "KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY" and cleaned in {"0", "false", "no"}:
+    if upper == "KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY" and cleaned in {"0", "false", "no"}:
         return False
     return _is_keeper_or_ksm_env_var(name)
 

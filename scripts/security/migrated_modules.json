@@ -2,6 +2,8 @@
   "description": "100% of non-backing production Python modules migrated onto src/keeper_manifest/core/boundaries/* (zero waivers).",
   "modules": [
     "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/__init__.py",
+    "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/__main__.py",
+    "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/cli.py",
     "src/keeper-manifest-drift-watch/keeper_manifest_drift_watch/drift_watch.py",
     "src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/__init__.py",
     "src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/mock_provider.py",

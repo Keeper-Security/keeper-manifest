@@ -22,10 +22,13 @@ from keeper_manifest.core.boundaries.env_export import validate_export_var_name
 from keeper_manifest.core.child_cwd import child_env_for_private_cwd, private_child_cwd
 from keeper_manifest.core.safe_subprocess import (
     DEFAULT_SAFE_ENV_KEYS,
+    _check_windows_executable_trust,
+    is_symlink_or_junction,
     reject_leading_dash,
     resolve_keeper_cli,
     resolve_safe_keeper_executable,
     run_isolated,
+    trusted_system_path_dirs,
 )
 from keeper_manifest.core.safe_subprocess import (
     resolve_executable as _resolve_executable,
@@ -34,6 +37,7 @@ from keeper_manifest.core.safe_subprocess import (
     scrubbed_env as _scrubbed_env,
 )
 
+_STDLIB_SUBPROCESS_RUN = subprocess.run
 _EXEC_TOKEN = object()
 _ALLOWED_TRUSTED_ENV_EXTRA: frozenset[str] = frozenset(
     {
@@ -279,6 +283,16 @@ class UserCommandExec:
         if any("\x00" in part for part in argv):
             raise ValueError("command argv entries must not contain NUL bytes")
         safe_env = _validate_user_command_env(env)
+        if os.name == "nt" and timeout is not None and subprocess.run is _STDLIB_SUBPROCESS_RUN:
+            return _run_with_windows_job_object(
+                argv,
+                cwd=command.cwd,
+                env=safe_env,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+                timeout=timeout,
+            )
         return subprocess.run(
             argv,
             cwd=command.cwd,
@@ -706,6 +720,152 @@ def _terminate_windows_job_and_reap(
             pass
     except OSError:
         pass
+
+
+def _resolve_windows_taskkill() -> str | None:
+    """Resolve ``taskkill.exe`` strictly from trusted Windows OS system dirs (never PATH/env)."""
+    from pathlib import Path  # noqa: PLC0415
+
+    for raw_dir in trusted_system_path_dirs():
+        if not raw_dir:
+            continue
+        dir_path = Path(raw_dir)
+        candidate = dir_path / "taskkill.exe"
+        try:
+            if is_symlink_or_junction(dir_path) or is_symlink_or_junction(candidate):
+                continue
+            if not candidate.is_file():
+                continue
+            _check_windows_executable_trust(
+                "taskkill.exe",
+                str(candidate),
+                treat_drive_root_as_ancestor=True,
+            )
+            return str(candidate)
+        except (OSError, FileNotFoundError):
+            continue
+    return None
+
+
+def _taskkill_process_tree(pid: int) -> bool:
+    """Best-effort Windows process-tree termination fallback via ``taskkill.exe /T /F``."""
+    if pid <= 0:
+        return False
+    taskkill_exe = _resolve_windows_taskkill()
+    if taskkill_exe is None:
+        return False
+    try:
+        proc = _STDLIB_SUBPROCESS_RUN(
+            [taskkill_exe, "/PID", str(int(pid)), "/T", "/F"],
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5.0,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _run_with_windows_job_object(
+    argv: list[str],
+    *,
+    cwd: str,
+    env: dict[str, str],
+    stdin: int | None,
+    stdout: int | None,
+    stderr: int | None,
+    timeout: float,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run *argv* on Windows inside a kill-on-close Job Object with ``taskkill /T /F`` fallback."""
+    new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", _CREATE_NEW_PROCESS_GROUP)
+    try:
+        job: _WindowsJobObject | None = _WindowsJobObject()
+    except OSError:
+        job = None
+
+    if job is None:
+        proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            shell=False,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            creationflags=new_group,
+        )
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _taskkill_process_tree(proc.pid)
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            raise subprocess.TimeoutExpired(argv, timeout) from None
+        return subprocess.CompletedProcess(argv, rc, None, None)
+
+    try:
+        proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            shell=False,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            creationflags=new_group | _CREATE_SUSPENDED,
+        )
+    except BaseException:
+        job.close()
+        raise
+
+    assigned = False
+    try:
+        job.assign_process(proc.pid)
+        assigned = True
+        job.resume_process_threads(proc.pid)
+    except BaseException:
+        if assigned:
+            _terminate_windows_job_and_reap(job, proc)
+        else:
+            job.close()
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        raise
+
+    try:
+        rc = proc.wait(timeout=timeout)
+        return subprocess.CompletedProcess(argv, rc, None, None)
+    except subprocess.TimeoutExpired:
+        _terminate_windows_job_and_reap(job, proc)
+        if _win32_process_is_alive(proc.pid):
+            _taskkill_process_tree(proc.pid)
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        raise subprocess.TimeoutExpired(argv, timeout) from None
+    finally:
+        job.close()
 
 
 def _safe_close_pipes(

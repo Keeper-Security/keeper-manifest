@@ -18,6 +18,7 @@ import yaml
 from keeper_manifest.core.boundaries import exec as km_exec
 from keeper_manifest.core.boundaries import fs as km_fs
 from keeper_manifest.core.boundaries.exec import resolve_safe_keeper_executable
+from keeper_manifest.core.child_cwd import child_env_for_private_cwd
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord, Provider
@@ -70,7 +71,9 @@ def _kubectl_command_and_env(*args: str) -> tuple[list[str], dict[str, str]]:
             resource_type="keeper-k8s-eso.v1",
         ) from exc
     raw = os.environ.get(_KUBECONFIG_ENV)
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("KEEPER_", "KSM_"))}
+    env = child_env_for_private_cwd(
+        {k: v for k, v in os.environ.items() if not k.upper().startswith(("KEEPER_", "KSM_"))}
+    )
     if raw is None:
         return [kubectl_bin, *args], env
     cleaned = raw.strip()
