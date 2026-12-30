@@ -135,7 +135,7 @@ def render_table(rows: list[dict[str, Any]], *, min_score: float) -> str:
 
     if not rows:
         km_output.emit_rich_line(
-            f"No candidates found with score ≥ {min_score:.1f}",
+            f"No candidates found with score >= {min_score:.1f}",
             style="green",
             console=console,
         )
@@ -157,7 +157,7 @@ def render_table(rows: list[dict[str, Any]], *, min_score: float) -> str:
         )
 
     km_output.emit_rich_table(
-        f"Personal→Shared Promotion Candidates  (min-score ≥ {min_score:.1f})",
+        f"Personal->Shared Promotion Candidates  (min-score >= {min_score:.1f})",
         ["Score", "Title", "Type", "Signals", "Accessors", "Record UID"],
         table_rows,
         console=console,

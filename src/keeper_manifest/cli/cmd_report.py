@@ -41,7 +41,7 @@ Available reports:
   security-audit-report       Enterprise security-audit summary.
   vault-health                Vault posture findings from list + list-sf metadata.
   ksm-usage                   KSM app/share usage summary.
-  team-roles                  Enterprise team → roles → managed-node permission matrix (enterprise-info).
+  team-roles                  Enterprise team -> roles -> managed-node permission matrix (enterprise-info).
   team-report                 Enterprise team rows from enterprise-info.
   role-report                 Per-role enforcement, members, and scoped nodes (enterprise-info + enterprise-role).
   personal-shared-candidates  Personal-vault records exhibiting shared-secret behaviour (promotion candidates).
@@ -401,7 +401,7 @@ def report_team_roles(
     sanitize_uids: bool,
     keeper_bin: str | None,
 ) -> None:
-    """Enterprise team → roles → permission matrix from ``keeper enterprise-info``."""
+    """Enterprise team -> roles -> permission matrix from ``keeper enterprise-info``."""
     from keeper_manifest.cli._report.team_roles import run_team_roles_report
 
     _run_and_emit_json_report(
@@ -543,7 +543,7 @@ def report_personal_shared_candidates(
 
     Scores each record by up to four signals (multi-user access, shared-asset
     naming, personal-root placement, unprotected rotation target).  Records
-    with a combined score ≥ ``--min-score`` are reported as promotion
+    with a combined score >= ``--min-score`` are reported as promotion
     candidates.
 
     Output modes: Rich table (default), ``--json`` for machine-readable

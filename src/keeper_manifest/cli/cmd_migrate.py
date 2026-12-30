@@ -646,7 +646,7 @@ def migrate_plan(
     "uid_map_path",
     default=None,
     type=click.Path(),
-    help="YAML file mapping uid_ref → actual KSM UID (the uid-map.yaml emitted by `migrate plan`).",
+    help="YAML file mapping uid_ref -> actual KSM UID (the uid-map.yaml emitted by `migrate plan`).",
 )
 @click.option(
     "--mode",
@@ -894,7 +894,7 @@ def migrate_apply(
             km_output.emit_rich_segments(
                 [
                     (
-                        f"⚠  uid-map at {scrub_migration_text(uid_map_path)} is empty or has only template values.",
+                        f"{_status_glyph('!', '[!]')} uid-map at {scrub_migration_text(uid_map_path)} is empty or has only template values.",
                         "yellow",
                     ),
                 ],

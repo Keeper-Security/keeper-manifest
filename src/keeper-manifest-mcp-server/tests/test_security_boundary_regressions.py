@@ -233,6 +233,30 @@ def _setup_fake_cli_workspace(tmp_path, monkeypatch, cli_body: str):
 
 
 def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        process_query_limited_information = 0x1000
+        still_active = 259
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.GetExitCodeProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        h_proc = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not h_proc or h_proc == ctypes.c_void_p(-1).value:
+            return False
+        try:
+            exit_code = ctypes.c_uint32(0)
+            if not kernel32.GetExitCodeProcess(h_proc, ctypes.byref(exit_code)):
+                return True
+            return int(exit_code.value) == still_active
+        finally:
+            kernel32.CloseHandle(h_proc)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -248,12 +272,31 @@ def _reap_stray_pids(pids: list[int]) -> None:
 
     self_pid = os.getpid()
     safe_pids = [pid for pid in set(pids) if pid > 1 and pid != self_pid]
-    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
-    for pid in safe_pids:
-        try:
-            os.kill(pid, sigkill)
-        except OSError:
-            pass
+    if os.name == "nt":
+        import ctypes
+
+        process_terminate = 0x0001
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.TerminateProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        for pid in safe_pids:
+            h_proc = kernel32.OpenProcess(process_terminate, False, pid)
+            if h_proc and h_proc != ctypes.c_void_p(-1).value:
+                try:
+                    kernel32.TerminateProcess(h_proc, 1)
+                finally:
+                    kernel32.CloseHandle(h_proc)
+    else:
+        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        for pid in safe_pids:
+            try:
+                os.kill(pid, sigkill)
+            except OSError:
+                pass
     deadline = time.monotonic() + 0.4
     for pid in safe_pids:
         while _pid_alive(pid) and time.monotonic() < deadline:

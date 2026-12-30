@@ -45,6 +45,9 @@ def test_server_exposes_nine_tools() -> None:
     metadata = asyncio.run(list_tool_metadata())
     assert metadata["name"] == "keeper-manifest-mcp"
     assert metadata["version"] == version("keeper-manifest-mcp-server")
+    if hasattr(app, "_mcp_server") and hasattr(app._mcp_server, "create_initialization_options"):
+        init_opts = app._mcp_server.create_initialization_options()
+        assert init_opts.server_version == metadata["version"]
     assert {tool["name"] for tool in metadata["tools"]} == EXPECTED_TOOLS
     assert len(metadata["tools"]) == 17
     assert all(tool["mutation"] is False for tool in metadata["tools"])

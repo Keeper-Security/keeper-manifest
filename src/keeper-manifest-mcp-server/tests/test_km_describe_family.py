@@ -307,6 +307,9 @@ print(json.dumps({
         "PYTHONDONTWRITEBYTECODE": "1",
         "KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY": "0",
     }
+    for win_key in ("SYSTEMROOT", "WINDIR"):
+        if win_key in os.environ:
+            env[win_key] = os.environ[win_key]
     proc = subprocess.run(
         [sys.executable, "-B", "-c", probe_code],
         env=env,
@@ -372,6 +375,9 @@ print(json.dumps({"res": res, "loaded_forbidden": loaded_forbidden}))
         "PYTHONDONTWRITEBYTECODE": "1",
         "KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY": "0",
     }
+    for win_key in ("SYSTEMROOT", "WINDIR"):
+        if win_key in os.environ:
+            env[win_key] = os.environ[win_key]
     proc = subprocess.run(
         [sys.executable, "-B", "-c", probe_code],
         env=env,

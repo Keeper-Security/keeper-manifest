@@ -56,6 +56,7 @@ class _WatchConfigKwargs(TypedDict):
     require_clean_git: bool
     state_file: str | None
     dedup_ttl_seconds: int
+    once: bool
 
 
 def _preview_enabled(value: str | None) -> bool:
@@ -165,6 +166,7 @@ def _watch_config_kwargs(
     require_clean_git: bool = True,
     state_file: str | None = None,
     dedup_ttl_seconds: int = 86400,
+    once: bool = False,
 ) -> _WatchConfigKwargs:
     return {
         "manifest_paths": list(manifest_paths),
@@ -182,6 +184,7 @@ def _watch_config_kwargs(
         "require_clean_git": require_clean_git,
         "state_file": state_file,
         "dedup_ttl_seconds": dedup_ttl_seconds,
+        "once": once,
     }
 
 
@@ -304,6 +307,12 @@ def _load_drift_watch() -> tuple[type[Any], Callable[[Any], None]]:
     envvar="KEEPER_MANIFEST_DRIFT_WATCH_DEDUP_TTL_SECONDS",
     help="Per-destination notification deduplication window in seconds.",
 )
+@click.option(
+    "--once",
+    is_flag=True,
+    default=False,
+    help="Run a single drift evaluation pass and exit cleanly instead of looping.",
+)
 @click.option("--verbose", "-v", is_flag=True, default=False)
 def drift_watch_cmd(
     manifest_paths: tuple[str, ...],
@@ -321,6 +330,7 @@ def drift_watch_cmd(
     require_clean_git: bool,
     state_file: str | None,
     dedup_ttl_seconds: int,
+    once: bool,
     verbose: bool,
 ) -> None:
     """
@@ -379,6 +389,7 @@ def drift_watch_cmd(
         require_clean_git=require_clean_git,
         state_file=state_file,
         dedup_ttl_seconds=dedup_ttl_seconds,
+        once=once,
     )
     config_data: dict[str, Any] = dict(config_kwargs)
     # Match WatchConfig's declared signature instead of blindly popping keys on
@@ -390,6 +401,7 @@ def drift_watch_cmd(
         "auto_apply",
         "require_clean_git",
         "git_poll",
+        "once",
     )
     sig = inspect.signature(WatchConfig)
     accepts_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())

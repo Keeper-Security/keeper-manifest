@@ -831,3 +831,16 @@ def test_drift_watch_security_sweep_regressions(
         assert _notify_servicenow(DriftResult("m.yaml", True, {"create": 1}), sn_cfg) is None
     mock_sn.assert_not_called()
     assert sn_secret not in caplog.text
+
+
+def test_drift_watch_cli_invalid_dedup_ttl_env_uses_parser_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from keeper_manifest_drift_watch import cli
+
+    monkeypatch.setenv("KEEPER_MANIFEST_DRIFT_WATCH_DEDUP_TTL_SECONDS", "not-an-int")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["m.yaml"])
+    assert exc.value.code == 2
+    assert "KEEPER_MANIFEST_DRIFT_WATCH_DEDUP_TTL_SECONDS" in capsys.readouterr().err

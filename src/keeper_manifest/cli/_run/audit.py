@@ -19,6 +19,7 @@ is fail-closed and aborts before the child process runs.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -164,8 +165,9 @@ def write_audit_record(
 
 
 def _is_remote_audit_sink(sink: str) -> bool:
-    return sink.startswith(("http://", "https://")) or (
-        "://" in sink and not sink.startswith("file://")
+    lowered = sink.strip().lower()
+    return lowered.startswith(("http://", "https://")) or (
+        "://" in lowered and not lowered.startswith("file://")
     )
 
 
@@ -179,6 +181,23 @@ def _safe_sink_for_error(sink: str, *, extra_secrets: tuple[str, ...]) -> str:
     return redact_command_output(None, sink, extra_secrets=extra_secrets)
 
 
+def _normalize_windows_dev_null_candidate(raw_path: str) -> str:
+    """Normalize Windows prefixes, drive letters, slashes, and '.' segments for /dev/null guard."""
+    norm = raw_path.strip().replace("\\", "/")
+    if norm.lower().startswith(("//?/", "//./")):
+        rest = norm[4:]
+        if len(rest) >= 2 and rest[0].isalpha() and rest[1] == ":":
+            norm = rest
+        else:
+            norm = "/" + rest.lstrip("/")
+    if len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":":
+        norm = norm[2:]
+    if norm.startswith("/"):
+        parts = [part for part in norm.split("/") if part not in ("", ".")]
+        norm = "/" + "/".join(parts)
+    return norm.lower()
+
+
 def _write(record: dict[str, Any], *, sink: str | None) -> None:
     line = json.dumps(record, separators=(",", ":"))
     if not sink:
@@ -189,12 +208,17 @@ def _write(record: dict[str, Any], *, sink: str | None) -> None:
         _http_post(sink, line)
         return
 
-    # Treat as a file path - strip optional "file://" prefix
-    path_str = sink.removeprefix("file://")
+    # Treat as a file path - strip optional case-insensitive "file://" prefix
+    cleaned_sink = sink.strip()
+    path_str = cleaned_sink[7:] if cleaned_sink[:7].lower() == "file://" else sink
     if not path_str or not path_str.strip():
         raise ValueError("audit sink path must be non-empty")
     if _has_control_chars(path_str):
         raise ValueError("audit sink path contains control characters")
+    if os.name == "nt":
+        norm_posix = _normalize_windows_dev_null_candidate(path_str)
+        if norm_posix == "/dev/null" or norm_posix.startswith("/dev/null/"):
+            raise ValueError("audit sink path cannot use POSIX '/dev/null' on Windows")
     if path_str.endswith(("/", "\\")):
         raise ValueError("audit sink path must name a file, not a directory")
     dest = Path(path_str).expanduser()

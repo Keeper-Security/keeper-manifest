@@ -329,6 +329,8 @@ def create_server() -> Any:
     assert_no_apply()
     server_cls = GuardedFastMCP if FastMCP is not None else FastMCPStub
     server = server_cls(SERVER_NAME, instructions=SERVER_DESCRIPTION)
+    if hasattr(server, "_mcp_server") and hasattr(server._mcp_server, "version"):
+        server._mcp_server.version = __version__
     annotations = _annotations()
     for name, func, description in TOOL_SPECS:
         decorator = server.tool(

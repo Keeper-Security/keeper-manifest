@@ -345,9 +345,9 @@ def _warn_if_ci_default_provider(ctx: click.Context) -> None:
     if ctx.get_parameter_source("provider") is not ParameterSource.DEFAULT:
         return
     click.echo(
-        "⚠  keeper-manifest: running in CI with --provider mock (offline).\n"
-        "   Pass --provider commander for live writes.\n"
-        "   Set KEEPER_MANIFEST_PROVIDER=commander to silence this warning.",
+        "[!] keeper-manifest: running in CI with --provider mock (offline).\n"
+        "    Pass --provider commander for live writes.\n"
+        "    Set KEEPER_MANIFEST_PROVIDER=commander to silence this warning.",
         err=True,
     )
 
